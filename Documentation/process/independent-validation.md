@@ -54,7 +54,7 @@ format reaches `B-LTA`. Do not weaken the expectation to make it pass.
   closure, one SHA-256 per jar.
 - `tools/dss-gate.sh` fetches any jar the cache lacks from Maven
   Central and refuses it unless its SHA-256 matches the lock, compiles
-  the validator into `target/dss-gate/`, and runs the tests with
+  the validator into a temporary directory, and runs the tests with
   `REFINEID_DSS_JAVA` and `REFINEID_DSS_CLASSPATH` set. Without those
   variables every test fails; plain `cargo test` does not build the file
   at all (it needs the `testkit` feature).
