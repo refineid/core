@@ -1,0 +1,99 @@
+# Working method
+
+Canonical workflow for RefineID repositories. Lives once in `core`; each
+repo's `AGENTS.md` requires reading this document and adds repo-specific
+rules and commands.
+
+## Invariants (zero exceptions)
+
+- **Credential custody:** PIN1, PIN2, PUK, and CAN never travel over any
+  network in real production use (case-by-case exceptions are allowed in
+  development). Personal card CAN lives only in the platform secure
+  store.
+- **Zero credential logging:** never log or format PIN1, PIN2, PUK, CAN,
+  candidate lengths, non-digit bytes, or offsets anywhere. Release builds
+  emit no logs.
+- **Public hygiene:** never put credentials, card secrets, personal data,
+  persistent device IDs, real MACs/IPs, private paths, private repo names,
+  or other vendors' middleware names in repositories, commits, PRs,
+  issues, logs, screenshots, or fixtures. Use synthetic test identities
+  and redact logs.
+- **No gate bypass:** tracked hooks in `git/hook/` are mandatory; never
+  `--no-verify` or weaken checks.
+
+## Engineering principles
+
+- **Assurance over ceremony:** enforce quality mechanically (hooks,
+  linters, types, tests) and use judgment for process.
+- **No backwards compatibility:** delete replaced code, APIs, and formats
+  and update all callers in the same change.
+- **Present-tense docs and comments:** code comments and design docs
+  describe current behavior only, never past mistakes or history.
+- **Specs and hardware truth:** verify claims against primary specs (cite
+  sources). Hardware acceptance blocks merge for card-mutating or
+  retry-consuming changes — never merge first and file a follow-up.
+- **Disagreement is feedback:** if a request conflicts with a spec or
+  invariant, say so before coding. Good design leads (update the spec
+  first). Usable beats strict; no privacy theatre beyond protocol
+  requirements.
+
+## Working with the owner
+
+- The owner sets product direction, approves major scope or design
+  shifts, and tests on real hardware.
+- AI agents organize and delegate internal work however they see fit,
+  as long as all invariants, hooks, review tiers, and hardware checks
+  pass before anything lands.
+- Apply owner-decided changes faithfully without scope creep. Ask one
+  question at a time. Announce changes beyond the request or new
+  user-visible state before landing.
+
+## Commits, branching, and integration
+
+- **Identity:** Author and Committer are always
+  `Petri Koistinen <petri.koistinen@refineid.fi>` (GitHub's web-merge
+  committer is allowed for web and Dependabot merges).
+- **Messages:** imperative subject and body only; zero trailers or AI
+  attribution lines.
+- **Direct commits vs. worktrees:** small, low-risk changes (typos, small
+  `Documentation/` updates, trivial fixes) may commit directly to `main`
+  once `git/hook/` passes. Features, risky changes, or parallel work use
+  a worktree under `~/rid/wt/<repo>-<topic>` and a PR.
+- **PR merges:** squash-only, with an explicit squash body (no stray
+  trailers; include `Self-reviewed:` when self-reviewed). Clean up the
+  worktree and branch after merge.
+- **Device install:** when a shipped app changes, install merged `main`
+  on the owner's devices where `AGENTS.md` defines install.
+
+## Review
+
+Pick the tier from the change's blast radius and what automated checks
+already prove:
+
+- **Self-review:** bounded, directly verifiable low-risk changes. Note
+  `Self-reviewed:` in the commit or squash body.
+- **Focused review:** one economical reviewer for a bounded question.
+- **Deep review:** semantic changes to credential custody, trust,
+  cryptography, signing, card retries, protocol/cross-platform contracts,
+  security boundaries, release integrity, or review/hook gates. Run one
+  strong frontier reviewer at a time — never in parallel. Fix valid
+  findings, then optionally ask another strong frontier model on the
+  updated diff until no reasonable findings remain; stop at diminishing
+  returns.
+
+Independent reviewers must come from a **training organization distinct
+from every AI author of the diff** (skip unknown provenance; respect
+quota/spending limits; stop and report if unavailable). Verify every
+finding, and record the tier and reason in one sentence in the PR or
+handoff.
+
+## Issues and disclosure
+
+- **Issues are a judgment call, not a reflex:** search open issues first;
+  never file issues for unmerged branch work or speculative ideas.
+  Discuss ambiguous findings with the owner, or file clear confirmed
+  out-of-scope defects directly.
+- **No embargo policy:** security findings may be public.
+- **Kept vs. not kept:** keep specs, current-state design docs, PR
+  descriptions, and issues. Do not commit chat, briefs, or agent
+  transcripts.
