@@ -1,5 +1,5 @@
 // Copyright 2026 Petri Koistinen
-// Licensed under the Apache License, Version 2.0.
+// SPDX-License-Identifier: Apache-2.0
 
 //! Integration tests for the `Noise_KK_25519_ChaChaPoly_SHA512` session handshake.
 

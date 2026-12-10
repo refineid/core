@@ -1,4 +1,5 @@
-// Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Verifying a signed document: a PDF carrying `PAdES` signatures, an
 //! `ASiC-E` or `BDOC` container carrying `XAdES` or `CAdES` signatures,
 //! or a CMS file with attached content.

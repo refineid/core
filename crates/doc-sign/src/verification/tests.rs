@@ -1,4 +1,5 @@
-// Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! End-to-end tests of [`super::verify`]: documents written by the
 //! signing side of this crate, or assembled from the testkit, over
 //! synthetic keys, certificates and evidence.

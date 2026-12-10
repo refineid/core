@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
 """Standard-library cryptographic primitives for the RAPP vector generator.
 
 Deterministic CBOR (RFC 8949 section 4.2.1), HKDF (RFC 5869), X25519

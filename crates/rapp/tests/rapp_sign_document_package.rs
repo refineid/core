@@ -1,5 +1,5 @@
 // Copyright 2026 Petri Koistinen
-// Licensed under the Apache License, Version 2.0.
+// SPDX-License-Identifier: Apache-2.0
 
 //! A `sign_document` of a package carries the names of every file it
 //! holds (RAPP v26.11.8 section 9.3): present exactly for a package, each

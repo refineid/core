@@ -1,4 +1,5 @@
-// Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 
 //! Known-answer vectors for the local check of a signature made over a
 //! digest (`SpkiDer::verify_digest_signature`): every pairing of key and

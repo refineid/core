@@ -1,4 +1,5 @@
-// Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Test-only assertion helpers shared by every `*::tests`
 //! module. Vendored from the sibling `unix` client
 //! `lib.rs` (Apache-2.0, same copyright holder).

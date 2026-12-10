@@ -1,5 +1,6 @@
 #!/bin/sh
-# Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
 # Keep this script 100% POSIX sh compatible.
 #
 # Fast source checks for the pre-commit hook. The full floor -- build,
