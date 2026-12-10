@@ -1,5 +1,5 @@
 // Copyright 2026 Petri Koistinen
-// Licensed under the Apache License, Version 2.0.
+// SPDX-License-Identifier: Apache-2.0
 
 //! Known-answer tests for the CPace KC2 Ristretto255 generator.
 //!

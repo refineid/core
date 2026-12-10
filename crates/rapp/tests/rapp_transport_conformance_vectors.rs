@@ -1,5 +1,5 @@
 // Copyright 2026 Petri Koistinen
-// Licensed under the Apache License, Version 2.0.
+// SPDX-License-Identifier: Apache-2.0
 
 //! Replay of the RAPP v26.11.8 transport-bound corpus sections: pairing
 //! offers, busy answers, CPace KC2 transcripts per transport, both Noise transcripts per

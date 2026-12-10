@@ -1,5 +1,5 @@
 // Copyright 2026 Petri Koistinen
-// Licensed under the Apache License, Version 2.0.
+// SPDX-License-Identifier: Apache-2.0
 
 //! The lifecycle machines of the RAPP state model: every state and event
 //! pair has exactly one answer, the requester shows no custodian state, the

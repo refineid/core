@@ -1,4 +1,5 @@
-// Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Synchronous HTTP transport abstraction for revocation and timestamp fetch paths.
 //!
 //! Network I/O is abstracted across platforms (Windows, Unix, Android) via the

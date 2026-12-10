@@ -1,4 +1,5 @@
-// Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! What the revisions after a signed one change in a PDF.
 //!
 //! A signature covers the revision its `/ByteRange` ends; anyone may

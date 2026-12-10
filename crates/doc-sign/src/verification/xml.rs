@@ -1,4 +1,5 @@
-// Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! A small XML reader for signature files, and canonicalisation of one
 //! element subtree under Canonical XML 1.0, Canonical XML 1.1 or
 //! Exclusive XML Canonicalization 1.0.

@@ -53,8 +53,8 @@ Read these canonical policies before making changes:
 
 - **Identity & messages:** Author and Committer must be
   `Petri Koistinen <petri.koistinen@refineid.fi>`. Imperative commits,
-  no trailers or AI attribution, `Copyright YEAR Petri Koistinen` on new
-  files (Apache-2.0).
+  no trailers or AI attribution. New source and script files carry
+  `Copyright YEAR Petri Koistinen` and `SPDX-License-Identifier: Apache-2.0`.
 - **Branching:** small, low-risk edits (typos, small `Documentation/`
   updates) may commit directly to `main` once `git/hook/` passes.
   Features, risky changes, or parallel work use a worktree under

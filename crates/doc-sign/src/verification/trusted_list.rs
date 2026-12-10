@@ -1,4 +1,5 @@
-// Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Reading the EU trusted lists (`ETSI TS 119 612`): the List of
 //! Trusted Lists the European Commission publishes and the national
 //! lists it points at, into the trust anchors a relying party takes

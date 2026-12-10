@@ -1,4 +1,5 @@
-// Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! The signatures, document timestamps and validation store of a PDF.
 //!
 //! [`PdfDocument::parse`] follows the cross-reference chain from the
