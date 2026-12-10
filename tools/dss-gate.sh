@@ -92,9 +92,8 @@ while read -r digest coordinates; do
 done < "$lock"
 classpath=${classpath#:}
 
-classes="$root/target/dss-gate/classes"
-rm -rf "$classes"
-mkdir -p "$classes"
+classes=$(mktemp -d "${TMPDIR:-/tmp}/refineid-dss-gate.XXXXXX")
+trap 'rm -rf "$classes"' EXIT INT TERM
 "$bin/javac" -nowarn -d "$classes" -cp "$classpath" "$source_file"
 
 REFINEID_DSS_JAVA="$bin/java" \
