@@ -77,7 +77,7 @@ while read -r _local_ref local_sha _remote_ref _remote_sha; do
     git worktree add --detach --quiet "$tmp" "$local_sha"
     trap 'git worktree remove --force "$tmp"; rm -f "$updates"' EXIT INT TERM
     echo "pre-push: verifying $(git rev-parse --short "$local_sha") in a clean worktree"
-    (cd "$tmp" && CARGO_TARGET_DIR="$root/target/pushed-commit" "$tmp/tools/verify-push.sh")
+    (cd "$tmp" && CARGO_TARGET_DIR="${TMPDIR:-/tmp}/refineid-core-pushed-commit" "$tmp/tools/verify-push.sh")
     git worktree remove --force "$tmp"
     trap 'rm -f "$updates"' EXIT INT TERM
 done < "$updates"
