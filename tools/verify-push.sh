@@ -23,6 +23,8 @@ if command -v brew > /dev/null 2>&1; then
 fi
 
 sh "$root/tools/run-source-checks.sh"
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings"
+export RUSTFLAGS
 cargo build
 rustc_sysroot=$(rustc --print sysroot)
 if command -v cygpath > /dev/null 2>&1; then
