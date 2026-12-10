@@ -14,3 +14,6 @@ cargo run -q -p xtask -- check-magic-numbers
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-documentation-gate.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-workflow-policy.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/rapp-vectors/generate.py"
+if command -v shellcheck > /dev/null 2>&1; then
+    shellcheck -s sh "$root/git/hook/"* "$root/tools/"*.sh "$root/Documentation/protocols/rapp-state-machine/build.sh"
+fi
