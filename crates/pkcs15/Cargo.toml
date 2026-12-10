@@ -1,0 +1,28 @@
+[package]
+name = "refineid-pkcs15"
+description = "PKCS#15 file-system reads for FINEID cards"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+refineid-apdu.workspace = true
+refineid-ber.workspace = true
+refineid-x509.workspace = true
+
+# The loop bound `cargo kani` checks the proof harnesses in
+# src/proofs.rs under: two more than the longest input a harness walks
+# (MAX_VERSION_OCTETS), as a harness walks every length from zero to that bound
+# and each walk reads every byte. Kani's unwinding assertions fail the
+# proof if any loop could run longer.
+[package.metadata.kani.flags]
+default-unwind = "7"

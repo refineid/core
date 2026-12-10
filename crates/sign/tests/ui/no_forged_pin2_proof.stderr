@@ -1,0 +1,7 @@
+error: cannot construct `OpenedByPin2` with struct literal syntax due to private fields
+ --> tests/ui/no_forged_pin2_proof.rs:4:5
+  |
+4 |     OpenedByPin2 { unspent: true }
+  |     ^^^^^^^^^^^^   ------------- private field
+  |
+  = note: ...and other private field `counter` that was not provided
