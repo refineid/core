@@ -566,8 +566,9 @@ impl Decoder<'_> {
                 Ok(WireValue::Text(value.to_owned()))
             }
             4 => {
+                const MAX_INITIAL_ARRAY_CAPACITY: usize = 256;
                 let length = self.bounded_collection_length(additional, 1)?;
-                let mut values = Vec::with_capacity(length);
+                let mut values = Vec::with_capacity(length.min(MAX_INITIAL_ARRAY_CAPACITY));
                 if let Err(error) = self.fill_array(&mut values, length, depth) {
                     values.iter_mut().for_each(Zeroize::zeroize);
                     return Err(error);

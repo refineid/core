@@ -15,7 +15,7 @@ use curve25519_dalek::{montgomery::MontgomeryPoint, traits::Identity};
 use hmac::Hmac;
 use hmac::digest::{KeyInit as HmacKeyInit, Mac};
 use sha2::{Digest, Sha512};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{CryptoError, HandshakeRole, MANDATORY_SESSION_SUITE, NOISE_TAG_SIZE, X25519_KEY_SIZE};
 
@@ -132,6 +132,13 @@ pub struct NoiseSymmetricState {
     chaining_key: [u8; 64],
     handshake_hash: [u8; 64],
     cipher: NoiseCipherState,
+}
+
+impl Drop for NoiseSymmetricState {
+    fn drop(&mut self) {
+        self.chaining_key.zeroize();
+        self.handshake_hash.zeroize();
+    }
 }
 
 impl NoiseSymmetricState {
@@ -261,13 +268,13 @@ pub fn x25519_public_key(private_key: &[u8; 32]) -> [u8; 32] {
 }
 
 /// Compute constant-time X25519 Diffie-Hellman agreement, rejecting identity points.
-fn dh(private_key: &[u8; 32], public_key: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
+fn dh(private_key: &[u8; 32], public_key: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
     let point = MontgomeryPoint(*public_key);
     let shared = point.mul_clamped(*private_key);
     if shared == MontgomeryPoint::identity() {
         return Err(CryptoError::Configuration);
     }
-    Ok(shared.0)
+    Ok(Zeroizing::new(shared.0))
 }
 
 /// Two-way transport cipher state for post-handshake message encryption.
@@ -315,7 +322,7 @@ impl NoiseTransport {
         payload: &[u8],
         message: &mut [u8],
     ) -> Result<usize, CryptoError> {
-        let plaintext = self.receive.decrypt(&[], payload)?;
+        let plaintext = Zeroizing::new(self.receive.decrypt(&[], payload)?);
         if message.len() < plaintext.len() {
             return Err(CryptoError::NoiseHandshake);
         }
@@ -518,11 +525,11 @@ impl KkHandshakeState {
     /// Message 1: `e, es, ss`
     fn write_initiator_message_1(&mut self, payload: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let mut buffer = Vec::with_capacity(KK_HANDSHAKE_MESSAGE_SIZE + payload.len());
-        let ephemeral_priv = self.write_ephemeral(&mut buffer)?;
+        let ephemeral_priv = Zeroizing::new(self.write_ephemeral(&mut buffer)?);
         self.symmetric
-            .mix_key(&dh(&ephemeral_priv, &self.remote_static_pub)?);
+            .mix_key(dh(&ephemeral_priv, &self.remote_static_pub)?.as_slice());
         self.symmetric
-            .mix_key(&dh(&self.local_static_priv, &self.remote_static_pub)?);
+            .mix_key(dh(&self.local_static_priv, &self.remote_static_pub)?.as_slice());
         buffer.extend_from_slice(&self.symmetric.encrypt_and_hash(payload)?);
         Ok(buffer)
     }
@@ -531,9 +538,9 @@ impl KkHandshakeState {
     fn read_responder_message_1(&mut self, message: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let ephemeral_pub = self.read_ephemeral(message)?;
         self.symmetric
-            .mix_key(&dh(&self.local_static_priv, &ephemeral_pub)?);
+            .mix_key(dh(&self.local_static_priv, &ephemeral_pub)?.as_slice());
         self.symmetric
-            .mix_key(&dh(&self.local_static_priv, &self.remote_static_pub)?);
+            .mix_key(dh(&self.local_static_priv, &self.remote_static_pub)?.as_slice());
         self.symmetric.decrypt_and_hash(&message[X25519_KEY_SIZE..])
     }
 
@@ -543,25 +550,26 @@ impl KkHandshakeState {
             .remote_ephemeral_pub
             .ok_or(CryptoError::NoiseHandshake)?;
         let mut buffer = Vec::with_capacity(KK_HANDSHAKE_MESSAGE_SIZE + payload.len());
-        let ephemeral_priv = self.write_ephemeral(&mut buffer)?;
+        let ephemeral_priv = Zeroizing::new(self.write_ephemeral(&mut buffer)?);
         self.symmetric
-            .mix_key(&dh(&ephemeral_priv, &remote_ephemeral)?);
+            .mix_key(dh(&ephemeral_priv, &remote_ephemeral)?.as_slice());
         self.symmetric
-            .mix_key(&dh(&ephemeral_priv, &self.remote_static_pub)?);
+            .mix_key(dh(&ephemeral_priv, &self.remote_static_pub)?.as_slice());
         buffer.extend_from_slice(&self.symmetric.encrypt_and_hash(payload)?);
         Ok(buffer)
     }
 
     /// Read Message 2: `e, ee, se`
     fn read_initiator_message_2(&mut self, message: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let local_ephemeral = self
-            .local_ephemeral_priv
-            .ok_or(CryptoError::NoiseHandshake)?;
+        let local_ephemeral = Zeroizing::new(
+            self.local_ephemeral_priv
+                .ok_or(CryptoError::NoiseHandshake)?,
+        );
         let ephemeral_pub = self.read_ephemeral(message)?;
         self.symmetric
-            .mix_key(&dh(&local_ephemeral, &ephemeral_pub)?);
+            .mix_key(dh(&local_ephemeral, &ephemeral_pub)?.as_slice());
         self.symmetric
-            .mix_key(&dh(&self.local_static_priv, &ephemeral_pub)?);
+            .mix_key(dh(&self.local_static_priv, &ephemeral_pub)?.as_slice());
         self.symmetric.decrypt_and_hash(&message[X25519_KEY_SIZE..])
     }
 

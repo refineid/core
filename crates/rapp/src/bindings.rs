@@ -3646,6 +3646,12 @@ impl RappSessionBridge {
         now_ms: u64,
     ) -> Result<RappBridgeAction, RappBindingError> {
         let frame = BinaryFrame::reconstruct(bytes).map_err(|_| RappBindingError::InvalidInput)?;
+        // Acquire `record` before `state` to match the bridge lock order
+        // (`record -> state`) and prevent lock-order inversion deadlocks.
+        let requester = self
+            .pair
+            .with_record(|record| Ok(record.role() == EndpointRole::Requester))
+            .unwrap_or(false);
         let mut state = self.lock_state()?;
         let SessionBridgeState::Authentication(authentication) = &mut *state else {
             return Err(RappBindingError::WrongPhase);
@@ -3662,10 +3668,6 @@ impl RappSessionBridge {
                     close_reason: Some(reason.into()),
                     ..RappBridgeAction::simple(RappBridgeActionKind::CloseAcknowledged)
                 };
-                let requester = self
-                    .pair
-                    .with_record(|record| Ok(record.role() == EndpointRole::Requester))
-                    .unwrap_or(false);
                 if crossing && requester {
                     RappBridgeAction {
                         session_end: Some(

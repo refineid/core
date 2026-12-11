@@ -464,17 +464,29 @@ properties anyone can append to, so, like a timestamp, it decides
 nothing: whatever its own verdict, it changes neither the verdict of
 the signature it counter-signs nor the document's.
 
-A signature is valid when the document is intact, the signature is
-valid, the chain is verified at the validation time, and no revocation
-that invalidates it is known (see Revocation). A signature the verifier
-cannot read (unsupported profile, algorithm or structure) gets its own
-row saying so, with a typed reason: a PDF subfilter other than the two
-above, a PDF range that does not end a revision, a CMS structure the
-CMS border refuses, a CAdES signature no `ASiCManifest` binds, an
-XAdES feature outside the scope, an XAdES signature without a carried
-signer, one XAdES signature or counter-signature that does not read
-(its neighbours in the same file are still judged), or XAdES
-signature files that do not read.
+Each judged signature receives one of three verdicts:
+
+- **NotValid:** the covered document bytes changed, the signature does
+  not verify, or a verified revocation took effect before the
+  signature's proof of existence (or at all, when no proof of existence
+  is present).
+- **Indeterminate:** the signature is not known invalid, but either the
+  certification path does not reach a fresh trust anchor
+  (`NoCertificateChain` / `ChainSearchExhausted`) or no verified
+  revocation answer speaks for the signer (`RevocationUnknown`).
+- **Valid:** the document is intact, the signature verifies, the chain
+  reaches a fresh trust anchor at the validation time, and a verified
+  revocation answer confirms the signer certificate was not revoked
+  before the proof of existence (see Revocation).
+
+A signature the verifier cannot read (unsupported profile, algorithm or
+structure) gets its own row saying so, with a typed reason: a PDF
+subfilter other than the two above, a PDF range that does not end a
+revision, a CMS structure the CMS border refuses, a CAdES signature no
+`ASiCManifest` binds, an XAdES feature outside the scope, an XAdES
+signature without a carried signer, one XAdES signature or
+counter-signature that does not read (its neighbours in the same file
+are still judged), or XAdES signature files that do not read.
 
 Each PDF document timestamp is reported with what its token was found
 to be and how far into the file its range reaches. A document

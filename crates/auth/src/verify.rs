@@ -376,7 +376,8 @@ pub enum VerifyOutcome {
     /// selection or reset clears the state.
     Ok,
     /// The PIN was wrong; `retries_left` attempts remain before the slot
-    /// locks. Zero means the next failure locks it.
+    /// locks. One means the next failure locks it; zero means no attempts
+    /// remain.
     WrongPin {
         /// Attempts remaining before the slot locks.
         retries_left: PinRetries,
