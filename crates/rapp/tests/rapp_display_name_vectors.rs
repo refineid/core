@@ -142,7 +142,7 @@ fn pairing_hello_names_replay() {
                 };
                 let name_text = name_text.expect("an accepted hello carries a name");
                 assert_eq!(hello.display_name.as_str(), name_text, "{}", vector.name);
-                assert_eq!(hello.platform, vector.platform, "{}", vector.name);
+                assert_eq!(hello.platform.as_str(), vector.platform, "{}", vector.name);
                 assert_eq!(
                     hello.requested_profiles.is_some(),
                     vector.sender == "requester",
@@ -157,7 +157,8 @@ fn pairing_hello_names_replay() {
                         candidate_id: transport.candidate_id().to_owned(),
                     },
                     display_name: display_name(&name_text),
-                    platform: vector.platform.clone(),
+                    platform: refineid_rapp::DisplayText::reconstruct(vector.platform.clone())
+                        .expect("vector platform is valid display text"),
                     requested_profiles: vector.requested_profiles.as_ref().map(|names| {
                         names
                             .iter()
@@ -305,5 +306,57 @@ fn the_name_bound_is_the_formal_constant() {
     assert_eq!(
         line.trim().parse::<usize>().expect("a number"),
         DISPLAY_NAME_MAX_BYTES
+    );
+}
+
+#[test]
+fn pairing_hello_with_a_control_display_name_is_invalid() {
+    use refineid_rapp::{MessageError, SESSION_ID_SIZE, WireValue};
+
+    const OFFER_HASH_LEN: usize = 32;
+    let transport = TransportProfile::Stream;
+    let (major, minor, patch) = refineid_rapp::WIRE_VERSION;
+    let mut parameters = std::collections::BTreeMap::new();
+    parameters.insert(
+        "version".into(),
+        WireValue::Array(vec![
+            WireValue::Unsigned(u64::from(major)),
+            WireValue::Unsigned(u64::from(minor)),
+            WireValue::Unsigned(u64::from(patch)),
+        ]),
+    );
+    parameters.insert(
+        "suite".into(),
+        WireValue::Text(refineid_rapp::MANDATORY_PAIRING_SUITE.into()),
+    );
+    parameters.insert(
+        "offer_hash".into(),
+        WireValue::Bytes(vec![0_u8; OFFER_HASH_LEN]),
+    );
+    parameters.insert(
+        "transport_profile".into(),
+        WireValue::Text(transport.name().to_owned()),
+    );
+    parameters.insert(
+        "candidate_id".into(),
+        WireValue::Text(transport.candidate_id().to_owned()),
+    );
+    let mut body = std::collections::BTreeMap::new();
+    body.insert("parameters".into(), WireValue::Map(parameters));
+    body.insert(
+        "display_name".into(),
+        WireValue::Text("Laptop\nFake Phone".to_owned()),
+    );
+    body.insert("platform".into(), WireValue::Text("macOS".to_owned()));
+    let envelope = Envelope::reconstruct(
+        MessageType::PairingHello,
+        SessionId::from_array([0_u8; SESSION_ID_SIZE]),
+        1,
+        body,
+    )
+    .expect("envelope constructs");
+    assert_eq!(
+        TypedMessage::from_envelope(envelope, 0),
+        Err(MessageError::InvalidField("display_name"))
     );
 }

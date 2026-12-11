@@ -42,7 +42,10 @@ fn batch(byte: u8, key_profile: CardKeyProfile, documents: usize) -> OperationRe
         expires_after_ms: LIFETIME_MS,
         operation: CardOperation::BatchSignDocuments {
             document_names: (0..documents)
-                .map(|index| format!("Document {index}.pdf"))
+                .map(|index| {
+                    refineid_rapp::DisplayText::reconstruct(format!("Document {index}.pdf"))
+                        .expect("valid display text")
+                })
                 .collect(),
             key_profile,
             algorithm,

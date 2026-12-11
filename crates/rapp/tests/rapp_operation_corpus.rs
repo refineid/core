@@ -322,7 +322,13 @@ fn a_batch_carries_its_documents_and_signatures_in_order() {
     else {
         panic!("the batch request names a batch");
     };
-    assert_eq!(document_names, &["Contract.pdf", "Annex.pdf"]);
+    assert_eq!(
+        document_names
+            .iter()
+            .map(refineid_rapp::DisplayText::as_str)
+            .collect::<Vec<_>>(),
+        vec!["Contract.pdf", "Annex.pdf"]
+    );
     assert_eq!(*key_profile, CardKeyProfile::EcdsaP256);
     assert_eq!(*algorithm, SignatureAlgorithm::EcdsaSha256);
     assert_eq!(digests.len(), document_names.len());
@@ -363,7 +369,7 @@ fn a_package_carries_its_name_and_every_file_in_order() {
     else {
         panic!("the package request names a package");
     };
-    assert_eq!(document_name, &corpus.fixed_inputs.package_name);
+    assert_eq!(document_name.as_str(), corpus.fixed_inputs.package_name);
     assert_eq!(files.names(), corpus.fixed_inputs.package_files.as_slice());
     assert_eq!(*key_profile, CardKeyProfile::Rsa2048);
     assert_eq!(*algorithm, SignatureAlgorithm::RsaPkcs1Sha256);
@@ -403,7 +409,8 @@ fn frame_bound_request(
         local_start_ms: inputs.local_start_ms,
         expires_after_ms: inputs.expires_after_ms,
         operation: CardOperation::SignDocument {
-            document_name: vector.document_name.clone(),
+            document_name: refineid_rapp::DisplayText::reconstruct(vector.document_name.clone())
+                .expect("corpus document name is valid display text"),
             contained_files: Some(
                 ContainedFiles::reconstruct(
                     (0..count)

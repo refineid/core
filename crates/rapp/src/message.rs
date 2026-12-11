@@ -3,10 +3,9 @@
 use core::fmt;
 use std::collections::BTreeMap;
 
-use super::display_name::check_label;
 use super::{
     CERTIFICATE_FINGERPRINT_SIZE, CPACE_KC2_SUITE, CardOperationError, CertificateFingerprint,
-    CloseReason, DisplayName, Envelope, GrantsHash, LIVENESS_CHALLENGE_SIZE,
+    CloseReason, DisplayName, DisplayText, Envelope, GrantsHash, LIVENESS_CHALLENGE_SIZE,
     MANDATORY_PAIRING_SUITE, MANDATORY_SESSION_SUITE, MessageType, OperationId,
     OperationProgressMessage, OperationRequest, OperationRequestRefusal, OperationResultMessage,
     PairId, PingChallenge, ProfileName, RequestError, ResultError, SESSION_READY_NONCE_SIZE,
@@ -32,9 +31,9 @@ pub struct PairingHelloMessage {
     /// The sender's display name: a label, not an identity (section 4.3
     /// item 3).
     pub display_name: DisplayName,
-    /// The sender's platform description, 1 to 256 bytes and not blank:
-    /// a label, not an identity.
-    pub platform: String,
+    /// The sender's platform description, 1 to 256 bytes, not blank, and
+    /// free of control/format characters: a label, not an identity.
+    pub platform: DisplayText,
     /// Profiles the requester asks to be granted.
     pub requested_profiles: Option<Vec<ProfileName>>,
 }
@@ -50,7 +49,7 @@ pub struct PairingConfirmMessage {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PairingAbortMessage {
     /// Bounded abort reason label.
-    pub reason: String,
+    pub reason: DisplayText,
 }
 
 /// Confirmation that the sender's pairing trust record is durably stored
@@ -324,9 +323,8 @@ impl TypedMessage {
 fn pairing_hello_to_body(
     value: &PairingHelloMessage,
 ) -> Result<BTreeMap<String, WireValue>, MessageError> {
-    validate_name(&value.platform, "platform")?;
     validate_transport_name(&value.parameters.transport_profile, "transport_profile")?;
-    validate_label(&value.parameters.candidate_id, "candidate_id")?;
+    validate_transport_name(&value.parameters.candidate_id, "candidate_id")?;
     if let Some(profiles) = value.requested_profiles.as_ref() {
         validate_profile_set(profiles)?;
     }
@@ -339,7 +337,10 @@ fn pairing_hello_to_body(
         "display_name".into(),
         WireValue::Text(value.display_name.as_str().to_owned()),
     );
-    body.insert("platform".into(), WireValue::Text(value.platform.clone()));
+    body.insert(
+        "platform".into(),
+        WireValue::Text(value.platform.as_str().to_owned()),
+    );
     if let Some(profiles) = value.requested_profiles.as_ref() {
         body.insert("requested_profiles".into(), profile_array(profiles));
     }
@@ -351,14 +352,14 @@ fn pairing_hello_from_body(
 ) -> Result<PairingHelloMessage, MessageError> {
     let parameters = negotiated_parameters_from_map(take_map(&mut body, "parameters")?)?;
     let display_name = take_display_name(&mut body)?;
-    let platform = take_text(&mut body, "platform")?;
+    let platform = DisplayText::reconstruct(take_text(&mut body, "platform")?)
+        .map_err(|_| MessageError::InvalidField("platform"))?;
     let requested_profiles = match body.remove("requested_profiles") {
         None => None,
         Some(WireValue::Array(values)) => Some(profiles_from_array(values)?),
         Some(_) => return Err(MessageError::InvalidField("requested_profiles")),
     };
     require_empty(&body)?;
-    validate_name(&platform, "platform")?;
     Ok(PairingHelloMessage {
         parameters,
         display_name,
@@ -395,18 +396,20 @@ fn pairing_confirm_from_body(
 fn pairing_abort_to_body(
     value: &PairingAbortMessage,
 ) -> Result<BTreeMap<String, WireValue>, MessageError> {
-    validate_label(&value.reason, "reason")?;
     let mut body = BTreeMap::new();
-    body.insert("reason".into(), WireValue::Text(value.reason.clone()));
+    body.insert(
+        "reason".into(),
+        WireValue::Text(value.reason.as_str().to_owned()),
+    );
     Ok(body)
 }
 
 fn pairing_abort_from_body(
     mut body: BTreeMap<String, WireValue>,
 ) -> Result<PairingAbortMessage, MessageError> {
-    let reason = take_text(&mut body, "reason")?;
+    let reason = DisplayText::reconstruct(take_text(&mut body, "reason")?)
+        .map_err(|_| MessageError::InvalidField("reason"))?;
     require_empty(&body)?;
-    validate_label(&reason, "reason")?;
     Ok(PairingAbortMessage { reason })
 }
 
@@ -500,7 +503,7 @@ fn negotiated_parameters_from_map(
     let candidate_id = take_text(&mut map, "candidate_id")?;
     require_empty(&map)?;
     validate_transport_name(&transport_profile, "transport_profile")?;
-    validate_label(&candidate_id, "candidate_id")?;
+    validate_transport_name(&candidate_id, "candidate_id")?;
     Ok(NegotiatedParameters {
         offer_hash,
         transport_profile,
@@ -512,7 +515,7 @@ fn session_ready_to_body(
     value: &SessionReadyMessage,
 ) -> Result<BTreeMap<String, WireValue>, MessageError> {
     validate_transport_name(&value.parameters.transport_profile, "transport_profile")?;
-    validate_label(&value.parameters.candidate_id, "candidate_id")?;
+    validate_transport_name(&value.parameters.candidate_id, "candidate_id")?;
     let mut parameters = BTreeMap::new();
     parameters.insert("version".into(), version_value());
     parameters.insert(
@@ -560,7 +563,7 @@ fn session_ready_from_body(
         .map_err(|_| MessageError::InvalidField("grants_hash"))?;
     require_empty(&parameters)?;
     validate_transport_name(&transport_profile, "transport_profile")?;
-    validate_label(&candidate_id, "candidate_id")?;
+    validate_transport_name(&candidate_id, "candidate_id")?;
     Ok(SessionReadyMessage {
         parameters: SessionParameters {
             transport_profile,
@@ -591,12 +594,6 @@ fn session_hello_from_body(
 fn take_display_name(body: &mut BTreeMap<String, WireValue>) -> Result<DisplayName, MessageError> {
     DisplayName::parse(take_text(body, "display_name")?)
         .map_err(|_| MessageError::InvalidField("display_name"))
-}
-
-/// A `platform` value: bounded and checked as a display name is (section
-/// 7.1).
-fn validate_name(value: &str, field: &'static str) -> Result<(), MessageError> {
-    check_label(value).map_err(|_| MessageError::InvalidField(field))
 }
 
 fn session_close_to_body(value: SessionCloseMessage) -> BTreeMap<String, WireValue> {
@@ -767,14 +764,6 @@ fn parse_close_reason(value: &str) -> Result<CloseReason, MessageError> {
         "card_unavailable" => Ok(CloseReason::CardUnavailable),
         "service_withdrawn" => Ok(CloseReason::ServiceWithdrawn),
         _ => Err(MessageError::InvalidField("reason")),
-    }
-}
-
-fn validate_label(value: &str, field: &'static str) -> Result<(), MessageError> {
-    if value.trim().is_empty() || value.len() > 4_096 {
-        Err(MessageError::InvalidField(field))
-    } else {
-        Ok(())
     }
 }
 

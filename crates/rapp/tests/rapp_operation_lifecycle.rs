@@ -47,7 +47,8 @@ fn signing(byte: u8) -> OperationRequest {
     request(
         byte,
         CardOperation::SignDocument {
-            document_name: "Contract.pdf".to_owned(),
+            document_name: refineid_rapp::DisplayText::reconstruct("Contract.pdf".to_owned())
+                .expect("valid display text"),
             contained_files: None,
             key_profile: CardKeyProfile::EcdsaP256,
             algorithm: SignatureAlgorithm::EcdsaSha256,
@@ -61,7 +62,10 @@ fn batch(byte: u8, documents: usize) -> OperationRequest {
         byte,
         CardOperation::BatchSignDocuments {
             document_names: (0..documents)
-                .map(|index| format!("Document {index}.pdf"))
+                .map(|index| {
+                    refineid_rapp::DisplayText::reconstruct(format!("Document {index}.pdf"))
+                        .expect("valid display text")
+                })
                 .collect(),
             key_profile: CardKeyProfile::EcdsaP256,
             algorithm: SignatureAlgorithm::EcdsaSha256,
