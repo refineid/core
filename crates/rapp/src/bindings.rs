@@ -10,16 +10,18 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use zeroize::Zeroizing;
+
 use super::{
-    BinaryFrame, BootstrapAnswer, CandidateError, CpaceAttemptSlot, CpaceKc2Initiator,
-    CpaceKc2Responder, CpaceKc2ResponderWaiting, DisplayName, EncodedPairRecord, EndpointRole,
-    EstablishedEndpoint, ExplicitUserIntent, NextCandidate, NextEndpoint, OfferId,
-    PAIRING_BUSY_RETRY_AFTER_MAX_MS, POST_PAKE_CONFIRMATION_MS, POST_PAKE_HANDSHAKE_MS, PairId,
-    PairKeyMaterial, PairRecord, PairingBusy, PairingCandidates, PairingCode, PairingConfirmation,
-    PairingError, PairingHandshake, PairingOffer, PairingOfferDeadline, PairingSecret,
-    PairingStorage, PreAuthenticationRateLimit, ProfileName, ReadyOutcome, RoutingPreamble,
-    STREAM_PROFILE, SessionAuthentication, SessionHandshake, SessionId, TransportProfile,
-    encode_kc2_step1_frame, generate_pair_key_material,
+    BinaryFrame, BootstrapAnswer, CPACE_ATTEMPT_WINDOW_MS, CandidateError, CpaceAttemptSlot,
+    CpaceKc2Initiator, CpaceKc2Responder, CpaceKc2ResponderWaiting, DisplayName, DisplayText,
+    EncodedPairRecord, EndpointRole, EstablishedEndpoint, ExplicitUserIntent, NextCandidate,
+    NextEndpoint, OfferId, PAIRING_BUSY_RETRY_AFTER_MAX_MS, POST_PAKE_CONFIRMATION_MS,
+    POST_PAKE_HANDSHAKE_MS, PairId, PairKeyMaterial, PairRecord, PairingBusy, PairingCandidates,
+    PairingCode, PairingConfirmation, PairingError, PairingHandshake, PairingOffer,
+    PairingOfferDeadline, PairingSecret, PairingStorage, PreAuthenticationRateLimit, ProfileName,
+    ReadyOutcome, RoutingPreamble, STREAM_PROFILE, SessionAuthentication, SessionHandshake,
+    SessionId, TransportProfile, encode_kc2_step1_frame, generate_pair_key_material,
     operation_bridge::{EndedOperation, RappBridgeAction, RappBridgeActionKind},
     phase_deadline_ms, standard_pairing_context_v2,
 };
@@ -236,11 +238,15 @@ enum CpaceBridgeState {
     },
     CustodianWaitingStep1 {
         pairing_code: PairingCode,
-        random_bytes_64: [u8; 64],
+        random_bytes_64: Zeroizing<[u8; 64]>,
         offer: PairingOffer,
         candidate_id: String,
         local_keys: PairKeyMaterial,
         deadline: PairingOfferDeadline,
+        /// Bounded deadline before step 1 arrives so an idle connection
+        /// cannot park the custodian in `pairing-busy` for the full
+        /// offer lifetime.
+        step1_deadline_ms: u64,
     },
     CustodianWaitingStep3 {
         waiting: Box<CpaceKc2ResponderWaiting>,
@@ -317,6 +323,32 @@ impl PairingBridgeState {
     /// CPace handoff, the post-PAKE deadlines after it. Any expiry destroys
     /// the candidate.
     fn require_live_offer(&mut self, now_monotonic_ms: u64) -> Result<(), RappBindingError> {
+        let step1_timed_out = matches!(
+            self,
+            Self::Cpace(cpace)
+                if matches!(
+                    &**cpace,
+                    CpaceBridgeState::CustodianWaitingStep1 { step1_deadline_ms, .. }
+                        if now_monotonic_ms >= *step1_deadline_ms
+                )
+        );
+        if step1_timed_out {
+            let prev = core::mem::replace(self, Self::Failed);
+            if let Self::Cpace(timed_out) = prev {
+                let deadline = timed_out.deadline();
+                let offer = timed_out.into_offer();
+                if deadline.is_live(now_monotonic_ms) {
+                    *self = Self::Offer {
+                        role: EndpointRole::Proxy,
+                        offer,
+                        deadline,
+                    };
+                    return Ok(());
+                }
+                *self = Self::Expired;
+                return Err(RappBindingError::OfferExpired);
+            }
+        }
         let deadline = match self {
             Self::Offer { deadline, .. } => *deadline,
             Self::Handshake { deadline_ms, .. } | Self::Confirmation { deadline_ms, .. } => {
@@ -493,16 +525,24 @@ impl RappPairingBridge {
     ) -> Result<Vec<u8>, RappBindingError> {
         let mut state = self.lock()?;
         state.require_live_offer(now_monotonic_ms)?;
-        let live_offer = match &*state {
-            PairingBridgeState::Offer { role, .. } => *role == EndpointRole::Proxy,
-            PairingBridgeState::Cpace(cpace) => cpace.role() == EndpointRole::Proxy,
-            _ => false,
+        let (live_offer, step1_wait_ms) = match &*state {
+            PairingBridgeState::Offer { role, .. } => (*role == EndpointRole::Proxy, 0),
+            PairingBridgeState::Cpace(cpace) => {
+                let wait = match &**cpace {
+                    CpaceBridgeState::CustodianWaitingStep1 {
+                        step1_deadline_ms, ..
+                    } => step1_deadline_ms.saturating_sub(now_monotonic_ms),
+                    _ => 0,
+                };
+                (cpace.role() == EndpointRole::Proxy, wait)
+            }
+            _ => (false, 0),
         };
         drop(state);
         if !live_offer {
             return Err(RappBindingError::WrongPhase);
         }
-        self.busy_answer(now_monotonic_ms, spacing_wait_ms)
+        self.busy_answer(now_monotonic_ms, spacing_wait_ms.max(step1_wait_ms))
     }
 
     /// Advertised lifetime used by the platform to schedule visible expiry.
@@ -562,6 +602,21 @@ impl RappPairingBridge {
     ) -> Result<(), RappBindingError> {
         let mut state = self.lock()?;
         state.require_live_offer(now_monotonic_ms)?;
+        // If a prior custodian attempt stalled waiting for step 3 past
+        // its attempt window, end it and restore the offer so the next
+        // connection can proceed.
+        if let PairingBridgeState::Cpace(cpace) = &*state
+            && matches!(&**cpace, CpaceBridgeState::CustodianWaitingStep3 { .. })
+            && !self.lock_attempt()?.attempt_is_live(now_monotonic_ms)
+        {
+            let prev = core::mem::replace(&mut *state, PairingBridgeState::Failed);
+            if let PairingBridgeState::Cpace(timed_out) = prev {
+                let deadline = timed_out.deadline();
+                let offer = timed_out.into_offer();
+                let (next, _) = self.custodian_attempt_failed(offer, deadline, now_monotonic_ms)?;
+                *state = next;
+            }
+        }
         let previous = core::mem::replace(&mut *state, PairingBridgeState::Failed);
         let PairingBridgeState::Offer {
             role,
@@ -580,10 +635,15 @@ impl RappPairingBridge {
             };
             return Err(RappBindingError::InvalidInput);
         };
-        let random_array: [u8; 64] = random_bytes_64
-            .as_slice()
-            .try_into()
-            .map_err(|_| RappBindingError::InvalidInput)?;
+        let Ok(random_array): Result<[u8; 64], _> = random_bytes_64.as_slice().try_into() else {
+            *state = PairingBridgeState::Offer {
+                role,
+                offer,
+                deadline,
+            };
+            return Err(RappBindingError::InvalidInput);
+        };
+        let random_array = Zeroizing::new(random_array);
         let Ok(local_keys) = generate_pair_key_material() else {
             *state = PairingBridgeState::Offer {
                 role,
@@ -655,6 +715,17 @@ impl RappPairingBridge {
                 Ok(())
             }
             EndpointRole::Proxy => {
+                // §3.3 item 6: check the single-guess slot before
+                // charging the 500 ms pre-authentication limiter so a
+                // busy-slot refusal never consumes spacing quota.
+                if !self.lock_attempt()?.accepts_another_attempt() {
+                    *state = PairingBridgeState::Offer {
+                        role,
+                        offer,
+                        deadline,
+                    };
+                    return Err(RappBindingError::WrongPhase);
+                }
                 // §3.3 item 6: one pre-authentication attempt per 500 ms, which
                 // also spaces repeated invalid Y_A submissions.
                 let admitted = self
@@ -670,15 +741,9 @@ impl RappPairingBridge {
                     };
                     return Err(RappBindingError::RateLimited);
                 }
-                // §3.3 item 6: one guess at a time.
-                if !self.lock_attempt()?.accepts_another_attempt() {
-                    *state = PairingBridgeState::Offer {
-                        role,
-                        offer,
-                        deadline,
-                    };
-                    return Err(RappBindingError::WrongPhase);
-                }
+                let step1_deadline_ms =
+                    phase_deadline_ms(now_monotonic_ms, CPACE_ATTEMPT_WINDOW_MS)
+                        .min(deadline.expires_at_ms());
                 *state =
                     PairingBridgeState::Cpace(Box::new(CpaceBridgeState::CustodianWaitingStep1 {
                         pairing_code,
@@ -687,6 +752,7 @@ impl RappPairingBridge {
                         candidate_id,
                         local_keys,
                         deadline,
+                        step1_deadline_ms,
                     }));
                 Ok(())
             }
@@ -795,6 +861,7 @@ impl RappPairingBridge {
                 candidate_id,
                 local_keys,
                 deadline,
+                step1_deadline_ms,
             } => {
                 *state =
                     PairingBridgeState::Cpace(Box::new(CpaceBridgeState::CustodianWaitingStep1 {
@@ -804,6 +871,7 @@ impl RappPairingBridge {
                         candidate_id,
                         local_keys,
                         deadline,
+                        step1_deadline_ms,
                     }));
                 Err(RappBindingError::WrongPhase)
             }
@@ -839,6 +907,7 @@ impl RappPairingBridge {
                 candidate_id,
                 local_keys,
                 deadline,
+                step1_deadline_ms: _,
             } => {
                 let binary_frame = match BinaryFrame::reconstruct(frame) {
                     Ok(f) => f,
@@ -1226,7 +1295,8 @@ impl RappPairingBridge {
         now_monotonic_ms: u64,
     ) -> Result<Vec<u8>, RappBindingError> {
         let display_name = display_name_input(display_name)?;
-        super::display_name::check_label(&platform).map_err(|_| RappBindingError::InvalidInput)?;
+        let platform =
+            DisplayText::reconstruct(platform).map_err(|_| RappBindingError::InvalidInput)?;
         self.with_confirmation(now_monotonic_ms, |confirmation| {
             confirmation
                 .send_hello(display_name, platform)
@@ -1250,7 +1320,7 @@ impl RappPairingBridge {
                 .receive_hello(&frame, now_monotonic_ms)
                 .map(|hello| RappPeerHello {
                     display_name: hello.display_name.as_str().to_owned(),
-                    platform: hello.platform.clone(),
+                    platform: hello.platform.as_str().to_owned(),
                     requested_profiles: hello.requested_profiles.as_ref().map(|profiles| {
                         profiles
                             .iter()
@@ -2085,6 +2155,51 @@ mod pairing_bridge_tests {
             Err(RappBindingError::ProtocolFailure)
         ));
         assert!(custodian.bootstrap_bytes(at + 10_000).is_ok());
+    }
+
+    #[test]
+    fn idle_connection_before_cpace_step1_expires_after_attempt_window() {
+        const CPACE_SEED_BYTE: u8 = 0x44;
+        const CPACE_SEED_LEN: usize = 64;
+        const SHORT_SEED_LEN: usize = 32;
+        let custodian = custodian(&[TransportProfile::Stream]);
+        let at = STARTED_AT_MS + 1;
+
+        // Wrong-length randomness restores the offer instead of failing the bridge.
+        assert!(matches!(
+            custodian.begin_cpace(
+                STREAM_CANDIDATE_ID.into(),
+                PAIRING_CODE.into(),
+                vec![CPACE_SEED_BYTE; SHORT_SEED_LEN],
+                at,
+            ),
+            Err(RappBindingError::InvalidInput)
+        ));
+
+        // An idle connection begins CPace and never sends step 1.
+        custodian
+            .begin_cpace(
+                STREAM_CANDIDATE_ID.into(),
+                PAIRING_CODE.into(),
+                vec![CPACE_SEED_BYTE; CPACE_SEED_LEN],
+                at,
+            )
+            .expect("idle connection enters step-1 wait");
+        // While live, a second peer is refused as busy (WrongPhase).
+        assert!(matches!(
+            custodian.begin_cpace(
+                STREAM_CANDIDATE_ID.into(),
+                PAIRING_CODE.into(),
+                vec![CPACE_SEED_BYTE; CPACE_SEED_LEN],
+                at + PRE_AUTHENTICATION_SPACING_MS,
+            ),
+            Err(RappBindingError::WrongPhase)
+        ));
+        // After CPACE_ATTEMPT_WINDOW_MS, the idle step-1 wait is evicted
+        // and an honest peer can pair without waiting for the 5-minute offer.
+        let after_timeout = at + CPACE_ATTEMPT_WINDOW_MS;
+        let (_, verdict) = attempt_through_step2(&custodian, &Attempt::honest(after_timeout));
+        verdict.expect("honest peer admitted after idle step-1 timeout");
     }
 
     #[test]

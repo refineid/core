@@ -8,8 +8,9 @@ use core::fmt;
 use std::collections::BTreeMap;
 
 use super::{
-    Envelope, MessageType, OPERATION_ID_SIZE, OperationId, OperationResultMessage, ProfileName,
-    ResultError, SESSION_ID_SIZE, SessionId, WireError, WireValue,
+    DisplayText, Envelope, MessageType, OPERATION_ID_SIZE, OperationId, OperationResultMessage,
+    ProfileName, ResultError, SESSION_ID_SIZE, SessionId, WireError, WireValue,
+    display_text::is_forbidden_display_code_point,
 };
 
 /// The lifetime a request that names none receives (section 8.1 item 2).
@@ -199,7 +200,7 @@ pub enum CardOperation {
         /// `<program> on <host>`. No requester can know the site, so it
         /// names none, and the authorizer does not show it (section 11
         /// item 1).
-        origin: String,
+        origin: DisplayText,
         /// Expected public-key profile, verified again by the authorizer.
         key_profile: CardKeyProfile,
         /// Exact signature algorithm.
@@ -211,7 +212,7 @@ pub enum CardOperation {
     SignDocument {
         /// Human-readable document name shown by the authorizer; for a
         /// package, the package's own name (section 9.3).
-        document_name: String,
+        document_name: DisplayText,
         /// The files the document holds when it is a package, shown by the
         /// authorizer under its name; `None` for a single document
         /// (section 9.3).
@@ -228,7 +229,7 @@ pub enum CardOperation {
     BatchSignDocuments {
         /// Human-readable document names shown by the authorizer, in
         /// signing order.
-        document_names: Vec<String>,
+        document_names: Vec<DisplayText>,
         /// Expected public-key profile, verified again by the authorizer.
         key_profile: CardKeyProfile,
         /// Exact signature algorithm.
@@ -238,20 +239,14 @@ pub enum CardOperation {
     },
 }
 
-/// Byte length of one requester-supplied label: `origin` (section 9.2),
-/// `document_name`, an entry of `document_names` or of `contained_files`
-/// (section 9.3), `tstr .size (1..256)`.
-const DISPLAY_NAME_BYTES: core::ops::RangeInclusive<usize> = 1..=256;
-
 /// The directory an ASiC-E container reserves for its manifest and
 /// signatures; no entry of `contained_files` lies under it (section 9.3).
 const CONTAINER_RESERVED_DIRECTORY: &str = "META-INF/";
 
 /// The files a package holds, as `sign_document`'s `contained_files`
 /// carries them (section 9.3): the names of the data objects as the
-/// container holds them, in container order, at least one, each within
-/// the 1 to 256 byte name bound and not blank, unique, none under
-/// `META-INF/` in any letter case.
+/// container holds them, in container order, at least one, each a valid
+/// [`DisplayText`], unique, none under `META-INF/` in any letter case.
 ///
 /// Whether the request they travel in encodes in one frame is the
 /// request's predicate, checked by [`OperationRequest::validate`], which
@@ -264,25 +259,28 @@ impl ContainedFiles {
     ///
     /// # Errors
     /// [`CardOperationError::InvalidDisplayContext`] for an entry outside
-    /// the name bound or blank; [`CardOperationError::InvalidField`]
-    /// naming `contained_files` for no entry, a repeated entry, or an
-    /// entry under the container's reserved directory.
+    /// [`DisplayText`] bounds or containing a forbidden code point;
+    /// [`CardOperationError::InvalidField`] naming `contained_files` for
+    /// no entry, a repeated entry, or an entry under the container's
+    /// reserved directory.
     pub fn reconstruct(names: Vec<String>) -> Result<Self, CardOperationError> {
         if names.is_empty() {
             return Err(CardOperationError::InvalidField("contained_files"));
         }
-        for (index, name) in names.iter().enumerate() {
-            if !DISPLAY_NAME_BYTES.contains(&name.len()) || name.trim().is_empty() {
-                return Err(CardOperationError::InvalidDisplayContext);
-            }
-            let reserved = name
+        let mut validated = Vec::with_capacity(names.len());
+        for name in names {
+            let text = DisplayText::reconstruct(name)
+                .map_err(|_| CardOperationError::InvalidDisplayContext)?;
+            let raw = text.into_string();
+            let reserved = raw
                 .get(..CONTAINER_RESERVED_DIRECTORY.len())
                 .is_some_and(|head| head.eq_ignore_ascii_case(CONTAINER_RESERVED_DIRECTORY));
-            if reserved || names[..index].contains(name) {
+            if reserved || validated.contains(&raw) {
                 return Err(CardOperationError::InvalidField("contained_files"));
             }
+            validated.push(raw);
         }
-        Ok(Self(names))
+        Ok(Self(validated))
     }
 
     /// The entries, in container order; never empty.
@@ -334,18 +332,18 @@ impl CardOperation {
     fn validate(&self) -> Result<(), CardOperationError> {
         match self {
             Self::BrowserAuthenticate {
-                origin,
+                origin: _,
                 key_profile,
                 algorithm,
                 digest,
-            } => validate_named_digest(origin, *key_profile, *algorithm, digest),
+            } => validate_named_digest(*key_profile, *algorithm, digest),
             Self::SignDocument {
-                document_name,
+                document_name: _,
                 contained_files: _,
                 key_profile,
                 algorithm,
                 digest,
-            } => validate_named_digest(document_name, *key_profile, *algorithm, digest),
+            } => validate_named_digest(*key_profile, *algorithm, digest),
             Self::BatchSignDocuments {
                 document_names,
                 key_profile,
@@ -355,8 +353,8 @@ impl CardOperation {
                 if digests.is_empty() || document_names.len() != digests.len() {
                     return Err(CardOperationError::InvalidField("digests"));
                 }
-                for (name, digest) in document_names.iter().zip(digests) {
-                    validate_named_digest(name, *key_profile, *algorithm, digest)?;
+                for digest in digests {
+                    validate_named_digest(*key_profile, *algorithm, digest)?;
                 }
                 ensure_batch_result_fits_one_frame(digests.len(), *key_profile)
             }
@@ -386,7 +384,7 @@ impl CardOperation {
                 algorithm,
                 digest,
             } => {
-                context.insert("origin".into(), WireValue::Text(origin.clone()));
+                context.insert("origin".into(), WireValue::Text(origin.as_str().to_owned()));
                 payload.insert(
                     "key_profile".into(),
                     WireValue::Text(key_profile.wire_name().into()),
@@ -407,7 +405,7 @@ impl CardOperation {
             } => {
                 context.insert(
                     "document_name".into(),
-                    WireValue::Text(document_name.clone()),
+                    WireValue::Text(document_name.as_str().to_owned()),
                 );
                 if let Some(files) = contained_files {
                     context.insert(
@@ -439,8 +437,7 @@ impl CardOperation {
                     WireValue::Array(
                         document_names
                             .iter()
-                            .cloned()
-                            .map(WireValue::Text)
+                            .map(|name| WireValue::Text(name.as_str().to_owned()))
                             .collect(),
                     ),
                 );
@@ -473,13 +470,15 @@ impl CardOperation {
                 kind: CertificateKind::parse(&take_text(&mut payload, "kind")?)?,
             },
             "browser_authenticate" => Self::BrowserAuthenticate {
-                origin: take_text(&mut context, "origin")?,
+                origin: DisplayText::reconstruct(take_text(&mut context, "origin")?)
+                    .map_err(|_| CardOperationError::InvalidDisplayContext)?,
                 key_profile: CardKeyProfile::parse(&take_text(&mut payload, "key_profile")?)?,
                 algorithm: SignatureAlgorithm::parse(&take_text(&mut payload, "algorithm")?)?,
                 digest: take_bytes(&mut payload, "digest")?,
             },
             "sign_document" => Self::SignDocument {
-                document_name: take_text(&mut context, "document_name")?,
+                document_name: DisplayText::reconstruct(take_text(&mut context, "document_name")?)
+                    .map_err(|_| CardOperationError::InvalidDisplayContext)?,
                 contained_files: take_optional_text_array(&mut context, "contained_files")?
                     .map(ContainedFiles::reconstruct)
                     .transpose()?,
@@ -488,7 +487,13 @@ impl CardOperation {
                 digest: take_bytes(&mut payload, "digest")?,
             },
             "batch_sign_documents" => Self::BatchSignDocuments {
-                document_names: take_text_array(&mut context, "document_names")?,
+                document_names: take_text_array(&mut context, "document_names")?
+                    .into_iter()
+                    .map(|name| {
+                        DisplayText::reconstruct(name)
+                            .map_err(|_| CardOperationError::InvalidDisplayContext)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
                 key_profile: CardKeyProfile::parse(&take_text(&mut payload, "key_profile")?)?,
                 algorithm: SignatureAlgorithm::parse(&take_text(&mut payload, "algorithm")?)?,
                 digests: take_array(&mut payload, "digests")?
@@ -813,10 +818,10 @@ impl CardIdentity {
         if certificates.is_empty() || certificates.iter().any(Vec::is_empty) {
             return Err(CardOperationError::InvalidField("certificates"));
         }
-        if token_display_name
-            .as_ref()
-            .is_some_and(|name| !TOKEN_DISPLAY_NAME_BYTES.contains(&name.len()))
-        {
+        if token_display_name.as_ref().is_some_and(|name| {
+            !TOKEN_DISPLAY_NAME_BYTES.contains(&name.len())
+                || name.chars().any(is_forbidden_display_code_point)
+        }) {
             return Err(CardOperationError::InvalidField("token_display_name"));
         }
         Ok(Self {
@@ -831,14 +836,10 @@ impl CardIdentity {
 }
 
 fn validate_named_digest(
-    display_name: &str,
     key_profile: CardKeyProfile,
     algorithm: SignatureAlgorithm,
     digest: &[u8],
 ) -> Result<(), CardOperationError> {
-    if display_name.trim().is_empty() || !DISPLAY_NAME_BYTES.contains(&display_name.len()) {
-        return Err(CardOperationError::InvalidDisplayContext);
-    }
     if digest.len() != algorithm.digest_size() {
         return Err(CardOperationError::WrongDigestLength);
     }

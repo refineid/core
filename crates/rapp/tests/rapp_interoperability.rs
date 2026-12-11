@@ -92,13 +92,19 @@ fn paired_records() -> (PairRecord, PairRecord) {
     assert_eq!(requester.pair_id(), proxy.pair_id());
 
     let requester_hello = requester
-        .send_hello(name(REQUESTER_NAME), "macOS".into())
+        .send_hello(
+            name(REQUESTER_NAME),
+            refineid_rapp::DisplayText::reconstruct("macOS".to_owned()).expect("valid platform"),
+        )
         .expect("requester hello seals");
     proxy
         .receive_hello(&requester_hello, 100)
         .expect("proxy verifies requester hello");
     let proxy_hello = proxy
-        .send_hello(name(CUSTODIAN_NAME), "iOS".into())
+        .send_hello(
+            name(CUSTODIAN_NAME),
+            refineid_rapp::DisplayText::reconstruct("iOS".to_owned()).expect("valid platform"),
+        )
         .expect("proxy hello seals");
     requester
         .receive_hello(&proxy_hello, 100)
@@ -901,14 +907,20 @@ fn cpace_bootstrap_pairing_and_fresh_session_interoperate_end_to_end() {
     let mut proxy_confirm = proxy.into_confirmation().expect("proxy confirms");
 
     let req_hello = requester_confirm
-        .send_hello(name(REQUESTER_NAME), "macOS".into())
+        .send_hello(
+            name(REQUESTER_NAME),
+            refineid_rapp::DisplayText::reconstruct("macOS".to_owned()).expect("valid platform"),
+        )
         .expect("requester hello sends");
     proxy_confirm
         .receive_hello(&req_hello, 100)
         .expect("proxy receives hello");
 
     let proxy_hello = proxy_confirm
-        .send_hello(name(CUSTODIAN_NAME), "iOS".into())
+        .send_hello(
+            name(CUSTODIAN_NAME),
+            refineid_rapp::DisplayText::reconstruct("iOS".to_owned()).expect("valid platform"),
+        )
         .expect("proxy hello sends");
     requester_confirm
         .receive_hello(&proxy_hello, 100)

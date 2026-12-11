@@ -5,6 +5,8 @@
 
 use core::fmt;
 
+use crate::display_text::is_forbidden_display_code_point;
+
 /// Most UTF-8 bytes a `display_name` or a `platform` carries (RAPP
 /// v26.11.8 section 7.1, `display_name_max_bytes`).
 pub const DISPLAY_NAME_MAX_BYTES: usize = 256;
@@ -56,6 +58,9 @@ pub enum DisplayNameError {
     Blank,
     /// The text is longer than [`DISPLAY_NAME_MAX_BYTES`].
     TooLong,
+    /// The text holds a control, separator, bidirectional, or invisible
+    /// format code point.
+    ForbiddenCodePoint,
 }
 
 impl fmt::Display for DisplayNameError {
@@ -63,6 +68,7 @@ impl fmt::Display for DisplayNameError {
         formatter.write_str(match self {
             Self::Blank => "the name is blank",
             Self::TooLong => "the name is longer than 256 bytes",
+            Self::ForbiddenCodePoint => "the name contains a forbidden control or format character",
         })
     }
 }
@@ -71,12 +77,15 @@ impl core::error::Error for DisplayNameError {}
 
 /// The predicate `display_name` and `platform` share: 1 to
 /// [`DISPLAY_NAME_MAX_BYTES`] bytes of UTF-8 holding a character that is
-/// not white space (section 7.1).
+/// not white space and no control, separator, bidirectional, or
+/// invisible format code point (section 7.1).
 pub(crate) fn check_label(text: &str) -> Result<(), DisplayNameError> {
     if text.len() > DISPLAY_NAME_MAX_BYTES {
         Err(DisplayNameError::TooLong)
     } else if text.trim().is_empty() {
         Err(DisplayNameError::Blank)
+    } else if text.chars().any(is_forbidden_display_code_point) {
+        Err(DisplayNameError::ForbiddenCodePoint)
     } else {
         Ok(())
     }

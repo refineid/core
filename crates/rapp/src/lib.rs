@@ -19,6 +19,7 @@ pub mod ble_sar;
 pub mod cpace;
 mod crypto;
 mod display_name;
+mod display_text;
 mod endpoint;
 mod liveness;
 mod message;
@@ -74,6 +75,7 @@ pub use crypto::{
     derive_pair_id, derive_session_id, generate_pair_key_material,
 };
 pub use display_name::{DISPLAY_NAME_MAX_BYTES, DisplayName, DisplayNameError};
+pub use display_text::{DISPLAY_TEXT_BYTES, DisplayText, DisplayTextError};
 pub use endpoint::{
     AuthenticatedViolation, EndpointError, EstablishedEndpoint, OperationViolation, ReceiveOutcome,
 };

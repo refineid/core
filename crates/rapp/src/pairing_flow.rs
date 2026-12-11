@@ -3,11 +3,11 @@
 use core::fmt;
 
 use super::{
-    BinaryFrame, CryptoError, DisplayName, EndpointRole, HandshakeChannel, HandshakeRole,
-    MessageError, NegotiatedParameters, OpenError, PairKeyMaterial, PairRecord, PairRecordError,
-    PairingConfirmMessage, PairingHandshakeParameters, PairingHelloMessage, PairingOffer,
-    PairingOfferError, PairingSecret, PairingStoredMessage, ProfileName, SecureChannel,
-    TransportCandidate, TypedMessage, compute_grants_hash,
+    BinaryFrame, CryptoError, DisplayName, DisplayText, EndpointRole, HandshakeChannel,
+    HandshakeRole, MessageError, NegotiatedParameters, OpenError, PairKeyMaterial, PairRecord,
+    PairRecordError, PairingConfirmMessage, PairingHandshakeParameters, PairingHelloMessage,
+    PairingOffer, PairingOfferError, PairingSecret, PairingStoredMessage, ProfileName,
+    SecureChannel, TransportCandidate, TypedMessage, compute_grants_hash,
 };
 
 /// In-progress mandatory Noise `XXpsk3` handshake.
@@ -249,7 +249,7 @@ impl PairingConfirmation {
     pub fn send_hello(
         &mut self,
         display_name: DisplayName,
-        platform: String,
+        platform: DisplayText,
     ) -> Result<BinaryFrame, PairingError> {
         if self.local_hello_sent {
             return Err(PairingError::DuplicateMessage);
@@ -751,13 +751,19 @@ mod tests {
         let mut requester = requester.into_confirmation().expect("requester confirms");
         let mut proxy = proxy.into_confirmation().expect("proxy confirms");
         let requester_hello = requester
-            .send_hello(display_name("Requester"), "test".into())
+            .send_hello(
+                display_name("Requester"),
+                super::DisplayText::reconstruct("test".to_owned()).expect("valid platform"),
+            )
             .expect("requester hello");
         proxy
             .receive_hello(&requester_hello, CONFIRMATION_AT_MS)
             .expect("proxy reads hello");
         let proxy_hello = proxy
-            .send_hello(display_name("Proxy"), "test".into())
+            .send_hello(
+                display_name("Proxy"),
+                super::DisplayText::reconstruct("test".to_owned()).expect("valid platform"),
+            )
             .expect("proxy hello");
         requester
             .receive_hello(&proxy_hello, CONFIRMATION_AT_MS)

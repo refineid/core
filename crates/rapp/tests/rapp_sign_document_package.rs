@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use refineid_rapp::{
-    CardKeyProfile, CardOperation, CardOperationError, ContainedFiles, Envelope, GrantsHash,
-    HandshakeRole, MAX_FRAME_PLAINTEXT, MessageType, OPERATION_ID_SIZE, OperationId,
+    CardKeyProfile, CardOperation, CardOperationError, ContainedFiles, DisplayText, Envelope,
+    GrantsHash, HandshakeRole, MAX_FRAME_PLAINTEXT, MessageType, OPERATION_ID_SIZE, OperationId,
     OperationRequest, OperationRequestRefusal, PAIR_ID_SIZE, PairId, ProfileName, ProxyDispatch,
     ProxyOperationEngine, RequestError, RequesterEngineError, RequesterOperationEngine,
     ResultError, SESSION_ID_SIZE, SecureChannel, SessionHandshakeParameters, SessionId,
@@ -43,7 +43,8 @@ fn sign_document(document_name: &str, contained_files: Option<ContainedFiles>) -
         local_start_ms: START_MS,
         expires_after_ms: LIFETIME_MS,
         operation: CardOperation::SignDocument {
-            document_name: document_name.to_owned(),
+            document_name: DisplayText::reconstruct(document_name.to_owned())
+                .expect("test document name is valid display text"),
             contained_files,
             key_profile: CardKeyProfile::Rsa2048,
             algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
@@ -200,24 +201,77 @@ fn display_names_follow_the_name_bound() {
     let at_bound = NAME_LETTER.repeat(DISPLAY_NAME_LIMIT);
     let over = NAME_LETTER.repeat(DISPLAY_NAME_LIMIT + 1);
     assert_eq!(sign_document(&at_bound, None).validate(), Ok(()));
-    assert_eq!(
-        sign_document(&over, None).validate(),
-        Err(CardOperationError::InvalidDisplayContext)
-    );
-    let origin = OperationRequest {
-        profile: ProfileName::Authentication,
-        operation: CardOperation::BrowserAuthenticate {
-            origin: over,
-            key_profile: CardKeyProfile::Rsa2048,
-            algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
-            digest: vec![DIGEST_BYTE; SHA256_DIGEST_SIZE],
+    assert!(DisplayText::reconstruct(over.clone()).is_err());
+
+    let mut body = wire_body(&sign_document(PACKAGE_NAME, None));
+    if let Some(WireValue::Map(context)) = body.get_mut("context") {
+        context.insert("document_name".into(), WireValue::Text(over.clone()));
+    }
+    assert!(matches!(
+        OperationRequest::from_wire_body(body, START_MS),
+        Err(RequestError::Refused(OperationRequestRefusal {
+            error: ResultError::UnsupportedParameter,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn sign_document_with_a_bidi_override_name_is_refused() {
+    let mut body = wire_body(&sign_document(PACKAGE_NAME, None));
+    if let Some(WireValue::Map(context)) = body.get_mut("context") {
+        context.insert(
+            "document_name".into(),
+            WireValue::Text("invoice\u{202E}fdp.exe".to_owned()),
+        );
+    }
+    assert!(matches!(
+        OperationRequest::from_wire_body(body, START_MS),
+        Err(RequestError::Refused(OperationRequestRefusal {
+            error: ResultError::UnsupportedParameter,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn batch_with_one_overlong_name_is_refused() {
+    let over = NAME_LETTER.repeat(DISPLAY_NAME_LIMIT + 1);
+    let valid_batch = OperationRequest {
+        operation_id: OperationId::from_array([OPERATION_BYTE; OPERATION_ID_SIZE]),
+        profile: ProfileName::DocumentSigning,
+        local_start_ms: START_MS,
+        expires_after_ms: LIFETIME_MS,
+        operation: CardOperation::BatchSignDocuments {
+            document_names: vec![
+                DisplayText::reconstruct("Contract.pdf".to_owned()).expect("valid"),
+                DisplayText::reconstruct("Annex.pdf".to_owned()).expect("valid"),
+            ],
+            key_profile: CardKeyProfile::EcdsaP256,
+            algorithm: SignatureAlgorithm::EcdsaSha256,
+            digests: vec![
+                vec![DIGEST_BYTE; SHA256_DIGEST_SIZE],
+                vec![DIGEST_BYTE; SHA256_DIGEST_SIZE],
+            ],
         },
-        ..sign_document(PACKAGE_NAME, None)
     };
-    assert_eq!(
-        origin.validate(),
-        Err(CardOperationError::InvalidDisplayContext)
-    );
+    let mut body = wire_body(&valid_batch);
+    if let Some(WireValue::Map(context)) = body.get_mut("context") {
+        context.insert(
+            "document_names".into(),
+            WireValue::Array(vec![
+                WireValue::Text("Contract.pdf".to_owned()),
+                WireValue::Text(over),
+            ]),
+        );
+    }
+    assert!(matches!(
+        OperationRequest::from_wire_body(body, START_MS),
+        Err(RequestError::Refused(OperationRequestRefusal {
+            error: ResultError::UnsupportedParameter,
+            ..
+        }))
+    ));
 }
 
 /// Entry `index` of a synthetic package: its index padded to the bound.

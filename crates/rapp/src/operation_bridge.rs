@@ -14,12 +14,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use super::{
     AuthorizedCardCommand, BinaryFrame, CardIdentity, CardInspection, CardKeyProfile,
     CardOperation, CardOperationResult, CardPresence, CardReader, CardStatusMessage,
-    CertificateFingerprint, CertificateKind, CloseReason, ContainedFiles, EndpointError,
-    EndpointRole, EstablishedSessionRuntime, OperationId, OperationRequest, OperationResultMessage,
-    OperationViolation, PingChallenge, ProfileName, ProxyDispatch, ProxyEngineError, ProxyFailure,
-    ProxyOperationEngine, ProxySessionCloseAction, RequesterDispatch, RequesterEngineError,
-    RequesterOperationEngine, RequesterSessionEnd, ResultError, RuntimeError, RuntimePoll,
-    RuntimeReceive, SecurityOutcome, SignatureAlgorithm, TypedMessage, UserApproval,
+    CertificateFingerprint, CertificateKind, CloseReason, ContainedFiles, DisplayText,
+    EndpointError, EndpointRole, EstablishedSessionRuntime, OperationId, OperationRequest,
+    OperationResultMessage, OperationViolation, PingChallenge, ProfileName, ProxyDispatch,
+    ProxyEngineError, ProxyFailure, ProxyOperationEngine, ProxySessionCloseAction,
+    RequesterDispatch, RequesterEngineError, RequesterOperationEngine, RequesterSessionEnd,
+    ResultError, RuntimeError, RuntimePoll, RuntimeReceive, SecurityOutcome, SignatureAlgorithm,
+    TypedMessage, UserApproval,
     bindings::{RappBindingError, RappPairRecord, RappPairVault, RappSessionBridge, fixed_array},
 };
 
@@ -203,7 +204,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 digest,
             } => Self {
                 kind: RappOperationKind::BrowserAuthenticate,
-                display_context: Some(origin.clone()),
+                display_context: Some(origin.as_str().to_owned()),
                 contained_files: None,
                 key_profile: Some(exported_key_profile(*key_profile)),
                 algorithm: Some(exported_algorithm(*algorithm)),
@@ -219,7 +220,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 digest,
             } => Self {
                 kind: RappOperationKind::SignDocument,
-                display_context: Some(document_name.clone()),
+                display_context: Some(document_name.as_str().to_owned()),
                 contained_files: contained_files.as_ref().map(|files| files.names().to_vec()),
                 key_profile: Some(exported_key_profile(*key_profile)),
                 algorithm: Some(exported_algorithm(*algorithm)),
@@ -239,7 +240,10 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 key_profile: Some(exported_key_profile(*key_profile)),
                 algorithm: Some(exported_algorithm(*algorithm)),
                 digest: Vec::new(),
-                document_names: document_names.clone(),
+                document_names: document_names
+                    .iter()
+                    .map(|name| name.as_str().to_owned())
+                    .collect(),
                 digests: digests.clone(),
             },
         }
@@ -1004,6 +1008,8 @@ impl RappOperationBridge {
         local_start_ms: u64,
         expires_after_ms: u64,
     ) -> Result<RappBridgeAction, RappBindingError> {
+        let origin =
+            DisplayText::reconstruct(origin).map_err(|_| RappBindingError::InvalidInput)?;
         self.begin_operation(
             &operation_id,
             local_start_ms,
@@ -1040,6 +1046,8 @@ impl RappOperationBridge {
         local_start_ms: u64,
         expires_after_ms: u64,
     ) -> Result<RappBridgeAction, RappBindingError> {
+        let document_name =
+            DisplayText::reconstruct(document_name).map_err(|_| RappBindingError::InvalidInput)?;
         let contained_files = contained_files
             .map(ContainedFiles::reconstruct)
             .transpose()
@@ -1078,6 +1086,10 @@ impl RappOperationBridge {
         local_start_ms: u64,
         expires_after_ms: u64,
     ) -> Result<RappBridgeAction, RappBindingError> {
+        let document_names = document_names
+            .into_iter()
+            .map(|name| DisplayText::reconstruct(name).map_err(|_| RappBindingError::InvalidInput))
+            .collect::<Result<Vec<_>, _>>()?;
         self.begin_operation(
             &operation_id,
             local_start_ms,
