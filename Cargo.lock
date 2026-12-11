@@ -1215,6 +1215,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "refineid-rapp-requester"
+version = "26.12.11"
+dependencies = [
+ "getrandom",
+ "refineid-cms",
+ "refineid-rapp",
+ "refineid-remote",
+ "socket2",
+ "zeroize",
+]
+
+[[package]]
 name = "refineid-remote"
 version = "26.12.11"
 dependencies = [
@@ -1510,6 +1522,16 @@ checksum = "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f"
 dependencies = [
  "rustc_version",
  "subtle",
+]
+
+[[package]]
+name = "socket2"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a766e1110788c36f4fa1c2b71b387a7815aa65f88ce0229841826633d93723e"
+dependencies = [
+ "libc",
+ "windows-sys",
 ]
 
 [[package]]
