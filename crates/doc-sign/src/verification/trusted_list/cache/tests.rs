@@ -175,23 +175,69 @@ impl World {
         Ok(vec![OwnedCert::from_der(&self.lotl)?])
     }
 
-    /// The signed list of the lists.
-    fn lotl_bytes(&self) -> Vec<u8> {
-        sign_list(&lotl_xml(&self.national), &self.lotl_key, &self.lotl)
-    }
-
-    /// The signed list of the lists, pointing at no list.
-    fn lotl_without_pointers(&self) -> Vec<u8> {
+    /// The signed list of the lists, with custom sequence number, issue
+    /// day and next-update day.
+    fn lotl_bytes_at(&self, sequence: u64, issued_day: u8, next_update_day: u8) -> Vec<u8> {
         sign_list(
-            &document(&scheme_information(TSL_TYPE_LOTL, EU, LOTL_OPERATOR, "")),
+            &lotl_xml_at(
+                &self.national,
+                sequence,
+                issued_day,
+                next_update_day,
+                "",
+                "",
+            ),
             &self.lotl_key,
             &self.lotl,
         )
     }
 
+    /// The signed list of the lists.
+    fn lotl_bytes(&self) -> Vec<u8> {
+        self.lotl_bytes_at(INITIAL_SEQUENCE, ISSUED, NEXT_UPDATE)
+    }
+
+    /// The signed list of the lists, pointing at no list.
+    fn lotl_without_pointers(&self) -> Vec<u8> {
+        self.lotl_without_pointers_at(INITIAL_SEQUENCE, ISSUED, NEXT_UPDATE)
+    }
+
+    /// The signed list of the lists pointing at no list, with custom
+    /// sequence number and schedule.
+    fn lotl_without_pointers_at(
+        &self,
+        sequence: u64,
+        issued_day: u8,
+        next_update_day: u8,
+    ) -> Vec<u8> {
+        sign_list(
+            &document(&scheme_information_at(
+                sequence,
+                TSL_TYPE_LOTL,
+                EU,
+                LOTL_OPERATOR,
+                "",
+                "",
+                issued_day,
+                next_update_day,
+            )),
+            &self.lotl_key,
+            &self.lotl,
+        )
+    }
+
+    /// The signed national list with custom sequence number and schedule.
+    fn national_bytes_at(&self, sequence: u64, issued_day: u8, next_update_day: u8) -> Vec<u8> {
+        sign_list(
+            &national_xml_at(&self.ca, TERRITORY, sequence, issued_day, next_update_day),
+            &self.national_key,
+            &self.national,
+        )
+    }
+
     /// The signed national list.
     fn national_bytes(&self) -> Vec<u8> {
-        sign_list(&national_xml(&self.ca), &self.national_key, &self.national)
+        self.national_bytes_at(INITIAL_SEQUENCE, ISSUED, NEXT_UPDATE)
     }
 
     /// The lists as the network serves them, read at `now`.
@@ -220,12 +266,25 @@ fn identity(certificate: &[u8]) -> String {
     )
 }
 
+/// First sequence number in the fixture.
+const INITIAL_SEQUENCE: u64 = 1;
+
 /// The scheme information of a list.
-fn scheme_information(list_type: &str, territory: &str, operator: &str, pointers: &str) -> String {
+#[allow(clippy::too_many_arguments)]
+fn scheme_information_at(
+    sequence: u64,
+    list_type: &str,
+    territory: &str,
+    operator: &str,
+    scheme_uris: &str,
+    pointers: &str,
+    issued_day: u8,
+    next_update_day: u8,
+) -> String {
     format!(
-        "<SchemeInformation><TSLVersionIdentifier>6</TSLVersionIdentifier><TSLSequenceNumber>1</TSLSequenceNumber><TSLType>{list_type}</TSLType><SchemeOperatorName><Name xml:lang=\"en\">{operator}</Name></SchemeOperatorName><SchemeTerritory>{territory}</SchemeTerritory>{pointers}<ListIssueDateTime>{}</ListIssueDateTime><NextUpdate><dateTime>{}</dateTime></NextUpdate></SchemeInformation>",
-        stamp(day(ISSUED)),
-        stamp(day(NEXT_UPDATE))
+        "<SchemeInformation><TSLVersionIdentifier>6</TSLVersionIdentifier><TSLSequenceNumber>{sequence}</TSLSequenceNumber><TSLType>{list_type}</TSLType><SchemeOperatorName><Name xml:lang=\"en\">{operator}</Name></SchemeOperatorName><SchemeTerritory>{territory}</SchemeTerritory>{scheme_uris}{pointers}<ListIssueDateTime>{}</ListIssueDateTime><NextUpdate><dateTime>{}</dateTime></NextUpdate></SchemeInformation>",
+        stamp(day(issued_day)),
+        stamp(day(next_update_day))
     )
 }
 
@@ -237,24 +296,50 @@ fn document(body: &str) -> String {
 }
 
 /// An unsigned list of the lists pointing at the national list signed
-/// by `national`.
-fn lotl_xml(national: &[u8]) -> String {
+/// by `national`, plus any extra pointers or `SchemeInformationURI`.
+fn lotl_xml_at(
+    national: &[u8],
+    sequence: u64,
+    issued_day: u8,
+    next_update_day: u8,
+    scheme_uris: &str,
+    extra_pointers: &str,
+) -> String {
     let pointer = format!(
-        "<PointersToOtherTSL><OtherTSLPointer><ServiceDigitalIdentities>{}</ServiceDigitalIdentities><TSLLocation>{NATIONAL_LOCATION}</TSLLocation><AdditionalInformation><OtherInformation><TSLType>{TSL_TYPE_NATIONAL}</TSLType></OtherInformation><OtherInformation><SchemeTerritory>{TERRITORY}</SchemeTerritory></OtherInformation><OtherInformation><ns3:MimeType>{MIME_XML}</ns3:MimeType></OtherInformation></AdditionalInformation></OtherTSLPointer></PointersToOtherTSL>",
+        "<PointersToOtherTSL><OtherTSLPointer><ServiceDigitalIdentities>{}</ServiceDigitalIdentities><TSLLocation>{NATIONAL_LOCATION}</TSLLocation><AdditionalInformation><OtherInformation><TSLType>{TSL_TYPE_NATIONAL}</TSLType></OtherInformation><OtherInformation><SchemeTerritory>{TERRITORY}</SchemeTerritory></OtherInformation><OtherInformation><ns3:MimeType>{MIME_XML}</ns3:MimeType></OtherInformation></AdditionalInformation></OtherTSLPointer>{extra_pointers}</PointersToOtherTSL>",
         identity(national)
     );
-    document(&scheme_information(
+    document(&scheme_information_at(
+        sequence,
         TSL_TYPE_LOTL,
         EU,
         LOTL_OPERATOR,
+        scheme_uris,
         &pointer,
+        issued_day,
+        next_update_day,
     ))
 }
 
 /// An unsigned national list carrying one qualified certificate
 /// service over `ca`, granted since [`GRANTED`].
-fn national_xml(ca: &[u8]) -> String {
-    let scheme = scheme_information(TSL_TYPE_NATIONAL, TERRITORY, NATIONAL_OPERATOR, "");
+fn national_xml_at(
+    ca: &[u8],
+    territory: &str,
+    sequence: u64,
+    issued_day: u8,
+    next_update_day: u8,
+) -> String {
+    let scheme = scheme_information_at(
+        sequence,
+        TSL_TYPE_NATIONAL,
+        territory,
+        NATIONAL_OPERATOR,
+        "",
+        "",
+        issued_day,
+        next_update_day,
+    );
     document(&format!(
         "{scheme}<TrustServiceProviderList><TrustServiceProvider><TSPInformation><TSPName><Name xml:lang=\"en\">{PROVIDER}</Name></TSPName></TSPInformation><TSPServices><TSPService><ServiceInformation><ServiceTypeIdentifier>{SERVICE_TYPE_CA_QC}</ServiceTypeIdentifier><ServiceName><Name xml:lang=\"en\">{CA}</Name></ServiceName>{}<ServiceStatus>{STATUS_GRANTED}</ServiceStatus><StatusStartingTime>{}</StatusStartingTime></ServiceInformation></TSPService></TSPServices></TrustServiceProvider></TrustServiceProviderList>",
         identity(ca),
@@ -600,7 +685,7 @@ fn a_fresh_cache_is_used_without_a_fetch() -> TestResult {
 }
 
 #[test]
-fn an_overdue_cache_is_used_stale_when_the_fetch_fails() -> TestResult {
+fn an_overdue_cache_yields_no_anchors_when_the_fetch_fails() -> TestResult {
     let world = World::new();
     let dir = TempDir::new("trusted-lists-stale")?;
     let cache = ListCache::at(dir.path().to_path_buf());
@@ -625,28 +710,46 @@ fn an_overdue_cache_is_used_stale_when_the_fetch_fails() -> TestResult {
     )?;
     check(
         &run.anchors.anchors().len(),
-        &(unlisted_count() + LISTED_ANCHORS),
-        "the stale anchors count",
+        &unlisted_count(),
+        "an expired list yields no trust anchors",
     )?;
     check(&cache.load().len(), &STORED_FILES, "the cache is kept")
 }
 
 #[test]
 fn an_overdue_cache_is_replaced_by_a_fetch() -> TestResult {
+    const NEXT_SEQUENCE: u64 = 2;
     let world = World::new();
     let dir = TempDir::new("trusted-lists-refresh")?;
     let cache = ListCache::at(dir.path().to_path_buf());
     cache.store(&world.serve(day(FETCHED))?.1)?;
     let calls = Cell::new(NOT_FETCHED);
-    let _run = run_anchors(
+    let run = run_anchors(
         Some(&cache),
         day(OVERDUE),
         Refresh::WhenDue,
         &world.signers()?,
-        online(&world, &calls),
+        transport(
+            vec![
+                (
+                    LOTL_LOCATION,
+                    world.lotl_bytes_at(NEXT_SEQUENCE, OVERDUE, ENDS),
+                ),
+                (
+                    NATIONAL_LOCATION,
+                    world.national_bytes_at(NEXT_SEQUENCE, OVERDUE, ENDS),
+                ),
+            ],
+            &calls,
+        ),
         &mut discard,
     );
     check(&calls.get(), &FETCHED_ONCE, "refreshed")?;
+    check(
+        &run.anchors.anchors().len(),
+        &(unlisted_count() + LISTED_ANCHORS),
+        "fresh anchors loaded",
+    )?;
     let loaded = cache.load();
     check(&loaded.len(), &STORED_FILES, "same lists")?;
     check_true(
@@ -768,6 +871,7 @@ fn a_file_without_a_record_does_not_read() -> TestResult {
 
 #[test]
 fn a_national_list_that_fails_in_a_refresh_keeps_its_cached_copy() -> TestResult {
+    const NEXT_SEQUENCE: u64 = 2;
     let world = World::new();
     let dir = TempDir::new("trusted-lists-keep-national")?;
     let cache = ListCache::at(dir.path().to_path_buf());
@@ -775,23 +879,29 @@ fn a_national_list_that_fails_in_a_refresh_keeps_its_cached_copy() -> TestResult
     let calls = Cell::new(NOT_FETCHED);
     let run = run_anchors(
         Some(&cache),
-        day(OVERDUE),
-        Refresh::WhenDue,
+        day(LATER),
+        Refresh::Now,
         &world.signers()?,
-        transport(vec![(LOTL_LOCATION, world.lotl_bytes())], &calls),
+        transport(
+            vec![(
+                LOTL_LOCATION,
+                world.lotl_bytes_at(NEXT_SEQUENCE, LATER, ENDS),
+            )],
+            &calls,
+        ),
         &mut discard,
     );
     check(&calls.get(), &FETCHED_ONCE, "refreshed")?;
     check(
         &run.anchors.anchors().len(),
         &(unlisted_count() + LISTED_ANCHORS),
-        "the cached national list still yields its anchor",
+        "the fresh cached national list still yields its anchor",
     )?;
     check(
         &run.source,
         &AnchorSource::Lists {
             fetched_at: day(FETCHED),
-            stale: true,
+            stale: false,
         },
         "the oldest list sets the time",
     )?;
@@ -804,7 +914,7 @@ fn a_national_list_that_fails_in_a_refresh_keeps_its_cached_copy() -> TestResult
     };
     check(
         &fetched_at(LOTL_LOCATION),
-        &Some(day(OVERDUE)),
+        &Some(day(LATER)),
         "new list of the lists",
     )?;
     check(
@@ -816,6 +926,7 @@ fn a_national_list_that_fails_in_a_refresh_keeps_its_cached_copy() -> TestResult
 
 #[test]
 fn a_list_no_longer_pointed_at_leaves_the_cache() -> TestResult {
+    const NEXT_SEQUENCE: u64 = 2;
     let world = World::new();
     let dir = TempDir::new("trusted-lists-unpointed")?;
     let cache = ListCache::at(dir.path().to_path_buf());
@@ -826,7 +937,13 @@ fn a_list_no_longer_pointed_at_leaves_the_cache() -> TestResult {
         day(OVERDUE),
         Refresh::WhenDue,
         &world.signers()?,
-        transport(vec![(LOTL_LOCATION, world.lotl_without_pointers())], &calls),
+        transport(
+            vec![(
+                LOTL_LOCATION,
+                world.lotl_without_pointers_at(NEXT_SEQUENCE, OVERDUE, ENDS),
+            )],
+            &calls,
+        ),
         &mut discard,
     );
     check(
@@ -849,7 +966,7 @@ fn a_list_no_longer_pointed_at_leaves_the_cache() -> TestResult {
 }
 
 #[test]
-fn cache_only_uses_overdue_lists_without_fetching() -> TestResult {
+fn cache_only_withholds_overdue_anchors_without_fetching() -> TestResult {
     let world = World::new();
     let dir = TempDir::new("trusted-lists-cache-only")?;
     let cache = ListCache::at(dir.path().join(LISTS_DIRECTORY));
@@ -874,13 +991,12 @@ fn cache_only_uses_overdue_lists_without_fetching() -> TestResult {
     check(&calls.get(), &NOT_FETCHED, "nothing fetched")?;
     check(
         &run.anchors.anchors().len(),
-        &LISTED_ANCHORS,
-        "the cached list's anchor",
+        &unlisted_count(),
+        "an expired cached list yields no anchor",
     )?;
-    check(
-        &certificate_issuing_ders(&run.anchors, day(FETCHED)).len(),
-        &LISTED_ANCHORS,
-        "the listed CA as a signer anchor",
+    check_true(
+        certificate_issuing_ders(&run.anchors, day(OVERDUE)).is_empty(),
+        "no expired CA is trusted",
     )
 }
 
@@ -1013,8 +1129,8 @@ fn a_list_still_overdue_after_a_fetch_is_not_fetched_again_at_once() -> TestResu
     check(&calls.get(), &NOT_FETCHED, "not again within the hour")?;
     check(
         &run.anchors.anchors().len(),
-        &(unlisted_count() + LISTED_ANCHORS),
-        "the cached list still anchors",
+        &unlisted_count(),
+        "overdue cached list yields no anchors while waiting to retry",
     )?;
     let calls = Cell::new(NOT_FETCHED);
     let _later = run_anchors(
@@ -1394,4 +1510,410 @@ fn write_atomically_refuses_exact_candidate_symlink_and_retries() -> TestResult 
     )?;
     let mode = fs::metadata(&target)?.permissions().mode() & MODE_MASK;
     check(&mode, &FILE_MODE, "atomically written file is owner-only")
+}
+
+#[test]
+fn rollback_of_lotl_or_national_list_is_rejected_and_newer_cache_is_kept() -> TestResult {
+    const NEWER_SEQ: u64 = 5;
+    const OLDER_SEQ: u64 = 4;
+    let world = World::new();
+    let dir = TempDir::new("trusted-lists-rollback")?;
+    let cache = ListCache::at(dir.path().to_path_buf());
+    let calls = Cell::new(NOT_FETCHED);
+    let first = run_anchors(
+        Some(&cache),
+        day(FETCHED),
+        Refresh::WhenDue,
+        &world.signers()?,
+        transport(
+            vec![
+                (LOTL_LOCATION, world.lotl_bytes_at(NEWER_SEQ, LATER, ENDS)),
+                (
+                    NATIONAL_LOCATION,
+                    world.national_bytes_at(NEWER_SEQ, LATER, ENDS),
+                ),
+            ],
+            &calls,
+        ),
+        &mut discard,
+    );
+    check(&first.anchors.anchors().len(), &LISTED_ANCHORS, "seeded")?;
+
+    // Replay an older signed LOTL (lower sequence number).
+    let mut events = Vec::new();
+    let calls = Cell::new(NOT_FETCHED);
+    let replayed_lotl = run_anchors(
+        Some(&cache),
+        day(LATER),
+        Refresh::Now,
+        &world.signers()?,
+        transport(
+            vec![
+                (LOTL_LOCATION, world.lotl_bytes_at(OLDER_SEQ, ISSUED, ENDS)),
+                (
+                    NATIONAL_LOCATION,
+                    world.national_bytes_at(NEWER_SEQ, LATER, ENDS),
+                ),
+            ],
+            &calls,
+        ),
+        &mut |event| events.push(event),
+    );
+    check_true(
+        events.iter().any(|event| {
+            matches!(
+                event,
+                CacheEvent::ListsNotFetched {
+                    error: TrustedListError::Rollback
+                }
+            )
+        }),
+        "LOTL rollback is reported",
+    )?;
+    check(
+        &replayed_lotl.anchors.anchors().len(),
+        &LISTED_ANCHORS,
+        "newer cached LOTL stays in use",
+    )?;
+
+    // Replay an equal-sequence LOTL with an earlier ListIssueDateTime.
+    let mut same_seq_events = Vec::new();
+    let calls = Cell::new(NOT_FETCHED);
+    let _same_seq = run_anchors(
+        Some(&cache),
+        day(LATER),
+        Refresh::Now,
+        &world.signers()?,
+        transport(
+            vec![
+                (LOTL_LOCATION, world.lotl_bytes_at(NEWER_SEQ, ISSUED, ENDS)),
+                (
+                    NATIONAL_LOCATION,
+                    world.national_bytes_at(NEWER_SEQ, LATER, ENDS),
+                ),
+            ],
+            &calls,
+        ),
+        &mut |event| same_seq_events.push(event),
+    );
+    check_true(
+        same_seq_events.iter().any(|event| {
+            matches!(
+                event,
+                CacheEvent::ListsNotFetched {
+                    error: TrustedListError::Rollback
+                }
+            )
+        }),
+        "equal-sequence earlier-issued LOTL rollback is reported",
+    )?;
+
+    // Advance the LOTL, but replay an older national list (seq 4 < cached seq 5).
+    const NEXT_LOTL_SEQ: u64 = 6;
+    let calls = Cell::new(NOT_FETCHED);
+    let national_rollback = run_anchors(
+        Some(&cache),
+        day(LATER),
+        Refresh::Now,
+        &world.signers()?,
+        transport(
+            vec![
+                (
+                    LOTL_LOCATION,
+                    world.lotl_bytes_at(NEXT_LOTL_SEQ, LATER, ENDS),
+                ),
+                (
+                    NATIONAL_LOCATION,
+                    world.national_bytes_at(OLDER_SEQ, ISSUED, ENDS),
+                ),
+            ],
+            &calls,
+        ),
+        &mut discard,
+    );
+    check(
+        &national_rollback.anchors.anchors().len(),
+        &LISTED_ANCHORS,
+        "cached newer national list stays anchored",
+    )?;
+    let reloaded = TrustedLists::from_cache(&cache.load(), &world.signers()?)?;
+    check(
+        &reloaded.list_of_the_lists().sequence_number(),
+        &NEXT_LOTL_SEQ,
+        "new LOTL stored",
+    )?;
+    let nat_seq = reloaded
+        .national()
+        .first()
+        .and_then(|entry| entry.outcome().ok())
+        .map(TrustedList::sequence_number);
+    check(
+        &nat_seq,
+        &Some(NEWER_SEQ),
+        "rolled-back national list did not overwrite cached seq 5",
+    )
+}
+
+#[test]
+fn expired_lotl_is_rejected_on_initial_fetch_and_one_expired_national_list_does_not_block_fresh_fi()
+-> TestResult {
+    const SECOND_LOCATION: &str = "https://trusted-list.example/ee.xml";
+    const SECOND_TERRITORY: &str = "EE";
+    const SECOND_SERIAL: u8 = 4;
+    let world = World::new();
+
+    // 1. Fresh empty cache refuses an already-expired LOTL.
+    let empty_dir = TempDir::new("trusted-lists-expired-initial")?;
+    let empty_cache = ListCache::at(empty_dir.path().to_path_buf());
+    let calls = Cell::new(NOT_FETCHED);
+    let rejected = run_anchors(
+        Some(&empty_cache),
+        day(OVERDUE),
+        Refresh::WhenDue,
+        &world.signers()?,
+        online(&world, &calls),
+        &mut discard,
+    );
+    check(
+        &rejected.source,
+        &AnchorSource::Unavailable(TrustedListError::Expired),
+        "expired LOTL rejected on initial fetch",
+    )?;
+    check_true(rejected.anchors.anchors().is_empty(), "no anchors")?;
+    check_true(empty_cache.load().is_empty(), "nothing cached")?;
+
+    // 2. Fresh LOTL with fresh FI + expired EE accepts FI and excludes EE.
+    let second_ca_key = TestKey::derive(TestCurve::P256, b"second listed ca");
+    let second_ca = certificate(
+        &spec(SECOND_SERIAL, "Second Listed CA", ca_extensions()),
+        &second_ca_key,
+        &second_ca_key,
+    );
+    let extra_pointer = format!(
+        "<OtherTSLPointer><ServiceDigitalIdentities>{}</ServiceDigitalIdentities><TSLLocation>{SECOND_LOCATION}</TSLLocation><AdditionalInformation><OtherInformation><TSLType>{TSL_TYPE_NATIONAL}</TSLType></OtherInformation><OtherInformation><SchemeTerritory>{SECOND_TERRITORY}</SchemeTerritory></OtherInformation><OtherInformation><ns3:MimeType>{MIME_XML}</ns3:MimeType></OtherInformation></AdditionalInformation></OtherTSLPointer>",
+        identity(&world.national)
+    );
+    let lotl = sign_list(
+        &lotl_xml_at(
+            &world.national,
+            INITIAL_SEQUENCE,
+            ISSUED,
+            ENDS,
+            "",
+            &extra_pointer,
+        ),
+        &world.lotl_key,
+        &world.lotl,
+    );
+    let fi_fresh = world.national_bytes_at(INITIAL_SEQUENCE, ISSUED, ENDS);
+    let ee_expired = sign_list(
+        &national_xml_at(
+            &second_ca,
+            SECOND_TERRITORY,
+            INITIAL_SEQUENCE,
+            ISSUED,
+            NEXT_UPDATE,
+        ),
+        &world.national_key,
+        &world.national,
+    );
+
+    let dir = TempDir::new("trusted-lists-per-list-freshness")?;
+    let cache = ListCache::at(dir.path().to_path_buf());
+    let calls = Cell::new(NOT_FETCHED);
+    let run = run_anchors(
+        Some(&cache),
+        day(OVERDUE),
+        Refresh::WhenDue,
+        &world.signers()?,
+        transport(
+            vec![
+                (LOTL_LOCATION, lotl),
+                (NATIONAL_LOCATION, fi_fresh),
+                (SECOND_LOCATION, ee_expired),
+            ],
+            &calls,
+        ),
+        &mut discard,
+    );
+    check(
+        &run.anchors.anchors().len(),
+        &LISTED_ANCHORS,
+        "fresh FI anchors while expired EE is excluded",
+    )?;
+    check(&run.finnish_gap, &None, "FI has no gap")
+}
+
+#[test]
+fn lotl_pivot_chain_advances_signers_online_and_re_verifies_offline_from_cache() -> TestResult {
+    const PIVOT_1_LOCATION: &str = "https://ec.europa.eu/tools/lotl/eu-lotl-pivot-10.xml";
+    const PIVOT_2_LOCATION: &str = "https://ec.europa.eu/tools/lotl/eu-lotl-pivot-20.xml";
+    const EVIL_HTTP: &str = "http://ec.europa.eu/tools/lotl/eu-lotl-pivot-99.xml";
+    const EVIL_ORIGIN: &str = "https://evil.example/tools/lotl/eu-lotl-pivot-99.xml";
+    const PIVOT_1_SEQ: u64 = 10;
+    const PIVOT_2_SEQ: u64 = 20;
+    const CURRENT_SEQ: u64 = 30;
+    const LOTL_2_SERIAL: u8 = 11;
+    const LOTL_3_SERIAL: u8 = 12;
+    const PIVOT_STORED_FILES: usize = 4;
+
+    let world = World::new();
+    let lotl_key_2 = TestKey::derive(TestCurve::P256, b"lotl signer gen 2");
+    let lotl_cert_2 = certificate(
+        &spec(LOTL_2_SERIAL, "Commission Signer Gen 2", Vec::new()),
+        &lotl_key_2,
+        &lotl_key_2,
+    );
+    let lotl_key_3 = TestKey::derive(TestCurve::P256, b"lotl signer gen 3");
+    let lotl_cert_3 = certificate(
+        &spec(LOTL_3_SERIAL, "Commission Signer Gen 3", Vec::new()),
+        &lotl_key_3,
+        &lotl_key_3,
+    );
+
+    let self_pointer = |next_cert: &[u8]| {
+        format!(
+            "<OtherTSLPointer><ServiceDigitalIdentities>{}</ServiceDigitalIdentities><TSLLocation>{LOTL_LOCATION}</TSLLocation><AdditionalInformation><OtherInformation><TSLType>{TSL_TYPE_LOTL}</TSLType></OtherInformation><OtherInformation><SchemeTerritory>{EU}</SchemeTerritory></OtherInformation><OtherInformation><ns3:MimeType>{MIME_XML}</ns3:MimeType></OtherInformation></AdditionalInformation></OtherTSLPointer>",
+            identity(next_cert)
+        )
+    };
+
+    // Archived pivots have expired NextUpdate (NEXT_UPDATE < OVERDUE) —
+    // historical pivots must still verify the key rotation chain.
+    let pivot_1 = sign_list(
+        &lotl_xml_at(
+            &world.national,
+            PIVOT_1_SEQ,
+            ISSUED,
+            NEXT_UPDATE,
+            "",
+            &self_pointer(&lotl_cert_2),
+        ),
+        &world.lotl_key,
+        &world.lotl,
+    );
+    let pivot_2 = sign_list(
+        &lotl_xml_at(
+            &world.national,
+            PIVOT_2_SEQ,
+            ISSUED,
+            NEXT_UPDATE,
+            "",
+            &self_pointer(&lotl_cert_3),
+        ),
+        &lotl_key_2,
+        &lotl_cert_2,
+    );
+
+    let scheme_uris = format!(
+        "<SchemeInformationURI><URI xml:lang=\"en\">{EVIL_HTTP}</URI><URI xml:lang=\"en\">{EVIL_ORIGIN}</URI><URI xml:lang=\"en\">{PIVOT_2_LOCATION}</URI><URI xml:lang=\"en\">{PIVOT_1_LOCATION}</URI></SchemeInformationURI>"
+    );
+    let current_lotl = sign_list(
+        &lotl_xml_at(
+            &world.national,
+            CURRENT_SEQ,
+            OVERDUE,
+            ENDS,
+            &scheme_uris,
+            &self_pointer(&lotl_cert_3),
+        ),
+        &lotl_key_3,
+        &lotl_cert_3,
+    );
+    let current_fi = world.national_bytes_at(CURRENT_SEQ, OVERDUE, ENDS);
+
+    let dir = TempDir::new("trusted-lists-pivots")?;
+    let cache = ListCache::at(dir.path().to_path_buf());
+    let requested = std::cell::RefCell::new(Vec::<String>::new());
+    let served: Vec<(&str, Vec<u8>)> = vec![
+        (LOTL_LOCATION, current_lotl.clone()),
+        (PIVOT_2_LOCATION, pivot_2),
+        (PIVOT_1_LOCATION, pivot_1),
+        (NATIONAL_LOCATION, current_fi),
+    ];
+    let run = run_anchors(
+        Some(&cache),
+        day(OVERDUE),
+        Refresh::WhenDue,
+        &world.signers()?,
+        |location| {
+            let text = location.to_string();
+            requested.borrow_mut().push(text.clone());
+            served
+                .iter()
+                .find(|(at, _)| *at == text)
+                .map(|(_, bytes)| bytes.clone())
+        },
+        &mut discard,
+    );
+    check(
+        &run.anchors.anchors().len(),
+        &LISTED_ANCHORS,
+        "anchors verified through 2-hop pivot chain",
+    )?;
+    check(
+        &run.finnish_gap,
+        &None,
+        "FI list anchored after pivot rotation",
+    )?;
+    check_true(
+        !requested
+            .borrow()
+            .iter()
+            .any(|url| url == EVIL_HTTP || url == EVIL_ORIGIN),
+        "non-HTTPS and cross-origin pivot URIs were never requested",
+    )?;
+    check(
+        &cache.load().len(),
+        &PIVOT_STORED_FILES,
+        "LOTL + 2 pivots + FI stored in cache",
+    )?;
+
+    // Offline cache re-verification starts from pinned gen-1 signers only
+    // and re-verifies the entire pivot chain with zero network calls.
+    let calls = Cell::new(NOT_FETCHED);
+    let offline_run = run_anchors(
+        Some(&cache),
+        day(OVERDUE),
+        Refresh::CacheOnly,
+        &world.signers()?,
+        offline(&calls),
+        &mut discard,
+    );
+    check(&calls.get(), &NOT_FETCHED, "zero network calls offline")?;
+    check(
+        &offline_run.anchors.anchors().len(),
+        &LISTED_ANCHORS,
+        "offline pivot re-verification anchors FI",
+    )?;
+
+    // Subsequent WhenDue run recognizes stored pivots via read_count and
+    // does not spuriously re-fetch.
+    let calls = Cell::new(NOT_FETCHED);
+    let cached_run = run_anchors(
+        Some(&cache),
+        day(OVERDUE),
+        Refresh::WhenDue,
+        &world.signers()?,
+        offline(&calls),
+        &mut discard,
+    );
+    check(
+        &calls.get(),
+        &NOT_FETCHED,
+        "stored pivots do not trigger spurious refresh",
+    )?;
+    check(
+        &cached_run.anchors.anchors().len(),
+        &LISTED_ANCHORS,
+        "cached pivot run still anchors",
+    )?;
+
+    // Forged / missing pivot bridge fails closed.
+    let unbridged = TrustedLists::read(current_lotl, &world.signers()?, |_| None, day(OVERDUE));
+    check(
+        &unbridged.err(),
+        &Some(TrustedListError::SignerNotEntitled),
+        "without valid pivot bridge, rotated signer is refused",
+    )
 }

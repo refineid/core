@@ -1091,3 +1091,48 @@ fn the_signed_info_signature_is_verified_before_any_reference() {
         "a forged SignedInfo fails its signature before its list reference is recomputed"
     );
 }
+
+#[test]
+fn sequence_number_is_parsed_and_zero_or_missing_is_refused() {
+    const EXPECTED_SEQ: u64 = 1;
+    let world = World::new();
+    let national = OwnedCert::from_der(&world.national).expect("parses");
+    let valid_xml = national_xml(&world.services());
+    let valid_signed = sign_list(
+        &valid_xml,
+        &world.national_key,
+        &world.national,
+        SIGNATURE_METHOD_ECDSA_SHA256,
+    );
+    let parsed = TrustedList::read(valid_signed, core::slice::from_ref(&national)).expect("reads");
+    assert_eq!(parsed.sequence_number(), EXPECTED_SEQ);
+
+    let zero_xml = valid_xml.replace(
+        "<TSLSequenceNumber>1</TSLSequenceNumber>",
+        "<TSLSequenceNumber>0</TSLSequenceNumber>",
+    );
+    let zero_signed = sign_list(
+        &zero_xml,
+        &world.national_key,
+        &world.national,
+        SIGNATURE_METHOD_ECDSA_SHA256,
+    );
+    assert_eq!(
+        TrustedList::read(zero_signed, core::slice::from_ref(&national)).err(),
+        Some(TrustedListError::Malformed(
+            "TSLSequenceNumber is not a positive integer"
+        ))
+    );
+
+    let missing_xml = valid_xml.replace("<TSLSequenceNumber>1</TSLSequenceNumber>", "");
+    let missing_signed = sign_list(
+        &missing_xml,
+        &world.national_key,
+        &world.national,
+        SIGNATURE_METHOD_ECDSA_SHA256,
+    );
+    assert_eq!(
+        TrustedList::read(missing_signed, &[national]).err(),
+        Some(TrustedListError::Malformed("TSLSequenceNumber"))
+    );
+}

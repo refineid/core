@@ -69,7 +69,7 @@ use super::xml::{ATTRIBUTE_ID, ElementRef, XmlDocument, XmlError};
 use crate::base64;
 use crate::http;
 use crate::trust::LOTL_SIGNER_DER;
-use crate::uri::Uri;
+use crate::uri::{Scheme, Uri};
 use crate::xades::{NAMESPACE_DSIG, NAMESPACE_XADES, TYPE_SIGNED_PROPERTIES};
 use refineid_cms::x509::{DateTime, OwnedCert};
 
@@ -101,6 +101,18 @@ pub const MAX_HISTORY: usize = 64;
 /// represent one public key (TS 119 612 clause 5.5.3). National lists
 /// in use list up to 13 renewals of one key in one identity.
 pub const MAX_IDENTITY_CERTIFICATES: usize = 32;
+
+/// Most historical pivot LOTLs walked when bridging from pinned
+/// Commission certificates to a newer LOTL signer generation.
+pub const MAX_PIVOTS: usize = 32;
+
+/// Smallest valid `TSLSequenceNumber` (ETSI TS 119 612 clause 5.3.2:
+/// positive integer starting at 1).
+const MIN_SEQUENCE_NUMBER: u64 = 1;
+
+/// File suffix identifying an archived XML pivot LOTL in
+/// `SchemeInformationURI`.
+const PIVOT_XML_SUFFIX: &str = ".xml";
 
 /// The trusted-list namespace (TS 119 612 annex B.0).
 const NAMESPACE_TSL: &str = "http://uri.etsi.org/02231/v2#";
@@ -148,6 +160,8 @@ const XML_LANG: &str = "lang";
 const ELEMENT_TRUST_SERVICE_STATUS_LIST: &str = "TrustServiceStatusList";
 /// `SchemeInformation`.
 const ELEMENT_SCHEME_INFORMATION: &str = "SchemeInformation";
+/// `TSLSequenceNumber`.
+const ELEMENT_TSL_SEQUENCE_NUMBER: &str = "TSLSequenceNumber";
 /// `TSLType`.
 const ELEMENT_TSL_TYPE: &str = "TSLType";
 /// `SchemeOperatorName`.
@@ -156,6 +170,10 @@ const ELEMENT_SCHEME_OPERATOR_NAME: &str = "SchemeOperatorName";
 const ELEMENT_NAME: &str = "Name";
 /// `SchemeTerritory`.
 const ELEMENT_SCHEME_TERRITORY: &str = "SchemeTerritory";
+/// `SchemeInformationURI`.
+const ELEMENT_SCHEME_INFORMATION_URI: &str = "SchemeInformationURI";
+/// `URI`, a multilingual URI entry inside `SchemeInformationURI`.
+const ELEMENT_URI: &str = "URI";
 /// `PointersToOtherTSL`.
 const ELEMENT_POINTERS_TO_OTHER_TSL: &str = "PointersToOtherTSL";
 /// `OtherTSLPointer`.
@@ -241,6 +259,12 @@ pub enum TrustedListError {
     NotFetched,
     /// The list read as the list of the lists is not one.
     NotListOfTheLists,
+    /// A fetched list rolls back a newer cached list (lower
+    /// `TSLSequenceNumber`, or equal sequence number with an earlier
+    /// `ListIssueDateTime`).
+    Rollback,
+    /// A fetched list is already past its `NextUpdate`.
+    Expired,
 }
 
 impl From<XadesReadError> for TrustedListError {
@@ -273,6 +297,8 @@ impl core::fmt::Display for TrustedListError {
             Self::SignatureInvalid => f.write_str("the trusted list signature does not verify"),
             Self::NotFetched => f.write_str("the list of the lists was not fetched"),
             Self::NotListOfTheLists => f.write_str("the list is not the list of the lists"),
+            Self::Rollback => f.write_str("the trusted list rolls back a newer cached list"),
+            Self::Expired => f.write_str("the trusted list is past its next update"),
         }
     }
 }
@@ -722,11 +748,21 @@ impl ListPointer {
     pub fn names_national_list(&self) -> bool {
         self.list_type == Some(ListType::EuGeneric) && self.format == ListFormat::Xml
     }
+
+    /// Whether this pointer names a machine-processable EU list of the
+    /// lists (the LOTL self-pointer carrying the next generation of
+    /// Commission signing certificates).
+    #[must_use]
+    pub fn names_list_of_the_lists(&self) -> bool {
+        self.list_type == Some(ListType::EuListOfTheLists) && self.format == ListFormat::Xml
+    }
 }
 
 /// One trusted list, read and verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedList {
+    /// Its monotonic sequence number (`TSLSequenceNumber`, clause 5.3.2).
+    sequence_number: u64,
     /// Its type.
     list_type: ListType,
     /// The territory of its scheme.
@@ -772,6 +808,13 @@ impl TrustedList {
         let scheme = root
             .child(NAMESPACE_TSL, ELEMENT_SCHEME_INFORMATION)
             .ok_or(TrustedListError::Malformed("no SchemeInformation"))?;
+        let sequence_number = required_text(scheme, ELEMENT_TSL_SEQUENCE_NUMBER)?
+            .parse::<u64>()
+            .ok()
+            .filter(|&number| number >= MIN_SEQUENCE_NUMBER)
+            .ok_or(TrustedListError::Malformed(
+                "TSLSequenceNumber is not a positive integer",
+            ))?;
         let list_type = ListType::from_uri(&required_text(scheme, ELEMENT_TSL_TYPE)?)
             .ok_or(TrustedListError::UnknownListType)?;
         let territory = required_text(scheme, ELEMENT_SCHEME_TERRITORY)?;
@@ -829,6 +872,7 @@ impl TrustedList {
         }
 
         Ok(Self {
+            sequence_number,
             list_type,
             territory,
             operator,
@@ -838,6 +882,33 @@ impl TrustedList {
             services,
             signer,
         })
+    }
+
+    /// Its monotonic sequence number (`TSLSequenceNumber`, clause 5.3.2).
+    #[must_use]
+    pub const fn sequence_number(&self) -> u64 {
+        self.sequence_number
+    }
+
+    /// Whether this list rolls back `previous`: strictly lower sequence
+    /// number, or equal sequence number with an earlier issue time.
+    #[must_use]
+    pub fn is_rollback_of(&self, previous: &Self) -> bool {
+        self.sequence_number < previous.sequence_number
+            || (self.sequence_number == previous.sequence_number
+                && self.issued_at < previous.issued_at)
+    }
+
+    /// The Commission signing certificates carried in this LOTL's XML
+    /// self-pointer (`PointersToOtherTSL` pointing to `EUlistofthelists`),
+    /// used when advancing through pivot LOTLs.
+    #[must_use]
+    pub fn self_pointer_signers(&self) -> Vec<OwnedCert> {
+        self.pointers
+            .iter()
+            .filter(|pointer| pointer.names_list_of_the_lists())
+            .flat_map(|pointer| pointer.signers.iter().cloned())
+            .collect()
     }
 
     /// Its type.
@@ -1017,6 +1088,9 @@ impl CachedList {
 pub struct TrustedLists {
     /// The list of the lists.
     list_of_the_lists: TrustedList,
+    /// Locations of any pivot LOTLs walked from the pinned Commission
+    /// certificates to authenticate `list_of_the_lists`.
+    pivot_locations: Vec<Uri>,
     /// One entry per pointer to a machine-processable national list,
     /// in the order the list of the lists carries them.
     national: Vec<NationalList>,
@@ -1025,14 +1099,16 @@ pub struct TrustedLists {
 }
 
 impl TrustedLists {
-    /// Read the list of the lists from `lotl` under `lotl_signers`,
-    /// then each national list it points at from the bytes `national`
-    /// returns for the pointer's location, under the pointer's
-    /// signers. Pointers to a human-readable form, to the list of the
-    /// lists itself or to a list type this crate does not read are not
-    /// followed; a national list's own pointers are never followed.
-    /// Beside the lists, one [`CachedList`] per list that read, for
-    /// the shell to store.
+    /// Read the list of the lists from `lotl` under `lotl_signers`
+    /// (walking ETSI TS 119 612 pivot LOTLs through `fetch` if the
+    /// LOTL's signing key rotated beyond `lotl_signers`), then each
+    /// national list it points at from the bytes `fetch` returns for
+    /// the pointer's location, under the pointer's signers. Pointers to
+    /// a human-readable form, to the list of the lists itself or to a
+    /// list type this crate does not read are not followed for anchors;
+    /// a national list's own pointers are never followed. Beside the
+    /// lists, one [`CachedList`] per list that read (including any
+    /// pivot LOTLs walked), for the shell to store.
     ///
     /// # Errors
     /// [`TrustedListError`] when the list of the lists does not read,
@@ -1042,21 +1118,31 @@ impl TrustedLists {
     pub fn read(
         lotl: Vec<u8>,
         lotl_signers: &[OwnedCert],
-        mut national: impl FnMut(&Uri) -> Option<Vec<u8>>,
+        mut fetch: impl FnMut(&Uri) -> Option<Vec<u8>>,
         fetched_at: DateTime,
     ) -> Result<(Self, Vec<CachedList>), TrustedListError> {
         let lotl_location = lotl_location();
+        let (list_of_the_lists, used_pivots) =
+            read_lotl_with_pivots(lotl.clone(), lotl_signers, &lotl_location, &mut fetch)?;
+        let pivot_locations: Vec<Uri> = used_pivots
+            .iter()
+            .map(|pivot| pivot.location.clone())
+            .collect();
         let mut cache = Vec::new();
-        let list_of_the_lists = TrustedList::read(lotl.clone(), lotl_signers)?;
-        if list_of_the_lists.list_type != ListType::EuListOfTheLists {
-            return Err(TrustedListError::NotListOfTheLists);
-        }
         cache.push(CachedList::new(
             lotl_location,
             fetched_at,
             list_of_the_lists.next_update,
             lotl,
         ));
+        for pivot in used_pivots {
+            cache.push(CachedList::new(
+                pivot.location,
+                fetched_at,
+                pivot.next_update,
+                pivot.bytes,
+            ));
+        }
         let mut lists = Vec::new();
         for pointer in list_of_the_lists
             .pointers
@@ -1065,7 +1151,7 @@ impl TrustedLists {
         {
             let outcome = match pointer.location.as_ref() {
                 None => Err(ListFailure::NoLocation),
-                Some(location) => match national(location) {
+                Some(location) => match fetch(location) {
                     None => Err(ListFailure::NotFetched),
                     Some(bytes) => match TrustedList::read(bytes.clone(), &pointer.signers) {
                         Err(error) => Err(ListFailure::Unreadable(error)),
@@ -1093,6 +1179,7 @@ impl TrustedLists {
         Ok((
             Self {
                 list_of_the_lists,
+                pivot_locations,
                 national: lists,
                 fetched_at,
             },
@@ -1157,10 +1244,27 @@ impl TrustedLists {
         &self.list_of_the_lists
     }
 
+    /// Locations of the pivot LOTLs walked to authenticate the list of
+    /// the lists; empty when `lotl_signers` authenticated it directly.
+    #[must_use]
+    pub fn pivot_locations(&self) -> &[Uri] {
+        &self.pivot_locations
+    }
+
     /// The national lists, read or not.
     #[must_use]
     pub fn national(&self) -> &[NationalList] {
         &self.national
+    }
+
+    /// Replace a national list's outcome when a cache refresh rejects
+    /// it (for example as expired or rolled back) without a fallback.
+    pub(crate) fn record_national_failure(&mut self, location: &Uri, failure: ListFailure) {
+        for entry in &mut self.national {
+            if entry.location.as_ref() == Some(location) {
+                entry.outcome = Err(failure);
+            }
+        }
     }
 
     /// When the lists were fetched.
@@ -1223,6 +1327,193 @@ impl TrustAnchors {
             None => anchors,
         }
     }
+
+    /// The anchors a relying party takes from `lists` at `now`,
+    /// omitting anchors from any list past its `NextUpdate` at `now`.
+    /// When the list of the lists itself is past its `NextUpdate` at
+    /// `now`, no anchors are returned and `lists_valid_until` carries
+    /// the expired next-update instant.
+    #[must_use]
+    pub fn from_trusted_lists_at(lists: &TrustedLists, now: DateTime) -> Self {
+        if lists.list_of_the_lists.is_stale(now) {
+            let anchors = Self::default().fetched(lists.fetched_at);
+            return match lists.list_of_the_lists.next_update() {
+                Some(until) => anchors.valid_until(until),
+                None => anchors,
+            };
+        }
+        let mut anchors = Vec::new();
+        let mut valid_until = lists.list_of_the_lists.next_update();
+        for list in lists
+            .national
+            .iter()
+            .filter_map(|list| list.outcome.as_ref().ok())
+            .filter(|list| !list.is_stale(now))
+        {
+            if let Some(due) = list.next_update() {
+                valid_until = Some(valid_until.map_or(due, |current| current.min(due)));
+            }
+            for service in &list.services {
+                anchors.extend(service.anchors());
+            }
+        }
+        let anchors = Self::new(anchors).fetched(lists.fetched_at);
+        match valid_until {
+            Some(until) => anchors.valid_until(until),
+            None => anchors,
+        }
+    }
+}
+
+/// Candidate pivot LOTL URLs listed in `SchemeInformationURI` of an
+/// unverified LOTL document. Only HTTPS XML URLs on the exact same
+/// origin (host and port) as `lotl_location` are accepted, bounded by
+/// [`MAX_PIVOTS`] and deduplicated in document order (newest first in
+/// the Commission's LOTL).
+fn candidate_pivot_locations(bytes: &[u8], lotl_location: &Uri) -> Vec<Uri> {
+    if bytes.len() > MAX_LIST_BYTES {
+        return Vec::new();
+    }
+    let Ok(document) = XmlDocument::parse(bytes.to_vec()) else {
+        return Vec::new();
+    };
+    let root = document.root();
+    if !root.is(NAMESPACE_TSL, ELEMENT_TRUST_SERVICE_STATUS_LIST) {
+        return Vec::new();
+    }
+    let Some(scheme) = root.child(NAMESPACE_TSL, ELEMENT_SCHEME_INFORMATION) else {
+        return Vec::new();
+    };
+    let mut pivots = Vec::new();
+    for entry in scheme
+        .child(NAMESPACE_TSL, ELEMENT_SCHEME_INFORMATION_URI)
+        .into_iter()
+        .flat_map(|uris| uris.children_named(NAMESPACE_TSL, ELEMENT_URI))
+    {
+        if pivots.len() >= MAX_PIVOTS {
+            break;
+        }
+        let Ok(uri) = Uri::parse(entry.text().trim().to_owned()) else {
+            continue;
+        };
+        if uri.scheme() != Scheme::Https
+            || uri.host() != lotl_location.host()
+            || uri.port() != lotl_location.port()
+            || !uri.path().to_string().ends_with(PIVOT_XML_SUFFIX)
+            || uri == *lotl_location
+            || pivots.contains(&uri)
+        {
+            continue;
+        }
+        pivots.push(uri);
+    }
+    pivots
+}
+
+/// One cryptographically verified pivot LOTL walked while advancing
+/// LOTL signers from the pinned Commission certificates.
+pub(crate) struct VerifiedPivot {
+    /// Where the pivot was fetched from.
+    pub(crate) location: Uri,
+    /// The pivot's `NextUpdate` field, carried into cache metadata.
+    pub(crate) next_update: Option<DateTime>,
+    /// The signed XML bytes of the pivot for offline re-verification.
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// Verify a list of the lists directly under `lotl_signers`, or walk
+/// the ETSI TS 119 612 pivot LOTL chain forward from `lotl_signers`
+/// when the LOTL signer has rotated.
+///
+/// Every pivot in the chain must verify cryptographically under the
+/// previous step's self-pointer signers and carry a strictly increasing
+/// `TSLSequenceNumber`. Historical pivots are not checked for
+/// `NextUpdate`, because archived pivots are expected to be past their
+/// original schedule.
+pub(crate) fn read_lotl_with_pivots(
+    lotl: Vec<u8>,
+    lotl_signers: &[OwnedCert],
+    lotl_location: &Uri,
+    mut fetch: impl FnMut(&Uri) -> Option<Vec<u8>>,
+) -> Result<(TrustedList, Vec<VerifiedPivot>), TrustedListError> {
+    match TrustedList::read(lotl.clone(), lotl_signers) {
+        Ok(list) => {
+            if list.list_type != ListType::EuListOfTheLists {
+                return Err(TrustedListError::NotListOfTheLists);
+            }
+            return Ok((list, Vec::new()));
+        }
+        Err(TrustedListError::SignerNotEntitled) => {}
+        Err(error) => return Err(error),
+    }
+
+    let candidates = candidate_pivot_locations(&lotl, lotl_location);
+    if candidates.is_empty() {
+        return Err(TrustedListError::SignerNotEntitled);
+    }
+
+    // Walk newest-to-oldest until one pivot verifies directly under
+    // `lotl_signers`, stacking newer pivots to verify on the way back.
+    let mut pending_newer: Vec<(Uri, Vec<u8>)> = Vec::new();
+    let mut anchor: Option<(Uri, Vec<u8>, TrustedList)> = None;
+    for location in candidates {
+        let Some(bytes) = fetch(&location) else {
+            continue;
+        };
+        match TrustedList::read(bytes.clone(), lotl_signers) {
+            Ok(pivot) if pivot.list_type == ListType::EuListOfTheLists => {
+                anchor = Some((location, bytes, pivot));
+                break;
+            }
+            Err(TrustedListError::SignerNotEntitled) => {
+                pending_newer.push((location, bytes));
+            }
+            _ => {}
+        }
+    }
+
+    let Some((anchor_location, anchor_bytes, anchor_pivot)) = anchor else {
+        return Err(TrustedListError::SignerNotEntitled);
+    };
+    let mut current_signers = anchor_pivot.self_pointer_signers();
+    if current_signers.is_empty() {
+        return Err(TrustedListError::SignerNotEntitled);
+    }
+    let mut prev_sequence = anchor_pivot.sequence_number;
+    let mut used_pivots = vec![VerifiedPivot {
+        location: anchor_location,
+        next_update: anchor_pivot.next_update,
+        bytes: anchor_bytes,
+    }];
+
+    while let Some((location, bytes)) = pending_newer.pop() {
+        let Ok(pivot) = TrustedList::read(bytes.clone(), &current_signers) else {
+            continue;
+        };
+        if pivot.list_type != ListType::EuListOfTheLists || pivot.sequence_number <= prev_sequence {
+            continue;
+        }
+        let next_signers = pivot.self_pointer_signers();
+        if next_signers.is_empty() {
+            continue;
+        }
+        current_signers = next_signers;
+        prev_sequence = pivot.sequence_number;
+        used_pivots.push(VerifiedPivot {
+            location,
+            next_update: pivot.next_update,
+            bytes,
+        });
+    }
+
+    let list = TrustedList::read(lotl, &current_signers)?;
+    if list.list_type != ListType::EuListOfTheLists {
+        return Err(TrustedListError::NotListOfTheLists);
+    }
+    if list.sequence_number <= prev_sequence {
+        return Err(TrustedListError::Rollback);
+    }
+    Ok((list, used_pivots))
 }
 
 /// The certificates entitled to sign the list of the lists, from
