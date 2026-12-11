@@ -88,73 +88,53 @@ because its environment may come from an unprivileged caller; there
 `REFINEID_DEBUG=1` still writes to stderr, a descriptor the host already
 holds rather than a path the environment names.
 
-## CA certificate cache
+## EU Trusted List trust source
 
-CA certificates read from the card are kept, as untrusted intermediates
-(`CKA_TRUSTED` false), in a per-user cache directory so later sessions
-can serve them without reading them again: `REFINEID_CA_CACHE_DIR`,
-else `XDG_CACHE_HOME/refineid/ca-certificates` or
-`~/.cache/refineid/ca-certificates` on Linux and BSD,
-`~/Library/Caches/fi.refineid/ca-certificates` on macOS, and
-`LOCALAPPDATA` or `APPDATA` under `refineid\ca-certificates` on Windows.
-On Unix the module creates missing cache directories with mode 0700 and
-cache files with mode 0600, and leaves existing directories as they are.
-A privileged Unix process -- effective uid root, or an effective user or
-group id that differs from the real one, such as a PAM stack under
-`sudo` or a display manager -- has no persistent cache and reads the CA
-certificates from the card each time, because its environment may come
-from an unprivileged caller.
+The module ships no national CA certificates and writes no on-card CA
+certificates to disk. Instead, it reads the per-user EU Trusted List
+cache maintained by the RefineID workstation applications —
+`REFINEID_TRUSTED_LISTS_DIR`, else
+`$XDG_CACHE_HOME/refineid/trusted-lists` or
+`~/.cache/refineid/trusted-lists` on Linux and BSD,
+`~/Library/Caches/fi.refineid/trusted-lists` on macOS, and
+`%LOCALAPPDATA%\RefineID\trusted-lists` on Windows — strictly offline
+(`Refresh::CacheOnly`, zero network I/O). Every cached XML is verified
+from scratch against the pinned European Commission Official Journal
+LOTL signing certificates (walking cached ETSI TS 119 612 pivot LOTLs
+when the Commission rotates signers) with `NextUpdate` freshness
+enforcement. A privileged Unix process ignores environment-derived
+cache paths and reads no cache.
 
 ## NSS trust records
 
-A FINEID card carries the certificates of its issuing CA (EF.4336)
-and of the DVV root (EF.4334), and the module presents both as
-certificate objects; it ships no CA certificate of its own, and the
-DER files under `test-certs/` are `#[cfg(test)]` fixtures only. NSS trusts a certificate on a token only when the
-token also presents a trust record for it, so the module presents, next
-to each CA certificate object, one object of NSS's vendor class
-`CKO_NSS_TRUST` (NSS `lib/util/pkcs11n.h`; the standard `CKO_TRUST`
-class of PKCS#11 v3.2 applies only to modules reporting that version,
-and this one reports 2.40). NSS finds the record by `CKA_CLASS`,
-`CKA_ISSUER` and `CKA_SERIAL_NUMBER` (NSS `lib/dev/devtoken.c`,
-`nssToken_FindTrustForCertificate`), the same issuer and serial the
-certificate object answers, and reads from it the label, the
-certificate's SHA-1 and MD5 digests (`CKA_NSS_CERT_SHA1_HASH`,
-`CKA_NSS_CERT_MD5_HASH`; the MD5 is a lookup key every NSS trust record
-carries, never a decision), the subject, and one trust level per
-purpose:
+The module exposes CA certificates in the leaf certificate's verified
+issuer chain — sourced from active, unexpired EU Trusted List `CA/QC`
+entries plus optional in-memory on-card CA slots (`EF.4336` / `EF.4334`)
+for chain building. Next to each CA certificate object, it presents one
+object of NSS's vendor class `CKO_NSS_TRUST` (NSS `lib/util/pkcs11n.h`;
+the standard `CKO_TRUST` class of PKCS#11 v3.2 applies only to modules
+reporting that version, and this one reports 2.40).
 
-| Purpose | Attribute | Level |
-| --- | --- | --- |
-| TLS client authentication | `CKA_NSS_TRUST_CLIENT_AUTH` | `CKT_NSS_TRUSTED_DELEGATOR` |
-| Email protection (S/MIME) | `CKA_NSS_TRUST_EMAIL_PROTECTION` | `CKT_NSS_TRUSTED_DELEGATOR` |
-| TLS server authentication | `CKA_NSS_TRUST_SERVER_AUTH` | `CKT_NSS_MUST_VERIFY_TRUST` |
-| Code signing | `CKA_NSS_TRUST_CODE_SIGNING` | `CKT_NSS_MUST_VERIFY_TRUST` |
+Only a CA certificate that cryptographically matches an active,
+unexpired `CA/QC` entry in the verified EU Trusted List cache receives
+delegator trust; every other CA certificate (including any on-card CA
+not listed in the EU Trusted List, or any card when the EU Trusted List
+cache is missing or expired) receives `CKT_NSS_MUST_VERIFY_TRUST` on
+all four purposes:
 
-`CKT_NSS_TRUSTED_DELEGATOR` makes the CA a trust anchor for the
-purpose: NSS accepts a chain that ends at it. `CKT_NSS_MUST_VERIFY_TRUST`
-asserts nothing for the purpose: a chain through the CA must reach some
-other anchor, so a web site or a signed program chaining to the DVV root
-is no more trusted than before. It is not `CKT_NSS_NOT_TRUSTED`, which
-would be an active distrust. `CKA_NSS_TRUST_STEP_UP_APPROVED` is false,
-the record is a public, unmodifiable token object, and `certutil -L`
-shows the pair as the trust string `T,C,` (trusted client CA for TLS,
-trusted CA for email, nothing for object signing).
+| Purpose | Attribute | EU Trusted List `CA/QC` | Unverified / on-card-only CA |
+| --- | --- | --- | --- |
+| TLS client authentication | `CKA_NSS_TRUST_CLIENT_AUTH` | `CKT_NSS_TRUSTED_DELEGATOR` | `CKT_NSS_MUST_VERIFY_TRUST` |
+| Email protection (S/MIME) | `CKA_NSS_TRUST_EMAIL_PROTECTION` | `CKT_NSS_TRUSTED_DELEGATOR` | `CKT_NSS_MUST_VERIFY_TRUST` |
+| TLS server authentication | `CKA_NSS_TRUST_SERVER_AUTH` | `CKT_NSS_MUST_VERIFY_TRUST` | `CKT_NSS_MUST_VERIFY_TRUST` |
+| Code signing | `CKA_NSS_TRUST_CODE_SIGNING` | `CKT_NSS_MUST_VERIFY_TRUST` | `CKT_NSS_MUST_VERIFY_TRUST` |
 
-The purposes follow the card: the holder uses it to authenticate as a
-TLS client and to sign and encrypt mail. The DVV roots are in no
-Mozilla-derived root store (DVV has not applied to Mozilla's root
-program), and this module does not put them in one.
-
-A trust record exists exactly while its CA certificate object does: it
-is built with the token's objects and dropped with them when the card
-leaves the reader, with the certificate objects, the private key and
-the held PIN. A CA certificate served from the per-user cache (above)
-gets the same record as one just read from the card, since the cache
-only ever holds certificates read from a card, so Firefox trusts the
-DVV root while a FINEID card is in the reader and at no other time.
-Nothing is written to the NSS database and no policy file or root
-privilege is involved.
+Inserting an arbitrary card or modifying files in the cache directory
+can never create an NSS trust anchor: every list in the cache must
+verify cryptographically back to the pinned EU Official Journal LOTL
+signers. Trust records exist only while the token is present and are
+dropped when the card leaves the reader; nothing is written to the NSS
+database.
 
 When NSS reads the records: NSS searches the certificates and trust
 records of a hardware token that requires a login only once the user

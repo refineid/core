@@ -41,6 +41,7 @@ refineid-ber = { path = "crates/ber" }
 refineid-build-number = { path = "crates/build-number" }
 refineid-cms = { path = "crates/cms" }
 refineid-digest = { path = "crates/digest" }
+refineid-doc-sign = { path = "crates/doc-sign" }
 refineid-pace = { path = "crates/pace" }
 refineid-pcsc = { path = "crates/pcsc" }
 refineid-pkcs15 = { path = "crates/pkcs15" }
