@@ -39,7 +39,7 @@ use refineid_auth::{
     AuthError, CardPinParameters, Pin1, PinReferenceScheme, PinStatus, UnvalidatedSecret,
     VerifyOutcome, pin1_status_permits_reusable_cache,
 };
-use refineid_pkcs15::TokenSerial;
+use refineid_pkcs15::ChipSerial;
 use refineid_sign::SignError;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -59,7 +59,7 @@ enum PinCacheBinding {
 }
 
 struct CachedPin1 {
-    serial: TokenSerial,
+    serial: ChipSerial,
     /// The reader's card insertion and removal count when the card
     /// accepted the value.
     card_events: u32,
@@ -281,7 +281,7 @@ impl PinSafetyCache {
     /// Returns [`PreviouslyRejectedPin`] if this PIN was previously recorded as rejected.
     pub fn store_pin1(
         &mut self,
-        serial: TokenSerial,
+        serial: ChipSerial,
         card_events: u32,
         scheme: PinReferenceScheme,
         pin: PinBytes,
@@ -296,7 +296,7 @@ impl PinSafetyCache {
     /// recorded as rejected.
     pub fn store_pin1_with_parameters(
         &mut self,
-        serial: TokenSerial,
+        serial: ChipSerial,
         card_events: u32,
         parameters: CardPinParameters,
         pin: PinBytes,
@@ -311,7 +311,7 @@ impl PinSafetyCache {
 
     fn store_pin1_bound(
         &mut self,
-        serial: TokenSerial,
+        serial: ChipSerial,
         card_events: u32,
         binding: PinCacheBinding,
         pin: PinBytes,
@@ -351,7 +351,7 @@ impl PinSafetyCache {
     #[must_use]
     pub fn checkout_pin1(
         &mut self,
-        serial: &TokenSerial,
+        serial: &ChipSerial,
         card_events: u32,
         scheme: PinReferenceScheme,
         live: PinStatus,
@@ -372,7 +372,7 @@ impl PinSafetyCache {
     #[must_use]
     pub fn checkout_pin1_with_parameters(
         &mut self,
-        serial: &TokenSerial,
+        serial: &ChipSerial,
         card_events: u32,
         parameters: CardPinParameters,
         live: PinStatus,
@@ -388,7 +388,7 @@ impl PinSafetyCache {
 
     fn checkout_pin1_bound(
         &mut self,
-        serial: &TokenSerial,
+        serial: &ChipSerial,
         card_events: u32,
         binding: PinCacheBinding,
         scheme: PinReferenceScheme,
@@ -435,7 +435,7 @@ impl PinSafetyCache {
 
     /// Whether `pin` was previously rejected by the card identified by `serial`.
     #[must_use]
-    pub fn is_rejected(&self, serial: &TokenSerial, pin: &PinBytes) -> bool {
+    pub fn is_rejected(&self, serial: &ChipSerial, pin: &PinBytes) -> bool {
         let secret = UnvalidatedSecret::from_owned_bytes(pin.as_bytes().to_vec());
         if let Ok(pin1) = Pin1::reconstruct(secret) {
             self.negative.is_rejected_pin1(serial, &pin1)
@@ -448,7 +448,7 @@ impl PinSafetyCache {
     /// destroy the slot's held PIN1, whether in the cache or out on a
     /// checkout: the rejection either lowered that card's retry counter
     /// or shows another card in the reader.
-    pub fn record_rejected(&mut self, serial: &TokenSerial, pin: &PinBytes) {
+    pub fn record_rejected(&mut self, serial: &ChipSerial, pin: &PinBytes) {
         self.clear_positive();
         let secret = UnvalidatedSecret::from_owned_bytes(pin.as_bytes().to_vec());
         if let Ok(pin1) = Pin1::reconstruct(secret) {
@@ -473,7 +473,7 @@ mod tests {
         TransportOutcome,
     };
     use refineid_auth::{AuthError, PinReferenceScheme, PinStatus, VerifyOutcome};
-    use refineid_pkcs15::TokenSerial;
+    use refineid_pkcs15::ChipSerial;
     use refineid_sign::SignError;
 
     use super::{AcceptedPin1, PinSafetyCache, PreviouslyRejectedPin};
@@ -515,8 +515,8 @@ mod tests {
         PinSafetyCache::new().expect("operating system random source is available")
     }
 
-    fn serial(text: &str) -> TokenSerial {
-        TokenSerial::new(text.to_owned())
+    fn serial(text: &str) -> ChipSerial {
+        ChipSerial::new(text.to_owned())
     }
 
     fn random_digits() -> Vec<u8> {

@@ -272,6 +272,12 @@ fn p256_signatures_verify_with_every_hash() {
         .zip(signatures)
     {
         assert_eq!(check(&key, algorithm, &digest, &bytes(signature)), Ok(()));
+        assert_eq!(
+            SpkiDer::try_from(key.as_slice())
+                .expect("fixture SPKI parses")
+                .verify_ecdsa_digest_signature(&digest, &bytes(signature)),
+            Ok(())
+        );
     }
 }
 
@@ -284,7 +290,36 @@ fn p384_signatures_verify_with_every_hash() {
         .zip(signatures)
     {
         assert_eq!(check(&key, algorithm, &digest, &bytes(signature)), Ok(()));
+        assert_eq!(
+            SpkiDer::try_from(key.as_slice())
+                .expect("fixture SPKI parses")
+                .verify_ecdsa_digest_signature(&digest, &bytes(signature)),
+            Ok(())
+        );
     }
+}
+
+#[test]
+fn raw_ecdsa_digest_verifier_rejects_unregistered_digest_length_and_rsa_key() {
+    /// Non-registered digest length (SHA-1 width, outside SHA-2).
+    const UNREGISTERED_DIGEST_LEN: usize = 20;
+
+    let ec_key = ec_spki(known::SECP256R1, P256_UX, P256_UY);
+    let short_digest = [1_u8; UNREGISTERED_DIGEST_LEN];
+    assert_eq!(
+        SpkiDer::try_from(ec_key.as_slice())
+            .expect("fixture SPKI parses")
+            .verify_ecdsa_digest_signature(&short_digest, &bytes(P256_SHA256_RS)),
+        Err(DigestCheckError::Refused)
+    );
+    let rsa_key = rsa_spki(PKCS1_N, PKCS1_E);
+    let sha256_digest = Sha256::digest(RFC6979_MESSAGE.as_bytes()).to_vec();
+    assert_eq!(
+        SpkiDer::try_from(rsa_key.as_slice())
+            .expect("fixture SPKI parses")
+            .verify_ecdsa_digest_signature(&sha256_digest, &bytes(P256_SHA256_RS)),
+        Err(DigestCheckError::Refused)
+    );
 }
 
 #[test]

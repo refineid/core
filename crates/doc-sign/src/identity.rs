@@ -13,7 +13,7 @@ pub use refineid_cms::identity::{
 };
 
 #[cfg(feature = "pcsc")]
-pub use refineid_pkcs15::{TokenSerial, render_token_serial};
+pub use refineid_pkcs15::{ChipSerial, render_chip_serial};
 
 /// Serial number of an X.509 certificate.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -5,7 +5,7 @@
 //!
 //! Three string-shaped identifiers name the same physical card for
 //! different audiences and must never cross-substitute: the full
-//! chip-side [`TokenSerial`] from EF.TokenInfo, the plastic-printed
+//! chip-side [`ChipSerial`] from EF.TokenInfo, the plastic-printed
 //! [`PrintedSerial`] a cardholder can read and quote, and the X.509
 //! certificate serial, which is out of this crate's scope.
 
@@ -42,14 +42,14 @@ const OLDER_PRINTED_START: usize = 10;
 /// Full chip-side card identifier.
 ///
 /// Derived from the PKCS#15 EF.TokenInfo serial-number octet string via
-/// [`render_token_serial`]. The format varies by chip generation, but
+/// [`render_chip_serial`]. The format varies by chip generation, but
 /// the value is stable per physical card and serves as the session
 /// identity binding for trust-gated flows: read at session open,
 /// re-read before a modifying command, compare for equality.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TokenSerial(String);
+pub struct ChipSerial(String);
 
-impl TokenSerial {
+impl ChipSerial {
     /// Wrap an already-rendered token serial. No structural check; the
     /// format varies per chip generation.
     #[must_use]
@@ -81,25 +81,25 @@ impl TokenSerial {
     }
 }
 
-impl AsRef<str> for TokenSerial {
+impl AsRef<str> for ChipSerial {
     fn as_ref(&self) -> &str {
         &self.0
     }
 }
 
-impl fmt::Display for TokenSerial {
+impl fmt::Display for ChipSerial {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl PartialEq<str> for TokenSerial {
+impl PartialEq<str> for ChipSerial {
     fn eq(&self, other: &str) -> bool {
         self.0 == other
     }
 }
 
-impl PartialEq<&str> for TokenSerial {
+impl PartialEq<&str> for ChipSerial {
     fn eq(&self, other: &&str) -> bool {
         self.0 == *other
     }
@@ -107,7 +107,7 @@ impl PartialEq<&str> for TokenSerial {
 
 /// Plastic-printed card identifier.
 ///
-/// Derived from a [`TokenSerial`] by per-generation truncation in
+/// Derived from a [`ChipSerial`] by per-generation truncation in
 /// [`derive_printed_serial`]: what a cardholder reads off the plastic
 /// and can cross-reference. Never carries the full chip serial.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,7 +164,7 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
 /// form is all-decimal but does not decode to printable ASCII, and the
 /// hex string is kept for those. Both forms are stable per card.
 #[must_use]
-pub fn render_token_serial(hex_token: TokenSerial) -> TokenSerial {
+pub fn render_chip_serial(hex_token: ChipSerial) -> ChipSerial {
     if let Some(bytes) = hex_token.decoded_hex_bytes()
         && !bytes.is_empty()
         && bytes
@@ -172,7 +172,7 @@ pub fn render_token_serial(hex_token: TokenSerial) -> TokenSerial {
             .all(|&b| (PRINTABLE_ASCII_MIN..=PRINTABLE_ASCII_MAX).contains(&b))
         && let Ok(text) = core::str::from_utf8(&bytes)
     {
-        return TokenSerial::new(text.to_owned());
+        return ChipSerial::new(text.to_owned());
     }
     hex_token
 }
@@ -191,7 +191,7 @@ pub fn render_token_serial(hex_token: TokenSerial) -> TokenSerial {
 /// Returns `None` when the input matches neither shape, so callers omit
 /// the serial rather than emit a misleading partial one.
 #[must_use]
-pub fn derive_printed_serial(full: &TokenSerial) -> Option<PrintedSerial> {
+pub fn derive_printed_serial(full: &ChipSerial) -> Option<PrintedSerial> {
     let text = full.as_str();
     let bytes = text.as_bytes();
     if !text.is_ascii() {
@@ -228,8 +228,8 @@ const fn nybble(byte: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        OLDER_FULL_SERIAL_CHARS, PRINTED_SERIAL_CHARS, TokenSerial, derive_printed_serial,
-        hex_encode, render_token_serial,
+        ChipSerial, OLDER_FULL_SERIAL_CHARS, PRINTED_SERIAL_CHARS, derive_printed_serial,
+        hex_encode, render_chip_serial,
     };
 
     /// Synthetic newer-generation serial: printable ASCII with
@@ -244,35 +244,35 @@ mod tests {
     /// after the ten-character prefix.
     const OLDER_PRINTED_WINDOW: &str = "012345678";
 
-    fn hex_of(text: &str) -> TokenSerial {
-        TokenSerial::new(hex_encode(text.as_bytes()))
+    fn hex_of(text: &str) -> ChipSerial {
+        ChipSerial::new(hex_encode(text.as_bytes()))
     }
 
     #[test]
     fn newer_serial_renders_to_ascii() {
-        let rendered = render_token_serial(hex_of(NEWER_SERIAL_TEXT));
+        let rendered = render_chip_serial(hex_of(NEWER_SERIAL_TEXT));
         assert_eq!(rendered, NEWER_SERIAL_TEXT);
     }
 
     #[test]
     fn non_printable_bytes_keep_the_hex_form() {
         let bytes = [u8::MAX, 0, u8::MAX, 0];
-        let hex = TokenSerial::new(hex_encode(&bytes));
+        let hex = ChipSerial::new(hex_encode(&bytes));
         let expected = hex.as_str().to_owned();
-        let rendered = render_token_serial(hex);
+        let rendered = render_chip_serial(hex);
         assert_eq!(rendered.as_str(), expected);
     }
 
     #[test]
     fn odd_length_hex_keeps_the_original() {
-        let odd = TokenSerial::new("abc".to_owned());
-        let rendered = render_token_serial(odd);
+        let odd = ChipSerial::new("abc".to_owned());
+        let rendered = render_chip_serial(odd);
         assert_eq!(rendered, "abc");
     }
 
     #[test]
     fn newer_shape_derives_the_printed_tail() {
-        let full = TokenSerial::new(NEWER_SERIAL_TEXT.to_owned());
+        let full = ChipSerial::new(NEWER_SERIAL_TEXT.to_owned());
         let printed = derive_printed_serial(&full).expect("newer shape derives");
         assert_eq!(printed.as_str(), NEWER_PRINTED_TAIL);
         assert_eq!(printed.as_str().len(), PRINTED_SERIAL_CHARS);
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn older_shape_derives_the_printed_window() {
-        let full = TokenSerial::new(OLDER_SERIAL_TEXT.to_owned());
+        let full = ChipSerial::new(OLDER_SERIAL_TEXT.to_owned());
         assert_eq!(full.as_str().len(), OLDER_FULL_SERIAL_CHARS);
         let printed = derive_printed_serial(&full).expect("older shape derives");
         assert_eq!(printed.as_str(), OLDER_PRINTED_WINDOW);
@@ -296,7 +296,7 @@ mod tests {
         non_ascii.push_str("A12345678");
 
         for text in ["", "12345", "abc", non_ascii.as_str()] {
-            let full = TokenSerial::new(text.to_owned());
+            let full = ChipSerial::new(text.to_owned());
             assert!(
                 derive_printed_serial(&full).is_none(),
                 "shape {text:?} must not derive a printed serial"
@@ -307,8 +307,8 @@ mod tests {
     #[test]
     fn hex_round_trips_through_decode() {
         let text = "A1c2";
-        let serial = TokenSerial::new(hex_encode(text.as_bytes()));
-        let rendered = render_token_serial(serial);
+        let serial = ChipSerial::new(hex_encode(text.as_bytes()));
+        let rendered = render_chip_serial(serial);
         assert_eq!(rendered, text);
     }
 }

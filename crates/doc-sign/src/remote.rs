@@ -35,7 +35,9 @@ use std::path::PathBuf;
 use refineid_cms::x509::{
     EcCurve, MessageSignatureAlgorithm, OwnedCert, PublicKeyAlgorithm, extract_key_usage,
 };
-use refineid_remote::{RemoteKeyProfile, RemoteSignatureAlgorithm, SignatureRequest};
+use refineid_remote::{
+    DigestHash, RemoteKeyProfile, RemoteSignatureAlgorithm, SignatureRequest, SignatureScheme,
+};
 
 use crate::cades::SignatureAlgorithm;
 use crate::digest::Sha256;
@@ -252,7 +254,7 @@ pub struct PhoneDocument {
     name: DocumentName,
     /// The files a package holds; `None` for a single document.
     contained_files: Option<ContainedFiles>,
-    /// The digest, with the batch's key profile and algorithm.
+    /// The digest and scheme; the batch carries the certificate's key profile.
     request: SignatureRequest,
 }
 
@@ -408,27 +410,27 @@ impl PhoneSignatureCertificate {
     }
 }
 
-/// The RAPP algorithm the card computes for a format's signature
+/// The signature scheme the card computes for a format's signature
 /// algorithm, and the verifier that checks the card's answer in the
 /// RAPP section 9.2 wire format.
-const fn phone_algorithm(
+const fn phone_scheme(
     algorithm: SignatureAlgorithm,
-) -> (RemoteSignatureAlgorithm, MessageSignatureAlgorithm) {
+) -> (SignatureScheme, MessageSignatureAlgorithm) {
     match algorithm {
         SignatureAlgorithm::RsaPkcs1Sha256 => (
-            RemoteSignatureAlgorithm::RsaPkcs1Sha256,
+            SignatureScheme::RsaPkcs1(DigestHash::Sha256),
             MessageSignatureAlgorithm::RsaPkcs1Sha256,
         ),
         SignatureAlgorithm::RsaPkcs1Sha384 => (
-            RemoteSignatureAlgorithm::RsaPkcs1Sha384,
+            SignatureScheme::RsaPkcs1(DigestHash::Sha384),
             MessageSignatureAlgorithm::RsaPkcs1Sha384,
         ),
         SignatureAlgorithm::EcdsaSha256 => (
-            RemoteSignatureAlgorithm::EcdsaSha256,
+            SignatureScheme::EcdsaHashed(DigestHash::Sha256),
             MessageSignatureAlgorithm::EcdsaSha256Raw,
         ),
         SignatureAlgorithm::EcdsaSha384 => (
-            RemoteSignatureAlgorithm::EcdsaSha384,
+            SignatureScheme::EcdsaHashed(DigestHash::Sha384),
             MessageSignatureAlgorithm::EcdsaSha384Raw,
         ),
     }
@@ -549,11 +551,16 @@ fn prepare_document(
     )
     .map_err(SignErrorKind::Document)?;
     let (name, contained_files) = phone_names(&plan, &options)?;
-    let (algorithm, verifier) = phone_algorithm(parameters.signature_algorithm);
+    let (scheme, verifier) = phone_scheme(parameters.signature_algorithm);
+    if !scheme.supports_key_profile(certificate.key_profile) {
+        return Err(SignErrorKind::PhoneCertificate(
+            PhoneCertificateError::UnsupportedKey,
+        ));
+    }
     let digest = parameters.digest_algorithm.digest(plan.to_be_signed());
-    let request = SignatureRequest::new(certificate.key_profile, algorithm, digest).map_err(
-        |_incompatible| SignErrorKind::PhoneCertificate(PhoneCertificateError::UnsupportedKey),
-    )?;
+    let request = SignatureRequest::new(scheme, digest).map_err(|_incompatible| {
+        SignErrorKind::PhoneCertificate(PhoneCertificateError::UnsupportedKey)
+    })?;
     Ok(PreparedDocument {
         options,
         input_len,
@@ -621,7 +628,14 @@ fn batch_of(
     let Some(first) = prepared.first() else {
         return Err(SignErrorKind::NoDocuments);
     };
-    let algorithm = first.phone_document.request.algorithm();
+    let algorithm = first
+        .phone_document
+        .request
+        .scheme()
+        .named_algorithm()
+        .ok_or(SignErrorKind::PhoneCertificate(
+            PhoneCertificateError::UnsupportedKey,
+        ))?;
     Ok(PhoneSigningBatch {
         key_profile: certificate.key_profile,
         algorithm,
