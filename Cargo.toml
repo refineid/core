@@ -6,6 +6,7 @@ members = [
     "crates/auth",
     "crates/ber",
     "crates/build-number",
+    "crates/card-ops",
     "crates/ccid",
     "crates/cms",
     "crates/digest",

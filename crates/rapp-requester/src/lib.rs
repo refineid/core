@@ -26,6 +26,7 @@ pub mod message;
 pub mod offer;
 pub mod operations;
 pub mod persistence;
+pub mod phone_sign;
 pub mod presence;
 pub mod profiles;
 pub mod store;

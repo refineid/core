@@ -1,0 +1,31 @@
+[package]
+name = "refineid-card-ops"
+description = "Shared workstation FINEID and Estonian eID card inspection, reader selection, and PIN management workflows."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+refineid-apdu.workspace = true
+refineid-atr.workspace = true
+refineid-auth.workspace = true
+refineid-cms.workspace = true
+refineid-pace.workspace = true
+refineid-pcsc.workspace = true
+refineid-pkcs15.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+const-oid.workspace = true
+refineid-ber.workspace = true
+refineid-cms = { workspace = true, features = ["testkit"] }
+refineid-pace = { workspace = true, features = ["testkit"] }

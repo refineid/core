@@ -111,6 +111,19 @@ impl PairingRecord {
         }
     }
 
+    /// Whether the pairing is storage-confirmed and not forgotten, so it may
+    /// serve sessions and card operations.
+    #[must_use]
+    pub const fn serves(&self) -> bool {
+        matches!(self.state(), PairingState::PairedDisconnected)
+    }
+
+    /// Profiles granted to this pairing.
+    #[must_use]
+    pub fn granted_profiles(&self) -> &[refineid_rapp::ProfileName] {
+        self.pairing.profiles()
+    }
+
     /// The name the phone last sent for itself (section 4.3 item 4).
     #[must_use]
     pub const fn peer_display_name(&self) -> &DisplayName {
