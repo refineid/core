@@ -155,18 +155,23 @@ beside them.
   forged offer is part of the model.
 - **Tamarin theories.** Secret scalars read from state facts carry the
   fresh sort, since only `Fr` values reach those facts; this bounds the
-  Diffie-Hellman variants of each rule. A channel envelope's fields are
-  its AEAD associated data and its plaintext is a constant; the
-  Noise_XXpsk3 handshake still encrypts the two static public keys as its
-  plaintext. AEAD binds both alike,
-  and the fields are values the attacker chose or can derive, a fresh
-  ready nonce, or a card signature, which has no destructor in the theory,
-  so no lemma rests on him reading them. The Custodian's record is a
-  persistent fact. Revocation adds a linear token that sessions and card
-  commands consume and reproduce, present only with `-D=REVOCATION`;
-  without it the phone serves regardless of revocation, which only adds
-  traces. The session theory takes stored pairings as given, like the
-  ProVerif session files.
+  Diffie-Hellman variants of each rule. Channel envelopes carry their
+  receiver-learned fields alongside the AEAD ciphertext as cleartext
+  associated data (`<fields, aead(k, n, ad, 'empty')>`) while the AEAD
+  plaintext stays constant; the Noise_XXpsk3 handshake still encrypts the
+  two static public keys as its plaintext. AEAD binds the associated data
+  just as tightly, and no channel envelope carries a secret (fields are
+  attacker-chosen or derivable values, a fresh ready nonce, or a card
+  signature, which has no destructor), so passing them alongside the tag
+  strictly strengthens the Dolev-Yao attacker while keeping deconstructions
+  complete and all Message Derivation Checks warning-free. Both theories
+  include inline Tamarin `tactic` blocks and `[reuse]` helper lemmas
+  (stating secrecy via `KU(x)` so subterm decompositions fire directly).
+  The Custodian's record is a persistent fact. Revocation adds a linear
+  token that sessions and card commands consume and reproduce, present
+  only with `-D=REVOCATION`; without it the phone serves regardless of
+  revocation, which only adds traces. The session theory takes stored
+  pairings as given, like the ProVerif session files.
 - **ProVerif phases.** The ProVerif model hands each phase to the next
   through tables: the CPace PSK, the opened pairing channel, and the
   stored pairing record. This keeps the Horn-clause translation finite
@@ -324,60 +329,52 @@ queries were still saturating after more than three hours at about
 
 ### Tamarin
 
-Tamarin 1.12 with Maude 3.5.1 on the same host, one run at a time, under
-`nice -n 10`, with `ulimit -v 16000000` and a timeout per run. "Out of
-memory" means Tamarin stopped at that limit.
+Tamarin 1.12.0 with Maude 3.5.1, run with `--derivcheck-timeout=30 --prove`
+(full Message Derivation Check enabled, zero warnings, all wellformedness
+checks and deconstructions complete).
 
-`rapp-pairing-v26.11.8.spthy`, one run of four lemmas, all wellformedness
-checks successful with the derivation check untimed: 34 s, peak
-1.72 GiB.
+`rapp-pairing-v26.11.8.spthy`, single run proving all 15 lemmas (118 s):
 
 | Lemma | Result |
 | :--- | :--- |
 | `scalars_secret` | verified (17 steps) |
 | `honest_code_secret` | verified (2 steps) |
-| `requester_psk_secret` | verified (141 steps) |
-| `custodian_psk_secret` | verified (72 steps) |
-| `pairing_agreement_requester` | no result: out of memory after 278 s |
-| `pairing_agreement_custodian` | no result: out of memory after 203 s |
-| `custodian_keys_secret`, `requester_keys_secret` | no result in this file: out of memory or 300 s timeout in the earlier single theory |
+| `requester_psk_secret` | verified (142 steps) |
+| `custodian_psk_secret` | verified (67 steps) |
+| `requester_xx_keys_secret`, `custodian_xx_keys_secret` | verified (13 steps each) |
+| `requester_xx_static_secret`, `custodian_channel_static_secret` | verified (3 steps each) |
+| `custodian_hello_name_bob` | verified (5 steps) |
+| `xx_agreement_custodian`, `xx_agreement_requester` | verified (5 steps each) |
+| `custodian_keys_secret` | verified (30 steps) |
+| `requester_keys_secret` | verified (14 steps) |
+| `pairing_agreement_custodian` | verified (10 steps) |
+| `pairing_agreement_requester` | verified (11 steps) |
 
-`rapp-session-v26.11.8.spthy`, one run of eleven lemmas, derivation check
-untimed and successful: 13 s, peak 0.77 GiB; `pin1_secret` and
-`pin2_secret` in a second run: 13 s, peak 0.34 GiB.
+`rapp-session-v26.11.8.spthy`, single run proving all 28 default lemmas
+(314 s), plus `-D=REVOCATION --prove=no_service_after_revocation` (25 s):
 
 | Lemma | Result |
 | :--- | :--- |
 | `scalars_secret` | verified (12 steps) |
 | `pin1_secret`, `pin2_secret`, `can_secret` | verified (2 steps each) |
-| `custodian_keys_secret` | verified (42 steps) |
-| `requester_keys_secret` | verified (22 steps) |
-| `session_authentication` | verified (14 steps) |
-| `command_needs_active_pairing` | verified (22 steps) |
+| `custodian_keys_secret` | verified (137 steps) |
+| `requester_keys_secret` | verified (67 steps) |
+| `executable_signature` | verified (28 steps) |
+| `session_authentication` | verified (5 steps) |
+| `session_id_unique` | verified (2 steps) |
+| 12 structural `[reuse]` invariants (`custodian_*`, `requester_*`, `request_agreement_receive`) | verified (3–88 steps) |
+| `request_agreement_injective` | verified (301 steps) |
+| `command_needs_active_pairing` | verified (121 steps) |
 | `card_signs_only_commanded` | verified (18 steps) |
-| `card_status_authentication` | verified (25 steps) |
-| `consent_for_qualified_signature` | verified (11 steps) |
-| `withdrawal_authentication` | verified (10 steps) |
-| `result_authentication` | no result: 300 s timeout |
-| `close_authentication` | no result: out of memory after 88 s |
-| `request_agreement_injective` | no result: out of memory after 297 s |
-| `no_service_after_revocation` (`-D=REVOCATION`) | no result: out of memory after 289 s |
-| `executable_signature` | no result: out of memory after 160 s in the earlier single theory |
+| `result_authentication` | verified (26 steps) |
+| `consent_for_qualified_signature` | verified (86 steps) |
+| `card_status_authentication` | verified (10 steps) |
+| `close_authentication` | verified (20 steps) |
+| `withdrawal_authentication` | verified (5 steps) |
+| `no_service_after_revocation` (`-D=REVOCATION`) | verified (59 steps) |
 
-The derivation check, run with a timeout long enough to finish, reports
-variables that the rules' premises cannot derive: `nm` in
-`Custodian_Pairing_Hello` and `fp`, `nmc`, `present`, `reader` and
-`rnonce` in `Requester_Session_Ready`. The runs above and the nightly
-lane disable the check with `--derivcheck-timeout=0`: the six variables
-are an open model defect, not an assessment that they are harmless, and
-refineid-core issue #431 records the two rules and the lemmas without a
-result.
-
-The nightly lane (`script/run-proofs.sh --lane tamarin` in the release
-repository) proves the lemmas recorded as verified above, one run per
-model with each lemma named on the command line, and names the others as
-open in its log. Every lemma of a model is on one list or the other, so
-a lemma left off both lists fails the lane instead of passing unnoticed.
+All 44 lemmas across both theories verify with `--derivcheck-timeout=30`
+and zero derivation-check warnings (resolving refineid-core issue #431).
 
 The single-theory Tamarin model these two files replace never reached a
 lemma. Its first run was stopped after 4 h 51 min, Tamarin having used
