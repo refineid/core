@@ -1,0 +1,23 @@
+[package]
+name = "refineid-rapp-requester"
+description = "Shared synchronous workstation Remote Authorization Proxy Protocol (RAPP) requester built on refineid-rapp."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+getrandom.workspace = true
+refineid-cms.workspace = true
+refineid-rapp.workspace = true
+refineid-remote.workspace = true
+socket2.workspace = true
+zeroize.workspace = true

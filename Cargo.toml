@@ -15,6 +15,7 @@ members = [
     "crates/pkcs11",
     "crates/pkcs15",
     "crates/rapp",
+    "crates/rapp-requester",
     "crates/remote",
     "crates/scs",
     "crates/sign",
@@ -45,6 +46,7 @@ refineid-doc-sign = { path = "crates/doc-sign" }
 refineid-pace = { path = "crates/pace" }
 refineid-pcsc = { path = "crates/pcsc" }
 refineid-pkcs15 = { path = "crates/pkcs15" }
+refineid-rapp = { path = "crates/rapp" }
 refineid-remote = { path = "crates/remote" }
 refineid-sign = { path = "crates/sign" }
 refineid-x509 = { path = "crates/x509" }
@@ -113,6 +115,9 @@ subtle = "2"
 rustc_lexer = "0.1"
 serde = "1"
 serde_json = "1"
+# Cross-platform UDP multicast socket options (SO_REUSEADDR / SO_REUSEPORT)
+# for mDNS/DNS-SD discovery in crates/rapp-requester.
+socket2 = { version = "0.6", features = ["all"] }
 # Reads Documentation/protocols/rapp-state-machine-*.yaml in the model
 # conformance test; the rapp crate itself never parses YAML.
 serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }

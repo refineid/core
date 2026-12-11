@@ -1,109 +1,55 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Typed remote-operation vocabulary for the Remote Authorization Proxy
-//! Protocol (RAPP).
+//! Typed remote-signing seam shared by `refineid-pkcs11`, `refineid-doc-sign`,
+//! and remote RAPP requesters.
 //!
-//! RAPP lets a machine without a card reader ask the holder's phone for a
-//! typed credential operation; the phone talks to the card and returns
-//! only the profile-defined result. This crate is the closed vocabulary of
-//! those operations -- the credential-profile, action, key-profile, and
-//! signature-algorithm registries of RAPP, with their invariants carried by
-//! construction: a [`SignatureRequest`] carries the digest and, where the
-//! caller named a hash, that hash; where no hash was named (such as
-//! PKCS#11 `CKM_ECDSA`), it carries the digest's length as a length and
-//! nothing about the key profile or curve. Consent display text cannot be
-//! empty or unbounded.
+//! This crate intentionally holds only the zero-crypto, transport-agnostic
+//! signing-request vocabulary (`SignatureRequest`, `SignatureScheme`,
+//! `DigestHash`, `DigestLength`, `DisplayText`, `RemoteKeyProfile`, and
+//! `RemoteSignatureAlgorithm`) so PKCS#11 and document signing can exchange
+//! validated signing requests with a remote host without depending on Noise,
+//! sockets, or the full RAPP protocol engine (`refineid-rapp`).
 //!
-//! The crate deliberately holds names and invariants only. Wire encoding,
-//! cryptographic channels, transports, engines, and stores live outside
-//! this core; a local card session and a remote requester share this
-//! vocabulary so an operation means the same thing on both paths. No CAN,
-//! PIN, or PUK value has any representation here: RAPP never transports
-//! them.
+//! No CAN, PIN, or PUK value has any representation here: RAPP never
+//! transports them.
 
 use core::fmt;
+use core::ops::RangeInclusive;
 
 use refineid_digest::{SHA256_LEN, SHA384_LEN, SHA512_LEN};
 
 /// SHA-224 digest length in bytes (FIPS 180-4 section 1: a 224-bit digest).
 pub const SHA224_LEN: usize = 28;
 
-/// Maximum UTF-8 bytes of one consent display text (RAPP 26.8.17.135
-/// section 7.4, `MAX_TEXT_SIZE`).
-pub const DISPLAY_TEXT_MAX: usize = 4_096;
+/// Maximum UTF-8 bytes of one consent display text (RAPP v26.11.8
+/// sections 9.2, 9.3, and 11 item 1).
+pub const DISPLAY_TEXT_MAX: usize = 256;
 
-/// The closed credential-profile registry (RAPP section 13.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RemoteProfile {
-    /// Inspect supported card and retry state.
-    CardStatus,
-    /// Browser or application authentication.
-    Authentication,
-    /// Qualified document signing.
-    DocumentSigning,
-}
+/// Unicode `Cf` soft hyphen (U+00AD).
+const SOFT_HYPHEN: char = '\u{00AD}';
+/// Unicode `Cf` Arabic letter mark (U+061C).
+const ARABIC_LETTER_MARK: char = '\u{061C}';
+/// Unicode `Cf` Mongolian vowel separator (U+180E).
+const MONGOLIAN_VOWEL_SEPARATOR: char = '\u{180E}';
+/// Unicode `Cf` zero-width space, joiners, and direction marks.
+const ZERO_WIDTH_AND_MARKS: RangeInclusive<char> = '\u{200B}'..='\u{200F}';
+/// Unicode `Zl` line separator (U+2028).
+const LINE_SEPARATOR: char = '\u{2028}';
+/// Unicode `Zp` paragraph separator (U+2029).
+const PARAGRAPH_SEPARATOR: char = '\u{2029}';
+/// Unicode `Cf` bidirectional embeddings and overrides.
+const BIDI_EMBEDDINGS_AND_OVERRIDES: RangeInclusive<char> = '\u{202A}'..='\u{202E}';
+/// Unicode `Cf` word joiner and invisible math operators.
+const WORD_JOINER_AND_INVISIBLES: RangeInclusive<char> = '\u{2060}'..='\u{2064}';
+/// Unicode `Cf` bidirectional isolates.
+const BIDI_ISOLATES: RangeInclusive<char> = '\u{2066}'..='\u{2069}';
+/// Unicode `Cf` byte order mark / zero-width no-break space (U+FEFF).
+const BYTE_ORDER_MARK: char = '\u{FEFF}';
+/// Unicode `Cf` deprecated tag characters.
+const TAG_CHARACTERS: RangeInclusive<char> = '\u{E0000}'..='\u{E007F}';
 
-impl RemoteProfile {
-    /// The registered profile name.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::CardStatus => "fi.refineid.card-status.v1",
-            Self::Authentication => "fi.refineid.authentication.v1",
-            Self::DocumentSigning => "fi.refineid.document-signing.v1",
-        }
-    }
-
-    /// Parses a registered profile name.
-    ///
-    /// # Errors
-    ///
-    /// Fails on any name outside the closed registry.
-    pub fn parse(name: &str) -> Result<Self, RemoteOperationError> {
-        match name {
-            "fi.refineid.card-status.v1" => Ok(Self::CardStatus),
-            "fi.refineid.authentication.v1" => Ok(Self::Authentication),
-            "fi.refineid.document-signing.v1" => Ok(Self::DocumentSigning),
-            _ => Err(RemoteOperationError::UnknownName),
-        }
-    }
-}
-
-/// Certificate selected for a public-data read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CertificateKind {
-    /// The authentication certificate, associated with PIN 1.
-    Authentication,
-    /// The qualified-signature certificate, associated with PIN 2.
-    Signature,
-}
-
-impl CertificateKind {
-    /// The registered wire text of the kind.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Authentication => "authentication",
-            Self::Signature => "signature",
-        }
-    }
-
-    /// Parses a registered certificate kind.
-    ///
-    /// # Errors
-    ///
-    /// Fails on any name outside the closed registry.
-    pub fn parse(name: &str) -> Result<Self, RemoteOperationError> {
-        match name {
-            "authentication" => Ok(Self::Authentication),
-            "signature" => Ok(Self::Signature),
-            _ => Err(RemoteOperationError::UnknownName),
-        }
-    }
-}
-
-/// The closed public-key profile registry (RAPP section 13.2.1).
+/// The closed public-key profile registry (RAPP v26.11.8 section 9.2).
 ///
 /// The requester asserts the profile it expects; the phone independently
 /// resolves the card certificate and refuses a mismatch before any PIN or
@@ -236,9 +182,8 @@ impl RemoteSignatureAlgorithm {
     }
 }
 
-/// Bounded, non-empty consent display text: a relying-party origin or a
-/// document name. The phone shows this text to the holder; nothing else
-/// about the request is human-readable.
+/// Bounded, single-line, non-blank consent display text (RAPP v26.11.8
+/// sections 9.2, 9.3, and 11 item 1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayText(String);
 
@@ -247,14 +192,18 @@ impl DisplayText {
     ///
     /// # Errors
     ///
-    /// Fails when the text is empty or exceeds [`DISPLAY_TEXT_MAX`] UTF-8
-    /// bytes.
+    /// Fails when the text is empty/blank, exceeds [`DISPLAY_TEXT_MAX`] UTF-8
+    /// bytes, or contains control, separator, bidirectional, or invisible
+    /// format code points.
     pub fn new(text: String) -> Result<Self, RemoteOperationError> {
-        if text.is_empty() {
+        if text.is_empty() || text.trim().is_empty() {
             return Err(RemoteOperationError::EmptyDisplayText);
         }
         if text.len() > DISPLAY_TEXT_MAX {
             return Err(RemoteOperationError::DisplayTextTooLong);
+        }
+        if text.chars().any(is_forbidden_display_code_point) {
+            return Err(RemoteOperationError::InvalidDisplayText);
         }
         Ok(Self(text))
     }
@@ -264,6 +213,24 @@ impl DisplayText {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+fn is_forbidden_display_code_point(code_point: char) -> bool {
+    code_point.is_control()
+        || matches!(
+            code_point,
+            SOFT_HYPHEN
+                | ARABIC_LETTER_MARK
+                | MONGOLIAN_VOWEL_SEPARATOR
+                | BYTE_ORDER_MARK
+                | LINE_SEPARATOR
+                | PARAGRAPH_SEPARATOR
+        )
+        || ZERO_WIDTH_AND_MARKS.contains(&code_point)
+        || BIDI_EMBEDDINGS_AND_OVERRIDES.contains(&code_point)
+        || WORD_JOINER_AND_INVISIBLES.contains(&code_point)
+        || BIDI_ISOLATES.contains(&code_point)
+        || TAG_CHARACTERS.contains(&code_point)
 }
 
 /// Hash algorithm explicitly named by a signature request.
@@ -562,81 +529,18 @@ impl SignatureRequest {
     }
 }
 
-/// One typed remote card operation of the closed action registry
-/// (RAPP section 13.2.1).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RemoteOperation {
-    /// Read activation and retry state without touching a credential.
-    InspectCard,
-    /// Read the public identity fields.
-    ReadIdentity,
-    /// Read one public certificate; owned by the profile whose key the
-    /// certificate serves, so a requester never learns a certificate whose
-    /// key it could not ask to use.
-    ReadCertificate(CertificateKind),
-    /// Authenticate a browser challenge after holder consent on the phone.
-    BrowserAuthenticate {
-        /// The requester's own label for what is asking; it names no site
-        /// and is not shown to the holder (RAPP section 11 item 1).
-        origin: DisplayText,
-        /// The validated digest-signing request.
-        request: SignatureRequest,
-    },
-    /// Sign a document digest after holder consent on the phone.
-    SignDocument {
-        /// Document name shown to the holder.
-        document_name: DisplayText,
-        /// The validated digest-signing request.
-        request: SignatureRequest,
-    },
-}
-
-impl RemoteOperation {
-    /// The credential profile that owns this action.
-    #[must_use]
-    pub const fn profile(&self) -> RemoteProfile {
-        match self {
-            Self::InspectCard | Self::ReadIdentity => RemoteProfile::CardStatus,
-            Self::ReadCertificate(CertificateKind::Authentication)
-            | Self::BrowserAuthenticate { .. } => RemoteProfile::Authentication,
-            Self::ReadCertificate(CertificateKind::Signature) | Self::SignDocument { .. } => {
-                RemoteProfile::DocumentSigning
-            }
-        }
-    }
-
-    /// The registered action name.
-    #[must_use]
-    pub const fn action(&self) -> &'static str {
-        match self {
-            Self::InspectCard => "inspect_card",
-            Self::ReadIdentity => "read_identity",
-            Self::ReadCertificate(_) => "read_certificate",
-            Self::BrowserAuthenticate { .. } => "browser_authenticate",
-            Self::SignDocument { .. } => "sign_document",
-        }
-    }
-
-    /// Whether the action carries a consequential credential command: a
-    /// PIN verification and a private-key operation on the card.
-    #[must_use]
-    pub const fn is_consequential(&self) -> bool {
-        matches!(
-            self,
-            Self::BrowserAuthenticate { .. } | Self::SignDocument { .. }
-        )
-    }
-}
-
 /// Why a vocabulary value could not be constructed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteOperationError {
     /// The name is outside its closed registry.
     UnknownName,
-    /// Consent display text was empty.
+    /// Consent display text was empty or blank.
     EmptyDisplayText,
     /// Consent display text exceeded [`DISPLAY_TEXT_MAX`] UTF-8 bytes.
     DisplayTextTooLong,
+    /// Consent display text contained a forbidden control, separator,
+    /// bidirectional, or invisible format character.
+    InvalidDisplayText,
     /// The signature scheme and hash combination is outside the closed registry.
     UnsupportedScheme,
     /// The digest length is not the scheme's registered length.
@@ -661,6 +565,9 @@ impl fmt::Display for RemoteOperationError {
             Self::DisplayTextTooLong => {
                 formatter.write_str("consent display text exceeds the bound")
             }
+            Self::InvalidDisplayText => {
+                formatter.write_str("consent display text contains a forbidden character")
+            }
             Self::UnsupportedScheme => {
                 formatter.write_str("signature scheme is outside the closed registry")
             }
@@ -684,9 +591,8 @@ mod tests {
     use refineid_digest::{SHA256_LEN, SHA384_LEN, SHA512_LEN, Sha256};
 
     use super::{
-        CertificateKind, DigestHash, DigestLength, DisplayText, RemoteKeyProfile, RemoteOperation,
-        RemoteOperationError, RemoteProfile, RemoteSignatureAlgorithm, SHA224_LEN,
-        SignatureRequest, SignatureScheme,
+        DigestHash, DigestLength, DisplayText, RemoteKeyProfile, RemoteOperationError,
+        RemoteSignatureAlgorithm, SHA224_LEN, SignatureRequest, SignatureScheme,
     };
 
     /// Deterministic non-secret test digest input.
@@ -697,6 +603,9 @@ mod tests {
 
     /// Deterministic non-zero filler byte for synthetic digest fixtures.
     const SYNTHETIC_DIGEST_BYTE: u8 = 0x5a;
+
+    /// Right-to-left override control character used to verify bidi rejection.
+    const BIDI_RLO: char = '\u{202E}';
 
     fn valid_request() -> SignatureRequest {
         SignatureRequest::rsa_pkcs1(
@@ -709,12 +618,17 @@ mod tests {
     #[test]
     fn registry_names_round_trip() {
         for profile in [
-            RemoteProfile::CardStatus,
-            RemoteProfile::Authentication,
-            RemoteProfile::DocumentSigning,
+            RemoteKeyProfile::EcdsaP256,
+            RemoteKeyProfile::EcdsaP384,
+            RemoteKeyProfile::Rsa2048,
+            RemoteKeyProfile::Rsa3072,
         ] {
-            assert_eq!(RemoteProfile::parse(profile.name()), Ok(profile));
+            assert_eq!(RemoteKeyProfile::parse(profile.name()), Ok(profile));
         }
+        assert_eq!(
+            RemoteKeyProfile::parse("ed25519"),
+            Err(RemoteOperationError::UnknownName)
+        );
         for algorithm in [
             RemoteSignatureAlgorithm::EcdsaSha224,
             RemoteSignatureAlgorithm::EcdsaSha256,
@@ -731,22 +645,9 @@ mod tests {
             );
         }
         assert_eq!(
-            RemoteProfile::parse("fi.refineid.apdu-tunnel.v1"),
+            RemoteSignatureAlgorithm::parse("rsa_pkcs1_sha1"),
             Err(RemoteOperationError::UnknownName)
         );
-    }
-
-    #[test]
-    fn certificate_reads_are_owned_by_the_key_matching_profile() {
-        assert_eq!(
-            RemoteOperation::ReadCertificate(CertificateKind::Authentication).profile(),
-            RemoteProfile::Authentication
-        );
-        assert_eq!(
-            RemoteOperation::ReadCertificate(CertificateKind::Signature).profile(),
-            RemoteProfile::DocumentSigning
-        );
-        assert!(!RemoteOperation::InspectCard.is_consequential());
     }
 
     #[test]
@@ -861,9 +762,13 @@ mod tests {
     }
 
     #[test]
-    fn display_text_is_bounded_and_non_empty() {
+    fn display_text_is_bounded_single_line_and_non_blank() {
         assert_eq!(
             DisplayText::new(String::new()),
+            Err(RemoteOperationError::EmptyDisplayText)
+        );
+        assert_eq!(
+            DisplayText::new("   ".to_owned()),
             Err(RemoteOperationError::EmptyDisplayText)
         );
         let oversized = "a".repeat(super::DISPLAY_TEXT_MAX + 1);
@@ -871,14 +776,15 @@ mod tests {
             DisplayText::new(oversized),
             Err(RemoteOperationError::DisplayTextTooLong)
         );
-        let origin =
-            DisplayText::new("kortti.tunnistautuminen.suomi.fi".to_owned()).expect("bounded text");
-        let operation = RemoteOperation::BrowserAuthenticate {
-            origin,
-            request: valid_request(),
-        };
-        assert_eq!(operation.action(), "browser_authenticate");
-        assert_eq!(operation.profile(), RemoteProfile::Authentication);
-        assert!(operation.is_consequential());
+        assert_eq!(
+            DisplayText::new("line1\nline2".to_owned()),
+            Err(RemoteOperationError::InvalidDisplayText)
+        );
+        assert_eq!(
+            DisplayText::new(format!("doc{BIDI_RLO}fdp.exe")),
+            Err(RemoteOperationError::InvalidDisplayText)
+        );
+        let origin = DisplayText::new("Firefox on work-laptop".to_owned()).expect("bounded text");
+        assert_eq!(origin.as_str(), "Firefox on work-laptop");
     }
 }

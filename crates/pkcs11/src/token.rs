@@ -2323,7 +2323,8 @@ fn remote_signature_request(
         | RemoteOperationError::UnsupportedDigestLength { .. } => CKR_DATA_LEN_RANGE,
         RemoteOperationError::UnknownName
         | RemoteOperationError::EmptyDisplayText
-        | RemoteOperationError::DisplayTextTooLong => CKR_DEVICE_ERROR,
+        | RemoteOperationError::DisplayTextTooLong
+        | RemoteOperationError::InvalidDisplayText => CKR_DEVICE_ERROR,
     })
 }
 
