@@ -586,8 +586,8 @@ fn exchange_credential<T: T0Transmitter>(
     command: CredentialCommand,
 ) -> Result<TransportOutcome, PcscError> {
     command.expose_wire(|wire| {
-        let t0_adapted = t0_adaptation(protocol, wire);
-        let bytes_to_send = t0_adapted.as_deref().unwrap_or(wire);
+        let t0_adapted = t0_adaptation(protocol, wire).map(zeroize::Zeroizing::new);
+        let bytes_to_send = t0_adapted.as_deref().map_or(wire, Vec::as_slice);
         run_t0_exchange(transmitter, bytes_to_send)
     })
 }

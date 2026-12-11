@@ -19,3 +19,4 @@ doctest = false
 refineid-apdu.workspace = true
 refineid-atr.workspace = true
 pcsc.workspace = true
+zeroize.workspace = true

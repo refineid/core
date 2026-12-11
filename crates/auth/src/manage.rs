@@ -79,8 +79,9 @@ pub enum ManageOutcome {
     Ok,
     /// The presented credential was wrong -- the current PIN for a change,
     /// or the PUK for an unblock. `retries_left` attempts remain on that
-    /// credential's own counter before it locks. Zero means the next
-    /// failure locks it, which for a PUK is terminal for the card.
+    /// credential's own counter before it locks. One means the next
+    /// failure locks it (which for a PUK is terminal for the card); zero
+    /// means no attempts remain.
     WrongCredential {
         /// Attempts remaining on the presented credential's counter.
         retries_left: PinRetries,

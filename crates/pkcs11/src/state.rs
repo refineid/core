@@ -499,20 +499,21 @@ impl ModuleState {
             return;
         };
         let id = self.remote_slot_for(&offer);
-        let objects = offer
-            .certificate()
-            .and_then(|certificate| remote_token_objects(offer.pair_id(), certificate).ok());
-        let Some(objects) = objects else {
+        let Some(certificate) = offer.certificate() else {
             self.withdraw_token(id);
             return;
         };
         let cached_same_certificate = self
             .token_cache
             .get(&id)
-            .is_some_and(|cached| cached.auth_cert_der() == objects.auth_cert_der());
+            .is_some_and(|cached| cached.auth_cert_der() == certificate.as_der());
         if cached_same_certificate {
             return;
         }
+        let Ok(objects) = remote_token_objects(offer.pair_id(), certificate) else {
+            self.withdraw_token(id);
+            return;
+        };
         self.withdraw_token(id);
         self.cache_token(id, objects);
         if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
