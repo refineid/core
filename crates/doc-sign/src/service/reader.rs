@@ -26,15 +26,14 @@ use super::{
 use crate::digest::Sha256;
 use crate::document::{self, DocumentPlan};
 use crate::identity::{CommonName, TokenSerial, render_token_serial};
-use crate::pin::{PinBytes, PinEntryError, PinPolicyReason, PinRole, PinSource};
+use crate::pin::{CardPin, PinEntryError, PinRole, PinSource};
 use crate::signed_name::BestSignatureTime;
 use refineid_apdu::iso7816::AbsolutePath;
 use refineid_apdu::status_word::StatusWord;
 use refineid_apdu::{Aid, CardTransport};
-use refineid_auth::credentials::{PIN_MAX_LENGTH, PIN_MIN_LENGTH};
 use refineid_auth::{
-    AuthError, CredentialInputError, Pin1, Pin2, PinOps as _, PinReferenceScheme, PinSlot,
-    RetryFloorRefusal, UnvalidatedSecret, VerifyOutcome, check_retry_floor_with_scheme,
+    AuthError, PinOps as _, PinReferenceScheme, PinSlot, RetryFloorRefusal, VerifyOutcome,
+    check_retry_floor_with_scheme,
 };
 use refineid_cms::x509::{
     Certificate, EcCurve, MessageSignatureAlgorithm, OwnedCert, PublicKeyAlgorithm,
@@ -167,15 +166,6 @@ pub enum ReaderSignError {
     Pin2ChangeRequired,
     /// The PIN entry produced no PIN; nothing was sent to the card.
     PinEntry(PinEntryError),
-    /// Local-policy rejection (PIN length / non-digit) before any
-    /// APDU went out. Counter is unaffected.
-    PinPolicy {
-        /// Which key's PIN was refused.
-        slot: SignSlot,
-        /// Specific local-policy failure (e.g. `TooShort`,
-        /// `NonDigit`).
-        reason: PinPolicyReason,
-    },
     /// Card returned an unexpected status word at one of the
     /// sign-chain stages.
     SignSw {
@@ -276,9 +266,6 @@ impl fmt::Display for ReaderSignError {
                 outcome: VerifyOutcome::Ok,
                 ..
             } => write!(f, "internal: PinRejected(Ok) is not an error state"),
-            Self::PinPolicy { slot, reason } => {
-                write!(f, "{} rejected locally: {reason}", slot.pin_label())
-            }
             Self::SignSw { stage, sw } => {
                 write!(f, "sign chain failed at {stage}: SW={sw:#06X}")
             }
@@ -345,27 +332,6 @@ impl From<SignErrorKind> for ReaderSignError {
     }
 }
 
-/// The local-policy refusal for a PIN that is not a valid `slot` PIN.
-/// Nothing has been sent to the card, so no retry is spent.
-fn pin_policy_refusal(slot: SignSlot, error: CredentialInputError) -> ReaderSignError {
-    let reason = match error {
-        CredentialInputError::NonDigit { .. } => PinPolicyReason::NonDigit,
-        CredentialInputError::WrongLength {
-            expected_min,
-            expected_max,
-            ..
-        } => PinPolicyReason::WrongLength {
-            min: expected_min,
-            max: expected_max,
-        },
-        CredentialInputError::Empty { .. } => PinPolicyReason::WrongLength {
-            min: PIN_MIN_LENGTH,
-            max: PIN_MAX_LENGTH,
-        },
-    };
-    ReaderSignError::PinPolicy { slot, reason }
-}
-
 /// Ask the card which reference numbering it speaks.
 ///
 /// A VERIFY status probe against an absent reference answers
@@ -402,13 +368,11 @@ fn unlock_slot_key<'t, T: CardTransport>(
     slot: SignSlot,
     scheme: PinReferenceScheme,
     key_reference: Option<SlotKeyReference>,
-    pin: &PinBytes,
+    pin: CardPin,
 ) -> Result<SigningKey<'t, T>, ReaderSignError> {
-    let secret = || UnvalidatedSecret::from_owned_bytes(pin.as_bytes().to_vec());
     let sign_scheme = SignScheme::from(scheme);
-    match slot.pin_role() {
-        PinRole::Pin1 => {
-            let pin1 = Pin1::reconstruct(secret()).map_err(|e| pin_policy_refusal(slot, e))?;
+    match (slot.pin_role(), pin) {
+        (PinRole::Pin1, CardPin::Pin1(pin1)) => {
             let outcome = transport
                 .verify_pin1_with_scheme(scheme, pin1)
                 .map_err(|e| match e {
@@ -435,8 +399,7 @@ fn unlock_slot_key<'t, T: CardTransport>(
                 }),
             }
         }
-        PinRole::Pin2 => {
-            let pin2 = Pin2::reconstruct(secret()).map_err(|e| pin_policy_refusal(slot, e))?;
+        (PinRole::Pin2, CardPin::Pin2(pin2)) => {
             let result = match key_reference {
                 Some(SlotKeyReference::Qualified(reference)) => {
                     transport.unlock_qualified_key_with_reference(sign_scheme, reference, pin2)
@@ -451,6 +414,7 @@ fn unlock_slot_key<'t, T: CardTransport>(
             };
             result.map_err(|e| unlock_err_to_kind(slot, e))
         }
+        _ => Err(ReaderSignError::PinEntry(PinEntryError::Unavailable)),
     }
 }
 
@@ -788,7 +752,7 @@ fn present_pin(
     slot: SignSlot,
     scheme: PinReferenceScheme,
     pin_status: refineid_auth::verify::PinStatus,
-    verify: impl FnOnce(&PinBytes) -> Result<Committed, ReaderSignError>,
+    verify: impl FnOnce(CardPin) -> Result<Committed, ReaderSignError>,
 ) -> Result<Committed, ReaderSignError> {
     let retry_limit = scheme.pin_retry_limit();
     if slot.pin_role() == PinRole::Pin1 {
@@ -835,7 +799,7 @@ fn commit_in_transaction<T: CardTransport>(
     transport: &mut T,
     slot: SignSlot,
     prepared: &Prepared,
-    pin: &PinBytes,
+    pin: CardPin,
     input_bytes: &[u8],
     input_sha256: Sha256,
 ) -> Result<Committed, ReaderSignError> {
@@ -1226,7 +1190,7 @@ fn commit_on_card<T: CardTransport>(
     transport: &mut T,
     slot: SignSlot,
     prepared: &Prepared,
-    pin: &PinBytes,
+    pin: CardPin,
     input_bytes: &[u8],
     input_sha256: Sha256,
 ) -> Result<Committed, ReaderSignError> {
@@ -1516,15 +1480,6 @@ mod tests {
     #[test]
     fn sign_chain_and_crypto_error_display() -> TestResult {
         check_true(
-            ReaderSignError::PinPolicy {
-                slot: SignSlot::Qualified,
-                reason: PinPolicyReason::NonDigit,
-            }
-            .to_string()
-            .contains("PIN2 rejected locally"),
-            "pin policy",
-        )?;
-        check_true(
             ReaderSignError::SignSw {
                 stage: "PSO:HASH",
                 sw: 0x6A80,
@@ -1661,11 +1616,12 @@ mod tests {
             CARD_CHANGED_DURING_PROMPT, ReaderSignError, Sha256, SignOptions, SignOutput,
             SignReport, SignSlot, SigningSession, commit_in_transaction, prepare_on_card, sign,
         };
-        use crate::pin::{PinBytes, PinEntryError, PinRole, PinSource, PromptedPin};
+        use crate::pin::{CardPin, PinEntryError, PinRole, PinSource, PromptedPin};
         use crate::test_util::{TempDir, TestResult, check, check_true};
         use crate::testkit::{
             CertificateSpec, FIXTURE_LAST_DAY, TestCurve, TestKey, certificate, day,
         };
+        use refineid_auth::UnvalidatedSecret;
 
         /// Synthetic reader name.
         const SYNTHETIC_READER: &str = "Synthetic Card Reader";
@@ -2080,7 +2036,7 @@ mod tests {
         }
 
         /// A boxed PIN prompt.
-        type Prompt = Box<dyn FnMut(PinRole) -> Result<PinBytes, PinEntryError>>;
+        type Prompt = Box<dyn FnMut(PinRole) -> Result<Vec<u8>, PinEntryError>>;
 
         /// A PIN source that counts its prompts and runs `during` inside
         /// each one.
@@ -2090,7 +2046,7 @@ mod tests {
             let source = PromptedPin::new(Box::new(move |_role| {
                 counter.set(counter.get().saturating_add(1));
                 during();
-                PinBytes::new(SYNTHETIC_PIN.to_vec()).map_err(PinEntryError::NotAPin)
+                Ok(SYNTHETIC_PIN.to_vec())
             }) as Prompt);
             (source, asked)
         }
@@ -2461,12 +2417,15 @@ mod tests {
             let mut card = SyntheticCard::served()?;
             let prepared = prepare_on_card(&mut card, &options, MESSAGE)?;
             card.0.instructions.borrow_mut().clear();
-            let pin = PinBytes::new(SYNTHETIC_PIN.to_vec())?;
+            let pin = CardPin::reconstruct(
+                PinRole::Pin2,
+                UnvalidatedSecret::from_owned_bytes(SYNTHETIC_PIN.to_vec()),
+            )?;
             let committed = commit_in_transaction(
                 &mut card,
                 SignSlot::Qualified,
                 &prepared,
-                &pin,
+                pin,
                 MESSAGE,
                 Sha256::of(MESSAGE),
             );
@@ -2818,8 +2777,9 @@ mod tests {
         use refineid_apdu::iso7816::SelectFile;
 
         use super::super::{SignSlot, unlock_slot_key};
-        use crate::pin::PinBytes;
+        use crate::pin::{CardPin, PinRole};
         use crate::test_util::{TestResult, check, check_true};
+        use refineid_auth::UnvalidatedSecret;
 
         /// Offset of P2 in a command APDU (ISO 7816-4 s5.1).
         const P2_INDEX: usize = 3;
@@ -2885,9 +2845,12 @@ mod tests {
                 (SignSlot::Authentication, PinSlot::Pin1),
             ] {
                 let mut card = Recorder::default();
-                let pin = PinBytes::new(LONGEST_PIN.to_vec())?;
+                let pin = CardPin::reconstruct(
+                    slot.pin_role(),
+                    UnvalidatedSecret::from_owned_bytes(LONGEST_PIN.to_vec()),
+                )?;
                 let scheme = PinReferenceScheme::Organizational;
-                drop(unlock_slot_key(&mut card, slot, scheme, None, &pin)?);
+                drop(unlock_slot_key(&mut card, slot, scheme, None, pin)?);
                 let [wire] = card.commands.as_slice() else {
                     return Err("one VERIFY".into());
                 };
@@ -2930,13 +2893,16 @@ mod tests {
                 PinReferenceScheme::Organizational,
             ] {
                 let mut card = Recorder::default();
-                let short = PinBytes::new(LONGEST_PIN[..short_length].to_vec())?;
+                let short = CardPin::reconstruct(
+                    PinRole::Pin2,
+                    UnvalidatedSecret::from_owned_bytes(LONGEST_PIN[..short_length].to_vec()),
+                )?;
                 drop(unlock_slot_key(
                     &mut card,
                     SignSlot::Qualified,
                     scheme,
                     None,
-                    &short,
+                    short,
                 )?);
                 let [wire] = card.commands.as_slice() else {
                     return Err("one VERIFY".into());
@@ -2953,7 +2919,11 @@ mod tests {
         #[test]
         fn a_pin_below_the_role_minimum_never_becomes_a_pin() -> TestResult {
             let shorter = LONGEST_PIN[..PIN_MIN_LENGTH - 1].to_vec();
-            check_true(PinBytes::new(shorter).is_err(), "refused at entry")
+            check_true(
+                CardPin::reconstruct(PinRole::Pin2, UnvalidatedSecret::from_owned_bytes(shorter))
+                    .is_err(),
+                "refused at entry",
+            )
         }
 
         #[test]
@@ -2961,7 +2931,11 @@ mod tests {
             let mut longer = LONGEST_PIN.to_vec();
             longer.extend_from_slice(&LONGEST_PIN[..1]);
             check(&longer.len(), &(PIN_MAX_LENGTH + 1), "fixture length")?;
-            check_true(PinBytes::new(longer).is_err(), "refused at entry")
+            check_true(
+                CardPin::reconstruct(PinRole::Pin2, UnvalidatedSecret::from_owned_bytes(longer))
+                    .is_err(),
+                "refused at entry",
+            )
         }
     }
 }

@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use sha2::{Digest, Sha256};
 
 use super::{
-    CPACE_KC2_SUITE, OFFER_ID_SIZE, OFFER_TTL_MS, OfferId, TransportCandidate, TransportProfile,
-    WIRE_VERSION, WireError, WireValue, decode_deterministic_cbor, encode_deterministic_cbor,
+    CPACE_KC2_SUITE, OFFER_ID_SIZE, OFFER_TTL_MS, OfferId, ProfileName, TransportCandidate,
+    TransportProfile, WIRE_VERSION, WireError, WireValue, decode_deterministic_cbor,
+    encode_deterministic_cbor,
 };
 
 /// Upper bound on an encoded offer: the 509-byte ATT value capacity at the
@@ -60,7 +61,7 @@ pub struct PairingOffer {
     /// Ordered supported cryptographic suites.
     pub suites: Vec<String>,
     /// Ordered offered credential-profile registry names.
-    pub profiles: Vec<String>,
+    pub profiles: Vec<ProfileName>,
     /// Registered entries of the transports the offer is served on.
     pub transports: Vec<TransportCandidate>,
     /// Offer lifetime, fixed at [`OFFER_TTL_MS`].
@@ -117,7 +118,7 @@ impl PairingOffer {
     /// validation.
     pub fn create(
         offer_id: OfferId,
-        profiles: Vec<String>,
+        profiles: Vec<ProfileName>,
         transports: &[TransportProfile],
     ) -> Result<Self, PairingOfferError> {
         let mut transports = transports.to_vec();
@@ -151,7 +152,7 @@ impl PairingOffer {
     pub fn reconstruct(
         offer_id: OfferId,
         suites: Vec<String>,
-        profiles: Vec<String>,
+        profiles: Vec<ProfileName>,
         transports: Vec<TransportCandidate>,
         offer_ttl_ms: u64,
     ) -> Result<Self, PairingOfferError> {
@@ -200,7 +201,10 @@ impl PairingOffer {
                 got: offer_id.len(),
             })?;
         let suites = take_text_array(&mut map, "suites")?;
-        let profiles = take_text_array(&mut map, "profiles")?;
+        let profiles = take_text_array(&mut map, "profiles")?
+            .into_iter()
+            .map(|name| ProfileName::parse(&name).ok_or(PairingOfferError::InvalidProfile))
+            .collect::<Result<Vec<_>, _>>()?;
         let transport_values = take_array(&mut map, "transports")?;
         let transports = transport_values
             .into_iter()
@@ -230,6 +234,11 @@ impl PairingOffer {
     fn validate(&self) -> Result<(), PairingOfferError> {
         if self.suites.is_empty() || self.profiles.is_empty() || self.transports.is_empty() {
             return Err(PairingOfferError::EmptyRequiredArray);
+        }
+        for (index, profile) in self.profiles.iter().enumerate() {
+            if self.profiles[..index].contains(profile) {
+                return Err(PairingOfferError::InvalidProfile);
+            }
         }
         if !self.suites.iter().any(|suite| suite == CPACE_KC2_SUITE) {
             return Err(PairingOfferError::MandatorySuiteMissing);
@@ -270,7 +279,12 @@ impl PairingOffer {
             ),
             (
                 "profiles".to_owned(),
-                WireValue::Array(self.profiles.iter().cloned().map(WireValue::Text).collect()),
+                WireValue::Array(
+                    self.profiles
+                        .iter()
+                        .map(|profile| WireValue::Text(profile.as_str().to_owned()))
+                        .collect(),
+                ),
             ),
             (
                 "transports".to_owned(),
@@ -444,6 +458,8 @@ pub enum PairingOfferError {
     EmptyRequiredArray,
     /// Offer omits the mandatory pairing suite.
     MandatorySuiteMissing,
+    /// A profile entry is unregistered or duplicated.
+    InvalidProfile,
     /// A transport entry is not the registered entry of a registered
     /// profile, or the entries are not sorted by profile without duplicates.
     InvalidTransport,
@@ -650,11 +666,8 @@ mod tests {
         encode_deterministic_cbor,
     };
 
-    fn profiles() -> Vec<String> {
-        ProfileName::ALL
-            .iter()
-            .map(|profile| profile.as_str().to_owned())
-            .collect()
+    fn profiles() -> Vec<ProfileName> {
+        ProfileName::ALL.to_vec()
     }
 
     fn offer(transports: &[TransportProfile]) -> PairingOffer {

@@ -1,6 +1,6 @@
-use refineid_doc_sign::pin::PinBytes;
+use refineid_doc_sign::pin::CardPin;
 
-fn duplicate(pin: &PinBytes) -> PinBytes {
+fn duplicate(pin: &CardPin) -> CardPin {
     pin.clone()
 }
 
