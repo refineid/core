@@ -17,7 +17,11 @@ workspace = true
 [dependencies]
 getrandom.workspace = true
 refineid-cms.workspace = true
+refineid-doc-sign = { workspace = true, default-features = false }
 refineid-rapp.workspace = true
 refineid-remote.workspace = true
 socket2.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+refineid-cms = { workspace = true, features = ["testkit"] }

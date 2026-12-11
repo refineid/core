@@ -1055,6 +1055,22 @@ name = "refineid-build-number"
 version = "26.12.11"
 
 [[package]]
+name = "refineid-card-ops"
+version = "26.12.11"
+dependencies = [
+ "const-oid",
+ "refineid-apdu",
+ "refineid-atr",
+ "refineid-auth",
+ "refineid-ber",
+ "refineid-cms",
+ "refineid-pace",
+ "refineid-pcsc",
+ "refineid-pkcs15",
+ "zeroize",
+]
+
+[[package]]
 name = "refineid-ccid"
 version = "26.12.11"
 dependencies = [
@@ -1220,6 +1236,7 @@ version = "26.12.11"
 dependencies = [
  "getrandom",
  "refineid-cms",
+ "refineid-doc-sign",
  "refineid-rapp",
  "refineid-remote",
  "socket2",
