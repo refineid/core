@@ -341,6 +341,7 @@ def routing_corpus(d):
     for e in d["discovery_acceptance"]:
         if e["name"] == "withdrawal-hint-is-not-a-discovery-hint":
             minute = e["published_epoch"] * DISCOVERY_EPOCH_SECONDS // WITHDRAWAL_COUNTER_SECONDS
+            e["withdrawal_counter"] = minute
             e["published_hint_hex"] = withdrawal_hint(withdrawal, e["withdrawal_instance_name"], minute).hex()
         else:
             e["published_hint_hex"] = published[e["published_epoch"]]
@@ -415,7 +416,7 @@ def ble_sar_corpus(d):
 def operation_corpus(d):
     d["format"] = "fi.refineid.rapp.operation-vectors"
     d["protocol_document_version"] = DOCUMENT
-    d["provenance"] = provenance("sections 7.1, 9 and 10.3: the CDDL of every operation message body")
+    d["provenance"] = provenance("sections 7.1, 9 and 10.3: the CDDL of every protocol message body")
     f = d["fixed_inputs"]
     card, auth, sign = "fi.refineid.card-status", "fi.refineid.authentication", "fi.refineid.document-signing"
     request_id, result_id, error_id = (h(f[k]) for k in ("operation_id_request", "operation_id_result", "operation_id_error"))
@@ -425,6 +426,37 @@ def operation_corpus(d):
                 "payload": payload, "expires_after_ms": f["expires_after_ms"]}
 
     package_payload = {"digest": h(f["digest_sha256"]), "algorithm": "rsa_pkcs1_sha256", "key_profile": "rsa_2048"}
+
+    def pairing_hello_body(transport_profile, requested_profiles=None, suite=PAIRING_SUITE):
+        body = {
+            "parameters": {
+                "version": VERSION,
+                "suite": suite,
+                "offer_hash": h(f["offer_hash"]),
+                "transport_profile": transport_profile,
+                "candidate_id": CANDIDATE[transport_profile],
+            },
+            "display_name": f["display_name"],
+            "platform": f["platform"],
+        }
+        if requested_profiles is not None:
+            body["requested_profiles"] = requested_profiles
+        return body
+
+    def session_ready_body(transport_profile=STREAM, suite=SESSION_SUITE, include_grants_hash=True, nonce=None):
+        parameters = {
+            "version": VERSION,
+            "suite": suite,
+            "transport_profile": transport_profile,
+            "candidate_id": CANDIDATE[transport_profile],
+        }
+        if include_grants_hash:
+            parameters["grants_hash"] = h(f["grants_hash"])
+        return {
+            "parameters": parameters,
+            "nonce": h(f["session_nonce"]) if nonce is None else nonce,
+            "display_name": f["display_name"],
+        }
 
     def result(status, error=None, response=None):
         body = {"operation_id": result_id, "status": status}
@@ -501,6 +533,14 @@ def operation_corpus(d):
         ("card-status-absent-no-reader", "CardStatus",
          card_status(False, False, bytes(len(fingerprint)))),
         ("pairing-stored", "PairingStored", {"pair_id": h(f["pair_id"])}),
+        ("pairing-hello-custodian", "PairingHello", pairing_hello_body(STREAM)),
+        ("pairing-hello-requester", "PairingHello", pairing_hello_body(BLE, f["granted_profiles"])),
+        ("pairing-confirm", "PairingConfirm", {"granted_profiles": f["granted_profiles"]}),
+        ("pairing-abort", "PairingAbort", {"reason": f["abort_reason"]}),
+        ("session-ready", "SessionReady", session_ready_body()),
+        ("session-hello", "SessionHello", {"display_name": f["display_name"]}),
+        ("liveness-ping", "LivenessPing", {"challenge": h(f["liveness_challenge"])}),
+        ("liveness-pong", "LivenessPong", {"challenge": h(f["liveness_challenge"])}),
     ]
     rejected = [
         ("card-status-present-without-fingerprint", "CardStatus",
@@ -515,6 +555,20 @@ def operation_corpus(d):
         ("result-unregistered-error", "OperationResult", result("rejected", "invalid_credential")),
         ("progress-unregistered-event", "OperationProgress", {"operation_id": result_id, "event": "unknown"}),
         ("error-unregistered-name", "Error", {"error_name": "unknown_operation", "message": "Unknown."}),
+        ("pairing-hello-missing-parameters", "PairingHello",
+         {"display_name": f["display_name"], "platform": f["platform"]}),
+        ("pairing-hello-wrong-suite", "PairingHello", pairing_hello_body(STREAM, suite=SESSION_SUITE)),
+        ("pairing-hello-empty-requested-profiles", "PairingHello", pairing_hello_body(BLE, [])),
+        ("pairing-confirm-empty-grants", "PairingConfirm", {"granted_profiles": []}),
+        ("pairing-confirm-duplicate-grants", "PairingConfirm", {"granted_profiles": [auth, auth]}),
+        ("pairing-confirm-unknown-profile", "PairingConfirm",
+         {"granted_profiles": ["fi.refineid.apdu-tunnel"]}),
+        ("pairing-confirm-extra-field", "PairingConfirm", {"granted_profiles": [auth], "extra": True}),
+        ("session-ready-short-nonce", "SessionReady",
+         session_ready_body(nonce=h(f["session_nonce"])[:SESSION_ID_SIZE])),
+        ("session-ready-wrong-suite", "SessionReady", session_ready_body(suite=PAIRING_SUITE)),
+        ("session-ready-missing-grants-hash", "SessionReady", session_ready_body(include_grants_hash=False)),
+        ("session-ready-extra-field", "SessionReady", {**session_ready_body(), "extra": True}),
     ]
     d["vectors"] = [{"name": n, "message_type": m, "body_hex": cbor(b).hex()} for n, m, b in vectors]
     d["rejected"] = [{"name": n, "message_type": m, "body_hex": cbor(b).hex()} for n, m, b in rejected]

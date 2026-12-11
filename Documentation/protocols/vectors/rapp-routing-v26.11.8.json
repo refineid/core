@@ -62,7 +62,8 @@
       "published_hint_hex": "05f4a939a170e513",
       "requester_epoch": 1990560,
       "expected": "rejected",
-      "withdrawal_instance_name": "refineid-7f2a1c84"
+      "withdrawal_instance_name": "refineid-7f2a1c84",
+      "withdrawal_counter": 29858400
     }
   ],
   "routing_tag": [

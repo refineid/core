@@ -5,8 +5,9 @@
 //! against their corpus.
 
 use refineid_rapp::{
-    AnnouncementCandidate, DiscoveryKey, DiscoveryRecord, PairId, RoutingKey, RoutingPreamble,
-    RoutingReplayCache, SessionRouting, TransportProfile, discovery_epoch,
+    AnnouncementCandidate, DISCOVERY_HINT_EPOCH_SECONDS, DiscoveryKey, DiscoveryRecord,
+    InstanceName, PairId, RoutingKey, RoutingPreamble, RoutingReplayCache, SessionRouting,
+    TransportProfile, WITHDRAWAL_COUNTER_SECONDS, WithdrawalKey, discovery_epoch,
     noise::x25519_public_key, route_session,
 };
 use serde::Deserialize;
@@ -68,9 +69,14 @@ struct HintVector {
 #[derive(Deserialize)]
 struct AcceptanceVector {
     name: String,
+    published_epoch: u64,
     published_hint_hex: String,
     requester_epoch: u64,
     expected: String,
+    #[serde(default)]
+    withdrawal_instance_name: Option<String>,
+    #[serde(default)]
+    withdrawal_counter: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -197,7 +203,31 @@ fn discovery_acceptance_follows_the_corpus() {
         &keys.custodian_public,
     )
     .expect("key");
+    let withdrawal = WithdrawalKey::from_parts(
+        keys.pair_id,
+        &keys.custodian_private,
+        &keys.requester_public,
+    )
+    .expect("withdrawal key");
     for vector in corpus().discovery_acceptance {
+        if let Some(instance_name) = vector.withdrawal_instance_name.as_deref() {
+            let counter = vector
+                .withdrawal_counter
+                .expect("withdrawal cross-domain vector must pin its withdrawal_counter");
+            assert_eq!(
+                counter,
+                vector.published_epoch * DISCOVERY_HINT_EPOCH_SECONDS / WITHDRAWAL_COUNTER_SECONDS,
+                "{}",
+                vector.name
+            );
+            let instance = InstanceName::new(instance_name).expect("valid instance name");
+            assert_eq!(
+                hex::encode(withdrawal.hint(&instance, counter)),
+                vector.published_hint_hex,
+                "{}",
+                vector.name
+            );
+        }
         let accepted =
             requester.matches(&array(&vector.published_hint_hex), vector.requester_epoch);
         assert_eq!(accepted, vector.expected == "accepted", "{}", vector.name);
