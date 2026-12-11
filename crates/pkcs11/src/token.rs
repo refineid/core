@@ -11,12 +11,16 @@
 //! public key ([`ObjectKind::PublicKey`], handle [`OBJ_PUBLIC_KEY`],
 //! for consumers such as p11tool / libp11 that enumerate public
 //! keys), its auth private key ([`ObjectKind::PrivateKey`], handle
-//! [`OBJ_PRIVATE_KEY`]), dynamic CA certificates read from card silicon
-//! and persisted cache ([`ObjectKind::Ca`], handles starting at [`OBJ_CA_BASE`]),
-//! and for each CA certificate an NSS trust record ([`ObjectKind::Trust`],
-//! the handle range after the CA certificates) that marks it a trust
-//! anchor for client authentication and email only, for exactly as
-//! long as the CA certificate object itself exists. The profile object
+//! [`OBJ_PRIVATE_KEY`]), dynamic CA certificates in the leaf's chain
+//! sourced from the verified EU Trusted List cache and optional
+//! in-memory on-card CA slots ([`ObjectKind::Ca`], handles starting at
+//! [`OBJ_CA_BASE`]), and for each CA certificate an NSS trust record
+//! ([`ObjectKind::Trust`], the handle range after the CA certificates).
+//! Only a CA certificate matching an active, unexpired `CA/QC` anchor
+//! in the cryptographically verified EU Trusted List cache receives
+//! `TrustedDelegator` for client authentication and email; every other
+//! CA certificate is exposed strictly for chain building with
+//! `MustVerifyTrust` across all four purposes. The profile object
 //! is what lets NSS search the certificates and trust records as soon
 //! as the card is present rather than after a login.
 //! All authentication objects carry the same [`crate::ck::CKA_ID`] so NSS
@@ -28,7 +32,6 @@
 //! shares the reader.
 
 use alloc::collections::BTreeMap;
-use std::io::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -42,10 +45,15 @@ use refineid_auth::{
 };
 use refineid_cms::container::{EcdsaP384, RsaPkcs1Sha256, Signature};
 use refineid_cms::x509::{
-    Certificate, EcCurve, Name, OwnedCert, PublicKeyAlgorithm, SpkiDer, extract_rsa_public_key,
+    Certificate, DateTime, EcCurve, Name, OwnedCert, PublicKeyAlgorithm, SpkiDer,
+    extract_rsa_public_key,
 };
 use refineid_digest::{
     Md5, SHA256_LEN, SHA384_LEN, SHA512_LEN, Sha1, Sha224, Sha256, Sha384, Sha512,
+};
+use refineid_doc_sign::verification::trusted_list::{
+    cache::{ListCache, Refresh, certificate_issuing_ders, run_anchors},
+    lotl_signers,
 };
 use refineid_pcsc::{PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId};
 use refineid_pkcs15::{
@@ -347,8 +355,8 @@ impl PersonalCode {
     }
 }
 
-/// A parsed and verified CA certificate object on the token, with the
-/// digests of its DER that its NSS trust record carries.
+/// A parsed CA certificate object on the token, with its NSS trust
+/// record and the digests of its DER that NSS keys trust records on.
 #[derive(Debug, Clone)]
 pub struct CaObject {
     cert: OwnedCert,
@@ -361,6 +369,8 @@ pub struct CaObject {
     /// [`CKA_NSS_CERT_MD5_HASH`]: MD5 of the whole certificate DER, a
     /// lookup key NSS carries on every trust record and nothing more.
     der_md5: Md5,
+    /// Per-purpose NSS trust levels asserted for this certificate.
+    trust: NssTrustRecord,
 }
 
 /// `commonName` OID (X.520, 2.5.4.3).
@@ -416,7 +426,19 @@ fn extract_common_name(name: &Name<'_>) -> Option<String> {
 }
 
 impl CaObject {
+    /// Construct a CA object exposed strictly for chain building,
+    /// asserting no delegator trust on any NSS purpose.
     pub(crate) fn new(cert: OwnedCert) -> Self {
+        Self::with_trust(cert, UNVERIFIED_CA_TRUST)
+    }
+
+    /// Construct a CA object that matched an active, unexpired `CA/QC`
+    /// entry in the cryptographically verified EU Trusted List cache.
+    pub(crate) fn eu_trusted_list_anchor(cert: OwnedCert) -> Self {
+        Self::with_trust(cert, EU_TRUSTED_LIST_CA_TRUST)
+    }
+
+    fn with_trust(cert: OwnedCert, trust: NssTrustRecord) -> Self {
         let view = cert.view();
         let label =
             extract_common_name(&view.subject).unwrap_or_else(|| "CA Certificate".to_owned());
@@ -431,7 +453,13 @@ impl CaObject {
             serial_der,
             der_sha1,
             der_md5,
+            trust,
         }
+    }
+
+    #[must_use]
+    const fn trust(&self) -> NssTrustRecord {
+        self.trust
     }
 
     #[must_use]
@@ -466,9 +494,7 @@ impl CaObject {
 /// 3. Total operations — no indexing panics, no out-of-bounds states.
 /// 4. At most [`MAX_CA_OBJECTS`] certificates, so every index has a
 ///    certificate handle and a trust handle in their ranges; a
-///    certificate offered to a full store is not admitted. The two
-///    sources are each bounded below that: the persisted cache by
-///    [`MAX_CA_CERTS`], the card by [`ON_CARD_CA_SLOTS`].
+///    certificate offered to a full store is not admitted.
 #[derive(Debug, Default, Clone)]
 pub struct RefinedTrustStore {
     distinct_anchors: Vec<CaObject>,
@@ -645,18 +671,24 @@ struct NssTrustRecord {
     email_protection: NssTrustLevel,
 }
 
-/// The trust every CA certificate on this token carries: an anchor for
-/// the holder's own uses of the card, TLS client authentication and
-/// email, and no assertion for the purposes the card has nothing to
-/// do with, TLS server authentication and code signing. The DVV roots
-/// are in no Mozilla-derived root store, and this token does not add
-/// them to one: a web site chaining to the DVV root stays unverified.
-///
-/// In NSS's own flags (`lib/pki/certificate.c`,
-/// `nssTrust_ToCERTCertTrust`) the record reads as trusted client CA
-/// for TLS and trusted CA for email, which `certutil -L` prints as the
-/// trust string `T,C,`.
-const CARD_CA_TRUST: NssTrustRecord = NssTrustRecord {
+/// Trust record for any CA certificate not backed by an active,
+/// unexpired `CA/QC` entry in the verified EU Trusted List cache:
+/// exposed strictly for TLS chain building, asserting no delegator
+/// trust on any NSS purpose (`,,,`).
+const UNVERIFIED_CA_TRUST: NssTrustRecord = NssTrustRecord {
+    server_auth: NssTrustLevel::MustVerifyTrust,
+    client_auth: NssTrustLevel::MustVerifyTrust,
+    code_signing: NssTrustLevel::MustVerifyTrust,
+    email_protection: NssTrustLevel::MustVerifyTrust,
+};
+
+/// Trust record for a CA certificate that cryptographically matches an
+/// active, unexpired `CA/QC` entry in the verified EU Trusted List
+/// cache (anchored to the pinned EU Official Journal LOTL signers and
+/// ETSI TS 119 612 pivot chains): trusted delegator for TLS client
+/// authentication and email protection (`T,C,`), and no assertion for
+/// TLS server authentication or code signing.
+const EU_TRUSTED_LIST_CA_TRUST: NssTrustRecord = NssTrustRecord {
     server_auth: NssTrustLevel::MustVerifyTrust,
     client_auth: NssTrustLevel::TrustedDelegator,
     code_signing: NssTrustLevel::MustVerifyTrust,
@@ -1110,11 +1142,11 @@ impl TokenObjects {
             CKA_SERIAL_NUMBER => non_empty(ca.serial_der()).map(AttrValue::Borrowed),
             CKA_NSS_CERT_SHA1_HASH => Some(AttrValue::Borrowed(ca.der_sha1_bytes())),
             CKA_NSS_CERT_MD5_HASH => Some(AttrValue::Borrowed(ca.der_md5_bytes())),
-            CKA_NSS_TRUST_SERVER_AUTH => Some(ulong_attr(CARD_CA_TRUST.server_auth.ck_trust())),
-            CKA_NSS_TRUST_CLIENT_AUTH => Some(ulong_attr(CARD_CA_TRUST.client_auth.ck_trust())),
-            CKA_NSS_TRUST_CODE_SIGNING => Some(ulong_attr(CARD_CA_TRUST.code_signing.ck_trust())),
+            CKA_NSS_TRUST_SERVER_AUTH => Some(ulong_attr(ca.trust().server_auth.ck_trust())),
+            CKA_NSS_TRUST_CLIENT_AUTH => Some(ulong_attr(ca.trust().client_auth.ck_trust())),
+            CKA_NSS_TRUST_CODE_SIGNING => Some(ulong_attr(ca.trust().code_signing.ck_trust())),
             CKA_NSS_TRUST_EMAIL_PROTECTION => {
-                Some(ulong_attr(CARD_CA_TRUST.email_protection.ck_trust()))
+                Some(ulong_attr(ca.trust().email_protection.ck_trust()))
             }
             _ => None,
         }
@@ -1279,9 +1311,17 @@ impl TokenObjects {
         }
     }
 
-    /// Add an on-card CA certificate to the end of the token cache.
+    /// Add a chain-building CA certificate (asserting no delegator trust)
+    /// to the token's CA store.
     pub(crate) fn push_ca_cert(&mut self, cert: OwnedCert) {
         self.ca_store.push_anchor(CaObject::new(cert));
+    }
+
+    /// Add an EU Trusted List verified `CA/QC` certificate to the token's
+    /// CA store, asserting client-auth and email delegator trust.
+    pub(crate) fn push_eu_trusted_ca_cert(&mut self, cert: OwnedCert) {
+        self.ca_store
+            .push_anchor(CaObject::eu_trusted_list_anchor(cert));
     }
 
     /// Software signature verification against the cached
@@ -1408,37 +1448,25 @@ impl TokenObjects {
     }
 }
 
-/// Resolve the filesystem directory used for caching on-card CA certificates.
+/// Maximum CA chain depth / store capacity admitted into a token's CA
+/// store.
+const MAX_CA_CERTS: usize = 16;
+
+/// Resolve the per-user EU Trusted List cache directory maintained by
+/// the RefineID desktop/CLI applications, returning `None` when running
+/// privileged or when no cache directory is configured.
 ///
-/// The directory comes from the environment: `REFINEID_CA_CACHE_DIR`, else the
-/// platform's per-user cache location (`LOCALAPPDATA` or `APPDATA` on Windows,
-/// `HOME` on macOS, `XDG_CACHE_HOME` or `HOME` on other Unix systems).
-///
-/// On Unix a privileged process has no persistent cache: when the effective
-/// user id is root, or the effective user or group id differs from the real one
-/// (set-user-id, set-group-id), this returns `None` and the CA certificates are
-/// read from the card each time. Such a process, for example a PAM stack under
-/// `sudo` or a display manager, may have inherited its environment from an
-/// unprivileged caller, and must not create, write or delete files in a
-/// location that caller chose.
-///
-/// On Unix the writer creates missing cache directories with mode 0700
-/// (`CA_CACHE_DIR_MODE`) and cache files with mode 0600 (`CA_CACHE_FILE_MODE`),
-/// both narrowed further by the umask; it leaves the mode of an existing
-/// directory as it is. Cache-directory integrity otherwise relies on the user
-/// profile's access control to keep other users from modifying cached CA
-/// certificates. Local attackers possessing access to the user profile are
-/// out of scope.
-///
-/// The cache is shared across all identity cards inserted for this user profile
-/// and seeded across sessions. Cached certificates are untrusted intermediates
-/// (served with `CKA_TRUSTED = CK_FALSE`), never ambient trust anchors.
-fn persistent_ca_dir() -> Option<std::path::PathBuf> {
+/// Even when pointed at an arbitrary directory via
+/// `REFINEID_TRUSTED_LISTS_DIR`, every list inside is cryptographically
+/// verified offline from the pinned EU Official Journal LOTL signers
+/// (and valid ETSI TS 119 612 pivot chains) with `NextUpdate` freshness
+/// enforcement, so an untrusted directory can never inject an anchor.
+fn trusted_lists_dir() -> Option<std::path::PathBuf> {
     #[cfg(unix)]
     if crate::privilege::current_process_is_privileged() {
         return None;
     }
-    if let Ok(dir) = std::env::var("REFINEID_CA_CACHE_DIR")
+    if let Ok(dir) = std::env::var("REFINEID_TRUSTED_LISTS_DIR")
         && !dir.is_empty()
     {
         return Some(std::path::PathBuf::from(dir));
@@ -1450,17 +1478,8 @@ fn persistent_ca_dir() -> Option<std::path::PathBuf> {
         {
             return Some(
                 std::path::PathBuf::from(local_app_data)
-                    .join("refineid")
-                    .join("ca-certificates"),
-            );
-        }
-        if let Ok(app_data) = std::env::var("APPDATA")
-            && !app_data.is_empty()
-        {
-            return Some(
-                std::path::PathBuf::from(app_data)
-                    .join("refineid")
-                    .join("ca-certificates"),
+                    .join("RefineID")
+                    .join("trusted-lists"),
             );
         }
     }
@@ -1470,7 +1489,7 @@ fn persistent_ca_dir() -> Option<std::path::PathBuf> {
             && !home.is_empty()
         {
             return Some(
-                std::path::PathBuf::from(home).join("Library/Caches/fi.refineid/ca-certificates"),
+                std::path::PathBuf::from(home).join("Library/Caches/fi.refineid/trusted-lists"),
             );
         }
     }
@@ -1482,29 +1501,17 @@ fn persistent_ca_dir() -> Option<std::path::PathBuf> {
             return Some(
                 std::path::PathBuf::from(xdg_cache)
                     .join("refineid")
-                    .join("ca-certificates"),
+                    .join("trusted-lists"),
             );
         }
         if let Ok(home) = std::env::var("HOME")
             && !home.is_empty()
         {
-            return Some(std::path::PathBuf::from(home).join(".cache/refineid/ca-certificates"));
+            return Some(std::path::PathBuf::from(home).join(".cache/refineid/trusted-lists"));
         }
     }
     None
 }
-
-/// Mode of a CA cache directory the writer creates: owner read, write and
-/// search only.
-#[cfg(unix)]
-const CA_CACHE_DIR_MODE: u32 = 0o700;
-
-/// Mode of a CA cache file the writer creates: owner read and write only.
-#[cfg(unix)]
-const CA_CACHE_FILE_MODE: u32 = 0o600;
-
-const MAX_CA_CERTS: usize = 16;
-const MAX_CA_CERT_BYTES: u64 = 65536;
 
 /// Check if an X.509 certificate's validity window includes `now` (fail closed).
 ///
@@ -1536,117 +1543,69 @@ fn is_ca_cert(cert: &OwnedCert) -> bool {
         .is_some_and(|exts| refineid_cms::x509::extract_basic_constraints(exts).ca)
 }
 
-/// Check if a certificate meets the persistence policy: unexpired and asserts CA status.
-fn meets_ca_persistence_policy(cert: &OwnedCert) -> bool {
-    is_cert_valid(cert) && is_ca_cert(cert)
+/// Load active, unexpired `CA/QC` certificates offline from the EU
+/// Trusted List cache at `dir`, verified under `signers` at `now`.
+///
+/// Performs zero network I/O (`Refresh::CacheOnly`). Lists past their
+/// `NextUpdate` yield no anchors, and any unreadable or forged cache
+/// fails closed to an empty list.
+fn load_eu_trusted_list_cas_from(
+    dir: &std::path::Path,
+    signers: &[OwnedCert],
+    now: DateTime,
+) -> Vec<OwnedCert> {
+    let cache = ListCache::at(dir.to_path_buf());
+    let run = run_anchors(
+        Some(&cache),
+        now,
+        Refresh::CacheOnly,
+        signers,
+        |_| None,
+        &mut |_| {},
+    );
+    let now_duration = now.unix_duration();
+    certificate_issuing_ders(&run.anchors, now)
+        .into_iter()
+        .filter_map(|der| OwnedCert::from_der(&der).ok())
+        .filter(|cert| is_ca_cert(cert) && is_cert_valid_at(cert, now_duration))
+        .collect()
 }
 
-/// Load persisted CA certificates from a directory, purging any expired, oversized, or non-CA ones.
-fn load_persisted_ca_certs_from(dir: &std::path::Path) -> Vec<OwnedCert> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+/// Load active, unexpired `CA/QC` certificates offline from the user's
+/// verified EU Trusted List cache under the pinned Official Journal
+/// Commission signers.
+fn load_eu_trusted_list_cas() -> Vec<OwnedCert> {
+    let Some(dir) = trusted_lists_dir() else {
         return Vec::new();
     };
-    let mut paths: Vec<std::path::PathBuf> = Vec::new();
-    for entry in entries.flatten() {
-        if paths.len() >= MAX_CA_CERTS * 4 {
-            break;
-        }
-        let path = entry.path();
-        if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("der"))
+    let Ok(now_duration) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+    else {
+        return Vec::new();
+    };
+    let Ok(now) = DateTime::from_unix_duration(now_duration) else {
+        return Vec::new();
+    };
+    load_eu_trusted_list_cas_from(&dir, &lotl_signers(), now)
+}
+
+/// Populate `objects`'s CA store from `selected_chain`, granting
+/// [`EU_TRUSTED_LIST_CA_TRUST`] only to certificates that match an
+/// entry in `eu_trusted_cas` and [`UNVERIFIED_CA_TRUST`] to every other
+/// certificate in the chain.
+fn attach_ca_chain(
+    objects: &mut TokenObjects,
+    selected_chain: Vec<OwnedCert>,
+    eu_trusted_cas: &[OwnedCert],
+) {
+    for ca in selected_chain {
+        if eu_trusted_cas
+            .iter()
+            .any(|trusted| trusted.as_der() == ca.as_der())
         {
-            paths.push(path);
+            objects.push_eu_trusted_ca_cert(ca);
+        } else {
+            objects.push_ca_cert(ca);
         }
-    }
-    paths.sort();
-
-    let mut certs = Vec::new();
-    for path in paths {
-        if certs.len() >= MAX_CA_CERTS {
-            break;
-        }
-        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if metadata.file_type().is_symlink() || metadata.len() > MAX_CA_CERT_BYTES {
-            let _ = std::fs::remove_file(&path);
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        if bytes.len() > usize::try_from(MAX_CA_CERT_BYTES).unwrap_or(usize::MAX) {
-            let _ = std::fs::remove_file(&path);
-            continue;
-        }
-        let Ok(cert) = OwnedCert::from_der(&bytes) else {
-            let _ = std::fs::remove_file(&path);
-            continue;
-        };
-        if !meets_ca_persistence_policy(&cert) {
-            let _ = std::fs::remove_file(&path);
-            continue;
-        }
-        certs.push(cert);
-    }
-    certs
-}
-
-/// Load persisted CA certificates from disk, purging any expired ones.
-fn load_persisted_ca_certs() -> Vec<OwnedCert> {
-    persistent_ca_dir().map_or_else(Vec::new, |dir| load_persisted_ca_certs_from(&dir))
-}
-
-/// Persist a policy-conformant CA certificate to a specific directory.
-fn persist_ca_cert_to(dir: &std::path::Path, cert: &OwnedCert) {
-    if !meets_ca_persistence_policy(cert) {
-        return;
-    }
-    let mut dir_builder = std::fs::DirBuilder::new();
-    dir_builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        dir_builder.mode(CA_CACHE_DIR_MODE);
-    }
-    if dir_builder.create(dir).is_err() {
-        return;
-    }
-    let der = cert.as_der();
-    let fingerprint = Sha256::of(der);
-    let hex_name = hex::encode(fingerprint.as_bytes());
-    let final_path = dir.join(format!("{hex_name}.der"));
-    if final_path.exists() {
-        return;
-    }
-    let temp_name = format!(".{hex_name}.tmp.{}", std::process::id());
-    let temp_path = dir.join(temp_name);
-    let mut open_options = std::fs::OpenOptions::new();
-    open_options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        open_options.mode(CA_CACHE_FILE_MODE);
-    }
-    let write_res = open_options.open(&temp_path).and_then(|mut f| {
-        f.write_all(der)?;
-        f.flush()
-    });
-    if write_res.is_ok() {
-        if std::fs::rename(&temp_path, &final_path).is_err() {
-            let _ = std::fs::remove_file(&temp_path);
-        }
-    } else {
-        let _ = std::fs::remove_file(&temp_path);
-    }
-}
-
-/// Persist a policy-conformant CA certificate to disk.
-fn persist_ca_cert(cert: &OwnedCert) {
-    if let Some(dir) = persistent_ca_dir() {
-        persist_ca_cert_to(&dir, cert);
     }
 }
 
@@ -1822,23 +1781,18 @@ pub(super) fn build_token_objects(reader: &ReaderId) -> Result<TokenObjects, CkR
     let mut card = backend
         .open_session(reader, ReaderAccessCap::Read)
         .map_err(|_open_err| CKR_DEVICE_ERROR)?;
-    let persisted_cas = load_persisted_ca_certs();
-    let objects = build_token_objects_from_card(&mut card, persisted_cas, persist_ca_cert)?;
+    let eu_tl_cas = load_eu_trusted_list_cas();
+    let objects = build_token_objects_from_card(&mut card, &eu_tl_cas)?;
     drop(card);
     Ok(objects)
 }
 
 /// Transport-generic core of [`build_token_objects`], testable without
 /// PC/SC hardware.
-fn build_token_objects_from_card<T, F>(
+fn build_token_objects_from_card<T: CardTransport>(
     card: &mut T,
-    cas: Vec<OwnedCert>,
-    mut persist_ca: F,
-) -> Result<TokenObjects, CkRv>
-where
-    T: CardTransport,
-    F: FnMut(&OwnedCert),
-{
+    eu_tl_cas: &[OwnedCert],
+) -> Result<TokenObjects, CkRv> {
     let (cert_der, directory_profile, token_serial) =
         match card.read_certificate(CertSlot::Authentication) {
             Ok(cert) => {
@@ -1918,41 +1872,27 @@ where
         objects.token_serial = serial;
     }
 
-    // Skip on-card CA reads only when cached CAs already form a verified
-    // chain from the leaf certificate up to a self-signed root. Checking
-    // signature + key-identifier linkage rather than issuer DN alone ensures
-    // a re-issued CA with the same DN and a new key triggers on-card CA
-    // discovery instead of serving a stale cached intermediate.
-    let cached_chain = ca_chain_for_leaf(&objects.auth_cert, &cas);
-    let has_complete_cached_chain = cached_chain
-        .last()
-        .is_some_and(|last| is_self_signed_ca(last.view()));
-    let selected_chain = if !has_complete_cached_chain && !is_directory {
+    // Build the CA chain from EU Trusted List CA/QC anchors plus
+    // optional in-memory on-card CA certificates (never written to
+    // disk). Only CAs present in `eu_tl_cas` receive NSS delegator
+    // trust; any on-card-only CA stays `MustVerifyTrust`.
+    let eu_chain = ca_chain_for_leaf(&objects.auth_cert, eu_tl_cas);
+    let selected_chain = if !is_directory {
         let on_card_cas: Vec<OwnedCert> = ON_CARD_CA_SLOTS
             .iter()
             .filter_map(|slot| read_optional_ca_cert(card, *slot))
-            .filter(meets_ca_persistence_policy)
+            .filter(|cert| is_cert_valid(cert) && is_ca_cert(cert))
             .collect();
-        for ca in &on_card_cas {
-            if !cas
-                .iter()
-                .any(|cached: &OwnedCert| cached.as_der() == ca.as_der())
-            {
-                persist_ca(ca);
-            }
-        }
-        // Place on-card CAs before cached CAs so on-card certificates are
-        // preferred over cached entries whenever both verify a link.
-        let mut combined = Vec::with_capacity(on_card_cas.len().saturating_add(cas.len()));
-        for ca in on_card_cas {
+        let mut combined = Vec::with_capacity(eu_tl_cas.len().saturating_add(on_card_cas.len()));
+        for ca in eu_tl_cas {
             if !combined
                 .iter()
                 .any(|existing: &OwnedCert| existing.as_der() == ca.as_der())
             {
-                combined.push(ca);
+                combined.push(ca.clone());
             }
         }
-        for ca in cas {
+        for ca in on_card_cas {
             if !combined
                 .iter()
                 .any(|existing: &OwnedCert| existing.as_der() == ca.as_der())
@@ -1962,12 +1902,10 @@ where
         }
         ca_chain_for_leaf(&objects.auth_cert, &combined)
     } else {
-        cached_chain
+        eu_chain
     };
 
-    for ca in selected_chain {
-        objects.push_ca_cert(ca);
-    }
+    attach_ca_chain(&mut objects, selected_chain, eu_tl_cas);
     Ok(objects)
 }
 
@@ -2437,13 +2375,20 @@ pub(super) fn remote_token_objects(
     pair_id: &RemoteSlotId,
     certificate: &SessionCertificate,
 ) -> Result<TokenObjects, CkRv> {
+    let eu_tl_cas = load_eu_trusted_list_cas();
+    remote_token_objects_with_eu_cas(pair_id, certificate, &eu_tl_cas)
+}
+
+fn remote_token_objects_with_eu_cas(
+    pair_id: &RemoteSlotId,
+    certificate: &SessionCertificate,
+    eu_tl_cas: &[OwnedCert],
+) -> Result<TokenObjects, CkRv> {
     let mut objects = TokenObjects::from_cert_der(certificate.as_der().to_vec(), KeyGate::Device)?;
     objects.remote_key()?;
     objects.set_token_serial(pair_id.token_serial());
-    let cas = load_persisted_ca_certs();
-    for ca in ca_chain_for_leaf(&objects.auth_cert, &cas) {
-        objects.push_ca_cert(ca);
-    }
+    let chain = ca_chain_for_leaf(&objects.auth_cert, eu_tl_cas);
+    attach_ca_chain(&mut objects, chain, eu_tl_cas);
     Ok(objects)
 }
 
@@ -3310,36 +3255,11 @@ mod tests {
     }
 
     #[test]
-    fn persistent_ca_roundtrip_and_pruning() {
+    fn ca_object_and_trust_object_kinds_are_paired() {
         const TEST_CA_1_DER: &[u8] =
             include_bytes!("../test-certs/fineid-intermediate-01-citizen-g4e.der");
 
-        let unique_name = format!("refineid-test-ca-cache-pkcs11-{}", std::process::id());
-        let temp_dir = std::env::temp_dir().join(unique_name);
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        let _ = std::fs::create_dir_all(&temp_dir);
-
         let cert1 = OwnedCert::from_der(TEST_CA_1_DER).expect("valid cert1");
-        super::persist_ca_cert_to(&temp_dir, &cert1);
-
-        // Plant an unparseable / corrupted file to verify purging
-        let corrupt_path = temp_dir.join("corrupt.der");
-        let _ = std::fs::write(&corrupt_path, b"not-a-valid-der-certificate");
-
-        // Plant an oversized file (> 64 KB) to verify purging
-        let oversized_path = temp_dir.join("oversized.der");
-        let oversized_len = usize::try_from(super::MAX_CA_CERT_BYTES).unwrap_or(usize::MAX) + 1;
-        let _ = std::fs::write(&oversized_path, vec![0u8; oversized_len]);
-
-        let loaded = super::load_persisted_ca_certs_from(&temp_dir);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].as_der(), cert1.as_der());
-
-        // Corrupt and oversized files should have been purged
-        assert!(!corrupt_path.exists());
-        assert!(!oversized_path.exists());
-
-        // Test object_exists and ca_object_for_kind
         let mut objects =
             super::TokenObjects::from_cert_der(TEST_CA_1_DER.to_vec(), super::KeyGate::Login)
                 .expect("token objects from cert der");
@@ -3359,120 +3279,36 @@ mod tests {
                 ObjectKind::Trust(0),
             ]
         );
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn persistent_ca_writer_creates_private_dirs_and_files() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        const TEST_CA_1_DER: &[u8] =
-            include_bytes!("../test-certs/fineid-intermediate-01-citizen-g4e.der");
-        // The permission bits of `st_mode`: owner, group and other rwx.
-        const PERMISSION_BITS: u32 = 0o777;
-
-        let unique_name = format!("refineid-test-ca-cache-modes-{}", std::process::id());
-        let temp_dir = std::env::temp_dir().join(unique_name);
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        std::fs::create_dir_all(&temp_dir).expect("create test base dir");
-
-        let parent_dir = temp_dir.join("refineid");
-        let cache_dir = parent_dir.join("ca-certificates");
-        let cert1 = OwnedCert::from_der(TEST_CA_1_DER).expect("valid cert1");
-        super::persist_ca_cert_to(&cache_dir, &cert1);
-
-        let mode_of = |path: &std::path::Path| {
-            std::fs::metadata(path)
-                .expect("cache path metadata")
-                .permissions()
-                .mode()
-                & PERMISSION_BITS
-        };
-        assert_eq!(mode_of(&parent_dir), super::CA_CACHE_DIR_MODE);
-        assert_eq!(mode_of(&cache_dir), super::CA_CACHE_DIR_MODE);
-
-        let files: Vec<std::path::PathBuf> = std::fs::read_dir(&cache_dir)
-            .expect("read cache dir")
-            .flatten()
-            .map(|entry| entry.path())
-            .collect();
-        assert_eq!(files.len(), 1);
-        for file in &files {
-            assert_eq!(mode_of(file), super::CA_CACHE_FILE_MODE);
-        }
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
-    fn leaf_cert_rejected_by_ca_policy() {
-        // BasicConstraints extension OID (2.5.29.19) DER OBJECT IDENTIFIER TLV
+    fn leaf_and_expired_certs_fail_ca_and_validity_checks() {
+        use spki::der::Encode as _;
+        use spki::der::asn1::UtcTime;
+
         const BASIC_CONSTRAINTS_OID_DER: &[u8] = b"\x06\x03\x55\x1d\x13";
-        // Non-CA extension OID (2.5.29.20: CRL Number) DER OBJECT IDENTIFIER TLV
         const NON_CA_EXTENSION_OID_DER: &[u8] = b"\x06\x03\x55\x1d\x14";
-
         const CA_DER: &[u8] =
             include_bytes!("../test-certs/fineid-intermediate-01-citizen-g4e.der");
+        const EXPIRED_YEAR: u16 = 2020;
+        const EXPIRED_MONTH: u8 = 1;
+        const EXPIRED_DAY: u8 = 1;
+
         let mut leaf_der = CA_DER.to_vec();
         let pos = leaf_der
             .windows(BASIC_CONSTRAINTS_OID_DER.len())
             .position(|w| w == BASIC_CONSTRAINTS_OID_DER)
             .expect("BasicConstraints found");
-        let rpos = leaf_der
-            .windows(BASIC_CONSTRAINTS_OID_DER.len())
-            .rposition(|w| w == BASIC_CONSTRAINTS_OID_DER)
-            .expect("BasicConstraints found");
-        assert_eq!(
-            pos, rpos,
-            "BasicConstraints OID must appear uniquely in fixture"
-        );
         leaf_der[pos..pos + BASIC_CONSTRAINTS_OID_DER.len()]
             .copy_from_slice(NON_CA_EXTENSION_OID_DER);
-
         let leaf = OwnedCert::from_der(&leaf_der).expect("valid leaf cert DER");
         assert!(!super::is_ca_cert(&leaf));
-        assert!(!super::meets_ca_persistence_policy(&leaf));
 
-        let unique_name = format!("refineid-test-leaf-rejection-{}", std::process::id());
-        let temp_dir = std::env::temp_dir().join(unique_name);
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        let _ = std::fs::create_dir_all(&temp_dir);
-
-        // Directly plant the leaf certificate DER in cache dir
-        let leaf_path = temp_dir.join("leaf.der");
-        std::fs::write(&leaf_path, &leaf_der).expect("write leaf");
-
-        let loaded = super::load_persisted_ca_certs_from(&temp_dir);
-        assert!(loaded.is_empty());
-        assert!(
-            !leaf_path.exists(),
-            "leaf certificate must be purged from cache"
-        );
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
-    #[test]
-    fn expired_ca_cert_purged_from_cache() {
-        use spki::der::Encode as _;
-        use spki::der::asn1::UtcTime;
-
-        const CA_DER: &[u8] =
-            include_bytes!("../test-certs/fineid-intermediate-01-citizen-g4e.der");
         let parsed_fixture = OwnedCert::from_der(CA_DER).expect("valid fixture DER");
-
-        // Dynamically encode the fixture's actual parsed notAfter as ASN.1 UTCTime TLV
         let original_not_after_tlv = UtcTime::from_date_time(parsed_fixture.view().not_after)
             .expect("valid fixture notAfter in UTCTime window")
             .to_der()
             .expect("UTCTime encodes");
-
-        // Construct an expired timestamp in the past (year 2020)
-        const EXPIRED_YEAR: u16 = 2020;
-        const EXPIRED_MONTH: u8 = 1;
-        const EXPIRED_DAY: u8 = 1;
         let expired_dt =
             spki::der::DateTime::new(EXPIRED_YEAR, EXPIRED_MONTH, EXPIRED_DAY, 0, 0, 0)
                 .expect("valid expired DateTime");
@@ -3481,41 +3317,84 @@ mod tests {
             .to_der()
             .expect("UTCTime encodes");
         assert_eq!(original_not_after_tlv.len(), expired_not_after_tlv.len());
-
         let mut expired_der = CA_DER.to_vec();
         let tlv_len = original_not_after_tlv.len();
         let pos = expired_der
             .windows(tlv_len)
             .position(|w| w == original_not_after_tlv)
             .expect("notAfter TLV found in CA");
-        let rpos = expired_der
-            .windows(tlv_len)
-            .rposition(|w| w == original_not_after_tlv)
-            .expect("notAfter TLV found in CA");
-        assert_eq!(pos, rpos, "notAfter TLV must appear uniquely in fixture");
         expired_der[pos..pos + tlv_len].copy_from_slice(&expired_not_after_tlv);
-
         let expired_cert = OwnedCert::from_der(&expired_der).expect("valid DER structure");
         assert!(super::is_ca_cert(&expired_cert));
         assert!(!super::is_cert_valid(&expired_cert));
-        assert!(!super::meets_ca_persistence_policy(&expired_cert));
+    }
 
-        let unique_name = format!("refineid-test-expired-purge-{}", std::process::id());
+    #[test]
+    fn empty_or_corrupt_trusted_lists_dir_yields_no_eu_cas() {
+        const TEST_YEAR: u16 = 2026;
+        const TEST_MONTH: u8 = 6;
+        const TEST_DAY: u8 = 20;
+        let unique_name = format!("refineid-test-eu-tl-empty-{}", std::process::id());
         let temp_dir = std::env::temp_dir().join(unique_name);
         let _ = std::fs::remove_dir_all(&temp_dir);
-        let _ = std::fs::create_dir_all(&temp_dir);
-
-        let expired_path = temp_dir.join("expired.der");
-        std::fs::write(&expired_path, &expired_der).expect("write expired CA");
-
-        let loaded = super::load_persisted_ca_certs_from(&temp_dir);
-        assert!(loaded.is_empty());
-        assert!(
-            !expired_path.exists(),
-            "expired CA certificate must be purged from cache"
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        std::fs::write(temp_dir.join("forged.list"), b"not a signed EU list")
+            .expect("write forged file");
+        let now = refineid_cms::x509::DateTime::new(TEST_YEAR, TEST_MONTH, TEST_DAY, 12, 0, 0)
+            .expect("valid date");
+        let loaded = super::load_eu_trusted_list_cas_from(
+            &temp_dir,
+            &refineid_doc_sign::verification::trusted_list::lotl_signers(),
+            now,
         );
-
+        assert!(loaded.is_empty());
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn remote_token_attaches_only_eu_trusted_ca_and_grants_delegator_trust() {
+        use crate::ck::{
+            CKA_NSS_TRUST_CLIENT_AUTH, CKA_NSS_TRUST_CODE_SIGNING, CKA_NSS_TRUST_EMAIL_PROTECTION,
+            CKA_NSS_TRUST_SERVER_AUTH, CKT_NSS_MUST_VERIFY_TRUST, CKT_NSS_TRUSTED_DELEGATOR,
+        };
+        const LEAF_DER: &[u8] =
+            include_bytes!("../test-certs/fineid-intermediate-01-citizen-g4e.der");
+        const ROOT_DER: &[u8] = include_bytes!("../test-certs/dvv-gov-root-ca-g3-ecc.der");
+        let pair_id = crate::slot_kind::RemoteSlotId::parse("42424242424242424242424242424242")
+            .expect("valid pair id");
+        let session_cert = crate::remote::SessionCertificate::new(LEAF_DER.to_vec());
+        let root = OwnedCert::from_der(ROOT_DER).expect("valid root");
+
+        // Without any verified EU TL anchors, remote token exposes zero CAs.
+        let unverified = super::remote_token_objects_with_eu_cas(&pair_id, &session_cert, &[])
+            .expect("remote token without EU TL");
+        assert!(!unverified.object_exists(ObjectKind::Ca(0)));
+
+        // With the verified EU TL CA present, remote token attaches it with
+        // client_auth + email_protection delegator trust only.
+        let verified = super::remote_token_objects_with_eu_cas(
+            &pair_id,
+            &session_cert,
+            core::slice::from_ref(&root),
+        )
+        .expect("remote token with EU TL");
+        assert!(verified.object_exists(ObjectKind::Ca(0)));
+        assert_eq!(
+            verified.attribute(ObjectKind::Trust(0), CKA_NSS_TRUST_CLIENT_AUTH),
+            Some(super::ulong_attr(CKT_NSS_TRUSTED_DELEGATOR))
+        );
+        assert_eq!(
+            verified.attribute(ObjectKind::Trust(0), CKA_NSS_TRUST_EMAIL_PROTECTION),
+            Some(super::ulong_attr(CKT_NSS_TRUSTED_DELEGATOR))
+        );
+        assert_eq!(
+            verified.attribute(ObjectKind::Trust(0), CKA_NSS_TRUST_SERVER_AUTH),
+            Some(super::ulong_attr(CKT_NSS_MUST_VERIFY_TRUST))
+        );
+        assert_eq!(
+            verified.attribute(ObjectKind::Trust(0), CKA_NSS_TRUST_CODE_SIGNING),
+            Some(super::ulong_attr(CKT_NSS_MUST_VERIFY_TRUST))
+        );
     }
 
     #[test]
@@ -3761,7 +3640,7 @@ mod tests {
         let new_ca = OwnedCert::from_der(&new_ca_der).expect("valid new CA");
         let root_ca = OwnedCert::from_der(&root_der).expect("valid root CA");
 
-        // Cache contains the superseded CA (same DN, old key) and the root.
+        // EU TL list holds only the superseded CA (same DN, old key).
         // The card carries the reissued CA (new key) and the root.
         let mut card = FileCard {
             auth_cert: leaf_der.clone(),
@@ -3770,16 +3649,12 @@ mod tests {
             selected_fid: None,
             ca_slot_reads: 0,
         };
-        let mut persisted = Vec::new();
-        let objects =
-            super::build_token_objects_from_card(&mut card, vec![old_ca, root_ca.clone()], |ca| {
-                persisted.push(ca.as_der().to_vec())
-            })
+        let objects = super::build_token_objects_from_card(&mut card, &[old_ca])
             .expect("token discovery succeeds");
 
         assert!(
             card.ca_slot_reads >= 2,
-            "stale cached CA with matching DN must not suppress on-card CA reads"
+            "on-card CAs are read in memory for chain building"
         );
         assert!(objects.object_exists(ObjectKind::Ca(0)));
         assert!(objects.object_exists(ObjectKind::Ca(1)));
@@ -3796,9 +3671,9 @@ mod tests {
                 .and_then(|attr| attr.as_bytes().map(<[u8]>::to_vec)),
             Some(root_ca.as_der().to_vec())
         );
-        assert!(persisted.iter().any(|der| der == new_ca.as_der()));
 
-        // Every emitted CA certificate object keeps CKA_TRUSTED = CK_FALSE.
+        // Neither on-card CA is in the EU TL set, so both stay MustVerifyTrust
+        // on every NSS purpose (an inserted card never creates a trust anchor).
         for index in 0..2 {
             assert_eq!(
                 objects
@@ -3807,40 +3682,62 @@ mod tests {
                 Some(vec![crate::ck::CK_FALSE]),
                 "CA object {index} must never assert CKA_TRUSTED"
             );
+            for purpose in [
+                crate::ck::CKA_NSS_TRUST_CLIENT_AUTH,
+                crate::ck::CKA_NSS_TRUST_EMAIL_PROTECTION,
+                crate::ck::CKA_NSS_TRUST_SERVER_AUTH,
+                crate::ck::CKA_NSS_TRUST_CODE_SIGNING,
+            ] {
+                assert_eq!(
+                    objects.attribute(ObjectKind::Trust(index), purpose),
+                    Some(super::ulong_attr(crate::ck::CKT_NSS_MUST_VERIFY_TRUST)),
+                    "unverified card CA {index} must not gain delegator trust"
+                );
+            }
         }
 
-        // Once the verified chain is cached, subsequent discovery skips on-card CA reads.
-        let mut cached_card = FileCard {
+        // When `new_ca` is present in the verified EU Trusted List, `new_ca`
+        // receives client_auth + email_protection delegator trust while the
+        // on-card root above it stays MustVerifyTrust.
+        let mut eu_card = FileCard {
             auth_cert: leaf_der,
             issuing_ca: new_ca_der,
             root_ca: root_der,
             selected_fid: None,
             ca_slot_reads: 0,
         };
-        let cached_objects = super::build_token_objects_from_card(
-            &mut cached_card,
-            vec![new_ca.clone(), root_ca.clone()],
-            |_| {},
-        )
-        .expect("cached token discovery succeeds");
+        let eu_objects =
+            super::build_token_objects_from_card(&mut eu_card, core::slice::from_ref(&new_ca))
+                .expect("EU-TL-backed token discovery succeeds");
         assert_eq!(
-            cached_card.ca_slot_reads, 0,
-            "complete verified cached chain must skip on-card CA reads"
-        );
-        assert!(cached_objects.object_exists(ObjectKind::Ca(0)));
-        assert!(cached_objects.object_exists(ObjectKind::Ca(1)));
-        assert!(!cached_objects.object_exists(ObjectKind::Ca(2)));
-        assert_eq!(
-            cached_objects
-                .ca_attribute(ObjectKind::Ca(0), crate::ck::CKA_VALUE)
-                .and_then(|attr| attr.as_bytes().map(<[u8]>::to_vec)),
-            Some(new_ca.as_der().to_vec())
+            eu_objects.attribute(ObjectKind::Trust(0), crate::ck::CKA_NSS_TRUST_CLIENT_AUTH),
+            Some(super::ulong_attr(crate::ck::CKT_NSS_TRUSTED_DELEGATOR))
         );
         assert_eq!(
-            cached_objects
-                .ca_attribute(ObjectKind::Ca(1), crate::ck::CKA_VALUE)
-                .and_then(|attr| attr.as_bytes().map(<[u8]>::to_vec)),
-            Some(root_ca.as_der().to_vec())
+            eu_objects.attribute(
+                ObjectKind::Trust(0),
+                crate::ck::CKA_NSS_TRUST_EMAIL_PROTECTION
+            ),
+            Some(super::ulong_attr(crate::ck::CKT_NSS_TRUSTED_DELEGATOR))
+        );
+        assert_eq!(
+            eu_objects.attribute(ObjectKind::Trust(0), crate::ck::CKA_NSS_TRUST_SERVER_AUTH),
+            Some(super::ulong_attr(crate::ck::CKT_NSS_MUST_VERIFY_TRUST))
+        );
+        assert_eq!(
+            eu_objects.attribute(ObjectKind::Trust(0), crate::ck::CKA_NSS_TRUST_CODE_SIGNING),
+            Some(super::ulong_attr(crate::ck::CKT_NSS_MUST_VERIFY_TRUST))
+        );
+        assert_eq!(
+            eu_objects.attribute(ObjectKind::Trust(1), crate::ck::CKA_NSS_TRUST_CLIENT_AUTH),
+            Some(super::ulong_attr(crate::ck::CKT_NSS_MUST_VERIFY_TRUST))
+        );
+        assert_eq!(
+            eu_objects.attribute(
+                ObjectKind::Trust(1),
+                crate::ck::CKA_NSS_TRUST_EMAIL_PROTECTION
+            ),
+            Some(super::ulong_attr(crate::ck::CKT_NSS_MUST_VERIFY_TRUST))
         );
     }
 
@@ -4133,8 +4030,11 @@ mod tests {
             super::TokenObjects::from_cert_der(LEAF_DER.to_vec(), super::KeyGate::Login)
                 .expect("token objects from cert der");
         objects.push_ca_cert(OwnedCert::from_der(ROOT_DER).expect("valid root"));
-        let trust = ObjectKind::Trust(0);
-        let attr = |attr| objects.attribute(trust, attr);
+        objects.push_eu_trusted_ca_cert(OwnedCert::from_der(LEAF_DER).expect("valid eu ca"));
+
+        // Unverified CA (index 0): MustVerifyTrust on all four purposes.
+        let unverified = ObjectKind::Trust(0);
+        let attr = |attr| objects.attribute(unverified, attr);
         assert_eq!(attr(CKA_CLASS), Some(super::ulong_attr(CKO_NSS_TRUST)));
         assert_eq!(attr(CKA_TOKEN), Some(super::bool_attr(CK_TRUE)));
         assert_eq!(attr(CKA_PRIVATE), Some(super::bool_attr(CK_FALSE)));
@@ -4157,11 +4057,11 @@ mod tests {
         );
         assert_eq!(
             attr(CKA_NSS_TRUST_CLIENT_AUTH),
-            Some(super::ulong_attr(CKT_NSS_TRUSTED_DELEGATOR))
+            Some(super::ulong_attr(CKT_NSS_MUST_VERIFY_TRUST))
         );
         assert_eq!(
             attr(CKA_NSS_TRUST_EMAIL_PROTECTION),
-            Some(super::ulong_attr(CKT_NSS_TRUSTED_DELEGATOR))
+            Some(super::ulong_attr(CKT_NSS_MUST_VERIFY_TRUST))
         );
         assert_eq!(
             attr(CKA_NSS_TRUST_SERVER_AUTH),
@@ -4173,6 +4073,27 @@ mod tests {
         );
         assert_eq!(attr(CKA_VALUE), None);
         assert_eq!(attr(CKA_ID), None);
+
+        // EU Trusted List verified CA (index 1): TrustedDelegator for
+        // client_auth and email_protection only.
+        let trusted = ObjectKind::Trust(1);
+        let tattr = |attr| objects.attribute(trusted, attr);
+        assert_eq!(
+            tattr(CKA_NSS_TRUST_CLIENT_AUTH),
+            Some(super::ulong_attr(CKT_NSS_TRUSTED_DELEGATOR))
+        );
+        assert_eq!(
+            tattr(CKA_NSS_TRUST_EMAIL_PROTECTION),
+            Some(super::ulong_attr(CKT_NSS_TRUSTED_DELEGATOR))
+        );
+        assert_eq!(
+            tattr(CKA_NSS_TRUST_SERVER_AUTH),
+            Some(super::ulong_attr(CKT_NSS_MUST_VERIFY_TRUST))
+        );
+        assert_eq!(
+            tattr(CKA_NSS_TRUST_CODE_SIGNING),
+            Some(super::ulong_attr(CKT_NSS_MUST_VERIFY_TRUST))
+        );
     }
 
     /// Trust handles follow the certificate handles by index; both
@@ -5880,7 +5801,7 @@ mod tests {
         ));
 
         let mut discovery_card = ScriptedLoginCard::new(discovery_steps, None);
-        let objects = super::build_token_objects_from_card(&mut discovery_card, Vec::new(), |_| {})
+        let objects = super::build_token_objects_from_card(&mut discovery_card, &[])
             .expect("directory-driven discovery builds Estonian TokenObjects");
         discovery_card.assert_drained();
         assert_eq!(

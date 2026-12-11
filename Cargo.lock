@@ -1171,6 +1171,7 @@ dependencies = [
  "refineid-auth",
  "refineid-cms",
  "refineid-digest",
+ "refineid-doc-sign",
  "refineid-pcsc",
  "refineid-pkcs15",
  "refineid-remote",
