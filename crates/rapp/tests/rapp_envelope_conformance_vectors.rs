@@ -5,8 +5,11 @@
 
 use std::{fs, path::PathBuf};
 
-use refineid_rapp::Envelope;
+use refineid_rapp::{Envelope, WireValue, decode_deterministic_cbor};
 use serde::Deserialize;
+
+/// Number of rejected-envelope conformance vectors in the pinned corpus.
+const EXPECTED_REJECTED_ENVELOPE_COUNT: usize = 14;
 
 #[derive(Deserialize)]
 struct Corpus {
@@ -23,15 +26,37 @@ struct RejectedEnvelope {
 #[test]
 fn malformed_or_unsupported_envelopes_match_the_versioned_corpus() {
     let corpus = load_corpus();
-    assert_eq!(corpus.rejected_envelope.len(), 10);
+    assert_eq!(
+        corpus.rejected_envelope.len(),
+        EXPECTED_REJECTED_ENVELOPE_COUNT
+    );
+    let mut saw_operation = false;
+    let mut saw_non_ping_session = false;
     for vector in corpus.rejected_envelope {
         let bytes = decode_hex(&vector.canonical_cbor_hex);
+        if let Ok(WireValue::Map(map)) = decode_deterministic_cbor(&bytes)
+            && let Some(WireValue::Text(message_type)) = map.get("type")
+        {
+            if message_type.starts_with("operation.") {
+                saw_operation = true;
+            } else if message_type.starts_with("session.") {
+                saw_non_ping_session = true;
+            }
+        }
         let actual = match Envelope::decode(&bytes) {
             Ok(_) => "Accepted".to_owned(),
             Err(error) => format!("{error:?}"),
         };
         assert_eq!(actual, vector.error, "{}", vector.name);
     }
+    assert!(
+        saw_operation,
+        "rejected_envelope corpus must cover an operation message"
+    );
+    assert!(
+        saw_non_ping_session,
+        "rejected_envelope corpus must cover a session message besides liveness.ping"
+    );
 }
 
 fn decode_hex(value: &str) -> Vec<u8> {

@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 use refineid_rapp::{
     CardKeyProfile, CardOperation, CardOperationError, CardOperationResult, CardPresence,
     CardReader, CardStatusMessage, CertificateFingerprint, CertificateKind, ContainedFiles,
-    Envelope, MessageType, OperationId, OperationRequest, OperationRequestRefusal, PairId,
-    ProfileName, ProgressEvent, ProtocolErrorMessage, RequestError, ResultError, ResultStatus,
-    SESSION_ID_SIZE, SessionId, SignatureAlgorithm, TypedMessage, WireError, WireValue,
-    decode_deterministic_cbor, encode_deterministic_cbor,
+    Envelope, GrantsHash, MessageType, OperationId, OperationRequest, OperationRequestRefusal,
+    PairId, ProfileName, ProgressEvent, ProtocolErrorMessage, RequestError, ResultError,
+    ResultStatus, SESSION_ID_SIZE, SessionId, SignatureAlgorithm, TransportProfile, TypedMessage,
+    WireError, WireValue, decode_deterministic_cbor, encode_deterministic_cbor,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -56,6 +56,14 @@ struct FixedInputs {
     expires_after_ms: u64,
     package_name: String,
     package_files: Vec<String>,
+    offer_hash: String,
+    grants_hash: String,
+    session_nonce: String,
+    liveness_challenge: String,
+    display_name: String,
+    platform: String,
+    abort_reason: String,
+    granted_profiles: Vec<String>,
 }
 
 /// A `sign_document` of a package too large to keep as bytes: the rule
@@ -94,6 +102,13 @@ fn message_type(name: &str) -> MessageType {
         "OperationResult" => MessageType::OperationResult,
         "OperationProgress" => MessageType::OperationProgress,
         "PairingStored" => MessageType::PairingStored,
+        "PairingHello" => MessageType::PairingHello,
+        "PairingConfirm" => MessageType::PairingConfirm,
+        "PairingAbort" => MessageType::PairingAbort,
+        "SessionReady" => MessageType::SessionReady,
+        "SessionHello" => MessageType::SessionHello,
+        "LivenessPing" => MessageType::LivenessPing,
+        "LivenessPong" => MessageType::LivenessPong,
         "CardStatus" => MessageType::CardStatus,
         "Error" => MessageType::Error,
         other => panic!("unregistered corpus message type {other}"),
@@ -539,4 +554,98 @@ fn every_refused_request_is_answered_with_its_rejection() {
             refused.name
         );
     }
+}
+
+#[test]
+fn pairing_and_session_bodies_decode_to_their_fixed_inputs() {
+    let corpus = corpus();
+    let expected_profiles: Vec<ProfileName> = corpus
+        .fixed_inputs
+        .granted_profiles
+        .iter()
+        .map(|name| ProfileName::parse(name).expect("registered profile"))
+        .collect();
+
+    let TypedMessage::PairingHello(custodian_hello) = find(&corpus, "pairing-hello-custodian")
+    else {
+        panic!("pairing-hello-custodian must decode as PairingHello");
+    };
+    assert_eq!(
+        hex::encode(custodian_hello.parameters.offer_hash),
+        corpus.fixed_inputs.offer_hash
+    );
+    assert_eq!(
+        custodian_hello.parameters.transport_profile,
+        TransportProfile::Stream.name()
+    );
+    assert_eq!(
+        custodian_hello.display_name.as_str(),
+        corpus.fixed_inputs.display_name
+    );
+    assert_eq!(
+        custodian_hello.platform.as_str(),
+        corpus.fixed_inputs.platform
+    );
+    assert_eq!(custodian_hello.requested_profiles, None);
+
+    let TypedMessage::PairingHello(requester_hello) = find(&corpus, "pairing-hello-requester")
+    else {
+        panic!("pairing-hello-requester must decode as PairingHello");
+    };
+    assert_eq!(
+        requester_hello.parameters.transport_profile,
+        TransportProfile::Ble.name()
+    );
+    assert_eq!(
+        requester_hello.requested_profiles,
+        Some(expected_profiles.clone())
+    );
+
+    let TypedMessage::PairingConfirm(confirm) = find(&corpus, "pairing-confirm") else {
+        panic!("pairing-confirm must decode as PairingConfirm");
+    };
+    assert_eq!(confirm.granted_profiles, expected_profiles);
+
+    let TypedMessage::PairingAbort(abort) = find(&corpus, "pairing-abort") else {
+        panic!("pairing-abort must decode as PairingAbort");
+    };
+    assert_eq!(abort.reason.as_str(), corpus.fixed_inputs.abort_reason);
+
+    let TypedMessage::SessionReady(ready) = find(&corpus, "session-ready") else {
+        panic!("session-ready must decode as SessionReady");
+    };
+    assert_eq!(
+        ready.parameters.grants_hash,
+        GrantsHash::reconstruct(&hex::decode(&corpus.fixed_inputs.grants_hash).expect("hex"))
+            .expect("grants hash")
+    );
+    assert_eq!(hex::encode(ready.nonce), corpus.fixed_inputs.session_nonce);
+    assert_eq!(
+        ready.display_name.as_str(),
+        corpus.fixed_inputs.display_name
+    );
+
+    let TypedMessage::SessionHello(hello) = find(&corpus, "session-hello") else {
+        panic!("session-hello must decode as SessionHello");
+    };
+    assert_eq!(
+        hello.display_name.as_str(),
+        corpus.fixed_inputs.display_name
+    );
+
+    let TypedMessage::LivenessPing(ping) = find(&corpus, "liveness-ping") else {
+        panic!("liveness-ping must decode as LivenessPing");
+    };
+    assert_eq!(
+        hex::encode(ping.challenge.as_bytes()),
+        corpus.fixed_inputs.liveness_challenge
+    );
+
+    let TypedMessage::LivenessPong(pong) = find(&corpus, "liveness-pong") else {
+        panic!("liveness-pong must decode as LivenessPong");
+    };
+    assert_eq!(
+        hex::encode(pong.challenge.as_bytes()),
+        corpus.fixed_inputs.liveness_challenge
+    );
 }
