@@ -48,7 +48,7 @@ use std::sync::{Mutex, PoisonError};
 use super::super::{AnchorRole, TrustAnchors};
 use super::{
     CachedList, LOTL_LOCATION, ListFailure, ListPointer, NationalList, TrustedList,
-    TrustedListError, TrustedLists,
+    TrustedListError, TrustedLists, read_lotl_with_pivots,
 };
 use crate::uri::Uri;
 use refineid_cms::x509::{DateTime, OwnedCert};
@@ -150,9 +150,9 @@ impl core::fmt::Display for FinnishListGap {
     }
 }
 
-/// Why the Finnish list in `lists` gave no anchors, or `None` when it
-/// read.
-fn finnish_gap(lists: &TrustedLists) -> Option<FinnishListGap> {
+/// Why the Finnish list in `lists` gave no fresh anchors at `now`, or
+/// `None` when it read and is not past its `NextUpdate`.
+fn finnish_gap(lists: &TrustedLists, now: DateTime) -> Option<FinnishListGap> {
     let mut gap = Some(FinnishListGap::NotPointedAt);
     for list in lists
         .national()
@@ -160,7 +160,14 @@ fn finnish_gap(lists: &TrustedLists) -> Option<FinnishListGap> {
         .filter(|list| list.territory() == FINNISH_TERRITORY)
     {
         match list.outcome() {
-            Ok(_) => return None,
+            Ok(trusted) if !trusted.is_stale(now) => return None,
+            Ok(_) => {
+                if gap == Some(FinnishListGap::NotPointedAt) {
+                    gap = Some(FinnishListGap::Failed(ListFailure::Unreadable(
+                        TrustedListError::Expired,
+                    )));
+                }
+            }
             Err(failure) => {
                 if gap == Some(FinnishListGap::NotPointedAt) {
                     gap = Some(FinnishListGap::Failed(failure));
@@ -406,7 +413,7 @@ pub fn run_anchors(
                     || records.iter().any(|record| record.fetched_at() > now)
                     || age(lists.fetched_at(), now) > REFRESH_AFTER
                     || read_count(lists) != records.len()
-                    || finnish_gap(lists).is_some())
+                    || finnish_gap(lists, now).is_some())
         }
     };
     let lists = match cached {
@@ -431,12 +438,12 @@ pub fn run_anchors(
     };
     match lists {
         Ok(lists) => RunAnchors {
-            anchors: TrustAnchors::from_trusted_lists(&lists),
+            anchors: TrustAnchors::from_trusted_lists_at(&lists, now),
             source: AnchorSource::Lists {
                 fetched_at: lists.fetched_at(),
                 stale: lists.is_stale(now),
             },
-            finnish_gap: finnish_gap(&lists),
+            finnish_gap: finnish_gap(&lists, now),
         },
         Err(error) => RunAnchors {
             anchors: without_lists(),
@@ -510,28 +517,79 @@ fn fetch(
     signers: &[OwnedCert],
     previous: &[CachedList],
 ) -> Result<(TrustedLists, Vec<CachedList>), TrustedListError> {
+    let previous_lists = (!previous.is_empty())
+        .then(|| TrustedLists::from_cache(previous, signers).ok())
+        .flatten();
     let lotl_location =
         Uri::parse(LOTL_LOCATION.to_owned()).map_err(|_| TrustedListError::NotFetched)?;
     let lotl = get(&lotl_location).ok_or(TrustedListError::NotFetched)?;
     let (fresh, fetched) = TrustedLists::read(lotl, signers, &mut get, now)?;
+    if fresh.list_of_the_lists().is_stale(now) {
+        return Err(TrustedListError::Expired);
+    }
+    if let Some(prev) = &previous_lists
+        && fresh
+            .list_of_the_lists()
+            .is_rollback_of(prev.list_of_the_lists())
+    {
+        return Err(TrustedListError::Rollback);
+    }
+
+    let mut rejected: Vec<(Uri, TrustedListError)> = Vec::new();
+    for entry in fresh.national() {
+        let (Some(location), Ok(list)) = (entry.location(), entry.outcome()) else {
+            continue;
+        };
+        if list.is_stale(now) {
+            rejected.push((location.clone(), TrustedListError::Expired));
+            continue;
+        }
+        if let Some(prev_list) = previous_lists.as_ref().and_then(|prev| {
+            prev.national()
+                .iter()
+                .find(|prev_entry| prev_entry.location() == Some(location))
+                .and_then(|prev_entry| prev_entry.outcome().ok())
+        }) && list.is_rollback_of(prev_list)
+        {
+            rejected.push((location.clone(), TrustedListError::Rollback));
+        }
+    }
+
     let kept: Vec<CachedList> = fresh
         .national()
         .iter()
-        .filter(|list| list.outcome().is_err())
+        .filter(|list| {
+            list.outcome().is_err()
+                || list
+                    .location()
+                    .is_some_and(|loc| rejected.iter().any(|(rej, _)| rej == loc))
+        })
         .filter_map(NationalList::location)
         .filter_map(|location| previous.iter().find(|record| record.location() == location))
         .cloned()
         .collect();
-    if kept.is_empty() {
+    if kept.is_empty() && rejected.is_empty() {
         return Ok((fresh, fetched));
     }
-    let mut records = fetched.clone();
+
+    let mut records: Vec<CachedList> = fetched
+        .into_iter()
+        .filter(|record| !rejected.iter().any(|(rej, _)| rej == record.location()))
+        .collect();
     records.extend(kept);
-    let Ok(lists) = TrustedLists::from_cache(&records, signers) else {
-        return Ok((fresh, fetched));
-    };
+    let mut lists = TrustedLists::from_cache(&records, signers)?;
+    for (location, error) in rejected {
+        if lists
+            .national()
+            .iter()
+            .any(|entry| entry.location() == Some(&location) && entry.outcome().is_err())
+        {
+            lists.record_national_failure(&location, ListFailure::Unreadable(error));
+        }
+    }
     records.retain(|record| {
         *record.location() == lotl_location
+            || lists.pivot_locations().contains(record.location())
             || lists
                 .national()
                 .iter()
@@ -544,7 +602,7 @@ fn fetch(
 /// every national list it points at, eight at a time, for the
 /// requests that follow to take, each arrival counted into `progress`
 /// as `(fetched, total)`. Only a list of the lists that verifies
-/// under `signers` is followed.
+/// under `signers` (directly or through pivot LOTLs) is followed.
 pub fn prefetching_get<'a>(
     signers: &'a [OwnedCert],
     get: impl Fn(&Uri) -> Option<Vec<u8>> + Sync + 'a,
@@ -554,11 +612,20 @@ pub fn prefetching_get<'a>(
     move |location| {
         if location.to_string() == LOTL_LOCATION {
             let lotl = get(location)?;
-            prefetched = TrustedList::read(lotl.clone(), signers)
-                .map(|list| {
-                    prefetch(&national_locations(&list), &get, &|fetched, total| {
-                        progress(fetched, total);
-                    })
+            prefetched = read_lotl_with_pivots(lotl.clone(), signers, location, &get)
+                .map(|(list, pivots)| {
+                    let mut cached: Vec<(Uri, Option<Vec<u8>>)> = pivots
+                        .into_iter()
+                        .map(|pivot| (pivot.location, Some(pivot.bytes)))
+                        .collect();
+                    cached.extend(prefetch(
+                        &national_locations(&list),
+                        &get,
+                        &|fetched, total| {
+                            progress(fetched, total);
+                        },
+                    ));
+                    cached
                 })
                 .unwrap_or_default();
             return Some(lotl);
@@ -611,6 +678,7 @@ fn prefetch(
 /// yields fewer than it holds has a list that no longer reads.
 fn read_count(lists: &TrustedLists) -> usize {
     LISTS_OF_THE_LISTS
+        + lists.pivot_locations().len()
         + lists
             .national()
             .iter()

@@ -934,7 +934,17 @@ pub fn verify(
     anchors: &TrustAnchors,
     now: DateTime,
 ) -> Result<DocumentReport, DocumentFailure> {
-    let context = Context { anchors, now };
+    let anchors_stale = anchors.lists_valid_until().is_some_and(|until| until < now);
+    let empty_anchors = TrustAnchors::default();
+    let effective_anchors = if anchors_stale {
+        &empty_anchors
+    } else {
+        anchors
+    };
+    let context = Context {
+        anchors: effective_anchors,
+        now,
+    };
     let (rows, document_timestamps) = match &file.content {
         FileContent::Pdf(bytes) => context.verify_pdf(bytes)?,
         FileContent::Zip(bytes) => (context.verify_asic(bytes)?, Vec::new()),
@@ -951,7 +961,7 @@ pub fn verify(
         rows,
         document_timestamps,
         anchors_fetched_at: anchors.fetched_at(),
-        anchors_stale: anchors.lists_valid_until().is_some_and(|until| until < now),
+        anchors_stale,
     })
 }
 
