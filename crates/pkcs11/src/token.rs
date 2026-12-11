@@ -57,14 +57,12 @@ use refineid_doc_sign::verification::trusted_list::{
 };
 use refineid_pcsc::{PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId};
 use refineid_pkcs15::{
-    ApplicationLabel, CertSlot, ESTONIAN_EID_APPLICATION_LABEL, KeyReference, ObjectIdentifier,
-    Pkcs15Error, Pkcs15Ops as _, Pkcs15Path, TokenInfo, TokenSerial, derive_printed_serial,
-    render_token_serial,
+    ApplicationLabel, CertSlot, ChipSerial, ESTONIAN_EID_APPLICATION_LABEL, KeyReference,
+    ObjectIdentifier, Pkcs15Error, Pkcs15Ops as _, Pkcs15Path, TokenInfo, derive_printed_serial,
+    render_chip_serial,
 };
 
-use refineid_remote::{
-    DisplayText, RemoteKeyProfile, RemoteOperationError, RemoteSignatureAlgorithm, SignatureRequest,
-};
+use refineid_remote::{DigestHash, DisplayText, RemoteOperationError, SignatureRequest};
 
 use crate::pin::PinBytes;
 use crate::pin_cache::PinSafetyCache;
@@ -826,7 +824,7 @@ pub struct TokenObjects {
     /// from EF.5007 / EF.D003, or the plastic-printed serial
     /// [`derive_printed_serial`] extracts from EF.TokenInfo (the
     /// form a citizen can check against the card body), falling back
-    /// to the full rendered serial [`render_token_serial`] returns;
+    /// to the full rendered serial [`render_chip_serial`] returns;
     /// empty when the card reports none.
     token_serial: String,
     /// Key-type specific material extracted and validated from the SPKI.
@@ -1750,7 +1748,7 @@ fn token_info_serial(info: Option<TokenInfo>) -> Option<String> {
     info.as_ref()
         .and_then(TokenInfo::serial_number_hex)
         .cloned()
-        .map(render_token_serial)
+        .map(render_chip_serial)
         .map(|full| {
             derive_printed_serial(&full).map_or_else(
                 || full.as_str().to_owned(),
@@ -2245,12 +2243,12 @@ fn card_lane(reader: &ReaderId) -> Result<Arc<Mutex<()>>, CkRv> {
 ///
 /// The request is built once at this border: for `CKM_RSA_PKCS` the
 /// caller's `DigestInfo` names the hash and carries the digest; for
-/// `CKM_ECDSA` the caller's raw digest names the hash by its length
-/// and travels at that length. The phone verifies PIN 1 on the
-/// device, so no credential leaves this computer. One call per
-/// `C_Sign`; an answer that misses [`REMOTE_SIGN_DEADLINE`], a
-/// signature of the wrong length, or an unclassifiable outcome is
-/// reported and never retried.
+/// `CKM_ECDSA` the mechanism names no hash, so the request carries the
+/// raw digest and its byte length as a length alone, with nothing about
+/// the key or curve. The phone verifies PIN 1 on the device, so no
+/// credential leaves this computer. One call per `C_Sign`; an answer
+/// that misses [`REMOTE_SIGN_DEADLINE`], a signature of the wrong
+/// length, or an unclassifiable outcome is reported and never retried.
 ///
 /// # Errors
 /// [`CKR_DATA_INVALID`] / [`CKR_DATA_LEN_RANGE`] on bad input, the
@@ -2297,30 +2295,32 @@ fn remote_signature_request(
     mechanism: Mechanism,
     input: &[u8],
 ) -> Result<SignatureRequest, CkRv> {
-    let (algorithm, digest) = match mechanism {
-        Mechanism::RsaPkcs => {
+    let request = match (key, mechanism) {
+        (RemoteKey::Rsa3072, Mechanism::RsaPkcs) => {
             let (hash, digest) = parse_digest_info(input)?;
-            let algorithm = match hash {
-                DigestInfoHash::Sha256 => RemoteSignatureAlgorithm::RsaPkcs1Sha256,
-                DigestInfoHash::Sha384 => RemoteSignatureAlgorithm::RsaPkcs1Sha384,
-                DigestInfoHash::Sha512 => RemoteSignatureAlgorithm::RsaPkcs1Sha512,
+            let hash = match hash {
+                DigestInfoHash::Sha256 => DigestHash::Sha256,
+                DigestInfoHash::Sha384 => DigestHash::Sha384,
+                DigestInfoHash::Sha512 => DigestHash::Sha512,
             };
-            (algorithm, digest)
+            SignatureRequest::rsa_pkcs1(hash, digest.to_vec())
         }
-        Mechanism::Ecdsa => {
-            let algorithm = match input.len() {
-                SHA256_LEN => RemoteSignatureAlgorithm::EcdsaSha256,
-                SHA384_LEN => RemoteSignatureAlgorithm::EcdsaSha384,
-                SHA512_LEN => RemoteSignatureAlgorithm::EcdsaSha512,
+        (RemoteKey::EcdsaP384, Mechanism::Ecdsa) => {
+            match input.len() {
+                SHA256_LEN | SHA384_LEN | SHA512_LEN => {}
                 _ => return Err(CKR_DATA_LEN_RANGE),
-            };
+            }
             reject_degenerate_digest(input)?;
-            (algorithm, input)
+            SignatureRequest::ecdsa_raw(input.to_vec())
+        }
+        (RemoteKey::Rsa3072, Mechanism::Ecdsa) | (RemoteKey::EcdsaP384, Mechanism::RsaPkcs) => {
+            return Err(CKR_MECHANISM_INVALID);
         }
     };
-    SignatureRequest::new(key.profile(), algorithm, digest.to_vec()).map_err(|error| match error {
-        RemoteOperationError::IncompatibleAlgorithm => CKR_MECHANISM_INVALID,
-        RemoteOperationError::DigestLength { .. } => CKR_DATA_LEN_RANGE,
+    request.map_err(|error| match error {
+        RemoteOperationError::UnsupportedScheme => CKR_MECHANISM_INVALID,
+        RemoteOperationError::DigestLength { .. }
+        | RemoteOperationError::UnsupportedDigestLength { .. } => CKR_DATA_LEN_RANGE,
         RemoteOperationError::UnknownName
         | RemoteOperationError::EmptyDisplayText
         | RemoteOperationError::DisplayTextTooLong => CKR_DEVICE_ERROR,
@@ -2339,15 +2339,6 @@ pub enum RemoteKey {
 }
 
 impl RemoteKey {
-    /// The registered key profile the request asserts.
-    #[must_use]
-    pub(crate) const fn profile(self) -> RemoteKeyProfile {
-        match self {
-            Self::Rsa3072 => RemoteKeyProfile::Rsa3072,
-            Self::EcdsaP384 => RemoteKeyProfile::EcdsaP384,
-        }
-    }
-
     /// The length of every signature the key produces: the PKCS#1
     /// block for RSA, the fixed-width `r || s` for ECDSA.
     #[must_use]
@@ -2637,7 +2628,7 @@ where
 /// clear any held value for a blocked PIN or any other status word.
 fn settle_login(
     cache: &mut PinSafetyCache,
-    serial: TokenSerial,
+    serial: ChipSerial,
     card_events: u32,
     scheme: PinReferenceScheme,
     pin1: PinBytes,
@@ -2667,7 +2658,7 @@ fn settle_login(
 /// card, binding the held PIN1 to the exact live [`CardPinParameters`].
 fn settle_directory_login(
     cache: &mut PinSafetyCache,
-    serial: TokenSerial,
+    serial: ChipSerial,
     card_events: u32,
     parameters: CardPinParameters,
     pin1: PinBytes,
@@ -2733,7 +2724,7 @@ fn live_token_serial_in_application<T: CardTransport>(
     card: &mut T,
     aid: Option<&Aid>,
     scheme: PinReferenceScheme,
-) -> Result<TokenSerial, CkRv> {
+) -> Result<ChipSerial, CkRv> {
     let token_info = match aid {
         Some(aid) => card.read_token_info_in_application(aid),
         None => card.read_token_info(),
@@ -2743,7 +2734,7 @@ fn live_token_serial_in_application<T: CardTransport>(
             if let Some(serial) = info
                 .serial_number_hex()
                 .cloned()
-                .map(render_token_serial)
+                .map(render_chip_serial)
                 .filter(|serial| !serial.as_str().is_empty())
             {
                 return Ok(serial);
@@ -2776,7 +2767,7 @@ fn live_token_serial_in_application<T: CardTransport>(
             None => card.select_pkcs15_application(),
         }
         .map_err(|_select_err| CKR_DEVICE_ERROR)?;
-        let serial = TokenSerial::new(number.as_str().to_owned());
+        let serial = ChipSerial::new(number.as_str().to_owned());
         if !serial.as_str().is_empty() {
             return Ok(serial);
         }
@@ -4288,7 +4279,7 @@ mod tests {
     }
 
     #[test]
-    fn an_ecdsa_digest_names_its_hash_by_length_and_travels_whole() {
+    fn an_ecdsa_digest_carries_its_length_without_naming_a_hash_or_key() {
         let signature = vec![7_u8; super::ECDSA_P384_SIGNATURE_BYTES];
         let source = AnsweringSource::answering(Ok(signature.clone()));
         let res = super::remote_card_sign(
@@ -4302,23 +4293,24 @@ mod tests {
         assert_eq!(res, Ok(signature));
         let (request, shown) = source.seen().expect("the source was asked");
         assert_eq!(
-            request.algorithm(),
-            refineid_remote::RemoteSignatureAlgorithm::EcdsaSha384
+            request.scheme(),
+            refineid_remote::SignatureScheme::EcdsaRaw(refineid_remote::DigestLength::Bytes48)
         );
+        assert_eq!(request.hash(), None);
         assert_eq!(
-            request.key_profile(),
-            refineid_remote::RemoteKeyProfile::EcdsaP384
+            request.digest_length(),
+            refineid_remote::DigestLength::Bytes48
         );
         assert_eq!(request.digest(), sha384_digest().as_slice());
         assert_eq!(shown, "alpha-desk");
     }
 
     #[test]
-    fn each_sha2_length_selects_its_ecdsa_algorithm() {
-        for (len, algorithm) in [
-            (32, refineid_remote::RemoteSignatureAlgorithm::EcdsaSha256),
-            (48, refineid_remote::RemoteSignatureAlgorithm::EcdsaSha384),
-            (64, refineid_remote::RemoteSignatureAlgorithm::EcdsaSha512),
+    fn each_sha2_length_carries_its_ecdsa_raw_length_without_inferring_a_hash() {
+        for (len, digest_length) in [
+            (32, refineid_remote::DigestLength::Bytes32),
+            (48, refineid_remote::DigestLength::Bytes48),
+            (64, refineid_remote::DigestLength::Bytes64),
         ] {
             let digest: Vec<u8> = (1..=len).map(|byte| byte as u8).collect();
             let request = super::remote_signature_request(
@@ -4327,7 +4319,12 @@ mod tests {
                 &digest,
             )
             .expect("a SHA-2 length");
-            assert_eq!(request.algorithm(), algorithm);
+            assert_eq!(
+                request.scheme(),
+                refineid_remote::SignatureScheme::EcdsaRaw(digest_length)
+            );
+            assert_eq!(request.hash(), None);
+            assert_eq!(request.digest_length(), digest_length);
         }
         let odd: Vec<u8> = (1_u8..=20_u8).collect();
         assert_eq!(
@@ -4349,19 +4346,19 @@ mod tests {
     }
 
     #[test]
-    fn each_digest_info_hash_selects_its_rsa_algorithm() {
-        for (info, algorithm) in [
+    fn each_digest_info_hash_carries_its_rsa_pkcs1_hash() {
+        for (info, hash) in [
             (
                 crate::sign::tests::digest_info_sha256_with_null(),
-                refineid_remote::RemoteSignatureAlgorithm::RsaPkcs1Sha256,
+                refineid_remote::DigestHash::Sha256,
             ),
             (
                 crate::sign::tests::digest_info_sha384_with_null(),
-                refineid_remote::RemoteSignatureAlgorithm::RsaPkcs1Sha384,
+                refineid_remote::DigestHash::Sha384,
             ),
             (
                 crate::sign::tests::digest_info_sha512_with_null(),
-                refineid_remote::RemoteSignatureAlgorithm::RsaPkcs1Sha512,
+                refineid_remote::DigestHash::Sha512,
             ),
         ] {
             let request = super::remote_signature_request(
@@ -4370,12 +4367,12 @@ mod tests {
                 &info,
             )
             .expect("a SHA-2 DigestInfo");
-            assert_eq!(request.algorithm(), algorithm);
             assert_eq!(
-                request.key_profile(),
-                refineid_remote::RemoteKeyProfile::Rsa3072
+                request.scheme(),
+                refineid_remote::SignatureScheme::RsaPkcs1(hash)
             );
-            assert_eq!(request.digest().len(), algorithm.digest_len());
+            assert_eq!(request.hash(), Some(hash));
+            assert_eq!(request.digest().len(), hash.digest_len());
         }
     }
 
@@ -4554,8 +4551,8 @@ mod tests {
     /// The reader's card-event count across a login and its use.
     const LOGIN_READER_EVENTS: u32 = 0;
 
-    fn login_serial() -> super::TokenSerial {
-        super::TokenSerial::new(LOGIN_CARD_SERIAL.to_owned())
+    fn login_serial() -> super::ChipSerial {
+        super::ChipSerial::new(LOGIN_CARD_SERIAL.to_owned())
     }
 
     fn random_digits() -> Vec<u8> {
@@ -6118,7 +6115,7 @@ mod tests {
         .expect("auto-detected Estonian login falls back to document number when EF.TokenInfo is absent");
         card.assert_drained();
         let mut guard = pin_cache.lock().expect("cache mutex is unpoisoned");
-        let expected_serial = refineid_pkcs15::TokenSerial::new(DOC_NUMBER_TEXT.to_owned());
+        let expected_serial = refineid_pkcs15::ChipSerial::new(DOC_NUMBER_TEXT.to_owned());
         assert!(
             guard
                 .checkout_pin1(

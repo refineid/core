@@ -8,7 +8,7 @@ use refineid_ber::{
     Utf8String,
 };
 
-use crate::token_serial::{TokenSerial, hex_encode};
+use crate::chip_serial::{ChipSerial, hex_encode};
 
 /// Context tag zero: the implicit-tagged label field in PKCS#15
 /// `TokenInfo`, the alternate location for the label string.
@@ -29,7 +29,7 @@ const VERSION_OCTETS: usize = core::mem::size_of::<u32>();
 #[derive(Debug, Clone)]
 pub struct TokenInfo {
     version: u32,
-    serial_number_hex: Option<TokenSerial>,
+    serial_number_hex: Option<ChipSerial>,
     manufacturer_id: Option<String>,
     label: Option<String>,
 }
@@ -45,7 +45,7 @@ impl TokenInfo {
     /// chip-side long serial, kept distinct from the plastic-printed and
     /// certificate serials by the typed form.
     #[must_use]
-    pub fn serial_number_hex(&self) -> Option<&TokenSerial> {
+    pub fn serial_number_hex(&self) -> Option<&ChipSerial> {
         self.serial_number_hex.as_ref()
     }
 
@@ -97,7 +97,7 @@ impl TokenInfo {
         let serial_number_hex = match children.get(next) {
             Some(tlv) if tlv.tag() == <OctetString as BerTag>::TAG => {
                 next += 1;
-                Some(TokenSerial::new(hex_encode(tlv.value())))
+                Some(ChipSerial::new(hex_encode(tlv.value())))
             }
             _ => None,
         };
@@ -157,7 +157,7 @@ mod tests {
     };
 
     use super::TokenInfo;
-    use crate::token_serial::{derive_printed_serial, render_token_serial};
+    use crate::chip_serial::{derive_printed_serial, render_chip_serial};
 
     /// Synthetic chip serial stored in the fixture token info.
     const FIXTURE_SERIAL_TEXT: &str = "DEMO0001AB1234567";
@@ -229,7 +229,7 @@ mod tests {
             .serial_number_hex()
             .cloned()
             .expect("fixture carries a serial");
-        let rendered = render_token_serial(serial_hex);
+        let rendered = render_chip_serial(serial_hex);
         assert_eq!(rendered, FIXTURE_SERIAL_TEXT);
         let printed = derive_printed_serial(&rendered).expect("fixture shape derives");
         assert_eq!(printed.as_str(), FIXTURE_PRINTED_TAIL);

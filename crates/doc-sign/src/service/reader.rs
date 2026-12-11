@@ -25,7 +25,7 @@ use super::{
 };
 use crate::digest::Sha256;
 use crate::document::{self, DocumentPlan};
-use crate::identity::{CommonName, TokenSerial, render_token_serial};
+use crate::identity::{ChipSerial, CommonName, render_chip_serial};
 use crate::pin::{CardPin, PinEntryError, PinRole, PinSource};
 use crate::signed_name::BestSignatureTime;
 use refineid_apdu::iso7816::AbsolutePath;
@@ -121,7 +121,7 @@ pub struct SignOptions {
     /// again inside the PIN transaction, so a card swap cannot spend
     /// the PIN on an undisplayed identity. `None` signs whichever card
     /// is present (the CLI).
-    pub expected_serial: Option<TokenSerial>,
+    pub expected_serial: Option<ChipSerial>,
     /// Produce a signed document rather than raw signature bytes.
     ///
     /// `None` keeps the original behaviour: `--out` receives the
@@ -834,7 +834,7 @@ struct Prepared {
     /// references are discovered via PKCS#15 directories (e.g. EstEID 2025).
     key_reference: Option<SlotKeyReference>,
     /// The serial EF.TokenInfo named before the prompt.
-    serial: Option<TokenSerial>,
+    serial: Option<ChipSerial>,
     /// The retry status read before the prompt.
     pin_status: refineid_auth::verify::PinStatus,
 }
@@ -1349,7 +1349,7 @@ fn finish_signature(
 fn live_token_serial<T: CardTransport>(
     transport: &mut T,
     application_aid: Option<&Aid>,
-) -> Result<Option<TokenSerial>, ReaderSignError> {
+) -> Result<Option<ChipSerial>, ReaderSignError> {
     let token = match application_aid {
         Some(aid) => transport.read_token_info_in_application(aid),
         None => transport.read_token_info(),
@@ -1357,12 +1357,12 @@ fn live_token_serial<T: CardTransport>(
     .map_err(|error| {
         ReaderSignError::DisplayedCard(format!("cannot re-read EF.TokenInfo: {error}"))
     })?;
-    Ok(token.serial_number_hex().cloned().map(render_token_serial))
+    Ok(token.serial_number_hex().cloned().map(render_chip_serial))
 }
 
 fn ensure_expected_serial(
-    expected: &TokenSerial,
-    live: Option<&TokenSerial>,
+    expected: &ChipSerial,
+    live: Option<&ChipSerial>,
 ) -> Result<(), ReaderSignError> {
     match live {
         Some(live) if live == expected => Ok(()),
@@ -1417,9 +1417,9 @@ mod tests {
 
     #[test]
     fn signing_is_bound_to_the_displayed_card() -> TestResult {
-        let displayed = TokenSerial::new("displayed-card".to_owned());
-        let same = TokenSerial::new("displayed-card".to_owned());
-        let replacement = TokenSerial::new("replacement-card".to_owned());
+        let displayed = ChipSerial::new("displayed-card".to_owned());
+        let same = ChipSerial::new("displayed-card".to_owned());
+        let replacement = ChipSerial::new("replacement-card".to_owned());
         ensure_expected_serial(&displayed, Some(&same))?;
         check_true(
             ensure_expected_serial(&displayed, Some(&replacement)).is_err(),

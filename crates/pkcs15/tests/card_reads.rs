@@ -440,7 +440,7 @@ fn token_info_reads_and_parses() {
 
     let info = transport.read_token_info().expect("scripted read succeeds");
     assert_eq!(info.version(), 1);
-    let serial = refineid_pkcs15::render_token_serial(
+    let serial = refineid_pkcs15::render_chip_serial(
         info.serial_number_hex()
             .cloned()
             .expect("fixture carries a serial"),

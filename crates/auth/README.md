@@ -54,7 +54,7 @@ with only the new PIN. A wrong current PIN or PUK is reported as a typed
 outcome, not an error.
 
 `PinSafetyCache` remembers, for the life of the process, which `Pin1` and
-`Pin2` values a card identified by `TokenSerial` rejected, answering
+`Pin2` values a card identified by `ChipSerial` rejected, answering
 `is_rejected_pin1` and `is_rejected_pin2` in constant time before software
 re-offers a known-bad value. A rejected value is kept only as an
 HMAC-SHA-256 fingerprint keyed with fresh per-process random material and

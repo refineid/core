@@ -1409,7 +1409,7 @@ mod tests {
             .lock()
             .expect("cache lock")
             .store_pin1(
-                refineid_pkcs15::TokenSerial::new("CARD-RETURNING".to_owned()),
+                refineid_pkcs15::ChipSerial::new("CARD-RETURNING".to_owned()),
                 EVENTS_AT_LOGIN,
                 refineid_auth::PinReferenceScheme::Citizen,
                 pin,
@@ -1534,7 +1534,7 @@ mod tests {
         let digits = *b"1234";
         let stored = PinBytes::try_from(digits).expect("valid PIN1");
         let pin = PinBytes::try_from(digits).expect("valid PIN1");
-        let serial = refineid_pkcs15::TokenSerial::new("CARD-A".to_owned());
+        let serial = refineid_pkcs15::ChipSerial::new("CARD-A".to_owned());
         let cache = state.pin_cache(1).expect("cache created");
         {
             let mut cache = cache.lock().expect("cache lock");
@@ -1571,7 +1571,7 @@ mod tests {
             refineid_apdu::PinRetries::from_nibble(RETRIES_PRISTINE)
                 .expect("test retry count fits the status-word nibble"),
         );
-        let serial = refineid_pkcs15::TokenSerial::new("CARD-LOGOUT".to_owned());
+        let serial = refineid_pkcs15::ChipSerial::new("CARD-LOGOUT".to_owned());
         let mut state = state_with_slots(&["Logout During Checkout Reader"]);
         let cache = state.pin_cache(1).expect("cache created");
         let checkout = {
@@ -1609,7 +1609,7 @@ mod tests {
     fn rejected_pin_survives_module_state_recreation() {
         let reader = "Process Lifetime Negative Cache Reader";
         let pin = PinBytes::try_from(*b"2468").expect("valid PIN1");
-        let serial = refineid_pkcs15::TokenSerial::new("CARD-PROCESS".to_owned());
+        let serial = refineid_pkcs15::ChipSerial::new("CARD-PROCESS".to_owned());
         {
             let mut state = state_with_slots(&[reader]);
             let cache = state.pin_cache(1).expect("cache created");

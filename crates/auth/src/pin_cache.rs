@@ -15,7 +15,7 @@
 //! invalidation event, with no idle window. PIN2 is never held between
 //! operations.
 
-use refineid_pkcs15::TokenSerial;
+use refineid_pkcs15::ChipSerial;
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -63,32 +63,32 @@ impl PinSafetyCache {
     /// Whether `pin` has already been rejected as PIN1 by the card identified
     /// by `serial`. The comparison runs in constant time.
     #[must_use]
-    pub fn is_rejected_pin1(&self, serial: &TokenSerial, pin: &Pin1) -> bool {
+    pub fn is_rejected_pin1(&self, serial: &ChipSerial, pin: &Pin1) -> bool {
         self.is_rejected(serial, pin)
     }
 
     /// Whether `pin` has already been rejected as PIN2 by the card identified
     /// by `serial`. The comparison runs in constant time.
     #[must_use]
-    pub fn is_rejected_pin2(&self, serial: &TokenSerial, pin: &Pin2) -> bool {
+    pub fn is_rejected_pin2(&self, serial: &ChipSerial, pin: &Pin2) -> bool {
         self.is_rejected(serial, pin)
     }
 
     /// Remember a card-side wrong-PIN1 response for the rest of this process,
     /// so the same value is never offered again for this card and PIN1. A value
     /// already remembered is not stored twice.
-    pub fn record_rejected_pin1(&mut self, serial: &TokenSerial, pin: &Pin1) {
+    pub fn record_rejected_pin1(&mut self, serial: &ChipSerial, pin: &Pin1) {
         self.record_rejected(serial, pin);
     }
 
     /// Remember a card-side wrong-PIN2 response for the rest of this process,
     /// so the same value is never offered again for this card and PIN2. A value
     /// already remembered is not stored twice.
-    pub fn record_rejected_pin2(&mut self, serial: &TokenSerial, pin: &Pin2) {
+    pub fn record_rejected_pin2(&mut self, serial: &ChipSerial, pin: &Pin2) {
         self.record_rejected(serial, pin);
     }
 
-    fn is_rejected(&self, serial: &TokenSerial, pin: &impl CachedPin) -> bool {
+    fn is_rejected(&self, serial: &ChipSerial, pin: &impl CachedPin) -> bool {
         let candidate = self.fingerprint(serial, pin);
         self.contains_fingerprint(pin.slot(), &candidate)
     }
@@ -102,7 +102,7 @@ impl PinSafetyCache {
             .into()
     }
 
-    fn record_rejected(&mut self, serial: &TokenSerial, pin: &impl CachedPin) {
+    fn record_rejected(&mut self, serial: &ChipSerial, pin: &impl CachedPin) {
         let fingerprint = self.fingerprint(serial, pin);
         self.record_fingerprint(pin.slot(), fingerprint);
     }
@@ -125,7 +125,7 @@ impl PinSafetyCache {
     /// inside this crate as an HMAC-SHA-256 over a domain-separated preimage,
     /// so no two `(serial, slot, pin)` triples share a mark and no fingerprint
     /// crosses a crate boundary.
-    fn fingerprint(&self, serial: &TokenSerial, pin: &impl CachedPin) -> RejectedPinFingerprint {
+    fn fingerprint(&self, serial: &ChipSerial, pin: &impl CachedPin) -> RejectedPinFingerprint {
         RejectedPinFingerprint(
             pin.keyed_fingerprint(serial.as_str().as_bytes(), &self.fingerprint_key),
         )
@@ -174,7 +174,7 @@ impl PinSafetyCache {
 
 #[cfg(test)]
 mod tests {
-    use refineid_pkcs15::TokenSerial;
+    use refineid_pkcs15::ChipSerial;
 
     use super::{CACHE_FINGERPRINT_KEY_LEN, PinSafetyCache};
     use crate::credentials::{PIN_MAX_LENGTH, Pin1, Pin2, UnvalidatedSecret};
@@ -196,8 +196,8 @@ mod tests {
         )
     }
 
-    fn serial(text: &str) -> TokenSerial {
-        TokenSerial::new(text.to_owned())
+    fn serial(text: &str) -> ChipSerial {
+        ChipSerial::new(text.to_owned())
     }
 
     fn random_digits() -> Vec<u8> {

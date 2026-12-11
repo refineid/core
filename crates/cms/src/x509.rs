@@ -1818,26 +1818,52 @@ impl<'a> SpkiDer<'a> {
             MessageSignatureAlgorithm::EcdsaSha256Raw
             | MessageSignatureAlgorithm::EcdsaSha384Raw
             | MessageSignatureAlgorithm::EcdsaSha512Raw => {
-                let (curve, public_key) =
-                    extract_ec_pubkey(self.der).ok_or(DigestCheckError::Refused)?;
-                if signature.len() != curve.raw_signature_len() {
-                    return Err(DigestCheckError::DoesNotVerify);
-                }
-                let signature = Signature::<EcdsaDer>::from_raw_concatenation(signature)
-                    .map_err(|_| DigestCheckError::DoesNotVerify)?;
-                verify_prehashed(curve, &public_key, &signature, digest).map_err(
-                    |error| match error {
-                        EcdsaError::BadModulus | EcdsaError::BadPublicKey => {
-                            DigestCheckError::Refused
-                        }
-                        EcdsaError::BadSignature
-                        | EcdsaError::NotInvertible
-                        | EcdsaError::SigOutOfRange
-                        | EcdsaError::VerifyFailed => DigestCheckError::DoesNotVerify,
-                    },
-                )
+                self.verify_ecdsa_digest_signature(digest, signature)
             }
         }
+    }
+
+    /// Verify a raw-concatenation (`r || s`) ECDSA signature over an
+    /// already-computed digest against this SPKI's elliptic-curve public key.
+    ///
+    /// Takes no hash algorithm and names no curve: the curve comes solely
+    /// from the SPKI itself, and `digest` is verified at its byte length
+    /// (any registered SHA-2 digest length: 28, 32, 48, or 64 bytes — for
+    /// example a 48-byte digest signed by a P-256 key, or a 32-byte digest
+    /// signed by a P-384 key).
+    ///
+    /// # Errors
+    /// [`DigestCheckError::Refused`] when the SPKI is not a supported EC
+    /// public key or `digest` does not have a supported digest length.
+    /// [`DigestCheckError::DoesNotVerify`] when `signature` does not verify
+    /// under this key over `digest`.
+    pub fn verify_ecdsa_digest_signature(
+        self,
+        digest: &[u8],
+        signature: &[u8],
+    ) -> Result<(), DigestCheckError> {
+        use refineid_digest::{SHA256_LEN, SHA384_LEN, SHA512_LEN};
+        const SHA224_LEN: usize = 28;
+
+        if !matches!(
+            digest.len(),
+            SHA224_LEN | SHA256_LEN | SHA384_LEN | SHA512_LEN
+        ) {
+            return Err(DigestCheckError::Refused);
+        }
+        let (curve, public_key) = extract_ec_pubkey(self.der).ok_or(DigestCheckError::Refused)?;
+        if signature.len() != curve.raw_signature_len() {
+            return Err(DigestCheckError::DoesNotVerify);
+        }
+        let signature = Signature::<EcdsaDer>::from_raw_concatenation(signature)
+            .map_err(|_| DigestCheckError::DoesNotVerify)?;
+        verify_prehashed(curve, &public_key, &signature, digest).map_err(|error| match error {
+            EcdsaError::BadModulus | EcdsaError::BadPublicKey => DigestCheckError::Refused,
+            EcdsaError::BadSignature
+            | EcdsaError::NotInvertible
+            | EcdsaError::SigOutOfRange
+            | EcdsaError::VerifyFailed => DigestCheckError::DoesNotVerify,
+        })
     }
 
     /// Verify a message signature under a strictly selected external

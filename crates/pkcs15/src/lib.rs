@@ -10,16 +10,17 @@
 //! X.509 interpretation and reader discovery stay outside this crate.
 
 pub mod aod;
+pub mod chip_serial;
 pub mod directory;
 pub mod document_number;
 pub mod fs;
 pub mod token_info;
-pub mod token_serial;
 
 pub use aod::{
     AuthenticationObjects, AuthenticationObjectsError, AuthenticationObjectsRead, EF_AOD_FID,
     PasswordFlags, PasswordLengthRange, PasswordObject,
 };
+pub use chip_serial::{ChipSerial, PrintedSerial, derive_printed_serial, render_chip_serial};
 pub use directory::{
     ApplicationDirectory, ApplicationDirectoryEntry, ApplicationDirectoryRead, ApplicationLabel,
     AuthenticationCredentialLookup, CertificateDirectory, CertificateDirectoryEntry,
@@ -43,7 +44,6 @@ pub use fs::{
 };
 pub use refineid_x509::UnvalidatedCertificate;
 pub use token_info::TokenInfo;
-pub use token_serial::{PrintedSerial, TokenSerial, derive_printed_serial, render_token_serial};
 
 #[cfg(kani)]
 mod proofs;
