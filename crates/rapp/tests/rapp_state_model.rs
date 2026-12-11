@@ -365,8 +365,18 @@ fn a_requester_keeps_every_pairing_its_user_forgot_until_the_echo_or_its_expiry(
         );
         assert!(forgotten.actions.contains(&Action::WithdrawIdentity));
     }
+    assert!(
+        PairingState::Revoking
+            .transition(
+                EndpointRole::Requester,
+                PairingEvent::RevocationNoticeSent,
+                all_guards(),
+            )
+            .is_err(),
+        "a requester must not destroy pair keys on sent-without-echo"
+    );
     for event in [
-        PairingEvent::RevocationNoticeSent,
+        PairingEvent::RevocationNoticeEchoed,
         PairingEvent::NoticeWindowExpired,
     ] {
         let ended = PairingState::Revoking
@@ -789,6 +799,10 @@ const PAIRING_EVENTS: &[(&str, PairingEvent)] = &[
     ("forget_pairing", PairingEvent::ForgetPairing),
     ("expiry_check", PairingEvent::ExpiryCheck),
     ("idle_expired", PairingEvent::IdleExpired),
+    (
+        "revocation_notice_echoed",
+        PairingEvent::RevocationNoticeEchoed,
+    ),
     ("revocation_notice_sent", PairingEvent::RevocationNoticeSent),
     ("notice_window_expired", PairingEvent::NoticeWindowExpired),
     (

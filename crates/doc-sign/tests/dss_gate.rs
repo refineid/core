@@ -661,6 +661,7 @@ fn gate(format: Format, label: &str, expected: &str, container: Option<&str>) ->
             archive: true,
             long_term: true,
             signer_anchors: vec![pki.root.clone()],
+            timestamp_anchors: vec![pki.root.clone()],
             timestamp_authorities: vec![TSA_URL.to_owned()],
             timestamp_credentials: None,
             build: SigningBuild::Release,

@@ -379,7 +379,7 @@
           ]
         },
         {
-          "event": "revocation_notice_sent",
+          "event": "revocation_notice_echoed",
           "outcome": "transition",
           "state": "revoked",
           "actions": [
@@ -411,7 +411,7 @@
           ]
         },
         {
-          "event": "revocation_notice_sent",
+          "event": "revocation_notice_echoed",
           "outcome": "transition",
           "state": "revoked",
           "actions": [

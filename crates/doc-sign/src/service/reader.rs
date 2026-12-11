@@ -2197,6 +2197,7 @@ mod tests {
                     archive: true,
                     long_term: true,
                     signer_anchors: vec![UNRELATED_ANCHOR.to_vec()],
+                    timestamp_anchors: vec![UNRELATED_ANCHOR.to_vec()],
                     timestamp_authorities: vec!["https://tsa.invalid/".to_owned()],
                     timestamp_credentials: None,
                     build: SigningBuild::Release,

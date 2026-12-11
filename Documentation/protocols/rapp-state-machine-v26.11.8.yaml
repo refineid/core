@@ -423,8 +423,13 @@ pairing:
       to: revoked
       actions: [mark_record_revoked, destroy_pair_keys, withdraw_identity]
     - from: revoking
-      event: revocation_notice_sent        # produced by the session that sent the close: on a custodian once the peer echoed it or the wait for the echo ended, on a requester only on the peer's echo
+      event: revocation_notice_echoed      # produced by the session that sent the close once the peer echoed it (peer_close_received)
       role: both
+      to: revoked
+      actions: [destroy_pair_keys]
+    - from: revoking
+      event: revocation_notice_sent        # produced on a custodian when the wait for the peer's echo ended without an echo; a requester stays revoking until revocation_notice_echoed, peer_revocation_notice, or notice_window_expired
+      role: custodian
       to: revoked
       actions: [destroy_pair_keys]
     - from: revoking
@@ -455,7 +460,7 @@ session:
     - closed
   notes:
     - "entering healthy produces session_healthy; entering closed after healthy was reached produces session_closed, or peer_withdrawal_notice on a custodian whose session the requester closed with reason service_withdrawn"
-    - "a session that sent its pairing's revocation close, as its first message after handshake_complete_while_revoking or in session after close_requested_by_pairing, produces revocation_notice_sent when it reaches closed: on a custodian on the peer's echo or when the wait for it ends, on a requester only on the peer's echo (peer_close_received), so a requester's close without its echo leaves the pairing revoking; a received close with reason pairing_revoked produces peer_revocation_notice"
+    - "a session that sent its pairing's revocation close, as its first message after handshake_complete_while_revoking or in session after close_requested_by_pairing, produces revocation_notice_echoed on the peer's echo (peer_close_received), or revocation_notice_sent on a custodian when the wait for the echo ends without one (a requester's close without its echo leaves the pairing revoking); a received close with reason pairing_revoked produces peer_revocation_notice"
     - "closing after this endpoint sent a close waits for the peer's echo (section 7.1 item 7): it sends nothing more, ignores every message but a session.close, and a session.close arriving then is the echo, or a close that crossed this endpoint's, and is not answered"
     - "entering closing produces session_closed for the session's operation"
     - "closed is terminal for the instance"
@@ -981,7 +986,7 @@ cross_component_rules:
     require: every_pairing_is_untouched_and_withdraw_custodian_runs
   - id: X-09
     when: a_requester_pairing_enters_revoking
-    require: one_dial_by_the_route_that_appeared_each_time_its_custodian_appears_and_none_on_a_timer_until_revocation_notice_sent_peer_revocation_notice_or_notice_window_expired
+    require: one_dial_by_the_route_that_appeared_each_time_its_custodian_appears_and_none_on_a_timer_until_revocation_notice_echoed_peer_revocation_notice_or_notice_window_expired
   - id: X-11
     when: a_custodian_session_is_healthy
     require: no_operation_request_is_admitted_before_session_hello_and_any_other_first_message_but_a_revocation_close_is_an_authenticated_protocol_violation

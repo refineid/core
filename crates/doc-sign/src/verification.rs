@@ -272,9 +272,22 @@ impl TimestampReport {
         }
     }
 
-    /// Whether the token verifies, anchored or not.
+    /// Whether the token both verifies cryptographically and chains to
+    /// an approved timestamping anchor.
     #[must_use]
-    pub const fn is_verified(&self) -> bool {
+    pub const fn is_anchored(&self) -> bool {
+        matches!(self, Self::Anchored { .. })
+    }
+
+    /// Whether the token's CMS signature verifies cryptographically
+    /// under its embedded signer certificate, whether or not that signer
+    /// is anchored.
+    ///
+    /// Does not establish trust: use [`Self::is_anchored`] or
+    /// [`Self::proven_time`] to judge whether the timestamp proves
+    /// existence.
+    #[must_use]
+    pub const fn is_cryptographically_verified(&self) -> bool {
         matches!(self, Self::Anchored { .. } | Self::Claimed { .. })
     }
 
@@ -423,7 +436,7 @@ impl SignatureReport {
 
     /// The certification path above the signer, its issuer first:
     /// [`CertificationPath::Anchored`], ending in the certificate-issuing
-    /// anchor, when [`Self::chain_verified`]; otherwise
+    /// anchor, when [`Self::chain_anchored`]; otherwise
     /// [`CertificationPath::Partial`], as far as the evidence reaches.
     #[must_use]
     pub const fn chain(&self) -> &CertificationPath {
@@ -439,19 +452,26 @@ impl SignatureReport {
         self.document_intact
     }
 
-    /// The signature verifies under the signer's key with the binding
-    /// the profile requires, and a `PAdES` baseline signature carries no
-    /// `signing-time` attribute.
+    /// The signature verifies cryptographically under the signer's key
+    /// with the binding the profile requires, and a `PAdES` baseline
+    /// signature carries no `signing-time` attribute.
+    ///
+    /// This is only the cryptographic check, not an overall trust
+    /// decision: use [`Self::verdict`] for the full judgement including
+    /// document integrity, trust anchoring, and revocation.
     #[must_use]
-    pub const fn signature_valid(&self) -> bool {
+    pub const fn cryptographic_signature_valid(&self) -> bool {
         self.signature_valid
     }
 
     /// A path from the signer to a certificate-issuing anchor granted at
     /// [`Self::validation_time`], every certificate below the anchor
     /// valid at that time.
+    ///
+    /// This checks chain anchoring only, not revocation or overall
+    /// validity: use [`Self::verdict`] for the full judgement.
     #[must_use]
-    pub const fn chain_verified(&self) -> bool {
+    pub const fn chain_anchored(&self) -> bool {
         self.chain.is_anchored()
     }
 

@@ -229,14 +229,22 @@ pub struct DocumentRequest {
     /// need [`Self::signer_anchors`].
     pub long_term: bool,
     /// The DER certificates the signer's path may end at when
-    /// long-term material is collected: the issuing CA and root CA
-    /// read from the card (`EF.4336`, `EF.4334`) when one is present,
-    /// or the certificate-issuing anchors the EU trusted lists name
+    /// long-term material is collected: the certificate-issuing anchors
+    /// the EU trusted lists name
     /// (`verification::TrustAnchors::from_trusted_lists`). The core
     /// ships no root to fall back on, so a request for long-term
     /// material with no anchor here is refused before the reader is
     /// opened ([`MaterialError::NoTrustAnchor`]).
     pub signer_anchors: Vec<Vec<u8>>,
+    /// The DER certificates a timestamp authority's path may end at
+    /// when long-term material is collected: the timestamping anchors
+    /// the EU trusted lists name
+    /// (`verification::TrustAnchors::from_trusted_lists`). The core
+    /// never anchors a timestamp token on certificates the token itself
+    /// embeds, so a request for long-term material with no timestamp
+    /// anchor here is refused before the reader is opened
+    /// ([`MaterialError::NoTrustAnchor`]).
+    pub timestamp_anchors: Vec<Vec<u8>>,
     /// URLs of RFC 3161 Time Stamp Authorities, when the signature is
     /// to carry an attested time rather than a claimed one.
     ///
@@ -283,6 +291,21 @@ impl DocumentRequest {
         {
             return Err(SignErrorKind::Material {
                 path: MaterialPath::Signer,
+                error: MaterialError::NoTrustAnchor,
+            });
+        }
+        if self.build == SigningBuild::Release
+            && self.requires_long_term_material()
+            && self.timestamp_anchors.is_empty()
+        {
+            return Err(SignErrorKind::Material {
+                path: MaterialPath::SignatureTimestamp {
+                    authority: self
+                        .timestamp_authorities
+                        .first()
+                        .cloned()
+                        .unwrap_or_default(),
+                },
                 error: MaterialError::NoTrustAnchor,
             });
         }
@@ -1211,7 +1234,12 @@ fn collect_document_timestamps(
             }
         };
         if keep_material {
-            match timestamp_validation_material(&token) {
+            let timestamp_anchors: Vec<&[u8]> = request
+                .timestamp_anchors
+                .iter()
+                .map(Vec::as_slice)
+                .collect();
+            match timestamp_validation_material(&token, &timestamp_anchors) {
                 Ok(evidence) => merge_material(&mut material, evidence),
                 Err(TimestampEvidenceError::Material(error))
                     if sole_authority(authorities).is_some() =>
@@ -1443,6 +1471,11 @@ fn assemble_at_requested_level(
         && let Some(archive_input) =
             plan.archive_input(parameters, signature_bytes, &token_bytes, &material)
     {
+        let timestamp_anchors: Vec<&[u8]> = request
+            .timestamp_anchors
+            .iter()
+            .map(Vec::as_slice)
+            .collect();
         let archived = archived_container(
             plan,
             parameters,
@@ -1457,6 +1490,7 @@ fn assemble_at_requested_level(
                     digest,
                     parameters.digest_algorithm,
                     &material,
+                    &timestamp_anchors,
                 )
             },
         )?;
@@ -1469,6 +1503,11 @@ fn assemble_at_requested_level(
     // validation store and all, so it can only be taken once
     // everything else is in place.
     let (bytes, archive_timestamp_obtained) = if request.archive {
+        let timestamp_anchors: Vec<&[u8]> = request
+            .timestamp_anchors
+            .iter()
+            .map(Vec::as_slice)
+            .collect();
         (
             archive_timestamp(
                 &document,
@@ -1476,6 +1515,7 @@ fn assemble_at_requested_level(
                 request.timestamp_credentials.as_ref(),
                 parameters.digest_algorithm,
                 &material,
+                &timestamp_anchors,
             )?,
             true,
         )
@@ -1607,6 +1647,7 @@ fn archive_timestamp(
     credentials: Option<&TimestampCredentials>,
     algorithm: DigestAlgorithm,
     covered_material: &ValidationMaterial,
+    timestamp_anchors: &[&[u8]],
 ) -> Result<Vec<u8>, SignErrorKind> {
     /// Room for the token. Generous: a token with the authority's
     /// certificate chain in it runs to a few kilobytes.
@@ -1619,6 +1660,7 @@ fn archive_timestamp(
         &placeholder.digest(algorithm),
         algorithm,
         covered_material,
+        timestamp_anchors,
     )?;
     placeholder
         .finish(token.token())
@@ -1638,6 +1680,7 @@ fn first_answering_token(
     digest: &[u8],
     algorithm: DigestAlgorithm,
     covered_material: &ValidationMaterial,
+    timestamp_anchors: &[&[u8]],
 ) -> Result<VerifiedTimestampToken, SignErrorKind> {
     let mut refusals = Vec::new();
     for url in urls {
@@ -1649,7 +1692,7 @@ fn first_answering_token(
             algorithm,
         ) {
             Ok(token) => {
-                match authenticate_archive_timestamp(&token, covered_material) {
+                match authenticate_archive_timestamp(&token, covered_material, timestamp_anchors) {
                     Ok(()) => {}
                     Err(ArchiveTimestampRefusal::Evidence(TimestampEvidenceError::Material(
                         error,
@@ -1693,22 +1736,33 @@ fn first_answering_token(
 fn authenticate_archive_timestamp(
     token: &VerifiedTimestampToken,
     covered_material: &ValidationMaterial,
+    timestamp_anchors: &[&[u8]],
 ) -> Result<(), ArchiveTimestampRefusal> {
-    authenticate_archive_timestamp_with(token, covered_material, timestamp_validation_material)
+    authenticate_archive_timestamp_with(
+        token,
+        covered_material,
+        timestamp_anchors,
+        timestamp_validation_material,
+    )
 }
 
 fn authenticate_archive_timestamp_with<F>(
     token: &VerifiedTimestampToken,
     covered_material: &ValidationMaterial,
+    timestamp_anchors: &[&[u8]],
     collect_evidence: F,
 ) -> Result<(), ArchiveTimestampRefusal>
 where
-    F: FnOnce(&VerifiedTimestampToken) -> Result<ValidationMaterial, TimestampEvidenceError>,
+    F: FnOnce(
+        &VerifiedTimestampToken,
+        &[&[u8]],
+    ) -> Result<ValidationMaterial, TimestampEvidenceError>,
 {
-    let path = embedded_timestamp_path(token).map_err(ArchiveTimestampRefusal::Evidence)?;
+    let path = embedded_timestamp_path(token, timestamp_anchors)
+        .map_err(ArchiveTimestampRefusal::Evidence)?;
     require_archive_path_covered(&path, covered_material)?;
     let _verified_current_evidence =
-        collect_evidence(token).map_err(ArchiveTimestampRefusal::Evidence)?;
+        collect_evidence(token, timestamp_anchors).map_err(ArchiveTimestampRefusal::Evidence)?;
     Ok(())
 }
 
@@ -1737,15 +1791,11 @@ fn require_archive_path_covered(
 }
 
 /// The token's certificate path, verified from its signer certificate
-/// through the token's embedded certificates to one of them.
-///
-/// The authority is trusted as configured -- whoever names one answers
-/// for it -- so no trusted list or pinned root gates it
-/// ([`ChainAnchor::Configured`]). What is still verified is internal
-/// consistency: names, signatures, validity windows and roles along
-/// the embedded chain.
+/// through the token's embedded certificates to an approved timestamp
+/// anchor ([`ChainAnchor::Approved`]).
 fn embedded_timestamp_path(
     token: &VerifiedTimestampToken,
+    timestamp_anchors: &[&[u8]],
 ) -> Result<Vec<Vec<u8>>, TimestampEvidenceError> {
     let embedded = embedded_certificate_ders(token);
     if embedded.is_empty() {
@@ -1754,7 +1804,7 @@ fn embedded_timestamp_path(
     crate::material::verify_chain_to_anchor(
         token.signer_certificate().as_der(),
         token.generated_at(),
-        ChainAnchor::Configured(&embedded),
+        ChainAnchor::Approved(timestamp_anchors),
         &embedded,
     )
     .map_err(TimestampEvidenceError::EmbeddedPath)
@@ -1770,12 +1820,13 @@ fn embedded_certificate_ders(token: &VerifiedTimestampToken) -> Vec<&[u8]> {
 }
 
 /// Collect chain and current revocation evidence for one token,
-/// anchored on the certificates the token itself carries.
+/// anchored on the caller's policy-approved timestamp anchors.
 ///
 /// LT and LTA retain the result for their validation store; level T
 /// has no store and skips this entirely.
 fn timestamp_validation_material(
     token: &VerifiedTimestampToken,
+    timestamp_anchors: &[&[u8]],
 ) -> Result<ValidationMaterial, TimestampEvidenceError> {
     let embedded = embedded_certificate_ders(token);
     if embedded.is_empty() {
@@ -1785,7 +1836,7 @@ fn timestamp_validation_material(
         &[ChainStart {
             leaf_der: token.signer_certificate().as_der(),
             reference_time: token.generated_at(),
-            anchor: ChainAnchor::Configured(&embedded),
+            anchor: ChainAnchor::Approved(timestamp_anchors),
             nonce_policy: NoncePolicy::AllowMissingEcho,
             include_leaf: true,
             include_anchor: true,
@@ -1965,6 +2016,7 @@ mod tests {
             archive: true,
             long_term: true,
             signer_anchors: vec![ROOT_RSA.to_vec()],
+            timestamp_anchors: vec![ROOT_RSA.to_vec()],
             timestamp_authorities: vec!["https://tsa.example/qualified".to_owned()],
             build,
             ..pades_request()
@@ -2316,6 +2368,7 @@ mod tests {
             archive: false,
             long_term: false,
             signer_anchors: Vec::new(),
+            timestamp_anchors: Vec::new(),
             timestamp_authorities: Vec::new(),
             timestamp_credentials: None,
             build: SigningBuild::Release,
@@ -2373,8 +2426,21 @@ mod tests {
             .signer_anchors
             .push(include_bytes!("../test-vectors/dvv-gov-root-ca-g3-ecc.der").to_vec());
         check_true(
+            matches!(
+                request.validate_signing_policy(),
+                Err(SignErrorKind::Material {
+                    path: MaterialPath::SignatureTimestamp { .. },
+                    error: MaterialError::NoTrustAnchor,
+                })
+            ),
+            "long-term material without a timestamp anchor is refused before card access",
+        )?;
+        request
+            .timestamp_anchors
+            .push(include_bytes!("../test-vectors/dvv-gov-root-ca-g3-ecc.der").to_vec());
+        check_true(
             request.validate_signing_policy().is_ok(),
-            "archive with authority and anchor is normalized to LT",
+            "archive with authority and anchors is normalized to LT",
         )?;
         // Derived fixture password: deterministic for the vector,
         // but not a literal credential a scanner could mistake
@@ -2417,6 +2483,9 @@ mod tests {
             archive: true,
             long_term: true,
             signer_anchors: vec![
+                include_bytes!("../test-vectors/dvv-gov-root-ca-g3-ecc.der").to_vec(),
+            ],
+            timestamp_anchors: vec![
                 include_bytes!("../test-vectors/dvv-gov-root-ca-g3-ecc.der").to_vec(),
             ],
             timestamp_authorities: vec!["https://tsa.example/qualified".to_owned()],
@@ -2488,18 +2557,28 @@ mod tests {
     }
 
     #[test]
-    fn embedded_path_terminates_at_the_tokens_self_issued_certificate() -> TestResult {
+    fn embedded_path_terminates_at_approved_timestamp_anchor() -> TestResult {
         let token = self_anchored_token_fixture()?;
-        let path = embedded_timestamp_path(&token)?;
+        let anchors = [SELF_ISSUED_TSA_DER];
+        let path = embedded_timestamp_path(&token, &anchors)?;
         check(
             &path,
             &vec![token.signer_certificate().as_der().to_vec()],
-            "the embedded self-issued signer terminates the path",
+            "the approved timestamp anchor terminates the path",
+        )?;
+        check_true(
+            matches!(
+                embedded_timestamp_path(&token, &[]),
+                Err(TimestampEvidenceError::EmbeddedPath(
+                    MaterialError::NoTrustAnchor
+                ))
+            ),
+            "an empty anchor list never self-anchors on embedded certs",
         )
     }
 
     #[test]
-    fn sectigo_timestamp_path_runs_as_deep_as_the_token_embeds() -> TestResult {
+    fn sectigo_timestamp_path_runs_to_approved_anchor() -> TestResult {
         const SECTIGO_TEST_VALIDITY_INSTANT: u64 = 1_700_000_000;
         let signer_der =
             include_bytes!("../test-vectors/sectigo-qualified-tsa-signer-3.der").to_vec();
@@ -2518,9 +2597,9 @@ mod tests {
             generated_at,
         );
         check(
-            &embedded_timestamp_path(&token)?,
+            &embedded_timestamp_path(&token, &[ca_der.as_slice()])?,
             &vec![signer_der.clone(), ca_der.clone()],
-            "without an embedded root the path stops at the embedded CA",
+            "with the CA approved as anchor, the path stops there",
         )?;
         let token = VerifiedTimestampToken::from_parts_for_test(
             vec![1],
@@ -2529,9 +2608,9 @@ mod tests {
             generated_at,
         );
         check(
-            &embedded_timestamp_path(&token)?,
+            &embedded_timestamp_path(&token, &[root_der])?,
             &vec![signer_der, ca_der, root_der.to_vec()],
-            "an embedded self-issued root ends the path",
+            "with the root approved as anchor, the path reaches the root",
         )
     }
 
@@ -2542,11 +2621,15 @@ mod tests {
             certificates: vec![token.signer_certificate().as_der().to_vec()],
             ..ValidationMaterial::default()
         };
+        let anchors = [SELF_ISSUED_TSA_DER];
         let unavailable =
             MaterialError::Revocation("current validation evidence unavailable".to_owned());
-        let error = authenticate_archive_timestamp_with(&token, &covered_material, |_token| {
-            Err(TimestampEvidenceError::Material(unavailable.clone()))
-        })
+        let error = authenticate_archive_timestamp_with(
+            &token,
+            &covered_material,
+            &anchors,
+            |_token, _anchors| Err(TimestampEvidenceError::Material(unavailable.clone())),
+        )
         .err()
         .ok_or("archive token unexpectedly survived missing validation evidence")?;
         check(
@@ -2657,9 +2740,10 @@ mod tests {
             token.embedded_certificates().len() >= 2,
             "timestamp signer chain retained",
         )?;
-        let path = embedded_timestamp_path(&token)?;
+        let anchors = [SELF_ISSUED_TSA_DER];
+        let path = embedded_timestamp_path(&token, &anchors)?;
         check_true(!path.is_empty(), "timestamp path verified")?;
-        let material = timestamp_validation_material(&token)?;
+        let material = timestamp_validation_material(&token, &anchors)?;
         check_true(
             !material.certificates.is_empty(),
             "timestamp path and LT evidence collected",
@@ -2670,6 +2754,7 @@ mod tests {
     #[ignore = "needs live timestamp authorities and revocation services"]
     fn live_qualified_timestamp_and_lt_evidence_probe() -> TestResult {
         let digest = [0_u8; 32];
+        let anchors = [SELF_ISSUED_TSA_DER];
         let mut successes = 0_usize;
         let mut failures = Vec::new();
         for url in [DEFAULT_TIMESTAMP_AUTHORITY] {
@@ -2680,11 +2765,11 @@ mod tests {
                     continue;
                 }
             };
-            if let Err(error) = embedded_timestamp_path(&token) {
+            if let Err(error) = embedded_timestamp_path(&token, &anchors) {
                 failures.push(format!("{url}: path: {error}"));
                 continue;
             }
-            match timestamp_validation_material(&token) {
+            match timestamp_validation_material(&token, &anchors) {
                 Ok(material) if !material.certificates.is_empty() => {
                     successes = successes.saturating_add(1);
                 }

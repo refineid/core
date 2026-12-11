@@ -655,8 +655,8 @@ fn a_level_b_pdf_is_intact_valid_and_anchored_without_proof_of_existence() {
         .expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(signature.signature_valid());
-    assert!(signature.chain_verified());
+    assert!(signature.cryptographic_signature_valid());
+    assert!(signature.chain_anchored());
     assert_eq!(signature.proof_of_existence(), None);
     assert!(signature.timestamps().is_empty());
     assert_eq!(signature.validation_time(), day(NOW));
@@ -682,8 +682,8 @@ fn a_signature_timestamp_proves_existence() {
         .expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(signature.signature_valid());
-    assert!(signature.chain_verified());
+    assert!(signature.cryptographic_signature_valid());
+    assert!(signature.chain_anchored());
     assert_eq!(
         kinds(signature.timestamps()),
         [Kind::Anchored(day(STAMPED))]
@@ -708,8 +708,8 @@ fn level_lt_chains_through_the_store_and_reads_a_later_ocsp_answer() {
     let report = world.verify(pdf).expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(signature.signature_valid());
-    assert!(signature.chain_verified());
+    assert!(signature.cryptographic_signature_valid());
+    assert!(signature.chain_anchored());
     assert_eq!(signature.revision(), Revision::LaterRevisionsHarmless);
     assert_eq!(
         ders(signature.chain()),
@@ -733,8 +733,8 @@ fn a_signer_revoked_before_the_proof_of_existence_is_not_valid() {
     let report = world.verify(pdf).expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(signature.signature_valid());
-    assert!(signature.chain_verified());
+    assert!(signature.cryptographic_signature_valid());
+    assert!(signature.chain_anchored());
     assert_eq!(
         signature.revocation(),
         Revocation::Revoked {
@@ -794,7 +794,7 @@ fn a_compromise_on_another_path_to_an_anchor_makes_the_signature_not_valid() {
         let pdf = world.pdf(Signer::Issued, Stamp::Anchored, &material);
         let report = verify_under(pdf, &anchors).expect("report");
         let signature = only(&report);
-        assert!(signature.chain_verified());
+        assert!(signature.chain_anchored());
         assert_eq!(signature.proof_of_existence(), Some(day(STAMPED)));
         if decisive {
             assert_eq!(
@@ -860,8 +860,8 @@ fn an_untrusted_root_leaves_the_chain_unverified_but_names_the_issuer() {
     let report = verify_under(pdf, &anchors).expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(signature.signature_valid());
-    assert!(!signature.chain_verified());
+    assert!(signature.cryptographic_signature_valid());
+    assert!(!signature.chain_anchored());
     assert_eq!(
         signature
             .chain()
@@ -887,7 +887,7 @@ fn an_anchor_outside_its_granted_period_does_not_anchor() {
     ])
     .fetched(day(ANSWERED));
     let report = verify_under(pdf.clone(), &lapsed).expect("report");
-    assert!(!only(&report).chain_verified());
+    assert!(!only(&report).chain_anchored());
     assert_eq!(report.anchors_fetched_at(), Some(day(ANSWERED)));
     assert!(
         !report.anchors_stale(),
@@ -901,17 +901,17 @@ fn an_anchor_outside_its_granted_period_does_not_anchor() {
         .fetched(day(ANSWERED))
         .valid_until(day(REVOKED_LATER));
     let report = verify_under(pdf.clone(), &stale).expect("report");
-    assert!(!only(&report).chain_verified());
+    assert!(!only(&report).chain_anchored());
     assert!(report.anchors_stale());
     let fresh = world.anchors().valid_until(day(ENDS));
     let fresh_report = verify_under(pdf.clone(), &fresh).expect("report");
-    assert!(only(&fresh_report).chain_verified());
+    assert!(only(&fresh_report).chain_anchored());
     assert!(!fresh_report.anchors_stale());
 
     // The root as a time-stamping anchor issues no signer.
     let wrong_role = TrustAnchors::new(vec![anchor(&world.root, AnchorRole::TimeStamping)]);
     assert!(
-        !only(&verify_under(pdf, &wrong_role).expect("report")).chain_verified(),
+        !only(&verify_under(pdf, &wrong_role).expect("report")).chain_anchored(),
         "an anchor counts only for its role"
     );
 }
@@ -925,7 +925,7 @@ fn a_document_timestamp_covering_the_signature_proves_existence() {
     let report = world.verify(stamped).expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(signature.signature_valid());
+    assert!(signature.cryptographic_signature_valid());
     assert_eq!(signature.proof_of_existence(), Some(day(STAMPED)));
     assert_eq!(signature.revision(), Revision::LaterRevisionsHarmless);
     let [stamp] = exactly(report.document_timestamps(), "one document timestamp");
@@ -1003,8 +1003,8 @@ fn a_changed_byte_in_the_signed_span_breaks_only_integrity() {
     let report = world.verify(pdf).expect("report");
     let signature = only(&report);
     assert!(!signature.document_intact());
-    assert!(signature.signature_valid());
-    assert!(signature.chain_verified());
+    assert!(signature.cryptographic_signature_valid());
+    assert!(signature.chain_anchored());
     assert!(!report.is_valid());
 }
 
@@ -1030,7 +1030,7 @@ fn both_subfilters_verify_and_only_pades_requires_the_ess_binding() {
     let signature = only(&report);
     assert!(signature.document_intact());
     assert!(
-        signature.signature_valid(),
+        signature.cryptographic_signature_valid(),
         "adbe.pkcs7.detached needs no ESS"
     );
     assert_eq!(report.verdict(), UNCONFIRMED_REVOCATION);
@@ -1039,7 +1039,7 @@ fn both_subfilters_verify_and_only_pades_requires_the_ess_binding() {
     let signature = only(&report);
     assert!(signature.document_intact());
     assert!(
-        !signature.signature_valid(),
+        !signature.cryptographic_signature_valid(),
         "ETSI.CAdES.detached requires the ESS binding"
     );
 }
@@ -1053,7 +1053,7 @@ fn a_pades_signature_with_a_signing_time_attribute_is_not_valid() {
         .expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(!signature.signature_valid());
+    assert!(!signature.cryptographic_signature_valid());
     assert!(!report.is_valid());
 
     let report = world
@@ -1074,8 +1074,8 @@ fn an_rsa_2048_pades_signature_verifies() {
         .expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(signature.signature_valid());
-    assert!(signature.chain_verified());
+    assert!(signature.cryptographic_signature_valid());
+    assert!(signature.chain_anchored());
     assert_eq!(signature.signer().name(), RSA_SIGNER);
     assert_eq!(report.verdict(), UNCONFIRMED_REVOCATION);
 }
@@ -1088,8 +1088,8 @@ fn an_asic_e_xades_container_verifies() {
         .expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(signature.signature_valid());
-    assert!(signature.chain_verified());
+    assert!(signature.cryptographic_signature_valid());
+    assert!(signature.chain_anchored());
     assert_eq!(report.verdict(), UNCONFIRMED_REVOCATION);
 }
 
@@ -1101,8 +1101,8 @@ fn an_asic_e_cades_container_verifies() {
         .expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(signature.signature_valid());
-    assert!(signature.chain_verified());
+    assert!(signature.cryptographic_signature_valid());
+    assert!(signature.chain_anchored());
     assert_eq!(report.verdict(), UNCONFIRMED_REVOCATION);
 }
 
@@ -1112,8 +1112,8 @@ fn an_attached_cades_file_verifies() {
     let report = world.verify(world.note(Format::Cades)).expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(signature.signature_valid());
-    assert!(signature.chain_verified());
+    assert!(signature.cryptographic_signature_valid());
+    assert!(signature.chain_anchored());
     assert_eq!(report.verdict(), UNCONFIRMED_REVOCATION);
 }
 
@@ -1257,7 +1257,7 @@ fn a_self_made_timestamp_is_unproven_and_the_signature_is_judged_at_now() {
     );
     assert_eq!(signature.proof_of_existence(), None);
     assert_eq!(signature.validation_time(), day(NOW));
-    assert!(signature.chain_verified());
+    assert!(signature.chain_anchored());
     assert_eq!(
         signature.revocation(),
         Revocation::Revoked {
@@ -1443,7 +1443,7 @@ fn rsa_algorithm_parameters_may_be_null_or_absent() {
         let signature = only(&report);
         assert!(signature.document_intact());
         assert!(
-            signature.signature_valid(),
+            signature.cryptographic_signature_valid(),
             "{digest_null} {signature_null}"
         );
     }
@@ -1457,7 +1457,7 @@ fn the_bare_ec_public_key_identifier_takes_the_digest_algorithm() {
             parts.signature_algorithm = Some(algorithm(known::EC_PUBLIC_KEY, false));
         }))
         .expect("report");
-    assert!(only(&report).signature_valid());
+    assert!(only(&report).cryptographic_signature_valid());
 }
 
 #[test]
@@ -1486,7 +1486,7 @@ fn a_disagreeing_signature_algorithm_is_refused() {
         .expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(!signature.signature_valid());
+    assert!(!signature.cryptographic_signature_valid());
 }
 
 #[test]
@@ -1547,7 +1547,7 @@ fn a_sha_512_imprint_verifies_and_a_wrong_length_imprint_is_refused() {
     });
     let report = world.verify(wrong_length).expect("report");
     let signature = only(&report);
-    assert!(signature.signature_valid());
+    assert!(signature.cryptographic_signature_valid());
     assert!(matches!(
         signature.timestamps(),
         [TimestampReport::Invalid {
@@ -1590,7 +1590,7 @@ fn a_sha_512_pades_signature_verifies_under_ecdsa_and_rsa() {
         let report = world.verify(pdf).expect("report");
         let signature = only(&report);
         assert!(signature.document_intact(), "{signer:?}");
-        assert!(signature.signature_valid(), "{signer:?}");
+        assert!(signature.cryptographic_signature_valid(), "{signer:?}");
         assert_eq!(signature.verdict(), UNCONFIRMED_REVOCATION, "{signer:?}");
     }
     assert_eq!(DigestAlgorithm::from_oid(known::SHA1), None);
@@ -1614,7 +1614,7 @@ fn a_signature_timestamp_over_other_bytes_is_invalid() {
             claimed_time: Some(_),
         }]
     ));
-    assert!(signature.signature_valid());
+    assert!(signature.cryptographic_signature_valid());
     assert_eq!(signature.proof_of_existence(), None);
     assert_eq!(
         signature.verdict(),
@@ -1687,7 +1687,7 @@ fn the_content_type_attribute_must_name_data() {
     let report = world.verify(pdf).expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(!signature.signature_valid());
+    assert!(!signature.cryptographic_signature_valid());
 
     let pdf = world.foreign_pdf(Signer::Direct, &[], |parts| {
         let attributes = parts.signed_attributes.clone().expect("signed attributes");
@@ -2114,8 +2114,8 @@ fn inclusive_canonical_xml_signed_info_and_properties_verify() {
         let report = world.verify(xades_container_of(&document)).expect("report");
         let signature = only(&report);
         assert!(signature.document_intact(), "{uri}");
-        assert!(signature.signature_valid(), "{uri}");
-        assert!(signature.chain_verified(), "{uri}");
+        assert!(signature.cryptographic_signature_valid(), "{uri}");
+        assert!(signature.chain_anchored(), "{uri}");
         assert_eq!(report.verdict(), UNCONFIRMED_REVOCATION, "{uri}");
 
         // Re-signed under exclusive canonicalisation, the value no
@@ -2129,7 +2129,7 @@ fn inclusive_canonical_xml_signed_info_and_properties_verify() {
         let report = world
             .verify(xades_container_of(&exclusive))
             .expect("report");
-        assert!(!only(&report).signature_valid(), "{uri}");
+        assert!(!only(&report).cryptographic_signature_valid(), "{uri}");
     }
 }
 
@@ -2170,7 +2170,7 @@ fn a_respelled_inclusive_signed_info_still_verifies() {
         .expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(signature.signature_valid());
+    assert!(signature.cryptographic_signature_valid());
     assert_eq!(report.verdict(), UNCONFIRMED_REVOCATION);
 }
 
@@ -2192,8 +2192,8 @@ fn a_counter_signature_is_its_own_row_over_the_outer_signature_value() {
     let counter = judged(counter);
     assert_eq!(counter.signer().name(), RSA_SIGNER);
     assert!(counter.document_intact());
-    assert!(counter.signature_valid());
-    assert!(counter.chain_verified());
+    assert!(counter.cryptographic_signature_valid());
+    assert!(counter.chain_anchored());
     assert_eq!(counter.verdict(), UNCONFIRMED_REVOCATION);
     assert_eq!(report.verdict(), UNCONFIRMED_REVOCATION);
 }
@@ -2226,7 +2226,7 @@ fn a_counter_signature_over_another_signature_value_is_not_valid() {
     );
     let counter = judged(counter);
     assert!(!counter.document_intact());
-    assert!(counter.signature_valid());
+    assert!(counter.cryptographic_signature_valid());
     assert!(!counter.is_valid());
     assert_eq!(
         report.verdict(),
@@ -2251,7 +2251,7 @@ fn a_counter_signature_without_a_signing_certificate_is_not_valid() {
     assert_eq!(counter.counter_signs(), Some(0));
     let counter = judged(counter);
     assert!(counter.document_intact());
-    assert!(!counter.signature_valid());
+    assert!(!counter.cryptographic_signature_valid());
     assert_eq!(
         report.verdict(),
         UNCONFIRMED_REVOCATION,
@@ -2325,7 +2325,7 @@ fn a_counter_signing_reference_needs_its_type() {
     let report = world.verify(xades_container_of(&signed)).expect("report");
     let counter = counter_report(&report);
     assert!(!counter.document_intact());
-    assert!(counter.signature_valid());
+    assert!(counter.cryptographic_signature_valid());
 }
 
 /// A counter-signature counter-signs the signature it is embedded in: a
@@ -2362,7 +2362,7 @@ fn a_counter_signature_over_another_signature_s_value_is_not_accepted() {
         !second.document_intact(),
         "it names a value it is not embedded under"
     );
-    assert!(second.signature_valid());
+    assert!(second.cryptographic_signature_valid());
 }
 
 /// A counter-signature under Canonical XML 1.1 throughout verifies.
@@ -2531,7 +2531,7 @@ fn a_reference_without_a_transform_digests_canonical_xml_1_0() {
     let report = world.verify(xades_container_of(&signed)).expect("report");
     let signature = only(&report);
     assert!(signature.document_intact());
-    assert!(signature.signature_valid());
+    assert!(signature.cryptographic_signature_valid());
     assert_eq!(report.verdict(), UNCONFIRMED_REVOCATION);
 }
 
@@ -2834,7 +2834,7 @@ fn an_lta_pdf_whose_signature_timestamp_authority_expired_stands_on_its_archive_
     assert_eq!(ders(authority.chain()), [archive.root.as_slice()]);
     assert_eq!(signature.proof_of_existence(), Some(day(ARCHIVED)));
     assert_eq!(signature.validation_time(), day(ARCHIVED));
-    assert!(signature.chain_verified());
+    assert!(signature.chain_anchored());
     assert_eq!(report.verdict(), UNCONFIRMED_REVOCATION);
 
     // Without the archive authority nothing proves existence, and the
@@ -3587,7 +3587,7 @@ fn judged_on_expiry(
     let signature = only(&report);
     (
         archive_kinds(signature),
-        signature.chain_verified(),
+        signature.chain_anchored(),
         report.verdict(),
     )
 }
@@ -4283,7 +4283,7 @@ fn a_live_lookup_judges_the_path_at_the_proof_of_existence() {
     let report = verify_expired(pdf, &anchors);
     let signature = only(&report);
     assert_eq!(signature.validation_time(), day(STAMPED));
-    assert!(signature.chain_verified());
+    assert!(signature.chain_anchored());
     // Answered on the signer's last valid day, asked a day later.
     let source = ScriptedAnswers::new(&world, vec![Responder::Good(ENDS)], Vec::new());
     let live = super::live::live_revocation_from(signature, &anchors, day(EXPIRED), &source);
@@ -4407,7 +4407,7 @@ fn every_format_signed_at_lta_stands_on_its_archive_timestamp() {
         let report = verify(&file, &archive.anchors(&world), day(EXPIRED)).expect("report");
         let signature = only(&report);
         assert!(signature.document_intact(), "{format:?}");
-        assert!(signature.signature_valid(), "{format:?}");
+        assert!(signature.cryptographic_signature_valid(), "{format:?}");
         assert_eq!(
             kinds(signature.timestamps()),
             [Kind::Claimed(day(STAMPED))],
@@ -4423,7 +4423,7 @@ fn every_format_signed_at_lta_stands_on_its_archive_timestamp() {
             Some(day(ARCHIVED)),
             "{format:?}"
         );
-        assert!(signature.chain_verified(), "{format:?}");
+        assert!(signature.chain_anchored(), "{format:?}");
     }
 }
 
