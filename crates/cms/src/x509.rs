@@ -608,43 +608,10 @@ impl<'a> Certificate<'a> {
             ));
         }
 
-        // signatureAlgorithm SEQUENCE { OID, params? } -- the OID body
-        // (input-borrowed) feeds the project's Oid wrapper. `Oid::new`
-        // rejects empty content / unterminated arcs.
-        let sig_alg = AnyRef::from_der(sig_alg_tlv)
-            .map_err(|_ignored| X509Error::UnexpectedStructure("signatureAlgorithm not a TLV"))?;
-        if sig_alg.tag() != Tag::Sequence {
-            return Err(X509Error::UnexpectedStructure(
-                "signatureAlgorithm not SEQUENCE",
-            ));
-        }
-        let mut alg_reader = SliceReader::new(sig_alg.value())
-            .map_err(|_ignored| X509Error::UnexpectedStructure("signatureAlgorithm body"))?;
-        let oid_tlv = alg_reader
-            .tlv_bytes()
-            .map_err(|_ignored| X509Error::UnexpectedStructure("signatureAlgorithm OID missing"))?;
-        let oid_any = AnyRef::from_der(oid_tlv).map_err(|_ignored| {
-            X509Error::UnexpectedStructure("signatureAlgorithm OID malformed")
-        })?;
-        if oid_any.tag() != Tag::ObjectIdentifier {
-            return Err(X509Error::UnexpectedStructure(
-                "signatureAlgorithm OID not OBJECT IDENTIFIER",
-            ));
-        }
-        let signature_alg_oid = Oid::new(oid_any.value()).or(Err(
-            X509Error::UnexpectedStructure("signatureAlgorithm OID malformed"),
-        ))?;
-        if !alg_reader.is_finished() {
-            let _parameters = AnyRef::from_der(alg_reader.tlv_bytes().map_err(|_ignored| {
-                X509Error::UnexpectedStructure("signatureAlgorithm parameters")
-            })?)
-            .map_err(|_ignored| X509Error::UnexpectedStructure("signatureAlgorithm parameters"))?;
-            if !alg_reader.is_finished() {
-                return Err(X509Error::UnexpectedStructure(
-                    "signatureAlgorithm trailing fields",
-                ));
-            }
-        }
+        // signatureAlgorithm SEQUENCE { OID, params? } -- enforce RFC
+        // parameter rules and exact arity.
+        let signature_alg_oid =
+            parse_signature_algorithm_identifier(sig_alg_tlv, "signatureAlgorithm")?;
 
         // signature BIT STRING (RFC 5280 sec.4.1.1.3) -- whole octets
         // behind a zero unused-bits octet.
@@ -1413,6 +1380,144 @@ fn rsa_public_key_parts(der: &[u8]) -> Option<(&[u8], &[u8])> {
     reader.is_finished().then_some((modulus, exponent))
 }
 
+/// Parse an X.509/CRL/OCSP signature `AlgorithmIdentifier` (`SEQUENCE {
+/// algorithm OBJECT IDENTIFIER, parameters ANY OPTIONAL }`), enforcing
+/// RFC parameter rules for every supported signature algorithm:
+///
+/// - RSASSA-PKCS1-v1_5 (`sha256/384/512WithRSAEncryption`): parameters
+///   must be `NULL` or absent (RFC 4055 / RFC 8017).
+/// - ECDSA (`ecdsa-with-SHA256/384/512`): parameters must be absent
+///   (RFC 5758 sec.3.2).
+/// - Unrecognised OIDs: at most one well-formed parameter TLV, no
+///   trailing fields.
+///
+/// # Errors
+/// [`X509Error::UnexpectedStructure`] on wrong tag, malformed OID,
+/// disallowed parameters, or trailing fields.
+pub fn parse_signature_algorithm_identifier<'a>(
+    der: &'a [u8],
+    what: &'static str,
+) -> Result<Oid<'a>, X509Error> {
+    use spki::der::asn1::AnyRef;
+    use spki::der::{Decode as _, Reader as _, SliceReader, Tag, Tagged as _};
+
+    let sig_alg = AnyRef::from_der(der).map_err(|_ignored| X509Error::UnexpectedStructure(what))?;
+    if sig_alg.tag() != Tag::Sequence {
+        return Err(X509Error::UnexpectedStructure(
+            "signatureAlgorithm not SEQUENCE",
+        ));
+    }
+    let mut alg_reader = SliceReader::new(sig_alg.value())
+        .map_err(|_ignored| X509Error::UnexpectedStructure(what))?;
+    let oid_tlv = alg_reader
+        .tlv_bytes()
+        .map_err(|_ignored| X509Error::UnexpectedStructure(what))?;
+    let oid_any =
+        AnyRef::from_der(oid_tlv).map_err(|_ignored| X509Error::UnexpectedStructure(what))?;
+    if oid_any.tag() != Tag::ObjectIdentifier {
+        return Err(X509Error::UnexpectedStructure(
+            "signatureAlgorithm OID not OBJECT IDENTIFIER",
+        ));
+    }
+    let oid = Oid::new(oid_any.value()).or(Err(X509Error::UnexpectedStructure(what)))?;
+    let parameters = if alg_reader.is_finished() {
+        None
+    } else {
+        let param_tlv = alg_reader
+            .tlv_bytes()
+            .map_err(|_ignored| X509Error::UnexpectedStructure(what))?;
+        let param =
+            AnyRef::from_der(param_tlv).map_err(|_ignored| X509Error::UnexpectedStructure(what))?;
+        if !alg_reader.is_finished() {
+            return Err(X509Error::UnexpectedStructure(
+                "signatureAlgorithm trailing fields",
+            ));
+        }
+        Some(param)
+    };
+
+    match SignatureAlgorithm::from_oid(oid) {
+        SignatureAlgorithm::Sha256WithRsa
+        | SignatureAlgorithm::Sha384WithRsa
+        | SignatureAlgorithm::Sha512WithRsa => {
+            if !is_null_or_absent_param(parameters) {
+                return Err(X509Error::UnexpectedStructure(what));
+            }
+        }
+        SignatureAlgorithm::EcdsaWithSha256
+        | SignatureAlgorithm::EcdsaWithSha384
+        | SignatureAlgorithm::EcdsaWithSha512 => {
+            if parameters.is_some() {
+                return Err(X509Error::UnexpectedStructure(what));
+            }
+        }
+        SignatureAlgorithm::Other => {}
+    }
+
+    Ok(oid)
+}
+
+/// Parse a digest `AlgorithmIdentifier` (`SEQUENCE { algorithm OID,
+/// parameters ANY OPTIONAL }`), requiring `NULL` or absent parameters
+/// for SHA-1 and the SHA-2 family (RFC 5754 sec.2) and rejecting
+/// trailing fields.
+///
+/// # Errors
+/// [`X509Error::UnexpectedStructure`] on wrong tag, malformed OID,
+/// disallowed parameters, or trailing fields.
+pub fn parse_hash_algorithm_identifier<'a>(
+    der: &'a [u8],
+    what: &'static str,
+) -> Result<Oid<'a>, X509Error> {
+    use spki::der::asn1::AnyRef;
+    use spki::der::{Decode as _, Reader as _, SliceReader, Tag, Tagged as _};
+
+    let alg = AnyRef::from_der(der).map_err(|_ignored| X509Error::UnexpectedStructure(what))?;
+    if alg.tag() != Tag::Sequence {
+        return Err(X509Error::UnexpectedStructure(what));
+    }
+    let mut alg_reader =
+        SliceReader::new(alg.value()).map_err(|_ignored| X509Error::UnexpectedStructure(what))?;
+    let oid_tlv = alg_reader
+        .tlv_bytes()
+        .map_err(|_ignored| X509Error::UnexpectedStructure(what))?;
+    let oid_any =
+        AnyRef::from_der(oid_tlv).map_err(|_ignored| X509Error::UnexpectedStructure(what))?;
+    if oid_any.tag() != Tag::ObjectIdentifier {
+        return Err(X509Error::UnexpectedStructure(what));
+    }
+    let oid = Oid::new(oid_any.value()).or(Err(X509Error::UnexpectedStructure(what)))?;
+    let parameters = if alg_reader.is_finished() {
+        None
+    } else {
+        let param_tlv = alg_reader
+            .tlv_bytes()
+            .map_err(|_ignored| X509Error::UnexpectedStructure(what))?;
+        let param =
+            AnyRef::from_der(param_tlv).map_err(|_ignored| X509Error::UnexpectedStructure(what))?;
+        if !alg_reader.is_finished() {
+            return Err(X509Error::UnexpectedStructure(what));
+        }
+        Some(param)
+    };
+    if (oid == known::SHA1 || oid == known::SHA256 || oid == known::SHA384 || oid == known::SHA512)
+        && !is_null_or_absent_param(parameters)
+    {
+        return Err(X509Error::UnexpectedStructure(what));
+    }
+    Ok(oid)
+}
+
+/// Whether an optional `AlgorithmIdentifier.parameters` field is absent
+/// or an explicit DER `NULL` (`05 00`).
+fn is_null_or_absent_param(parameters: Option<spki::der::asn1::AnyRef<'_>>) -> bool {
+    use spki::der::{Tag, Tagged as _};
+    match parameters {
+        None => true,
+        Some(param) => param.tag() == Tag::Null && param.value().is_empty(),
+    }
+}
+
 /// Parse an RSA public key out of a `SubjectPublicKeyInfo` DER
 /// blob. Returns `None` if the SPKI is not an RSA key or the
 /// structure is malformed.
@@ -1425,7 +1530,9 @@ pub fn extract_rsa_public_key(spki_der: &[u8]) -> Option<RsaPublicKey> {
     // The `SEQUENCE { modulus, exponent }`
     // inside the BIT STRING -- no hand-rolled BerTlv walk.
     let info = SubjectPublicKeyInfoRef::from_der(spki_der).ok()?;
-    if info.algorithm.oid.as_bytes() != OID_RSA_ENCRYPTION {
+    if info.algorithm.oid.as_bytes() != OID_RSA_ENCRYPTION
+        || !is_null_or_absent_param(info.algorithm.parameters)
+    {
         return None;
     }
     rsa_key_from_subject_public_key(info.subject_public_key)
@@ -1955,6 +2062,9 @@ impl PublicKeyAlgorithm {
 
         let alg_oid = info.algorithm.oid;
         if alg_oid.as_bytes() == OID_RSA_ENCRYPTION {
+            if !is_null_or_absent_param(info.algorithm.parameters) {
+                return None;
+            }
             // The subjectPublicKey BIT STRING wraps
             // `RSAPublicKey ::= SEQUENCE { modulus, publicExponent }`.
             let (magnitude, _exponent) = rsa_public_key_parts(info.subject_public_key.raw_bytes())?;
@@ -4016,5 +4126,64 @@ mod tests {
             find_extension_with_meta(&dup_stream, OID_KEY_USAGE).is_none(),
             "trailing TLV inside matched extension must fail closed"
         );
+    }
+
+    #[test]
+    fn algorithm_identifier_parameters_are_enforced() {
+        use crate::oid::{Oid, known};
+        use crate::x509::{parse_hash_algorithm_identifier, parse_signature_algorithm_identifier};
+
+        const DER_TAG_INTEGER: u8 = 0x02;
+        const DER_TAG_NULL: u8 = 0x05;
+        const DER_TAG_OID: u8 = 0x06;
+        const DER_TAG_SEQUENCE: u8 = 0x30;
+        let tlv = |tag: u8, value: &[u8]| {
+            refineid_ber::tlv(tag, value).expect("short DER test TLV encodes")
+        };
+        let alg = |oid: Oid<'_>, params: &[u8]| {
+            let mut body = tlv(DER_TAG_OID, oid.as_bytes());
+            body.extend_from_slice(params);
+            tlv(DER_TAG_SEQUENCE, &body)
+        };
+        let null_tlv = tlv(DER_TAG_NULL, &[]);
+        let int_tlv = tlv(DER_TAG_INTEGER, &[1]);
+
+        // RSASSA-PKCS1-v1_5 accepts NULL or absent, refuses non-NULL or trailing fields.
+        assert!(
+            parse_signature_algorithm_identifier(&alg(known::SHA256_WITH_RSA, &null_tlv), "test")
+                .is_ok()
+        );
+        assert!(
+            parse_signature_algorithm_identifier(&alg(known::SHA256_WITH_RSA, &[]), "test").is_ok()
+        );
+        assert!(
+            parse_signature_algorithm_identifier(&alg(known::SHA256_WITH_RSA, &int_tlv), "test")
+                .is_err()
+        );
+        let mut two_nulls = null_tlv.clone();
+        two_nulls.extend_from_slice(&null_tlv);
+        assert!(
+            parse_signature_algorithm_identifier(&alg(known::SHA256_WITH_RSA, &two_nulls), "test")
+                .is_err()
+        );
+
+        // ECDSA requires absent parameters (RFC 5758 sec.3.2), refusing even NULL.
+        assert!(
+            parse_signature_algorithm_identifier(&alg(known::ECDSA_WITH_SHA256, &[]), "test")
+                .is_ok()
+        );
+        assert!(
+            parse_signature_algorithm_identifier(&alg(known::ECDSA_WITH_SHA256, &null_tlv), "test")
+                .is_err()
+        );
+        assert!(
+            parse_signature_algorithm_identifier(&alg(known::ECDSA_WITH_SHA384, &null_tlv), "test")
+                .is_err()
+        );
+
+        // Hash AlgorithmIdentifier accepts NULL or absent, refuses non-NULL.
+        assert!(parse_hash_algorithm_identifier(&alg(known::SHA256, &null_tlv), "test").is_ok());
+        assert!(parse_hash_algorithm_identifier(&alg(known::SHA256, &[]), "test").is_ok());
+        assert!(parse_hash_algorithm_identifier(&alg(known::SHA256, &int_tlv), "test").is_err());
     }
 }

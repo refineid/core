@@ -400,10 +400,32 @@ impl PublicKey {
             return Err(X509Error::Malformed("subjectPublicKey with unused bits"));
         }
 
-        if oid == OID_RSA_ENCRYPTION || oid == OID_RSASSA_PSS {
+        /// `AlgorithmIdentifier` with OID only (parameters absent).
+        const ALG_ID_OID_ONLY: usize = 1;
+        /// `AlgorithmIdentifier` with OID and one parameters field.
+        const ALG_ID_WITH_PARAMS: usize = 2;
+
+        if oid == OID_RSA_ENCRYPTION {
+            // RFC 3279 sec.2.3.1: rsaEncryption parameters MUST be NULL
+            // (or absent in legacy encodings), with no trailing fields.
+            if let Ok(parameters) = child(algorithm.value(), 1) {
+                expect_children(algorithm.value(), ALG_ID_WITH_PARAMS)?;
+                expect_tag(parameters, TAG_NULL)?;
+                if !parameters.value().is_empty() {
+                    return Err(X509Error::Malformed(
+                        "non-empty rsaEncryption NULL parameter",
+                    ));
+                }
+            } else {
+                expect_children(algorithm.value(), ALG_ID_OID_ONLY)?;
+            }
+            return Ok(Self::Rsa(RsaPublicKey::reconstruct(key_bytes)?));
+        }
+        if oid == OID_RSASSA_PSS {
             return Ok(Self::Rsa(RsaPublicKey::reconstruct(key_bytes)?));
         }
         if oid == OID_EC_PUBLIC_KEY {
+            expect_children(algorithm.value(), ALG_ID_WITH_PARAMS)?;
             let parameters = child(algorithm.value(), 1)?;
             expect_tag(parameters, TAG_OID)?;
             let curve = match parameters.value() {
