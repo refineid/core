@@ -35,18 +35,21 @@ Every input has one origin, one border and one constructor.
 | Validation evidence inside the file | `MaterialPool` | Parsed certificates, OCSP responses and CRLs from the DSS, the CMS, or the container. Each is parsed once, at the border. |
 
 Trust anchors come from one source, the EU trusted lists (see Trusted
-lists), through `TrustAnchors::from_trusted_lists`. The core ships no
+lists), through `TrustAnchors::from_trusted_lists_at`. The core ships no
 root: the only certificates in the tree are the six list-signing
 certificates the Official Journal publishes (`trust::LOTL_SIGNER_DER`),
-which bootstrap the lists and anchor nothing themselves. The Finnish
-list names DVV's services by their issuing CA certificates, the
-certificates a card's own chain starts at, so a path from a FINEID
-signer ends at that issuing CA. The lists are fetched and cached by the
-shell; a verdict uses the cached lists and the report says when they
-were fetched and whether one of them is stale. A fresh install that has
-never fetched the lists has no anchor and verifies nothing until it has
-fetched them once; from then on it works offline from the cache. The
-verifier itself does no network access.
+which bootstrap the lists (and any ETSI TS 119 612 pivot LOTL chain) and
+anchor nothing themselves. The national lists name each country's
+qualified services by their issuing CA certificates, the certificates a
+card's own chain starts at, so a path from a FINEID or EstEID signer
+ends at that issuing CA. The lists are fetched and cached by the shell;
+a verdict uses only fresh cached lists, omitting anchors from any list
+past its `NextUpdate` (and refusing stale `TrustAnchors` in `verify`),
+while reporting when they were fetched and whether one is stale. A fresh
+install that has never fetched the lists has no anchor and verifies
+nothing until it has fetched them once; from then on it works offline
+from the cache until `NextUpdate`. The verifier itself does no network
+access.
 
 An anchor is the subject name and public key of its certificate (RFC
 5280 sec.6.1.1): a path ends at the first certificate that carries an
@@ -89,25 +92,27 @@ old one (annex A.2).
 The list of the lists is read under the Commission certificates the
 core pins (`trust::LOTL_SIGNER_DER`), the ones the Official Journal
 notice named by the list's scheme information URI publishes: OJ C,
-C/2026/1944 (`https://eur-lex.europa.eu/eli/C/2026/1944/oj`). The
-notice lists six certificates by SHA-256 and SHA-1 digest, and the
-SHA-256 digest of each pinned certificate equals one of them; the
-notice's electronic edition is authenticated by the Publications
-Office's XAdES seal over a manifest of its language versions. A future
-set is re-checked the same way: compare the SHA-256 digests the new
-notice lists with the certificates the list of the lists carries in its
-pointer to itself. Each
-national list is read under the certificates the list of the lists
+C/2026/1944 (`https://eur-lex.europa.eu/eli/C/2026/1944/oj`). When the
+Commission rotates LOTL signing keys beyond the pinned set, the reader
+walks the bounded ETSI TS 119 612 pivot LOTL chain listed in
+`SchemeInformationURI` (same-origin HTTPS `.xml` URLs only, strictly
+increasing `TSLSequenceNumber`, cryptographic signature verification at
+each hop) and caches the verified pivots alongside the lists so offline
+runs re-verify the full chain from the pinned Official Journal
+certificates. On refresh, the cache enforces required positive
+`TSLSequenceNumber` monotonicity (rejecting rollbacks of the LOTL or
+any national list) and rejects already-expired lists (`NextUpdate < now`).
+Each national list is read under the certificates the list of the lists
 carries in the pointer to it. Pointers are followed one level, from the
 list of the lists to the national lists: a national list's own pointers
 are read and never fetched. Only pointers that declare the EU member
-state list type and the machine-processable media type are followed;
-the pointer to the list of the lists itself and to human-readable forms
-are not. A national list that does not arrive, does not read, is not
-signed by a pointer certificate or is not a member state list is
-reported with its reason beside the lists that read, and yields no
-anchor. Bounds are named constants in `verification::trusted_list`:
-the size of a list, the pointers and services of a list, the history
+state list type and the machine-processable media type are followed for
+anchors; human-readable forms are ignored. A national list that does not
+arrive, does not read, is past its `NextUpdate`, is not signed by a
+pointer certificate or is not a member state list is reported with its
+reason beside the lists that read, and yields no anchor. Bounds are
+named constants in `verification::trusted_list`: the size of a list,
+the pivot chain length, the pointers and services of a list, the history
 entries of a service, the certificates of an identity and of a pointer;
 a list beyond one is refused.
 

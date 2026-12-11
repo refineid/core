@@ -1,24 +1,42 @@
 # Certificate custody
 
-Rules for storing certificates read from an eID card across all
+Rules for handling certificates and trust anchors across all RefineID
 platforms. Secrets are governed by [credential custody](credential-custody.md);
 holder certificates are personal data and follow stricter rules than
-public CA certificates.
+public trust lists.
 
-## CA and root certificates: cached until expiry
+## Trust anchors: EU Trusted Lists only
 
-Issuing CA and root certificates contain no personal data.
+Trust originates from one source across all platforms: the European
+Commission List of Trusted Lists (LOTL), bootstrapped from the pinned
+EU Official Journal signing certificates and updated dynamically
+through bounded ETSI TS 119 612 pivot LOTL chains.
 
-- Cache them in owner-only storage (per-user cache on Unix/Windows,
-  Keychain on Apple, private app storage on Android) until they expire,
-  then purge them.
-- Admit a certificate only if it is an unexpired CA certificate (and,
-  for a root, self-signed and the verified issuer of the accompanying
-  issuing CA).
-- Read CA certificates from the card only when the cache lacks an
-  unexpired issuer for the chain at hand.
-- Privileged processes (PAM, display managers, anything running as root)
-  read from the card and write no cache.
+- Cache the signed EU trusted list XMLs (LOTL, verified pivots, and
+  national lists) in owner-only per-user storage (`trusted-lists/`).
+- Re-verify every cached signature from scratch on load, enforce
+  monotonic `TSLSequenceNumber` rollback protection on refresh, and
+  withhold trust anchors from any list past its `NextUpdate`.
+- Never bundle national CA or root certificates in application
+  resources; only the pinned EU Official Journal LOTL signers are
+  shipped.
+- Never persist CA or root certificates read from a smart card to disk
+  or Keychain. On-card CA certificates may be held in memory for the
+  current card presence for TLS chain building, and never receive
+  delegator trust unless they match an active, unexpired `CA/QC` entry
+  in the verified EU Trusted List cache.
+- Privileged processes (PAM, display managers, anything running as
+  root) ignore environment-derived cache paths and write no cache.
+
+## Network privacy
+
+- Card insertion, authentication, and PKCS#11 operations perform zero
+  network I/O — PKCS#11 reads the EU Trusted List cache strictly
+  offline.
+- Refresh the EU Trusted Lists on a periodic schedule in bulk rather
+  than on card presence or per-country card lookups, so network
+  traffic does not broadcast when or which identity card is in use on
+  the device.
 
 ## Holder certificates: memory only, no exception
 
