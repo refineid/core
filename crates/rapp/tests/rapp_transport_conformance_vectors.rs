@@ -115,9 +115,14 @@ fn offers_encode_decode_and_hash_to_the_corpus() {
             .iter()
             .map(|name| profile(name))
             .collect();
+        let profiles: Vec<_> = vector
+            .profiles
+            .iter()
+            .map(|name| refineid_rapp::ProfileName::parse(name).expect("corpus profile"))
+            .collect();
         let offer = PairingOffer::create(
             OfferId::from_array(array(&vector.offer_id_hex)),
-            vector.profiles.clone(),
+            profiles,
             &transports,
         )
         .expect("corpus offer is valid");

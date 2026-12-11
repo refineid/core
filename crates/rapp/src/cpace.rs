@@ -35,6 +35,12 @@ pub const CPACE_POINT_SIZE: usize = 32;
 /// Byte length of a CPace KC2 mutual confirmation tag (FIRST32 of HMAC-SHA-512).
 pub const CPACE_TAG_SIZE: usize = 32;
 
+/// Byte length of the caller-supplied CPace scalar randomness (wide reduction).
+pub const CPACE_RANDOM_SIZE: usize = 64;
+
+/// Byte length of the CPace intermediate session key (ISK, SHA-512 output).
+pub const CPACE_ISK_SIZE: usize = 64;
+
 /// Byte length of the pseudorandom key (PRK) from HKDF-Extract-SHA512.
 pub const CPACE_PRK_SIZE: usize = 64;
 
@@ -188,7 +194,7 @@ pub fn calculate_isk(
     ada: &[u8],
     yb: &[u8],
     adb: &[u8],
-) -> [u8; 64] {
+) -> [u8; CPACE_ISK_SIZE] {
     let mut isk_input = lv_cat(&[CPACE_RISTRETTO255_ISK_DSI, sid, shared_point]);
     isk_input.extend(transcript_ir(ya, ada, yb, adb));
     let mut hasher = Sha512::new();
@@ -341,7 +347,7 @@ pub fn sample_scalar_canonical(bytes_32: &[u8; 32]) -> Result<Scalar, CpaceError
 ///
 /// # Errors
 /// [`CpaceError::InvalidScalar`] if the reduced scalar is zero (probability $2^{-512}$).
-pub fn sample_scalar_wide(bytes_64: &[u8; 64]) -> Result<Scalar, CpaceError> {
+pub fn sample_scalar_wide(bytes_64: &[u8; CPACE_RANDOM_SIZE]) -> Result<Scalar, CpaceError> {
     let scalar = Scalar::from_bytes_mod_order_wide(bytes_64);
     if scalar == Scalar::ZERO {
         return Err(CpaceError::InvalidScalar);
@@ -510,7 +516,10 @@ impl fmt::Debug for CpaceKc2Keys {
 
 /// Derives the full CPace KC2 key schedule and confirmation authenticators.
 #[must_use]
-pub fn derive_kc2_keys(isk: &[u8; 64], th: &[u8; CPACE_TRANSCRIPT_HASH_SIZE]) -> CpaceKc2Keys {
+pub fn derive_kc2_keys(
+    isk: &[u8; CPACE_ISK_SIZE],
+    th: &[u8; CPACE_TRANSCRIPT_HASH_SIZE],
+) -> CpaceKc2Keys {
     let prk = hkdf_extract_sha512(th, isk);
     let psk = hkdf_expand_sha512_32(&prk, CPACE_HKDF_PSK_INFO);
     let k_a = hkdf_expand_sha512_32(&prk, CPACE_HKDF_CONFIRM_A_KEY_INFO);
@@ -548,7 +557,7 @@ impl CpaceKc2Initiator {
         pairing_code: &PairingCode,
         context: &[u8],
         offer_id: &OfferId,
-        random_bytes_64: &[u8; 64],
+        random_bytes_64: &[u8; CPACE_RANDOM_SIZE],
     ) -> Result<(Self, [u8; CPACE_POINT_SIZE]), CpaceError> {
         let scalar = sample_scalar_wide(random_bytes_64)?;
         Self::new_with_scalar(pairing_code, context, offer_id, scalar)
@@ -684,7 +693,7 @@ impl CpaceKc2Responder {
         context: &[u8],
         offer_id: &OfferId,
         ya_bytes: &[u8; CPACE_POINT_SIZE],
-        random_bytes_64: &[u8; 64],
+        random_bytes_64: &[u8; CPACE_RANDOM_SIZE],
     ) -> Result<([u8; CPACE_STEP2_MSG_SIZE], CpaceKc2ResponderWaiting), CpaceError> {
         let scalar = sample_scalar_wide(random_bytes_64)?;
         Self::process_step1_with_scalar(pairing_code, context, offer_id, ya_bytes, scalar)
@@ -760,7 +769,7 @@ impl CpaceKc2Responder {
         context: &[u8],
         offer_id: &OfferId,
         ya_slice: &[u8],
-        random_bytes_64: &[u8; 64],
+        random_bytes_64: &[u8; CPACE_RANDOM_SIZE],
     ) -> Result<([u8; CPACE_STEP2_MSG_SIZE], CpaceKc2ResponderWaiting), CpaceError> {
         let ya_bytes: [u8; CPACE_POINT_SIZE] = ya_slice
             .try_into()
@@ -777,7 +786,7 @@ impl CpaceKc2Responder {
         context: &[u8],
         offer_id: &OfferId,
         frame: &BinaryFrame,
-        random_bytes_64: &[u8; 64],
+        random_bytes_64: &[u8; CPACE_RANDOM_SIZE],
     ) -> Result<(BinaryFrame, CpaceKc2ResponderWaiting), CpaceError> {
         let (step2_bytes, waiting) = Self::process_step1_slice(
             pairing_code,

@@ -52,10 +52,9 @@ impl PairingHandshake {
             ));
         };
         let candidate = candidate.clone();
-        let offered_profiles = match parse_profile_names(&offer.profiles) {
-            Ok(profiles) => profiles,
-            Err(error) => return Err(PairingAttemptFailure::new(error, offer)),
-        };
+        let mut offered_profiles = offer.profiles.clone();
+        offered_profiles
+            .sort_by(|left, right| left.as_str().as_bytes().cmp(right.as_str().as_bytes()));
         let offer_hash = match offer.offer_hash().map_err(PairingError::Offer) {
             Ok(hash) => hash,
             Err(error) => return Err(PairingAttemptFailure::new(error, offer)),
@@ -591,16 +590,6 @@ pub(crate) const fn handshake_role(role: EndpointRole) -> HandshakeRole {
     }
 }
 
-fn parse_profile_names(names: &[String]) -> Result<Vec<ProfileName>, PairingError> {
-    let mut profiles = names
-        .iter()
-        .map(|name| ProfileName::parse(name).ok_or(PairingError::UnsupportedProfile))
-        .collect::<Result<Vec<_>, _>>()?;
-    validate_grants(&profiles, &profiles)?;
-    profiles.sort_by(|left, right| left.as_str().as_bytes().cmp(right.as_str().as_bytes()));
-    Ok(profiles)
-}
-
 fn validate_grants(grants: &[ProfileName], offered: &[ProfileName]) -> Result<(), PairingError> {
     let mut names = grants
         .iter()
@@ -710,7 +699,7 @@ mod tests {
     const CREATED_AT_MS: u64 = 200;
 
     fn confirmed_pair() -> (PairingConfirmation, PairingConfirmation) {
-        let profiles = vec![ProfileName::Authentication.as_str().to_owned()];
+        let profiles = vec![ProfileName::Authentication];
         let proxy_offer = PairingOffer::create(
             OfferId::from_array([OFFER_ID_BYTE; 32]),
             profiles,

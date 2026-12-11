@@ -32,10 +32,7 @@ fn name(text: &str) -> DisplayName {
     reason = "the fixture constructs both complete pair records inline"
 )]
 fn paired_records() -> (PairRecord, PairRecord) {
-    let profiles = vec![
-        ProfileName::CardStatus.as_str().to_owned(),
-        ProfileName::Authentication.as_str().to_owned(),
-    ];
+    let profiles = vec![ProfileName::CardStatus, ProfileName::Authentication];
     let proxy_offer = PairingOffer::create(
         OfferId::from_array([0x10; 32]),
         profiles,
@@ -822,10 +819,7 @@ fn unauthenticated_ciphertext_failure_closes_only_session() {
 fn cpace_bootstrap_pairing_and_fresh_session_interoperate_end_to_end() {
     let pairing_code = PairingCode::parse("7KX4M9").expect("a valid pairing code");
 
-    let profiles = vec![
-        ProfileName::CardStatus.as_str().to_owned(),
-        ProfileName::Authentication.as_str().to_owned(),
-    ];
+    let profiles = vec![ProfileName::CardStatus, ProfileName::Authentication];
     let proxy_offer = PairingOffer::create(
         OfferId::from_array([0x21; 32]),
         profiles,

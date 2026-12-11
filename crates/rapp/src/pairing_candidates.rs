@@ -413,10 +413,7 @@ mod tests {
     fn offer(id: u8) -> PairingOffer {
         PairingOffer::create(
             OfferId::from_array([id; OFFER_ID_SIZE]),
-            ProfileName::ALL
-                .iter()
-                .map(|profile| profile.as_str().to_owned())
-                .collect(),
+            ProfileName::ALL.to_vec(),
             &[TransportProfile::Stream, TransportProfile::Ble],
         )
         .expect("fixture offer is valid")
