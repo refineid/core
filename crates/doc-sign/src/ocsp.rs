@@ -524,17 +524,31 @@ impl OcspHelpers {
                 .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP thisUpdate"))?,
         )?;
 
-        // nextUpdate [0] EXPLICIT, then singleExtensions [1] EXPLICIT.
+        // RFC 6960 sec.4.2.1: optional nextUpdate [0] EXPLICIT, then
+        // optional singleExtensions [1] EXPLICIT, each at most once and
+        // in order.
         let mut next_update = None;
+        let mut saw_single_extensions = false;
         while !reader.is_finished() {
             let field = reader
                 .tlv_bytes()
                 .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP SingleResponse tail"))?;
-            if field.first() == Some(&TAG_CONTEXT_0) {
-                next_update = Some(Self::generalized_time(Self::value_of(
-                    field,
-                    "OCSP nextUpdate",
-                )?)?);
+            match field.first() {
+                Some(&TAG_CONTEXT_0) if next_update.is_none() && !saw_single_extensions => {
+                    next_update = Some(Self::generalized_time(Self::value_of(
+                        field,
+                        "OCSP nextUpdate",
+                    )?)?);
+                }
+                Some(&TAG_CONTEXT_1) if !saw_single_extensions => {
+                    saw_single_extensions = true;
+                    Self::check_single_extensions(Self::value_of(field, "OCSP singleExtensions")?)?;
+                }
+                _ => {
+                    return Err(X509Error::UnexpectedStructure(
+                        "OCSP unexpected or duplicate SingleResponse tail",
+                    ));
+                }
             }
         }
 
@@ -549,19 +563,13 @@ impl OcspHelpers {
     /// Decode a `CertID` (RFC 6960 sec.4.1.1).
     fn parse_cert_id(der: &[u8]) -> Result<CertId, X509Error> {
         let mut reader = Self::sequence_reader(der, "OCSP CertID")?;
-        // hashAlgorithm AlgorithmIdentifier -- the OID only; the
-        // parameters are not consulted.
         let algorithm = reader
             .tlv_bytes()
             .map_err(|_ignored| X509Error::UnexpectedStructure("CertID hashAlgorithm"))?;
-        let mut algorithm_reader = Self::sequence_reader(algorithm, "CertID hashAlgorithm")?;
-        let oid_tlv = algorithm_reader
-            .tlv_bytes()
-            .map_err(|_ignored| X509Error::UnexpectedStructure("CertID hashAlgorithm OID"))?;
-        if oid_tlv.first() != Some(&TAG_OID) {
-            return Err(X509Error::UnexpectedStructure("CertID hashAlgorithm OID"));
-        }
-        let hash_algorithm_oid = Self::value_of(oid_tlv, "CertID hashAlgorithm OID")?.to_vec();
+        let hash_algorithm_oid =
+            refineid_cms::x509::parse_hash_algorithm_identifier(algorithm, "CertID hashAlgorithm")?
+                .as_bytes()
+                .to_vec();
         let issuer_name_hash = Self::octet_string(&mut reader, "CertID issuerNameHash")?;
         let issuer_key_hash = Self::octet_string(&mut reader, "CertID issuerKeyHash")?;
         let serial_tlv = reader
@@ -609,21 +617,60 @@ impl OcspHelpers {
                         .map_err(|_ignored| X509Error::UnexpectedStructure("revocationTime"))?,
                 )?;
                 let mut reason = None;
-                while !reader.is_finished() {
+                if !reader.is_finished() {
                     let field = reader.tlv_bytes().map_err(|_ignored| {
                         X509Error::UnexpectedStructure("OCSP RevokedInfo tail")
                     })?;
-                    if field.first() == Some(&TAG_CONTEXT_0) {
-                        let enumerated = Self::value_of(field, "revocationReason")?;
-                        reason = Self::value_of(enumerated, "CRLReason")?
-                            .first()
-                            .and_then(|code| crate::crl::CrlReason::from_code(*code));
+                    if field.first() != Some(&TAG_CONTEXT_0) || !reader.is_finished() {
+                        return Err(X509Error::UnexpectedStructure(
+                            "OCSP unexpected RevokedInfo tail",
+                        ));
                     }
+                    let enumerated = Self::value_of(field, "revocationReason")?;
+                    reason = Self::value_of(enumerated, "CRLReason")?
+                        .first()
+                        .and_then(|code| crate::crl::CrlReason::from_code(*code));
                 }
                 Ok(CertStatus::Revoked { revoked_at, reason })
             }
             _ => Ok(CertStatus::Unknown),
         }
+    }
+
+    /// Validate `singleExtensions` (RFC 6960 sec.4.2.1): every
+    /// `Extension` must be well-formed (RFC 5280 sec.4.1), and any
+    /// critical extension is refused because this verifier processes no
+    /// critical single-response extension.
+    fn check_single_extensions(extensions: &[u8]) -> Result<(), X509Error> {
+        const MALFORMED: X509Error = X509Error::UnexpectedStructure("OCSP singleExtension");
+        let mut reader = Self::sequence_reader(extensions, "OCSP singleExtensions")?;
+        while !reader.is_finished() {
+            let extension = reader.tlv_bytes().map_err(|_ignored| MALFORMED)?;
+            let mut fields = Self::sequence_reader(extension, "OCSP singleExtension body")?;
+            let oid_tlv = fields.tlv_bytes().map_err(|_ignored| MALFORMED)?;
+            if oid_tlv.first() != Some(&TAG_OID) {
+                return Err(MALFORMED);
+            }
+            let _oid = Self::value_of(oid_tlv, "OCSP singleExtension OID")?;
+            let mut value = fields.tlv_bytes().map_err(|_ignored| MALFORMED)?;
+            let mut critical = false;
+            if value.first() == Some(&TAG_BOOLEAN) {
+                if Self::value_of(value, "OCSP singleExtension critical")? != [DER_TRUE] {
+                    return Err(MALFORMED);
+                }
+                critical = true;
+                value = fields.tlv_bytes().map_err(|_ignored| MALFORMED)?;
+            }
+            if value.first() != Some(&TAG_OCTET_STRING) || !fields.is_finished() {
+                return Err(MALFORMED);
+            }
+            if critical {
+                return Err(X509Error::UnexpectedStructure(
+                    "unsupported critical OCSP single extension",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Read `responseExtensions` (RFC 6960 sec.4.2.1): every
@@ -1429,28 +1476,14 @@ impl<'a> BasicOcspResponse<'a> {
             .tlv_bytes()
             .map_err(|_ignored| X509Error::UnexpectedStructure("tbsResponseData"))?;
 
-        // signatureAlgorithm AlgorithmIdentifier -- OID body.
-        let sig_alg = AnyRef::from_der(
-            reader
-                .tlv_bytes()
-                .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP signatureAlgorithm"))?,
-        )
-        .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP signatureAlgorithm"))?;
-        let mut alg_reader = SliceReader::new(sig_alg.value())
-            .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP signatureAlgorithm body"))?;
-        let alg_oid =
-            AnyRef::from_der(alg_reader.tlv_bytes().map_err(|_ignored| {
-                X509Error::UnexpectedStructure("OCSP signatureAlgorithm OID")
-            })?)
-            .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP signatureAlgorithm OID"))?;
-        if alg_oid.tag() != Tag::ObjectIdentifier {
-            return Err(X509Error::UnexpectedStructure(
-                "OCSP signatureAlgorithm OID",
-            ));
-        }
-        let signature_alg_oid = Oid::new(alg_oid.value()).or(Err(
-            X509Error::UnexpectedStructure("OCSP signatureAlgorithm OID malformed"),
-        ))?;
+        // signatureAlgorithm AlgorithmIdentifier -- enforce RFC parameter rules.
+        let sig_alg_der = reader
+            .tlv_bytes()
+            .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP signatureAlgorithm"))?;
+        let signature_alg_oid = refineid_cms::x509::parse_signature_algorithm_identifier(
+            sig_alg_der,
+            "OCSP signatureAlgorithm",
+        )?;
 
         // signature BIT STRING -- whole octets behind a zero
         // unused-bits byte.
@@ -2371,6 +2404,99 @@ mod authorization_tests {
         trailing.extend_from_slice(&testkit::tlv(testkit::NULL, []));
         assert!(
             super::OcspHelpers::parse_version(&testkit::tlv(testkit::CONTEXT_0, trailing)).is_err()
+        );
+    }
+
+    #[test]
+    fn single_response_rejects_duplicate_next_update_and_critical_single_extensions() {
+        let cert_id = testkit::tlv(
+            testkit::SEQUENCE,
+            [
+                testkit::tlv(
+                    testkit::SEQUENCE,
+                    [
+                        testkit::tlv(super::TAG_OID, refineid_cms::oid::known::SHA256.as_bytes()),
+                        testkit::tlv(testkit::NULL, []),
+                    ]
+                    .concat(),
+                ),
+                testkit::tlv(testkit::OCTET_STRING, [1_u8; 32]),
+                testkit::tlv(testkit::OCTET_STRING, [2_u8; 32]),
+                testkit::tlv(testkit::INTEGER, [1_u8]),
+            ]
+            .concat(),
+        );
+        let good = testkit::tlv(super::TAG_CONTEXT_0_PRIMITIVE, []);
+        let this_update = testkit::tlv(super::TAG_GENERALIZED_TIME, b"20260401000000Z");
+        let next_update = testkit::tlv(
+            super::TAG_CONTEXT_0,
+            testkit::tlv(super::TAG_GENERALIZED_TIME, b"20260402000000Z"),
+        );
+
+        let build = |tail: &[Vec<u8>]| {
+            let mut body = Vec::new();
+            body.extend_from_slice(&cert_id);
+            body.extend_from_slice(&good);
+            body.extend_from_slice(&this_update);
+            for item in tail {
+                body.extend_from_slice(item);
+            }
+            testkit::tlv(testkit::SEQUENCE, body)
+        };
+
+        // Valid single nextUpdate + non-critical singleExtension.
+        let non_critical_ext = testkit::tlv(
+            super::TAG_CONTEXT_1,
+            testkit::tlv(
+                testkit::SEQUENCE,
+                testkit::extension(
+                    crate::oids::CERTIFICATE_POLICIES,
+                    false,
+                    &testkit::tlv(testkit::SEQUENCE, []),
+                ),
+            ),
+        );
+        assert!(
+            super::OcspHelpers::parse_single_response(&build(&[
+                next_update.clone(),
+                non_critical_ext.clone(),
+            ]))
+            .is_ok()
+        );
+
+        // Duplicate nextUpdate is refused.
+        assert!(
+            super::OcspHelpers::parse_single_response(&build(&[
+                next_update.clone(),
+                next_update.clone(),
+            ]))
+            .is_err()
+        );
+
+        // Out-of-order singleExtensions before nextUpdate is refused.
+        assert!(
+            super::OcspHelpers::parse_single_response(&build(&[
+                non_critical_ext,
+                next_update.clone(),
+            ]))
+            .is_err()
+        );
+
+        // Critical singleExtension is refused.
+        let critical_ext = testkit::tlv(
+            super::TAG_CONTEXT_1,
+            testkit::tlv(
+                testkit::SEQUENCE,
+                testkit::extension(
+                    crate::oids::CERTIFICATE_POLICIES,
+                    true,
+                    &testkit::tlv(testkit::SEQUENCE, []),
+                ),
+            ),
+        );
+        assert!(
+            super::OcspHelpers::parse_single_response(&build(&[next_update, critical_ext]))
+                .is_err()
         );
     }
 }

@@ -1550,6 +1550,7 @@ mod tests {
             Err(super::Pin2PresentationSpent)
         );
         let (card, session) = channel.into_parts();
+        let session = session.expect("healthy channel yields session");
         let mut channel = crate::SmTransport::new(card, session);
         assert_eq!(
             channel.spend_pin2_presentation(),

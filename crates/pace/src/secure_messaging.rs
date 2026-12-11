@@ -123,6 +123,11 @@ pub struct SmTransport<T: CardTransport, O> {
     k_mac: Aes256Key,
     ssc: Ssc,
     opened_by: O,
+    /// Set once an exchange fails authentication, framing, or transport
+    /// after advancing the send-sequence counter. A poisoned channel
+    /// refuses all further operations and refuses to hand back session
+    /// keys through [`Self::into_parts`].
+    poisoned: bool,
 }
 
 /// A failure from the secure-messaging layer.
@@ -144,6 +149,9 @@ pub enum SmError<E> {
     /// in the response distinguishes the two, so it must never be read as a
     /// result. The only safe response is to abandon the channel.
     Unprotected(StatusWord),
+    /// The channel was poisoned by an earlier authentication, framing,
+    /// or transport failure and cannot be reused.
+    Poisoned,
     /// A wrapped command exceeded the short form.
     CommandTooLong,
 }
@@ -155,6 +163,7 @@ impl<E: core::fmt::Display> core::fmt::Display for SmError<E> {
             Self::Malformed(what) => write!(f, "SM: malformed {what}"),
             Self::MacMismatch => f.write_str("SM: card authentication tag did not match"),
             Self::Unprotected(_) => f.write_str("SM: response carried no authentication"),
+            Self::Poisoned => f.write_str("SM: channel poisoned after earlier failure"),
             Self::CommandTooLong => f.write_str("SM: wrapped command exceeds the short form"),
         }
     }
@@ -166,7 +175,7 @@ impl<E: TransportErrorExt> TransportErrorExt for SmError<E> {
     fn kind(&self) -> TransportErrorKind {
         match self {
             Self::Transport(error) => error.kind(),
-            Self::Malformed(_) | Self::MacMismatch | Self::Unprotected(_) => {
+            Self::Malformed(_) | Self::MacMismatch | Self::Unprotected(_) | Self::Poisoned => {
                 TransportErrorKind::ProtocolDesync
             }
             Self::CommandTooLong => TransportErrorKind::Backend,
@@ -186,6 +195,7 @@ impl<T: CardTransport, O> SmTransport<T, O> {
             k_mac: keys.k_mac,
             ssc: keys.ssc,
             opened_by,
+            poisoned: false,
         }
     }
 
@@ -194,23 +204,27 @@ impl<T: CardTransport, O> SmTransport<T, O> {
         self.inner
     }
 
-    /// Split into the raw transport and the live session keys and counter, so
-    /// a caller that holds the field open can rebuild the channel on the next
-    /// exchange without a fresh PACE handshake. The returned [`PaceSession`]
-    /// carries the advanced send-sequence counter, so the rebuilt channel stays
-    /// in step with the card, and the password proof as it stands, a spent
-    /// PIN 2 presentation staying spent. It is the inverse of [`Self::new`].
-    pub fn into_parts(self) -> (T, PaceSession<O>) {
+    /// Split into the raw transport and, when the channel is still intact,
+    /// the live session keys and counter, so a caller that holds the field
+    /// open can rebuild the channel on the next exchange without a fresh
+    /// PACE handshake. Returns `None` for the session if the channel was
+    /// poisoned after an authentication, framing, or transport failure,
+    /// dropping and zeroizing the compromised session keys instead of
+    /// handing them back.
+    pub fn into_parts(self) -> (T, Option<PaceSession<O>>) {
+        if self.poisoned {
+            return (self.inner, None);
+        }
         (
             self.inner,
-            PaceSession {
+            Some(PaceSession {
                 keys: SessionKeys {
                     k_enc: self.k_enc,
                     k_mac: self.k_mac,
                     ssc: self.ssc,
                 },
                 opened_by: self.opened_by,
-            },
+            }),
         )
     }
 
@@ -219,6 +233,9 @@ impl<T: CardTransport, O> SmTransport<T, O> {
     /// present, is encrypted; the padded plaintext is held in a
     /// zeroizing buffer and wiped before return.
     fn wrap(&mut self, plain: &[u8]) -> Result<(CommandHeader, Vec<u8>), SmError<T::Error>> {
+        if self.poisoned {
+            return Err(SmError::Poisoned);
+        }
         let header: [u8; HEADER_LEN] = plain
             .get(..HEADER_LEN)
             .and_then(|slice| <[u8; HEADER_LEN]>::try_from(slice).ok())
@@ -360,7 +377,7 @@ impl<T: CardTransport, O> SmTransport<T, O> {
                 let plain =
                     aes256_cbc_decrypt_no_padding(self.k_enc.as_bytes(), &block_iv, &cipher)
                         .map_err(|_unaligned| SmError::Malformed("cryptogram not whole blocks"))?;
-                iso7816_4_unpad(&plain)
+                iso7816_4_unpad(&plain).ok_or(SmError::Malformed("cryptogram padding"))?
             }
             None => Vec::new(),
         };
@@ -373,7 +390,10 @@ impl<T: CardTransport, O> SmTransport<T, O> {
     fn finish(&mut self, raw: TransportOutcome) -> Result<TransportOutcome, SmError<T::Error>> {
         let response = match raw {
             TransportOutcome::Response(response) => response,
-            other => return Ok(other),
+            other => {
+                self.poisoned = true;
+                return Ok(other);
+            }
         };
         // Secure messaging protects every response: each carries the
         // protected status object and the authentication object (ISO
@@ -381,9 +401,16 @@ impl<T: CardTransport, O> SmTransport<T, O> {
         // carries neither, so there is nothing to authenticate; its status
         // word is unverified and must not pass through as a result.
         if response.body.is_empty() {
+            self.poisoned = true;
             return Err(SmError::Unprotected(response.status_word()));
         }
-        let (body, sw) = self.unwrap(&response.body)?;
+        let (body, sw) = match self.unwrap(&response.body) {
+            Ok(unwrapped) => unwrapped,
+            Err(error) => {
+                self.poisoned = true;
+                return Err(error);
+            }
+        };
         let [sw1, sw2] = sw.as_u16().to_be_bytes();
         Ok(TransportOutcome::Response(ResponseApdu { body, sw1, sw2 }))
     }
@@ -395,7 +422,13 @@ impl<T: CardTransport, O> SmTransport<T, O> {
         let (header, body) = self.wrap(plain)?;
         let wrapped = CommandApdu::case_4(header, &body, SM_LE_ANY)
             .map_err(|_too_long| SmError::CommandTooLong)?;
-        let raw = self.inner.transmit(&wrapped).map_err(SmError::Transport)?;
+        let raw = match self.inner.transmit(&wrapped) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.poisoned = true;
+                return Err(SmError::Transport(error));
+            }
+        };
         self.finish(raw)
     }
 
@@ -580,10 +613,13 @@ impl<T: CardTransport, O> CardTransport for SmTransport<T, O> {
         let body = Zeroizing::new(body);
         let wrapped_credential = CredentialCommand::from_protected_parts(header, &body, SM_LE_ANY)
             .map_err(|_too_long| SmError::CommandTooLong)?;
-        let raw = self
-            .inner
-            .transmit_credential(wrapped_credential)
-            .map_err(SmError::Transport)?;
+        let raw = match self.inner.transmit_credential(wrapped_credential) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.poisoned = true;
+                return Err(SmError::Transport(error));
+            }
+        };
         self.finish(raw)
     }
 }
@@ -602,26 +638,28 @@ pub(crate) fn iso7816_4_pad(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Inverse of [`iso7816_4_pad`]: strip trailing filler and the marker.
-/// A malformed padding leaves the input unchanged.
-pub(crate) fn iso7816_4_unpad(data: &[u8]) -> Vec<u8> {
+/// Inverse of [`iso7816_4_pad`]: strip trailing [`PAD_FILLER`] octets
+/// and the mandatory [`PAD_MARKER`]. Returns `None` on empty input,
+/// non-block length, missing marker, or padding exceeding one cipher
+/// block.
+pub(crate) fn iso7816_4_unpad(data: &[u8]) -> Option<Vec<u8>> {
+    if data.is_empty() || !data.len().is_multiple_of(AES_BLOCK) {
+        return None;
+    }
     let trailing_filler = data
         .iter()
         .rev()
         .take_while(|&&byte| byte == PAD_FILLER)
         .count();
-    let Some(from_end) = trailing_filler.checked_add(1) else {
-        return data.to_vec();
-    };
-    let Some(marker_pos) = data.len().checked_sub(from_end) else {
-        return data.to_vec();
-    };
-    match data.get(marker_pos) {
-        Some(&PAD_MARKER) => data
-            .get(..marker_pos)
-            .map_or_else(|| data.to_vec(), <[u8]>::to_vec),
-        _ => data.to_vec(),
+    let pad_len = trailing_filler.checked_add(1)?;
+    if pad_len > AES_BLOCK {
+        return None;
     }
+    let marker_pos = data.len().checked_sub(pad_len)?;
+    if data.get(marker_pos) != Some(&PAD_MARKER) {
+        return None;
+    }
+    Some(data[..marker_pos].to_vec())
 }
 
 /// Decode a short-form APDU into its data field and optional
@@ -814,8 +852,15 @@ mod tests {
             assert!(padded.len().is_multiple_of(AES_BLOCK));
             let grew = padded.len() > case.len();
             assert!(grew);
-            assert_eq!(iso7816_4_unpad(&padded), case.to_vec());
+            assert_eq!(iso7816_4_unpad(&padded), Some(case.to_vec()));
         }
+        assert_eq!(iso7816_4_unpad(&[]), None);
+        assert_eq!(iso7816_4_unpad(&[0_u8; AES_BLOCK]), None);
+        assert_eq!(iso7816_4_unpad(&[1_u8; AES_BLOCK]), None);
+        const TWO_BLOCKS: usize = AES_BLOCK * 2;
+        let mut overlong = [0_u8; TWO_BLOCKS];
+        overlong[0] = super::PAD_MARKER;
+        assert_eq!(iso7816_4_unpad(&overlong), None);
     }
 
     #[test]
@@ -949,6 +994,15 @@ mod tests {
             .transmit(&command)
             .expect_err("a tampered tag breaks the channel");
         assert!(matches!(error, SmError::MacMismatch));
+        let follow_up = terminal
+            .transmit(&command)
+            .expect_err("a poisoned channel refuses further commands");
+        assert!(matches!(follow_up, SmError::Poisoned));
+        let (_inner, session) = terminal.into_parts();
+        assert!(
+            session.is_none(),
+            "into_parts must not return session keys from a poisoned channel"
+        );
     }
 
     #[test]
@@ -972,6 +1026,10 @@ mod tests {
             .transmit(&command)
             .expect_err("an unprotected response is refused");
         assert!(matches!(error, SmError::Unprotected(sw) if sw == StatusWord::Success));
+        let follow_up = terminal
+            .transmit(&command)
+            .expect_err("unprotected response poisons the channel");
+        assert!(matches!(follow_up, SmError::Poisoned));
     }
 
     /// Total length the fragmentation tests request: one byte over

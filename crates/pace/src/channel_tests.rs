@@ -519,6 +519,7 @@ fn the_puk_record_survives_a_channel_rebuild() {
         ChannelProof::PresentAgain(puk()),
     );
     let (card, session) = channel.into_parts();
+    let session = session.expect("healthy channel yields session");
     let channel = SmTransport::new(card, session);
     assert_eq!(
         channel.puk_counter(),

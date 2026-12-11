@@ -380,7 +380,7 @@ impl OrganizationalCard {
                     &Ciphertext::<AesCbc>::new(cipher.to_vec()),
                 )
                 .map_err(|_e| "cryptogram not whole blocks".to_owned())?;
-                iso7816_4_unpad(&plain)
+                iso7816_4_unpad(&plain).ok_or_else(|| "invalid cryptogram padding".to_owned())?
             }
             None => Vec::new(),
         };

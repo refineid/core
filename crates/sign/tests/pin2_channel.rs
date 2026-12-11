@@ -219,6 +219,7 @@ fn the_presentation_is_spent_once_and_stays_spent_across_a_rebuild() {
     ));
 
     let (card, session) = channel.into_parts();
+    let session = session.expect("healthy channel yields session");
     let mut channel = SmTransport::new(card, session);
     let error = channel
         .qualified_key_after_pin2_pace()

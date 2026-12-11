@@ -445,27 +445,16 @@ impl<'a> Crl<'a> {
             .tlv_bytes()
             .map_err(|_ignored| X509Error::UnexpectedStructure("tbsCertList"))?;
 
-        // signatureAlgorithm AlgorithmIdentifier -- carry the OID body
-        // (the value of its `06 LL` TLV), borrowed from the input, and
-        // the whole TLV for the comparison with tbsCertList.signature.
+        // signatureAlgorithm AlgorithmIdentifier -- enforce RFC parameter
+        // rules and keep the whole TLV for the comparison with
+        // tbsCertList.signature.
         let sig_alg_der = reader
             .tlv_bytes()
             .map_err(|_ignored| X509Error::UnexpectedStructure("CRL signatureAlgorithm"))?;
-        let sig_alg = AnyRef::from_der(sig_alg_der)
-            .map_err(|_ignored| X509Error::UnexpectedStructure("CRL signatureAlgorithm"))?;
-        let mut alg_reader = SliceReader::new(sig_alg.value())
-            .map_err(|_ignored| X509Error::UnexpectedStructure("CRL signatureAlgorithm body"))?;
-        let alg_oid =
-            AnyRef::from_der(alg_reader.tlv_bytes().map_err(|_ignored| {
-                X509Error::UnexpectedStructure("CRL signatureAlgorithm OID")
-            })?)
-            .map_err(|_ignored| X509Error::UnexpectedStructure("CRL signatureAlgorithm OID"))?;
-        if alg_oid.tag() != Tag::ObjectIdentifier {
-            return Err(X509Error::UnexpectedStructure("CRL signatureAlgorithm OID").into());
-        }
-        let signature_alg_oid = Oid::new(alg_oid.value()).or(Err(
-            X509Error::UnexpectedStructure("CRL signatureAlgorithm OID malformed"),
-        ))?;
+        let signature_alg_oid = refineid_cms::x509::parse_signature_algorithm_identifier(
+            sig_alg_der,
+            "CRL signatureAlgorithm",
+        )?;
 
         // signatureValue BIT STRING -- whole octets behind a zero
         // unused-bits byte.

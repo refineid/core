@@ -705,7 +705,12 @@ where
             })?;
             // The secure channel's keys and counter carry into the
             // transaction: the card is not reset between the two.
-            let (transport, session) = sm.into_parts();
+            let (transport, Some(session)) = sm.into_parts() else {
+                return Err(ReaderSignError::CertUnavailable {
+                    slot,
+                    detail: "PACE secure channel poisoned before PIN presentation".to_owned(),
+                });
+            };
             let presented = present_pin(
                 pin,
                 slot,
