@@ -287,9 +287,9 @@ impl<T: BerTag> fmt::Debug for BerTlv<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "BerTlv {{ tag: {:#X}, value: {:?}, size: {} }}",
+            "BerTlv {{ tag: {:#X}, value_len: {}, size: {} }}",
             T::TAG,
-            self.value,
+            self.value.len(),
             self.size,
         )
     }
@@ -349,11 +349,23 @@ impl<'a, T: BerTag> BerTlv<'a, T> {
 /// Use when the protocol can produce children with several tag classes
 /// that the parser branches on; promote with [`BerTlvAny::expect`] once
 /// the expected tag is known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct BerTlvAny<'a> {
     tag: u16,
     value: &'a [u8],
     size: usize,
+}
+
+impl fmt::Debug for BerTlvAny<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "BerTlvAny {{ tag: {:#X}, value_len: {}, size: {} }}",
+            self.tag,
+            self.value.len(),
+            self.size,
+        )
+    }
 }
 
 impl<'a> BerTlvAny<'a> {

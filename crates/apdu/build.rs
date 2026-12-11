@@ -17,20 +17,23 @@ const BUILD_NUMBER_ENV: &str = "REFINEID_BUILD_NUMBER";
 const ALWAYS_RERUN: &str = "refineid-build-number-always-rerun";
 
 fn main() -> ExitCode {
-    println!("cargo:rerun-if-changed={ALWAYS_RERUN}");
+    println!("cargo:rerun-if-env-changed={BUILD_NUMBER_ENV}");
     let build = match std::env::var(BUILD_NUMBER_ENV) {
         Ok(build) if is_build_number(&build) => build,
         Ok(build) => {
             eprintln!("error: {BUILD_NUMBER_ENV}={build:?} is not hour * 100 + minute");
             return ExitCode::FAILURE;
         }
-        Err(_) => match SystemTime::now().duration_since(UNIX_EPOCH) {
-            Ok(elapsed) => build_number(elapsed.as_secs()).to_string(),
-            Err(_) => {
-                eprintln!("error: system clock is before 1970");
-                return ExitCode::FAILURE;
+        Err(_) => {
+            println!("cargo:rerun-if-changed={ALWAYS_RERUN}");
+            match SystemTime::now().duration_since(UNIX_EPOCH) {
+                Ok(elapsed) => build_number(elapsed.as_secs()).to_string(),
+                Err(_) => {
+                    eprintln!("error: system clock is before 1970");
+                    return ExitCode::FAILURE;
+                }
             }
-        },
+        }
     };
     println!("cargo:rustc-env={BUILD_NUMBER_ENV}={build}");
     ExitCode::SUCCESS
