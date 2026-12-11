@@ -734,9 +734,14 @@ fn handshake<C: PaceCurve, T: CardTransport>(
     draw: ScalarSource<'_>,
 ) -> Result<Completed, PaceError<T::Error>> {
     let counter = set_authentication_template(transport, suite, password)?;
+    // Draw both terminal scalars before GA-1 so a local RNG failure
+    // cannot abort the handshake after the card has started a credential
+    // try.
+    let x_pcd = random_scalar_mod_n::<C, T::Error>(draw)?;
+    let u_pcd = random_scalar_mod_n::<C, T::Error>(draw)?;
     // The mapping nonce lives in a scrubbed buffer for its whole lifetime.
     let nonce = get_encrypted_nonce(transport, password)?;
-    let state = map_nonce_and_key_agreement::<C, T>(transport, password, &nonce, draw)?;
+    let state = map_nonce_and_key_agreement::<C, T>(transport, password, &nonce, &x_pcd, &u_pcd)?;
     let keys = run_mutual_authentication(transport, suite, password, state)?;
     Ok(Completed { keys, counter })
 }
@@ -871,10 +876,10 @@ fn map_nonce_and_key_agreement<C: PaceCurve, T: CardTransport>(
     transport: &mut T,
     password: &Password<'_>,
     nonce: &[u8],
-    draw: ScalarSource<'_>,
+    x_pcd: &NonZeroScalar<C>,
+    u_pcd: &NonZeroScalar<C>,
 ) -> Result<PaceMidwayState<C>, PaceError<T::Error>> {
-    let x_pcd = random_scalar_mod_n::<C, T::Error>(draw)?;
-    let x_pcd_public = Point::<C>::generator().scalar_mul(&x_pcd);
+    let x_pcd_public = Point::<C>::generator().scalar_mul(x_pcd);
     let x_pcd_bytes = x_pcd_public
         .encode_uncompressed()
         .ok_or(PaceError::InvalidPoint)?;
@@ -895,13 +900,12 @@ fn map_nonce_and_key_agreement<C: PaceCurve, T: CardTransport>(
 
     // The mapped generator and everything it is built from depend on
     // the nonce and the private scalar; each lives in a scrubbed owner.
-    let h = Zeroizing::new(y_picc.scalar_mul(&x_pcd));
+    let h = Zeroizing::new(y_picc.scalar_mul(x_pcd));
     let s_scalar = scalar_from_nonce::<C>(nonce);
     let s_g = Zeroizing::new(Point::<C>::generator().scalar_mul(&s_scalar));
     let mapped_g = Zeroizing::new(s_g.add(&h));
 
-    let u_pcd = random_scalar_mod_n::<C, T::Error>(draw)?;
-    let u_pcd_public = mapped_g.scalar_mul(&u_pcd);
+    let u_pcd_public = mapped_g.scalar_mul(u_pcd);
     let u_pcd_bytes = u_pcd_public
         .encode_uncompressed()
         .ok_or(PaceError::InvalidPoint)?;

@@ -769,6 +769,7 @@ mod tests {
             archive: false,
             long_term: false,
             signer_anchors: Vec::new(),
+            timestamp_anchors: Vec::new(),
             timestamp_authorities: Vec::new(),
             timestamp_credentials: None,
             build: SigningBuild::Development,
@@ -921,7 +922,7 @@ mod tests {
         let SignatureOutcome::Judged(judged) = row.outcome() else {
             return Err(format!("{}: signature not judged", path.display()).into());
         };
-        check_true(judged.signature_valid(), "signature verifies")?;
+        check_true(judged.cryptographic_signature_valid(), "signature verifies")?;
         check_true(judged.document_intact(), "document intact")
     }
 
@@ -1216,6 +1217,9 @@ mod tests {
             archive: true,
             long_term: true,
             signer_anchors: vec![
+                include_bytes!("../test-vectors/dvv-gov-root-ca-g3-rsa.der").to_vec(),
+            ],
+            timestamp_anchors: vec![
                 include_bytes!("../test-vectors/dvv-gov-root-ca-g3-rsa.der").to_vec(),
             ],
             timestamp_authorities: vec![

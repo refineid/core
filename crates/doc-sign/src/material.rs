@@ -177,51 +177,13 @@ pub enum ChainAnchor<'a> {
     /// At one of these exact DER certificates, approved by policy for
     /// the path's role.
     Approved(&'a [&'a [u8]]),
-    /// At a certificate the configured service presented itself, such
-    /// as the chain a timestamp token embeds: its self-issued
-    /// certificates; without any, every one other than the leaf; the
-    /// leaf only when it presented nothing else.
-    ///
-    /// The service is trusted as configured. What is still checked is
-    /// that the presented chain holds together: names, signatures,
-    /// validity and roles up to the anchor, and current status for every
-    /// certificate below it. Above an anchor that is not self-issued
-    /// the collector climbs further, best effort, for the parents and
-    /// their status, so the store answers for the service's own
-    /// certificate too.
-    Configured(&'a [&'a [u8]]),
 }
 
 impl<'a> ChainAnchor<'a> {
-    /// The exact certificates a path from `leaf_der` may stop at.
-    fn anchor_ders(self, leaf_der: &[u8]) -> Vec<&'a [u8]> {
+    /// The exact certificates a path may stop at.
+    const fn anchor_ders(self) -> &'a [&'a [u8]] {
         match self {
-            Self::Approved(anchors) => anchors.to_vec(),
-            Self::Configured(presented) => {
-                let self_issued: Vec<&[u8]> = presented
-                    .iter()
-                    .copied()
-                    .filter(|der| {
-                        OwnedCert::from_der(der).is_ok_and(|certificate| {
-                            let view = certificate.view();
-                            view.issuer.as_der() == view.subject.as_der()
-                        })
-                    })
-                    .collect();
-                if !self_issued.is_empty() {
-                    return self_issued;
-                }
-                let above_leaf: Vec<&[u8]> = presented
-                    .iter()
-                    .copied()
-                    .filter(|der| *der != leaf_der)
-                    .collect();
-                if above_leaf.is_empty() {
-                    presented.to_vec()
-                } else {
-                    above_leaf
-                }
-            }
+            Self::Approved(anchors) => anchors,
         }
     }
 }
@@ -250,18 +212,8 @@ pub struct ChainStart<'a> {
     /// Whether the exact approved terminal certificate belongs in the
     /// output store. A card root can be omitted because it is already a
     /// local trust decision; a TSA path's anchor must travel with the
-    /// path so an offline validator can reconstruct it. A
-    /// [`ChainAnchor::Configured`] anchor always travels: it is not a
-    /// local trust decision, and the parents climbed above it would
-    /// otherwise travel without it.
+    /// path so an offline validator can reconstruct it.
     pub include_anchor: bool,
-}
-
-impl ChainStart<'_> {
-    /// Whether the path's anchor belongs in the output store.
-    const fn keeps_anchor(&self) -> bool {
-        self.include_anchor || matches!(self.anchor, ChainAnchor::Configured(_))
-    }
 }
 
 /// Collect authenticated LT material for every supplied chain.
@@ -337,7 +289,7 @@ pub fn verify_chain_to_anchor(
     verify_chain_with(
         leaf_der,
         reference_time,
-        &anchor.anchor_ders(leaf_der),
+        anchor.anchor_ders(),
         &HttpEvidenceProvider,
         &mut collection,
     )
@@ -559,7 +511,7 @@ fn walk<P: EvidenceProvider>(
     collection: &mut Collection,
     revoked: &mut Option<MaterialError>,
 ) -> Result<(), MaterialError> {
-    let anchors = start.anchor.anchor_ders(start.leaf_der);
+    let anchors = start.anchor.anchor_ders();
     if anchors.is_empty() {
         return Err(MaterialError::NoTrustAnchor);
     }
@@ -578,19 +530,9 @@ fn walk<P: EvidenceProvider>(
         validate_certificate_time(&current_view, start.reference_time)?;
         guard.enter(&current_der)?;
 
-        if is_approved_anchor(&current_der, &anchors) {
-            if start.keeps_anchor() {
+        if is_approved_anchor(&current_der, anchors) {
+            if start.include_anchor {
                 push_certificate(&mut collection.material, &current_der);
-            }
-            if matches!(start.anchor, ChainAnchor::Configured(_)) {
-                enrich_above_anchor(
-                    &current_der,
-                    start,
-                    evidence_time,
-                    provider,
-                    collection,
-                    revoked,
-                );
             }
             return Ok(());
         }
@@ -606,10 +548,9 @@ fn walk<P: EvidenceProvider>(
             &current_view,
             start.reference_time,
             subordinate_ca_count,
-            &anchors,
+            anchors,
             &collection.candidates,
             provider,
-            IssuerCheck::Path,
         )?;
         let issuer = OwnedCert::from_der(&issuer_der)
             .map_err(|e| MaterialError::InvalidIssuer(format!("parse: {e}")))?;
@@ -622,7 +563,7 @@ fn walk<P: EvidenceProvider>(
             &issuer_view,
             start.reference_time,
             subordinate_ca_count,
-            is_approved_anchor(&issuer_der, &anchors),
+            is_approved_anchor(&issuer_der, anchors),
         )?;
 
         match provider.status(
@@ -636,68 +577,11 @@ fn walk<P: EvidenceProvider>(
             Err(other) => return Err(other),
         }
 
-        let issuer_is_anchor = is_approved_anchor(&issuer_der, &anchors);
+        let issuer_is_anchor = is_approved_anchor(&issuer_der, anchors);
         push_candidate(collection, &issuer_der);
-        if !issuer_is_anchor || start.keeps_anchor() {
+        if !issuer_is_anchor || start.include_anchor {
             push_certificate(&mut collection.material, &issuer_der);
         }
-        current_der = issuer_der;
-    }
-}
-
-/// Add, best effort, the parent certificates and current status above
-/// a [`ChainAnchor::Configured`] anchor that is not self-issued.
-///
-/// The anchor ends the strict path, so its own status is never asked
-/// there; a timestamp token anchored on an intermediate would otherwise
-/// leave the authority's certificate without evidence. The strict
-/// result below the anchor stands whatever happens here: a parent or
-/// status that cannot be found or authenticated ends the climb quietly.
-/// A verified revoked answer is kept like one below the anchor.
-fn enrich_above_anchor<P: EvidenceProvider>(
-    anchor_der: &[u8],
-    start: ChainStart<'_>,
-    evidence_time: DateTime,
-    provider: &P,
-    collection: &mut Collection,
-    revoked: &mut Option<MaterialError>,
-) {
-    let mut current_der = anchor_der.to_vec();
-    let mut guard = WalkGuard::default();
-    while guard.enter(&current_der).is_ok() {
-        let Ok(current) = OwnedCert::from_der(&current_der) else {
-            return;
-        };
-        let current_view = current.view();
-        if current_view.issuer.as_der() == current_view.subject.as_der() {
-            return;
-        }
-        let Ok(issuer_der) = find_issuer(
-            &current_view,
-            start.reference_time,
-            0,
-            &[],
-            &collection.candidates,
-            provider,
-            IssuerCheck::AboveAnchor,
-        ) else {
-            return;
-        };
-        let Ok(issuer) = OwnedCert::from_der(&issuer_der) else {
-            return;
-        };
-        match provider.status(
-            start.nonce_policy,
-            &current_view,
-            &issuer.view(),
-            evidence_time,
-        ) {
-            Ok(evidence) => push_status(&mut collection.material, evidence),
-            Err(found @ MaterialError::Revoked { .. }) => keep_graver(revoked, found),
-            Err(_unavailable) => {}
-        }
-        push_candidate(collection, &issuer_der);
-        push_certificate(&mut collection.material, &issuer_der);
         current_der = issuer_der;
     }
 }
@@ -743,7 +627,6 @@ fn verify_chain_with<P: EvidenceProvider>(
             approved_anchor_ders,
             &collection.candidates,
             provider,
-            IssuerCheck::Path,
         )?;
         let issuer = OwnedCert::from_der(&issuer_der)
             .map_err(|e| MaterialError::InvalidIssuer(format!("parse: {e}")))?;
@@ -759,17 +642,6 @@ fn verify_chain_with<P: EvidenceProvider>(
     }
 }
 
-/// How strictly [`find_issuer`] checks the issuer it returns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IssuerCheck {
-    /// The certification path's intermediate policy, except for an
-    /// anchor.
-    Path,
-    /// Name, validity and signature only, as for an anchor: a parent
-    /// above an anchor adds status evidence, never trust.
-    AboveAnchor,
-}
-
 /// Find one directly valid issuer in the anchors, material already
 /// discovered by another path, or the subject's AIA locations.
 fn find_issuer<P: EvidenceProvider>(
@@ -779,7 +651,6 @@ fn find_issuer<P: EvidenceProvider>(
     anchors: &[&[u8]],
     candidates: &[Vec<u8>],
     provider: &P,
-    check: IssuerCheck,
 ) -> Result<Vec<u8>, MaterialError> {
     for candidate_der in anchors
         .iter()
@@ -797,7 +668,7 @@ fn find_issuer<P: EvidenceProvider>(
             &candidate.view(),
             reference_time,
             subordinate_ca_count,
-            check == IssuerCheck::AboveAnchor || is_approved_anchor(candidate_der, anchors),
+            is_approved_anchor(candidate_der, anchors),
         )
         .is_ok()
         {
@@ -833,7 +704,7 @@ fn find_issuer<P: EvidenceProvider>(
             &candidate.view(),
             reference_time,
             subordinate_ca_count,
-            check == IssuerCheck::AboveAnchor || is_approved_anchor(&candidate_der, anchors),
+            is_approved_anchor(&candidate_der, anchors),
         ) {
             Ok(()) => return Ok(candidate_der),
             Err(why) => failures.push(format!("{url}: {why}")),
@@ -1967,60 +1838,17 @@ mod tests {
     }
 
     #[test]
-    fn a_configured_anchor_prefers_self_issued_then_above_the_leaf() -> TestResult {
-        let leaf = DVV_INTERMEDIATE_DER;
+    fn approved_anchor_ends_the_walk_without_climbing_above_it() -> TestResult {
+        let approved = [DVV_INTERMEDIATE_DER];
         check(
-            &ChainAnchor::Configured(&[leaf, DVV_ROOT_ECC_DER]).anchor_ders(leaf),
-            &vec![DVV_ROOT_ECC_DER],
-            "self-issued certificates are the anchors",
-        )?;
-        check(
-            &ChainAnchor::Configured(&[leaf, APED_OCSP_DER]).anchor_ders(leaf),
-            &vec![APED_OCSP_DER],
-            "without a self-issued one, everything above the leaf",
-        )?;
-        check(
-            &ChainAnchor::Configured(&[leaf]).anchor_ders(leaf),
-            &vec![leaf],
-            "the leaf only when nothing else was presented",
-        )?;
-        check(
-            &ChainAnchor::Approved(&[leaf]).anchor_ders(DVV_ROOT_ECC_DER),
-            &vec![leaf],
+            &ChainAnchor::Approved(&approved).anchor_ders(),
+            &approved.as_slice(),
             "approved anchors are taken as given",
-        )
-    }
-
-    #[test]
-    fn a_configured_anchor_collects_status_above_itself() -> TestResult {
-        let presented = [DVV_INTERMEDIATE_DER];
-        let configured = ChainStart {
-            anchor: ChainAnchor::Configured(&presented),
-            ..start(DVV_INTERMEDIATE_DER, &[], true)?
-        };
+        )?;
+        let chain = start(DVV_INTERMEDIATE_DER, &approved, true)?;
         let provider = GoodEvidence::default();
         let material = collect_chains_seeded_with(
-            &[configured],
-            &[DVV_ROOT_ECC_DER],
-            reference_time()?,
-            &provider,
-        )?;
-        check(&provider.statuses.get(), &1, "the anchor's own status")?;
-        check(
-            &material.certificates,
-            &vec![DVV_INTERMEDIATE_DER.to_vec(), DVV_ROOT_ECC_DER.to_vec()],
-            "the anchor and its parent travel",
-        )?;
-        check(
-            &material.ocsp_responses,
-            &vec![TEST_STATUS.to_vec()],
-            "the anchor's status travels",
-        )?;
-
-        let approved = start(DVV_INTERMEDIATE_DER, &presented, true)?;
-        let provider = GoodEvidence::default();
-        let material = collect_chains_seeded_with(
-            &[approved],
+            &[chain],
             &[DVV_ROOT_ECC_DER],
             reference_time()?,
             &provider,
@@ -2031,49 +1859,6 @@ mod tests {
             "an approved anchor ends the walk",
         )?;
         check(&material.ocsp_responses.len(), &0, "no status above it")
-    }
-
-    #[test]
-    fn a_configured_anchor_travels_with_the_parents_climbed_above_it() -> TestResult {
-        let presented = [DVV_INTERMEDIATE_DER];
-        let configured = ChainStart {
-            anchor: ChainAnchor::Configured(&presented),
-            include_anchor: false,
-            ..start(DVV_INTERMEDIATE_DER, &[], false)?
-        };
-        let material = collect_chains_seeded_with(
-            &[configured],
-            &[DVV_ROOT_ECC_DER],
-            reference_time()?,
-            &GoodEvidence::default(),
-        )?;
-        check(
-            &material.certificates,
-            &vec![DVV_INTERMEDIATE_DER.to_vec(), DVV_ROOT_ECC_DER.to_vec()],
-            "the configured anchor and its parent",
-        )
-    }
-
-    #[test]
-    fn a_status_unavailable_above_a_configured_anchor_leaves_the_path_standing() -> TestResult {
-        let presented = [DVV_INTERMEDIATE_DER];
-        let configured = ChainStart {
-            anchor: ChainAnchor::Configured(&presented),
-            ..start(DVV_INTERMEDIATE_DER, &[], false)?
-        };
-        let provider = MissingEvidence::default();
-        let material = collect_chains_seeded_with(
-            &[configured],
-            &[DVV_ROOT_ECC_DER],
-            reference_time()?,
-            &provider,
-        )?;
-        check(
-            &provider.statuses.get(),
-            &1,
-            "the anchor's status was asked",
-        )?;
-        check(&material.ocsp_responses.len(), &0, "no status to keep")
     }
 
     #[test]

@@ -183,7 +183,14 @@ pub enum PairingEvent {
     /// `pairing_idle_expiry_days` of wall-clock time past its latest
     /// recorded session, or its creation (section 4.6 item 5).
     IdleExpired,
-    /// The revocation close went out as a session's first message.
+    /// The peer echoed the revocation close (section 7.1 item 7).
+    /// Accepted on both roles to destroy the pair keys.
+    RevocationNoticeEchoed,
+    /// On a custodian, the revocation close went out and the bounded
+    /// wait for the peer's echo ended without an echo. A requester may
+    /// not destroy pair keys on this event and stays in `Revoking` until
+    /// [`Self::RevocationNoticeEchoed`], [`Self::PeerRevocationNotice`],
+    /// or [`Self::NoticeWindowExpired`].
     RevocationNoticeSent,
     /// The revocation notice window passed: on a custodian
     /// `revocation_notice_days` after the revocation, on a requester when
@@ -827,10 +834,17 @@ impl PairingState {
                     ],
                 },
             },
-            (Self::Revoking, E::RevocationNoticeSent) => Transition {
+            (Self::Revoking, E::RevocationNoticeEchoed) => Transition {
                 state: Self::Revoked,
                 actions: &[A::DestroyPairKeys],
             },
+            (Self::Revoking, E::RevocationNoticeSent) => {
+                require_role(role, EndpointRole::Proxy)?;
+                Transition {
+                    state: Self::Revoked,
+                    actions: &[A::DestroyPairKeys],
+                }
+            }
             (Self::Revoking, E::NoticeWindowExpired) => Transition {
                 state: Self::Revoked,
                 actions: &[A::DestroyPairKeys],

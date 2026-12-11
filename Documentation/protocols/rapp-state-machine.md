@@ -531,7 +531,7 @@ The `pairing` machine. Two of its paths matter most for the lifecycle:
   `revocation_notice_days` (`notice_window_expired`). On a requester
   `forget_pairing` goes to `revoking` from either state, sending the close at
   once from `paired_connected`, and the pairing waits in the revocation
-  backlog: `revocation_notice_sent` when the custodian echoed the close, or
+  backlog: `revocation_notice_echoed` when the custodian echoed the close, or
   `notice_window_expired` when the pairing's idle expiry would have passed,
   `pairing_idle_expiry_days` after its latest established session. A close
   without its echo leaves it `revoking` for the custodian's next appearance
@@ -644,7 +644,7 @@ closes.
 | X-06 | a requester receives `service_withdrawn` or matches a withdrawn record | its view enters `withdrawn` and dials, offers and holds nothing until `record_appeared` or `advertisement_appeared` |
 | X-07 | a requester dials | the dial follows an appearance, a consumer request, or a `redial_due` within `redial_window_ms` |
 | X-08 | a custodian's holder turns remote access off | every pairing is untouched and the withdrawal runs |
-| X-09 | a requester's pairing enters `revoking` | one dial, by the route that appeared, each time its custodian appears and none on a timer, until `revocation_notice_sent`, `peer_revocation_notice` or `notice_window_expired` |
+| X-09 | a requester's pairing enters `revoking` | one dial, by the route that appeared, each time its custodian appears and none on a timer, until `revocation_notice_echoed`, `peer_revocation_notice` or `notice_window_expired` |
 | X-10 | a requester's pairing becomes active | every other pairing it holds receives `forget_pairing` |
 | X-11 | a custodian's session is `healthy` | no `operation.request` is admitted before `session.hello`, and any other first message but a revocation close is a protocol violation |
 | X-12 | an endpoint receives an authenticated `session.close` | it answers with a `session.close` carrying the same reason and closes the transport, unless it waits for the echo of its own close, which the received close then is |
