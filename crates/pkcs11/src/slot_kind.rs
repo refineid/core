@@ -25,8 +25,8 @@ use refineid_remote::DisplayText;
 
 /// Byte length of the pair identifier that names a remote reader.
 ///
-/// RAPP v26.9.28 section 13.1 derives `pair_id` as the first 16 bytes
-/// of `SHA-512("RAPP-pair-id-v1" || h)`. This crate states the length
+/// RAPP v26.11.8 derives `pair_id` as the first 16 bytes of
+/// `SHA-512("RAPP-pair-id-v1" || h)`. This crate states the length
 /// locally rather than depending on `refineid-rapp`: the PKCS#11 module
 /// needs the pair identifier only as a slot key, and taking a
 /// dependency on the RAPP protocol crate to read its own key length

@@ -130,7 +130,7 @@ mod tests {
 
     const TEST_MRZ_RAW: &[u8] = b"I<FIN123456789<<<<<<<<<<<<<<<<\
                                   800101<M300101<FIN<<<<<<<<<<<6\
-                                  KOISTINEN<<PETRI<<<<<<<<<<<<<<";
+                                  MEIKALAINEN<<MATTI<<<<<<<<<<<<";
 
     const DG1_HEADER_LEN: usize = 5;
     const TEST_DG1_HEADER: [u8; DG1_HEADER_LEN] = [0x61, 0x5D, 0x5F, 0x1F, 0x5A];
@@ -143,8 +143,8 @@ mod tests {
         let parsed = ParsedMrzTd1::parse(&dg1).expect("parsed mrz");
         assert_eq!(parsed.issuing_country, "FIN");
         assert_eq!(parsed.document_number, "123456789");
-        assert_eq!(parsed.primary_identifier, "KOISTINEN");
-        assert_eq!(parsed.secondary_identifier, "PETRI");
+        assert_eq!(parsed.primary_identifier, "MEIKALAINEN");
+        assert_eq!(parsed.secondary_identifier, "MATTI");
         assert_eq!(parsed.sex, 'M');
     }
 }

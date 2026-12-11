@@ -4,9 +4,50 @@
 //! Typed X.509 subject identity values and holder-line formatting.
 
 use core::fmt;
-use core::ops::Deref;
+use core::ops::{Deref, RangeInclusive};
 
 use crate::x509::Name;
+
+/// Unicode `Cf` soft hyphen (U+00AD).
+const SOFT_HYPHEN: char = '\u{00AD}';
+/// Unicode `Cf` Arabic letter mark (U+061C).
+const ARABIC_LETTER_MARK: char = '\u{061C}';
+/// Unicode `Cf` Mongolian vowel separator (U+180E).
+const MONGOLIAN_VOWEL_SEPARATOR: char = '\u{180E}';
+/// Unicode `Cf` zero-width space, joiners, and direction marks.
+const ZERO_WIDTH_AND_MARKS: RangeInclusive<char> = '\u{200B}'..='\u{200F}';
+/// Unicode `Zl` line separator (U+2028).
+const LINE_SEPARATOR: char = '\u{2028}';
+/// Unicode `Zp` paragraph separator (U+2029).
+const PARAGRAPH_SEPARATOR: char = '\u{2029}';
+/// Unicode `Cf` bidirectional embeddings and overrides.
+const BIDI_EMBEDDINGS_AND_OVERRIDES: RangeInclusive<char> = '\u{202A}'..='\u{202E}';
+/// Unicode `Cf` word joiner and invisible math operators.
+const WORD_JOINER_AND_INVISIBLES: RangeInclusive<char> = '\u{2060}'..='\u{2064}';
+/// Unicode `Cf` bidirectional isolates.
+const BIDI_ISOLATES: RangeInclusive<char> = '\u{2066}'..='\u{2069}';
+/// Unicode `Cf` byte order mark / zero-width no-break space (U+FEFF).
+const BYTE_ORDER_MARK: char = '\u{FEFF}';
+/// Unicode `Cf` deprecated tag characters.
+const TAG_CHARACTERS: RangeInclusive<char> = '\u{E0000}'..='\u{E007F}';
+
+fn is_forbidden_identity_code_point(code_point: char) -> bool {
+    code_point.is_control()
+        || matches!(
+            code_point,
+            SOFT_HYPHEN
+                | ARABIC_LETTER_MARK
+                | MONGOLIAN_VOWEL_SEPARATOR
+                | BYTE_ORDER_MARK
+                | LINE_SEPARATOR
+                | PARAGRAPH_SEPARATOR
+        )
+        || ZERO_WIDTH_AND_MARKS.contains(&code_point)
+        || BIDI_EMBEDDINGS_AND_OVERRIDES.contains(&code_point)
+        || WORD_JOINER_AND_INVISIBLES.contains(&code_point)
+        || BIDI_ISOLATES.contains(&code_point)
+        || TAG_CHARACTERS.contains(&code_point)
+}
 
 /// Maximum byte length accepted by every free-text identity newtype.
 pub const FREE_TEXT_MAX_BYTES: usize = 1024;
@@ -42,6 +83,9 @@ pub enum FreeTextError {
         /// The per-field byte cap that was breached.
         max: usize,
     },
+    /// Input contained a control, separator, bidirectional, or invisible
+    /// format code point that could spoof UI display.
+    ForbiddenCodePoint,
 }
 
 impl fmt::Display for FreeTextError {
@@ -50,6 +94,9 @@ impl fmt::Display for FreeTextError {
             Self::Empty => f.write_str("free-text value cannot be empty"),
             Self::TooLong { got, max } => {
                 write!(f, "free-text length {got} bytes exceeds maximum {max}")
+            }
+            Self::ForbiddenCodePoint => {
+                f.write_str("free-text value contains a forbidden control or format character")
             }
         }
     }
@@ -63,7 +110,7 @@ struct FreeText<'a> {
 }
 
 impl<'a> FreeText<'a> {
-    const fn parse(value: &'a str) -> Result<Self, FreeTextError> {
+    fn parse(value: &'a str) -> Result<Self, FreeTextError> {
         if value.is_empty() {
             return Err(FreeTextError::Empty);
         }
@@ -72,6 +119,9 @@ impl<'a> FreeText<'a> {
                 got: value.len(),
                 max: FREE_TEXT_MAX_BYTES,
             });
+        }
+        if value.chars().any(is_forbidden_identity_code_point) {
+            return Err(FreeTextError::ForbiddenCodePoint);
         }
         Ok(Self { value })
     }
@@ -1008,5 +1058,28 @@ mod tests {
         assert_eq!(native, "Specimen-Travel");
         let surname = Surname::new(SAMPLE_SURNAME.to_owned()).expect("valid surname");
         assert_eq!(surname.to_native(), "Specimen-Travel");
+    }
+
+    #[test]
+    fn identity_free_text_rejects_control_bidi_and_invisible_characters() {
+        let cases = [
+            "Alice\nFake".to_owned(),
+            format!("Alice{}ecila", *super::BIDI_EMBEDDINGS_AND_OVERRIDES.end()),
+            format!("Alice{}Fake", *super::BIDI_ISOLATES.start()),
+            format!("Alice{}Smith", *super::ZERO_WIDTH_AND_MARKS.start()),
+            format!("Alice{}Smith", super::BYTE_ORDER_MARK),
+        ];
+        for bad in cases {
+            assert_eq!(
+                CommonName::new(bad.clone()),
+                Err(FreeTextError::ForbiddenCodePoint),
+                "{bad:?} must be refused"
+            );
+            assert_eq!(
+                OrganizationName::new(bad.clone()),
+                Err(FreeTextError::ForbiddenCodePoint),
+                "{bad:?} must be refused"
+            );
+        }
     }
 }
