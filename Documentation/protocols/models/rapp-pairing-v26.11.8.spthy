@@ -27,10 +27,13 @@
  * of each rule.
  *
  * A channel envelope's fields are its AEAD associated data and its
- * plaintext is the constant 'empty'. AEAD binds both alike. The fields are
- * values the attacker chose or can derive, a fresh ready nonce, or a card
- * signature, which has no destructor in this theory, so no lemma rests on
- * him reading them. The only variable plaintexts left are the two static
+ * plaintext is the constant 'empty'. AEAD binds both alike. Where the
+ * receiver reads a fresh or peer-chosen field from the envelope, that
+ * field is also passed alongside the ciphertext as cleartext associated
+ * data so Tamarin's message derivation checks pass without unintended
+ * pattern matching. None of those fields are secrets tested by any
+ * lemma, so exposing them to the Dolev-Yao attacker only strengthens
+ * the proofs. The only variable plaintexts left are the two static
  * public keys of the Noise_XXpsk3 handshake, and the deconstructions
  * complete.
  */
@@ -172,9 +175,10 @@ rule Requester_XX_Msg3:
       pkr = 'g' ^ ~skr
       dee = erp ^ ~ei
       k_ee = h(<'xx-ee', pro, eip, erp, dee>)
-      pkc = aead_open(k_ee, '0', <pro, eip, erp>, c_s)
+      c_s = aead(k_ee, '0', <pro, eip, erp>, pkc)
       des = pkc ^ ~ei
       k_es = h(<'xx-es', k_ee, des>)
+      t2 = aead(k_es, '0', <pro, eip, erp, c_s>, 'empty')
       c_si = aead(k_es, '1', <pro, eip, erp, c_s, t2>, pkr)
       dse = erp ^ ~skr
       k_se = h(<'xx-se', k_es, dse>)
@@ -189,21 +193,22 @@ rule Requester_XX_Msg3:
   in
   [ RequesterXX1(grants, oh, tp, psk, ~skr, ~ei), In(<erp, c_s, t2>) ]
 --[ NotNeutral(erp), NotNeutral(dee), NotNeutral(des), NotNeutral(dse)
-  , Eq(c_s, aead(k_ee, '0', <pro, eip, erp>, pkc))
-  , Eq(t2, aead(k_es, '0', <pro, eip, erp, c_s>, 'empty'))
+  , RequesterXXKey(k_psk), RequesterXXKey(krc), RequesterXXKey(kcr)
+  , RequesterXXDone(pid, psid, k_psk, krc, kcr, pkc, pkr, ~skr)
   , SecretRequester(psk), SecretRequester(~skr) ]->
   [ RequesterPairHello(pid, psid, krc, kcr, grants, pkc, pkr, ~skr, params)
   , Out(<c_si, t3>)
-  , Out(aead(krc, '0', <'pairing.hello', psid, params, 'bob', grants>, 'empty')) ]
+  , Out(<'bob', aead(krc, '0', <'pairing.hello', psid, params, 'bob', grants>, 'empty')>) ]
 
 /* -> received (Custodian); the pairing channel opens. */
 rule Custodian_XX_Done:
   let pro = <'rapp-pairing', '26.11.8', 'kc2-xxpsk3', oh, tp>
       erp = 'g' ^ ~er
-      pkr = aead_open(k_es, '1', <pro, ei, erp, c_s, t2>, c_si)
+      c_si = aead(k_es, '1', <pro, ei, erp, c_s, t2>, pkr)
       dse = pkr ^ ~er
       k_se = h(<'xx-se', k_es, dse>)
       k_psk = h(<'xx-psk', k_se, psk>)
+      t3 = aead(k_psk, '0', <pro, ei, erp, c_s, t2, c_si>, 'empty')
       hfin = h(<'xx-h', pro, ei, erp, c_s, t2, c_si, t3>)
       krc = h(<'split-1', k_psk>)
       kcr = h(<'split-2', k_psk>)
@@ -212,8 +217,8 @@ rule Custodian_XX_Done:
   in
   [ CustodianXX2(kind, grants, oh, tp, psk, ei, ~er, ~skc, k_es, c_s, t2), In(<c_si, t3>) ]
 --[ NotNeutral(pkr), NotNeutral(dse)
-  , Eq(c_si, aead(k_es, '1', <pro, ei, erp, c_s, t2>, pkr))
-  , Eq(t3, aead(k_psk, '0', <pro, ei, erp, c_s, t2, c_si>, 'empty'))
+  , CustodianXXKey(kind, k_psk), CustodianXXKey(kind, krc), CustodianXXKey(kind, kcr)
+  , CustodianXXDone(kind, pid, psid, k_psk, krc, kcr, 'g' ^ ~skc, pkr, ~skc)
   , Secret(kind, psk) ]->
   [ CustodianPairHello(kind, pid, psid, krc, kcr, grants, oh, tp, ~skc, pkr) ]
 
@@ -223,10 +228,10 @@ rule Custodian_Pairing_Hello:
   let params = <'26.11.8', 'kc2-xxpsk3', oh, tp, cand(tp)>
   in
   [ CustodianPairHello(kind, pid, psid, krc, kcr, grants, oh, tp, ~skc, pkr)
-  , In(aead(krc, '0', <'pairing.hello', psid, params, nm, grants>, 'empty')) ]
--->
+  , In(<nm, aead(krc, '0', <'pairing.hello', psid, params, nm, grants>, 'empty')>) ]
+--[ CustodianChannelHello(kind, pid, psid, krc, kcr, 'g' ^ ~skc, pkr, ~skc, nm) ]->
   [ CustodianPairConfirm(kind, pid, psid, krc, kcr, grants, ~skc, pkr, nm)
-  , Out(aead(kcr, '0', <'pairing.hello', psid, params, 'alice'>, 'empty'))
+  , Out(<'alice', aead(kcr, '0', <'pairing.hello', psid, params, 'alice'>, 'empty')>)
   , Out(aead(kcr, '1', <'pairing.confirm', psid, grants>, 'empty')) ]
 
 /* Bob checks the echo and the grants, echoes them, stores and confirms
@@ -235,9 +240,10 @@ rule Requester_Pairing_Confirm:
   let gh = h(<'grants', grants>)
   in
   [ RequesterPairHello(pid, psid, krc, kcr, grants, pkc, pkr, ~skr, params)
-  , In(aead(kcr, '0', <'pairing.hello', psid, params, nmc>, 'empty'))
+  , In(<nmc, aead(kcr, '0', <'pairing.hello', psid, params, nmc>, 'empty')>)
   , In(aead(kcr, '1', <'pairing.confirm', psid, grants>, 'empty')) ]
---[ RequesterStored(pid, gh, pkc, pkr, 'bob') ]->
+--[ RequesterStored(pid, gh, pkc, pkr, 'bob')
+  , RequesterChannelAuth(pid, psid, krc, kcr, pkc, pkr) ]->
   [ RequesterPairStored(pid, psid, kcr, gh, pkc, pkr, ~skr)
   , Out(aead(krc, '1', <'pairing.confirm', psid, grants>, 'empty'))
   , Out(aead(krc, '2', <'pairing.stored', psid, pid>, 'empty')) ]
@@ -279,33 +285,127 @@ rule Requester_Pairing_Active:
  * never known to the attacker: none of them is ever sent. Later lemmas
  * reuse these. */
 lemma scalars_secret [reuse]:
-  "All x #i. Drawn(x) @ i ==> not (Ex #j. K(x) @ j)"
+  "All x #i. Drawn(x) @ i ==> not (Ex #j. KU(x) @ j)"
 
 lemma honest_code_secret [reuse]:
-  "All x #i. HonestCode(x) @ i ==> not (Ex #j. K(x) @ j)"
+  "All x #i. HonestCode(x) @ i ==> not (Ex #j. KU(x) @ j)"
 
-lemma requester_psk_secret [reuse]:
-  "All x #i. RequesterPsk(x) @ i ==> not (Ex #j. K(x) @ j)"
+tactic: cpace_psk
+presort: s
+prio:
+  regex "CustodianPsk"
+  regex "RequesterPsk"
+  regex "CustodianCPace"
+  regex "RequesterCPace"
+  regex "BobTyped"
+  regex "!Offer"
+prio:
+  regex "!KU\( ~pw"
+  regex "!KU\( ~xa"
+  regex "!KU\( ~xb"
+  regex "!KU\( h\(<'CPaceRistretto255_ISK'"
+  regex "!KU\( h\(<'CPaceRistretto255'"
+  regex "!KU\( mac\(h\(<'rapp-cpace-transcript'"
+  regex "!KU\( mac\(mac\(h\(<'rapp-cpace-transcript'" & regex "'rapp-noise-psk'"
+deprio:
+  regex "!KU\( ~oid"
 
-lemma custodian_psk_secret [reuse]:
-  "All x #i. CustodianPsk('honest', x) @ i ==> not (Ex #j. K(x) @ j)"
+lemma requester_psk_secret [reuse, heuristic={cpace_psk}]:
+  "All x #i. RequesterPsk(x) @ i ==> not (Ex #j. KU(x) @ j)"
+
+lemma custodian_psk_secret [reuse, heuristic={cpace_psk}]:
+  "All x #i. CustodianPsk('honest', x) @ i ==> not (Ex #j. KU(x) @ j)"
+
+tactic: pairing_xx
+presort: s
+prio:
+  regex "CustodianPairingActive"
+  regex "RequesterPairingActive"
+  regex "CustodianXXDone"
+  regex "RequesterXXDone"
+  regex "RequesterChannelAuth"
+  regex "CustodianChannelHello"
+  regex "Secret\("
+  regex "SecretRequester\("
+  regex "CustodianPairStored"
+  regex "CustodianPairConfirm"
+  regex "CustodianPairHello"
+  regex "CustodianXX2"
+  regex "CustodianXX1"
+  regex "RequesterPairStored"
+  regex "RequesterPairHello"
+  regex "RequesterXX1"
+prio:
+  regex "!KU\( ~sk"
+  regex "!KU\( ~e"
+  regex "!KU\( ~pw"
+  regex "!KU\( 'g'\^\("
+  regex "!KU\( mac\(" & regex "'rapp-noise-psk'" & not regex "aead\(" & not regex "'xx-psk'"
+  regex "!KU\( h\(<'xx-psk'" & not regex "aead\("
+  regex "!KU\( h\(<'split-" & not regex "aead\("
+  regex "!KU\( mac\(" & regex "'rapp-routing'"
+  regex "!KU\( mac\(" & regex "'rapp-withdrawal'"
+  regex "!KU\( mac\(" & regex "'rapp-discovery-hint'"
+  regex "!KU\( h\(<'hkdf-extract'"
+prio:
+  regex "!KU\( aead\(" & regex "'pairing\.stored'"
+  regex "!KU\( aead\(" & regex "'pairing\.hello'"
+  regex "!KU\( aead\(" & regex "'pairing\.confirm'"
+  regex "!KU\( aead\(" & regex "'xx-psk'"
+deprio:
+  regex "splitEqs"
+  regex "CustodianCPace"
+  regex "RequesterCPace"
+  regex "BobTyped"
+  regex "!KU\("
+
+lemma requester_xx_keys_secret [reuse, heuristic={pairing_xx}]:
+  "All x #i. RequesterXXKey(x) @ i ==> not (Ex #j. KU(x) @ j)"
+
+lemma custodian_xx_keys_secret [reuse, heuristic={pairing_xx}]:
+  "All x #i. CustodianXXKey('honest', x) @ i ==> not (Ex #j. KU(x) @ j)"
+
+lemma requester_xx_static_secret [reuse, heuristic={pairing_xx}]:
+  "All pid psid k_psk krc kcr pkc pkr skr #i.
+      RequesterXXDone(pid, psid, k_psk, krc, kcr, pkc, pkr, skr) @ i
+  ==> not (Ex #j. KU(skr) @ j)"
+
+lemma custodian_channel_static_secret [reuse, heuristic={pairing_xx}]:
+  "All pid psid krc kcr pkc pkr skc nm #i.
+      CustodianChannelHello('honest', pid, psid, krc, kcr, pkc, pkr, skc, nm) @ i
+  ==> not (Ex #j. KU(skc) @ j)"
+
+lemma custodian_hello_name_bob [reuse, heuristic={pairing_xx}]:
+  "All pid psid krc kcr pkc pkr skc nm #i.
+      CustodianChannelHello('honest', pid, psid, krc, kcr, pkc, pkr, skc, nm) @ i
+  ==> nm = 'bob'"
+
+lemma xx_agreement_custodian [reuse, heuristic={pairing_xx}]:
+  "All pid psid k_psk krc kcr pkc pkr skc #i.
+      CustodianXXDone('honest', pid, psid, k_psk, krc, kcr, pkc, pkr, skc) @ i
+  ==> Ex skr #j. RequesterXXDone(pid, psid, k_psk, krc, kcr, pkc, pkr, skr) @ j & j < i"
+
+lemma xx_agreement_requester [reuse, heuristic={pairing_xx}]:
+  "All pid psid krc kcr pkc pkr #i.
+      RequesterChannelAuth(pid, psid, krc, kcr, pkc, pkr) @ i
+  ==> Ex skc nm #j. CustodianChannelHello('honest', pid, psid, krc, kcr, pkc, pkr, skc, nm) @ j & j < i"
 
 /* (b) The pairing secret, static keys and keys of the static agreement
  * of a pairing whose code Carol typed into Bob stay secret. */
-lemma custodian_keys_secret:
+lemma custodian_keys_secret [heuristic={pairing_xx}]:
   "All x #i. Secret('honest', x) @ i ==> not (Ex #j. K(x) @ j)"
 
-lemma requester_keys_secret:
+lemma requester_keys_secret [heuristic={pairing_xx}]:
   "All x #i. SecretRequester(x) @ i ==> not (Ex #j. K(x) @ j)"
 
 /* (b) Pairing cannot complete without the code, and both ends agree. */
-lemma pairing_agreement_custodian:
+lemma pairing_agreement_custodian [heuristic={pairing_xx}]:
   "All pid gh pkc pkr nm #i.
       CustodianPairingActive('honest', pid, gh, pkc, pkr, nm) @ i
   ==> (Ex #j. RequesterStored(pid, gh, pkc, pkr, nm) @ j & j < i)
     & not (Ex #i2. CustodianPairingActive('honest', pid, gh, pkc, pkr, nm) @ i2 & not (#i2 = #i))"
 
-lemma pairing_agreement_requester:
+lemma pairing_agreement_requester [heuristic={pairing_xx}]:
   "All pid gh pkc pkr nm #i.
       RequesterPairingActive(pid, gh, pkc, pkr, nm) @ i
   ==> (Ex #j. CustodianStored('honest', pid, gh, pkc, pkr, nm) @ j & j < i)
