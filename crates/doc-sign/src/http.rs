@@ -538,6 +538,7 @@ mod tests {
         is_non_public, post, set_http_transport,
     };
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// Body cap passed by the tests; no body is ever read.
@@ -775,6 +776,30 @@ mod tests {
     }
 
     static TRANSPORT_CALLED: AtomicBool = AtomicBool::new(false);
+    static TRANSPORT_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Serialises tests that swap the process-global HTTP transport and
+    /// restores the default on drop.
+    struct ScopedTransport<'a> {
+        _guard: std::sync::MutexGuard<'a, ()>,
+    }
+
+    impl ScopedTransport<'_> {
+        fn install(transport: Box<dyn HttpTransport>) -> Self {
+            let guard = TRANSPORT_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            TRANSPORT_CALLED.store(false, Ordering::SeqCst);
+            set_http_transport(transport);
+            Self { _guard: guard }
+        }
+    }
+
+    impl Drop for ScopedTransport<'_> {
+        fn drop(&mut self) {
+            clear_http_transport();
+        }
+    }
 
     /// Records whether any certificate-URL method was reached.
     struct RecordingTransport;
@@ -821,23 +846,21 @@ mod tests {
 
     #[test]
     fn get_consults_guard_before_transport() {
-        set_http_transport(Box::new(RecordingTransport));
+        let _transport = ScopedTransport::install(Box::new(RecordingTransport));
         let result = get(&uri("http://127.0.0.1/"), TEST_MAX_BYTES);
-        clear_http_transport();
         assert!(matches!(result, Err(HttpError::UnsafeDestination(_))));
         assert!(!TRANSPORT_CALLED.load(Ordering::SeqCst));
     }
 
     #[test]
     fn post_consults_guard_before_transport() {
-        set_http_transport(Box::new(RecordingTransport));
+        let _transport = ScopedTransport::install(Box::new(RecordingTransport));
         let result = post(
             &uri("http://127.0.0.1/"),
             TEST_CONTENT_TYPE,
             &[],
             TEST_MAX_BYTES,
         );
-        clear_http_transport();
         assert!(matches!(result, Err(HttpError::UnsafeDestination(_))));
         assert!(!TRANSPORT_CALLED.load(Ordering::SeqCst));
     }
