@@ -116,34 +116,32 @@ at every call:
 `PaceHandshake` presents no credential and spends no try; a card that
 does not count the handshake answers it with a refusal such as `6982`.
 `PresentAgain` presents the credential under the retry floor. Its input
-is the channel's own record of the counter, because the counter-safe
-empty VERIFY is not answered with a counter over secure messaging on
-this card: the record starts at the `MSE:Set AT` answer the floor
-served, every refusal lowers it, nothing raises it, and an answer whose
-effect is unknown ends presentations on the channel. Only the channel
-the matching password opened has these methods.
+is the channel's own record of the counter: the record starts at the
+`MSE:Set AT` answer the floor served, every refusal lowers it, nothing
+raises it, and an answer whose effect is unknown ends presentations on
+the channel. Only the channel the matching password opened has these
+methods.
 
 On the Idemia Cosmo X organization card, contactless, observed on
 hardware: both resets are accepted under `PaceHandshake`, and the PUK's
-counter is unchanged afterwards. The PIN 1 change under `PaceHandshake`
-is refused with `6982` and accepted under `PresentAgain`; the PIN 1
-counter is unchanged after either. A caller resets with `PaceHandshake`
-and changes PIN 1 with `PresentAgain`. PIN 2's reset needs DF.ESIGN
-selected, where its reference is local; the caller selects it before
+counter is unchanged afterwards. Both the PIN 1 change and the PIN 2
+change are refused with `6982` under `PaceHandshake` and accepted under
+`PresentAgain`, with all counters unchanged at five afterwards. A caller
+resets with `PaceHandshake` and changes PIN 1 or PIN 2 with
+`PresentAgain`. PIN 2's reset needs DF.ESIGN selected, where its
+reference is local; the caller selects it before
 `reset_pin2_after_puk_pace`.
 
 PIN 2 is the local Signature PIN SIG of DF.ESIGN (FINEID S4-2 v4.0
 §4.2), and DF.ESIGN is where every PIN 2 command of the organization
 card has been observed: the reset above, the qualified signature, and
-the Apple engine's PIN 2 change on a PIN 2 channel, CHANGE REFERENCE
-DATA with the current and new PIN from DF.ESIGN, observed on an Idemia
-Cosmo X organization card over a reader's antenna with every counter at
-five afterwards. So `change_pin2_after_pin2_pace` selects DF.ESIGN by
-name from the MF itself, after its length and floor refusals and before
-the change; a directory the card refuses is
-`Pin2ChangeError::Directory`, and no PIN is sent. A caller changes PIN
-2 with `PresentAgain`, as PIN 1. Through this crate the PIN 2 change is
-covered by scripted tests; it has not run on hardware.
+the PIN 2 change on a PIN 2 channel (`change_pin2_after_pin2_pace`,
+observed on hardware over an NFC reader with `PaceHandshake` answering
+`6982`, `PresentAgain` answering `9000`, and every counter at five
+afterwards). `change_pin2_after_pin2_pace` selects DF.ESIGN by name from
+the MF itself, after its length and floor refusals and before the change;
+a directory the card refuses is `Pin2ChangeError::Directory`, and no PIN
+is sent.
 
 ## A PIN or PUK password and the retry floor
 
@@ -171,12 +169,16 @@ nothing after `MSE:Set AT` is sent. A `63CX` answer to a `GENERAL
 AUTHENTICATE` is a wrong PIN or a wrong PUK, reported with the tries
 left (BSI TR-03110-3 §B.14.2).
 
-PACE with a PIN is covered by scripted tests over all three curves.
-The handshake with a CAN over brainpoolP384r1 on the citizen cards is
-hardware-validated (see [core migration](../architecture/core-migration.md)).
-On the organization card, over the contact interface, the EF.CardAccess
-read, the choice of generic mapping over P-384, `MSE:Set AT` with PIN 1
-and the two-block nonce are observed on hardware; a completed PACE with
-a PIN, the NIST curve arithmetic against a card, and the EF.CardAccess
-read on the citizen cards are not. A completed PACE with the PUK has not
-run on hardware; it is covered by scripted tests.
+Hardware validation on `refineid-pace` covers all three active card
+families over NFC:
+
+- **FINEID citizen card** (post-2026-01-13 `PresetActivationPin`) and
+  **EstEID 2025**: `EF.CardAccess` read, CAN-PACE over `brainpoolP384r1`
+  (`bp384`), protected `EF.TokenInfo` and certificate reads, and Case 1
+  empty `VERIFY` status probes inside secure messaging.
+- **FINEID organization card** (Idemia Cosmo X): `EF.CardAccess` read,
+  generic-mapping PACE over `NIST P-384` with PIN 1, PIN 2, and the PUK,
+  protected `EF.TokenInfo` and certificate reads, Case 1 empty `VERIFY`
+  status probes inside secure messaging (requiring strict BSI TR-03110-3
+  §F.3 Case 1 MAC input with no trailing padding block), and
+  `change_pin2_after_pin2_pace`.

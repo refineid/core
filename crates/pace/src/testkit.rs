@@ -353,14 +353,20 @@ impl OrganizationalCard {
 
         let mut mac_input = channel.ssc.as_bytes().to_vec();
         mac_input.extend_from_slice(&iso7816_4_pad(&header));
-        if let Some(value) = &cryptogram {
-            mac_input.extend(refineid_ber::tlv(TAG_CRYPTOGRAM, value).map_err(|e| e.to_string())?);
-        }
-        if let Some(value) = &protected_le {
+        let mac_input = if cryptogram.is_none() && protected_le.is_none() {
             mac_input
-                .extend(refineid_ber::tlv(TAG_PROTECTED_LE, value).map_err(|e| e.to_string())?);
-        }
-        let computed = aes256_cmac_truncated(channel.k_mac.as_bytes(), &iso7816_4_pad(&mac_input));
+        } else {
+            if let Some(value) = &cryptogram {
+                mac_input
+                    .extend(refineid_ber::tlv(TAG_CRYPTOGRAM, value).map_err(|e| e.to_string())?);
+            }
+            if let Some(value) = &protected_le {
+                mac_input
+                    .extend(refineid_ber::tlv(TAG_PROTECTED_LE, value).map_err(|e| e.to_string())?);
+            }
+            iso7816_4_pad(&mac_input)
+        };
+        let computed = aes256_cmac_truncated(channel.k_mac.as_bytes(), &mac_input);
         if mac.as_deref() != Some(computed.as_bytes()) {
             return Err("protected command authentication failed".to_owned());
         }
