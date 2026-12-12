@@ -32,9 +32,9 @@ use crate::ck::{
     CKR_CRYPTOKI_ALREADY_INITIALIZED, CKR_CRYPTOKI_NOT_INITIALIZED, CKR_DEVICE_ERROR,
     CKR_DEVICE_REMOVED, CKR_FUNCTION_NOT_PARALLEL, CKR_FUNCTION_NOT_SUPPORTED, CKR_GENERAL_ERROR,
     CKR_KEY_FUNCTION_NOT_PERMITTED, CKR_KEY_HANDLE_INVALID, CKR_KEY_INDIGESTIBLE,
-    CKR_MECHANISM_INVALID, CKR_NEED_TO_CREATE_THREADS, CKR_NO_EVENT, CKR_OBJECT_HANDLE_INVALID,
-    CKR_OK, CKR_OPERATION_ACTIVE, CKR_OPERATION_NOT_INITIALIZED, CKR_PIN_INVALID,
-    CKR_PIN_LEN_RANGE, CKR_RANDOM_SEED_NOT_SUPPORTED, CKR_SESSION_CLOSED,
+    CKR_MECHANISM_INVALID, CKR_MECHANISM_PARAM_INVALID, CKR_NEED_TO_CREATE_THREADS, CKR_NO_EVENT,
+    CKR_OBJECT_HANDLE_INVALID, CKR_OK, CKR_OPERATION_ACTIVE, CKR_OPERATION_NOT_INITIALIZED,
+    CKR_PIN_INVALID, CKR_PIN_LEN_RANGE, CKR_RANDOM_SEED_NOT_SUPPORTED, CKR_SESSION_CLOSED,
     CKR_SESSION_HANDLE_INVALID, CKR_SESSION_PARALLEL_NOT_SUPPORTED, CKR_SLOT_ID_INVALID,
     CKR_TOKEN_NOT_PRESENT, CKR_TOKEN_WRITE_PROTECTED, CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN, CKR_USER_TYPE_INVALID, CKU_USER, CkAttributePtr, CkAttributeType,
@@ -231,6 +231,7 @@ unsafe fn deliver_bytes(dst: CkBytePtr, dst_len: CkUlongPtr, src: &[u8]) -> CkRv
 /// Acquire the module lock, discarding any state inherited across `fork(2)`
 /// (OASIS PKCS#11 v2.40 s6.5). Maps a poisoned mutex to [`CKR_GENERAL_ERROR`].
 fn lock_module() -> Result<std::sync::MutexGuard<'static, Option<ModuleState>>, CkRv> {
+    crate::state::register_fork_handlers();
     let mut guard = MODULE.lock().map_err(|_poisoned| CKR_GENERAL_ERROR)?;
     let current_pid = std::process::id();
     if guard
@@ -242,6 +243,7 @@ fn lock_module() -> Result<std::sync::MutexGuard<'static, Option<ModuleState>>, 
         }
         *guard = None;
         crate::state::clear_all_process_pin_caches();
+        crate::token::clear_card_lanes();
         crate::remote::reset_wake_gate();
         if let Some(source) = crate::remote::installed() {
             source.reset_after_fork();
@@ -1474,11 +1476,15 @@ unsafe extern "C" fn c_sign_init(
             return CKR_ARGUMENTS_BAD;
         }
         // SAFETY: caller guarantees mechanism is a valid CK_MECHANISM.
-        let requested = unsafe { mechanism.read() }.mechanism;
+        let mech = unsafe { mechanism.read() };
+        let requested = mech.mechanism;
         diag!("C_SignInit session={session} mechanism={requested:#06x}");
         let Some(requested_mechanism) = Mechanism::from_ck_type(requested) else {
             return CKR_MECHANISM_INVALID;
         };
+        if !mech.p_parameter.is_null() || mech.ul_parameter_len != 0 {
+            return CKR_MECHANISM_PARAM_INVALID;
+        }
         if let Err(err) = read_phone_for_session(session) {
             return err;
         }

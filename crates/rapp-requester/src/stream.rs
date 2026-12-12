@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use refineid_rapp::{
     DiscoveryKey, DiscoveryRecord, InstanceName, PreambleError, SessionRouting, TransportProfile,
@@ -390,25 +390,90 @@ const MDNS_GROUP_ADDRESS: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const MDNS_GROUP: SocketAddrV4 = SocketAddrV4::new(MDNS_GROUP_ADDRESS, MDNS_PORT);
 /// Read timeout of each browse socket while waiting for answers.
 const MDNS_POLL: Duration = Duration::from_millis(125);
+/// Hard cap on distinct mDNS instances/records retained per browse so
+/// unauthenticated LAN multicast traffic cannot grow memory without bound.
+const MAX_MDNS_ENTRIES: usize = 64;
+/// Maximum TXT `key=value` entries accepted per mDNS record.
+const MAX_TXT_ENTRIES: usize = 32;
+/// Maximum age of an observed mDNS record before eviction.
+const MDNS_ENTRY_TTL: Duration = Duration::from_secs(120);
 
-/// Records gathered from mDNS answers before they are joined per instance.
+/// One mDNS SRV record value: port, target host, and responder address.
+type MdnsServiceTarget = (u16, String, Option<Ipv4Addr>);
+
+/// Records gathered from mDNS answers before they are joined per instance,
+/// bounded in count and lifetime so attacker-controlled multicast cannot
+/// grow state without limit.
 #[derive(Debug, Default)]
 struct MdnsRecords {
-    instances: Vec<String>,
-    services: BTreeMap<String, (u16, String, Option<Ipv4Addr>)>,
-    texts: BTreeMap<String, Vec<(String, String)>>,
-    addresses: BTreeMap<String, Ipv4Addr>,
+    instances: Vec<(String, Instant)>,
+    services: BTreeMap<String, (MdnsServiceTarget, Instant)>,
+    texts: BTreeMap<String, (Vec<(String, String)>, Instant)>,
+    addresses: BTreeMap<String, (Ipv4Addr, Instant)>,
 }
 
 impl MdnsRecords {
-    fn into_services(self) -> Vec<StreamService> {
+    fn evict_expired(&mut self, now: Instant) {
+        let fresh = |seen: Instant| now.saturating_duration_since(seen) <= MDNS_ENTRY_TTL;
+        self.instances.retain(|(_, seen)| fresh(*seen));
+        self.services.retain(|_, (_, seen)| fresh(*seen));
+        self.texts.retain(|_, (_, seen)| fresh(*seen));
+        self.addresses.retain(|_, (_, seen)| fresh(*seen));
+    }
+
+    fn record_instance(&mut self, instance: String, now: Instant) {
+        self.evict_expired(now);
+        if let Some((_, seen)) = self
+            .instances
+            .iter_mut()
+            .find(|(existing, _)| *existing == instance)
+        {
+            *seen = now;
+            return;
+        }
+        if self.instances.len() >= MAX_MDNS_ENTRIES {
+            let oldest_idx = self
+                .instances
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (_, seen))| *seen)
+                .map(|(idx, _)| idx);
+            if let Some(idx) = oldest_idx {
+                let (evicted, _) = self.instances.remove(idx);
+                self.services.remove(&evicted);
+                self.texts.remove(&evicted);
+            }
+        }
+        self.instances.push((instance, now));
+    }
+
+    fn insert_bounded<V>(
+        map: &mut BTreeMap<String, (V, Instant)>,
+        key: String,
+        value: V,
+        now: Instant,
+    ) {
+        if !map.contains_key(&key)
+            && map.len() >= MAX_MDNS_ENTRIES
+            && let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, (_, seen))| *seen)
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+        map.insert(key, (value, now));
+    }
+
+    fn into_services(mut self) -> Vec<StreamService> {
+        self.evict_expired(Instant::now());
         let mut found = Vec::new();
-        for instance in self.instances {
-            let Some((port, host, responder)) = self.services.get(&instance) else {
+        for (instance, _) in self.instances {
+            let Some(((port, host, responder), _)) = self.services.get(&instance) else {
                 continue;
             };
             let mut endpoints = Vec::new();
-            if let Some(ip) = self.addresses.get(host) {
+            if let Some((ip, _)) = self.addresses.get(host) {
                 endpoints.push(format!("{ip}:{port}"));
             }
             if let Some(ip) = responder
@@ -426,7 +491,11 @@ impl MdnsRecords {
             found.push(StreamService {
                 instance: label,
                 endpoints,
-                txt: self.texts.get(&instance).cloned().unwrap_or_default(),
+                txt: self
+                    .texts
+                    .get(&instance)
+                    .map(|(txt, _)| txt.clone())
+                    .unwrap_or_default(),
             });
         }
         found
@@ -435,6 +504,15 @@ impl MdnsRecords {
 
 /// Parses one mDNS response into `records`; malformed input is ignored.
 fn parse_mdns_response(data: &[u8], responder: Option<Ipv4Addr>, records: &mut MdnsRecords) {
+    parse_mdns_response_at(data, responder, records, Instant::now());
+}
+
+fn parse_mdns_response_at(
+    data: &[u8],
+    responder: Option<Ipv4Addr>,
+    records: &mut MdnsRecords,
+    now: Instant,
+) {
     if data.len() < DNS_HEADER_BYTES {
         return;
     }
@@ -470,25 +548,33 @@ fn parse_mdns_response(data: &[u8], responder: Option<Ipv4Addr>, records: &mut M
         let rdata = &data[start..end];
         match rtype {
             RR_TYPE_PTR if name == STREAM_SERVICE_TYPE => {
-                if let Some((instance, _)) = parse_dns_name(data, start)
-                    && !records.instances.contains(&instance)
-                {
-                    records.instances.push(instance);
+                if let Some((instance, _)) = parse_dns_name(data, start) {
+                    records.record_instance(instance, now);
                 }
             }
             RR_TYPE_SRV if rdata.len() >= SRV_FIXED_BYTES => {
                 let port = u16::from_be_bytes([rdata[SRV_PORT_OFFSET], rdata[SRV_PORT_OFFSET + 1]]);
                 if let Some((host, _)) = parse_dns_name(data, start + SRV_FIXED_BYTES) {
-                    records.services.insert(name, (port, host, responder));
+                    records.evict_expired(now);
+                    MdnsRecords::insert_bounded(
+                        &mut records.services,
+                        name,
+                        (port, host, responder),
+                        now,
+                    );
                 }
             }
             RR_TYPE_TXT => {
-                records.texts.insert(name, parse_txt(rdata));
+                records.evict_expired(now);
+                MdnsRecords::insert_bounded(&mut records.texts, name, parse_txt(rdata), now);
             }
             RR_TYPE_A if rdata.len() == IPV4_ADDRESS_BYTES => {
-                records.addresses.insert(
+                records.evict_expired(now);
+                MdnsRecords::insert_bounded(
+                    &mut records.addresses,
                     name,
                     Ipv4Addr::new(rdata[0], rdata[1], rdata[IPV4_OCTET_2], rdata[IPV4_OCTET_3]),
+                    now,
                 );
             }
             _ => {}
@@ -504,7 +590,7 @@ fn parse_mdns_response(data: &[u8], responder: Option<Ipv4Addr>, records: &mut M
 fn parse_txt(rdata: &[u8]) -> Vec<(String, String)> {
     let mut entries = Vec::new();
     let mut offset = 0;
-    while offset < rdata.len() {
+    while offset < rdata.len() && entries.len() < MAX_TXT_ENTRIES {
         let length = usize::from(rdata[offset]);
         let end = offset + 1 + length;
         let Some(entry) = rdata.get(offset + 1..end) else {
@@ -749,7 +835,7 @@ impl core::error::Error for StreamError {
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use refineid_rapp::{
         DiscoveryKey, InstanceName, PAIR_ID_SIZE, PairId, RoutingKey, TransportProfile,
@@ -1221,5 +1307,48 @@ mod tests {
         };
         assert!(!moved.withdraws(&key, now));
         assert!(!session_service(None).withdraws(&key, now));
+    }
+
+    #[test]
+    fn mdns_records_cap_entries_and_evict_expired() {
+        use super::{MAX_MDNS_ENTRIES, MDNS_ENTRY_TTL, STREAM_SERVICE_TYPE};
+
+        const OVERFLOW_EXTRA: usize = 10;
+        const TTL_MARGIN_SECS: u64 = 1;
+        const SAMPLE_PORT: u16 = 4444;
+
+        let base = Instant::now();
+        let mut records = MdnsRecords::default();
+        let total = MAX_MDNS_ENTRIES + OVERFLOW_EXTRA;
+        for index in 0..total {
+            let t = base + Duration::from_millis(u64::try_from(index).unwrap_or(0));
+            let name = format!("inst-{index}.{STREAM_SERVICE_TYPE}");
+            records.record_instance(name.clone(), t);
+            MdnsRecords::insert_bounded(
+                &mut records.services,
+                name.clone(),
+                (SAMPLE_PORT, format!("host-{index}.local"), None),
+                t,
+            );
+            MdnsRecords::insert_bounded(&mut records.texts, name.clone(), Vec::new(), t);
+            MdnsRecords::insert_bounded(
+                &mut records.addresses,
+                format!("host-{index}.local"),
+                Ipv4Addr::LOCALHOST,
+                t,
+            );
+        }
+        assert_eq!(records.instances.len(), MAX_MDNS_ENTRIES);
+        assert_eq!(records.services.len(), MAX_MDNS_ENTRIES);
+        assert_eq!(records.texts.len(), MAX_MDNS_ENTRIES);
+        assert_eq!(records.addresses.len(), MAX_MDNS_ENTRIES);
+
+        let after_ttl =
+            base + MDNS_ENTRY_TTL + Duration::from_secs(TTL_MARGIN_SECS) + Duration::from_secs(1);
+        records.evict_expired(after_ttl);
+        assert!(records.instances.is_empty());
+        assert!(records.services.is_empty());
+        assert!(records.texts.is_empty());
+        assert!(records.addresses.is_empty());
     }
 }

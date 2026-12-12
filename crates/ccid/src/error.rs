@@ -21,6 +21,13 @@ pub enum CcidIoError {
     },
     /// Bulk-IN read underflow or mock queue exhausted.
     BulkInUnderflow,
+    /// USB host driver reported more bytes read than the receive buffer holds.
+    BulkInOverflow {
+        /// Byte count reported by the USB host driver.
+        reported: usize,
+        /// Capacity of the receive buffer passed to `bulk_in`.
+        capacity: usize,
+    },
     /// Synthetic test harness failure.
     SyntheticFailure,
 }
@@ -40,6 +47,12 @@ impl fmt::Display for CcidIoError {
                 )
             }
             Self::BulkInUnderflow => write!(f, "Bulk-IN read underflow"),
+            Self::BulkInOverflow { reported, capacity } => {
+                write!(
+                    f,
+                    "Bulk-IN overflow: reported {reported} bytes for {capacity}-byte buffer"
+                )
+            }
             Self::SyntheticFailure => write!(f, "synthetic test failure"),
         }
     }

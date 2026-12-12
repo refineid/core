@@ -89,6 +89,102 @@ pub(crate) fn clear_all_process_pin_caches() {
     map.clear();
 }
 
+/// Register POSIX `pthread_atfork` handlers once so that if another thread
+/// holds [`MODULE`], [`PROCESS_PIN_CACHES`], or [`crate::token::CARD_LANES`]
+/// when `fork(2)` runs (as happens routinely in multi-threaded Firefox/NSS),
+/// the child process never inherits a permanently locked mutex.
+///
+/// The `prepare` handler acquires all three mutexes in strict global lock
+/// order (`MODULE` -> `PROCESS_PIN_CACHES` -> `CARD_LANES`) on the forking
+/// thread before `fork(2)` snapshots memory; `parent` and `child` both drop
+/// the held guards in reverse order without allocating or freeing heap
+/// memory. Post-fork state teardown still runs safely in `lock_module()`
+/// when the child next enters PKCS#11.
+#[cfg(unix)]
+pub(crate) fn register_fork_handlers() {
+    use core::cell::UnsafeCell;
+    use std::sync::{MutexGuard, Once};
+
+    type ModuleGuard = MutexGuard<'static, Option<ModuleState>>;
+    type PinCachesGuard = MutexGuard<'static, BTreeMap<String, Arc<Mutex<PinSafetyCache>>>>;
+    type CardLanesGuard = MutexGuard<'static, BTreeMap<String, Arc<Mutex<()>>>>;
+
+    struct ForkGuards {
+        module: UnsafeCell<Option<ModuleGuard>>,
+        pin_caches: UnsafeCell<Option<PinCachesGuard>>,
+        card_lanes: UnsafeCell<Option<CardLanesGuard>>,
+    }
+
+    // SAFETY: `pthread_atfork` guarantees `prepare` runs in the forking
+    // thread before `fork(2)`, `parent` runs in that exact same thread after
+    // `fork(2)`, and `child` runs single-threaded in the child process.
+    // Holding `MODULE` in `prepare` also serializes concurrent `fork(2)` calls
+    // from different threads, so `ForkGuards` cells are never accessed
+    // concurrently.
+    unsafe impl Sync for ForkGuards {}
+
+    static FORK_GUARDS: ForkGuards = ForkGuards {
+        module: UnsafeCell::new(None),
+        pin_caches: UnsafeCell::new(None),
+        card_lanes: UnsafeCell::new(None),
+    };
+
+    unsafe extern "C" {
+        fn pthread_atfork(
+            prepare: Option<unsafe extern "C" fn()>,
+            parent: Option<unsafe extern "C" fn()>,
+            child: Option<unsafe extern "C" fn()>,
+        ) -> core::ffi::c_int;
+    }
+
+    unsafe extern "C" fn atfork_prepare() {
+        let module = MODULE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pin_caches = PROCESS_PIN_CACHES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let card_lanes = crate::token::CARD_LANES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: `MODULE` is held by this thread, serializing access to
+        // `FORK_GUARDS`.
+        unsafe {
+            *FORK_GUARDS.module.get() = Some(module);
+            *FORK_GUARDS.pin_caches.get() = Some(pin_caches);
+            *FORK_GUARDS.card_lanes.get() = Some(card_lanes);
+        }
+    }
+
+    unsafe extern "C" fn atfork_release() {
+        // SAFETY: Runs on the thread that acquired the guards in
+        // `atfork_prepare` (in parent) or as the sole surviving thread (in
+        // child). Dropping `MutexGuard` only unlocks the underlying mutex
+        // with no heap allocation or deallocation.
+        unsafe {
+            let _ = (*FORK_GUARDS.card_lanes.get()).take();
+            let _ = (*FORK_GUARDS.pin_caches.get()).take();
+            let _ = (*FORK_GUARDS.module.get()).take();
+        }
+    }
+
+    static REGISTER: Once = Once::new();
+    REGISTER.call_once(|| {
+        // SAFETY: All three callbacks are valid `extern "C"` functions with
+        // static lifetimes and no Rust unwind across the C boundary.
+        let _ = unsafe {
+            pthread_atfork(
+                Some(atfork_prepare),
+                Some(atfork_release),
+                Some(atfork_release),
+            )
+        };
+    });
+}
+
+#[cfg(not(unix))]
+pub(crate) fn register_fork_handlers() {}
+
 /// One PKCS#11 slot, bound to a device.
 #[derive(Debug, Clone)]
 pub struct SlotRecord {
@@ -402,6 +498,7 @@ impl ModuleState {
                 return Err(error);
             }
         };
+        let seen_readers: Vec<ReaderId> = readers.iter().map(|reader| reader.id.clone()).collect();
         for reader in readers {
             let observation = if reader.card_present {
                 prober.probe(&reader.id)
@@ -479,6 +576,30 @@ impl ModuleState {
                 self.card_events.insert(id, reader.card_events);
                 self.cache_token(id, objects);
             }
+        }
+        // Invalidate any local slot whose reader vanished from PC/SC
+        // enumeration (USB unplugged or pcscd restarted): drop its cached
+        // token and clear its PIN1 state, matching card departure.
+        let vanished_slots: Vec<CkSlotId> = self
+            .slots
+            .iter()
+            .filter(|slot| {
+                slot.card_present
+                    && slot
+                        .kind
+                        .local_reader()
+                        .is_some_and(|reader| !seen_readers.contains(reader))
+            })
+            .map(|slot| slot.id)
+            .collect();
+        for id in vanished_slots {
+            if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
+                slot.card_present = false;
+            }
+            self.invalidate_slot(id);
+            self.event_reported
+                .entry(id)
+                .and_modify(|reported| *reported = false);
         }
         Ok(())
     }
@@ -799,14 +920,19 @@ impl ModuleState {
     /// objects; [`CKR_DEVICE_ERROR`] if the slot is unknown or the
     /// card read / parse fails.
     pub(crate) fn ensure_token(&mut self, slot_id: CkSlotId) -> Result<TokenObjects, CkRv> {
+        let Some(slot) = self.slots.iter().find(|s| s.id == slot_id) else {
+            return Err(CKR_DEVICE_ERROR);
+        };
+        if !slot.card_present {
+            return Err(CKR_TOKEN_NOT_PRESENT);
+        }
         if let Some(cached) = self.token_cache.get(&slot_id) {
             return Ok(cached.clone());
         }
-        let kind = self.slot_kind(slot_id).ok_or(CKR_DEVICE_ERROR)?;
-        if kind.is_remote() {
+        if slot.kind.is_remote() {
             return Err(CKR_TOKEN_NOT_PRESENT);
         }
-        let reader = kind.local_reader().ok_or(CKR_DEVICE_ERROR)?.clone();
+        let reader = slot.kind.local_reader().ok_or(CKR_DEVICE_ERROR)?.clone();
         let objects = build_token_objects(&reader)?;
         Ok(self.cache_token(slot_id, objects))
     }
@@ -1461,6 +1587,75 @@ mod tests {
             .expect("refresh succeeds");
         assert!(!state.is_logged_in(1));
         assert!(!state.slot(1).is_some_and(SlotRecord::card_present));
+    }
+
+    struct EmptyProber;
+
+    impl super::SlotProber for EmptyProber {
+        fn enumerate(&self) -> Result<Vec<refineid_pcsc::ReaderInfo>, super::CkRv> {
+            Ok(Vec::new())
+        }
+
+        fn probe(&self, _reader: &refineid_pcsc::ReaderId) -> FineidCardObservation {
+            FineidCardObservation::Absent
+        }
+
+        fn reader_identity(&self, _reader: &refineid_pcsc::ReaderId) -> ReaderIdentity {
+            ReaderIdentity::default()
+        }
+
+        fn build_objects(
+            &self,
+            _reader: &refineid_pcsc::ReaderId,
+        ) -> Result<crate::token::TokenObjects, super::CkRv> {
+            Err(crate::ck::CKR_DEVICE_ERROR)
+        }
+    }
+
+    #[test]
+    fn a_vanished_reader_withdraws_its_slot_and_clears_pin1() {
+        const READER: &str = "Unplugged Reader";
+        const EVENTS_AT_LOGIN: u32 = 2;
+        const DECIMAL_DIGIT_RADIX: u8 = 10;
+
+        let mut digits = vec![0_u8; PinBytes::MAX_LENGTH];
+        getrandom::fill(&mut digits).expect("operating system random source is available");
+        for digit in &mut digits {
+            *digit = b'0' + (*digit % DECIMAL_DIGIT_RADIX);
+        }
+        let pin = PinBytes::new(digits).expect("random digits satisfy the PIN policy");
+        let prober = CountingProber {
+            reader: READER,
+            card_events: EVENTS_AT_LOGIN,
+        };
+        let mut state = state_with_slots(&[READER]);
+        state
+            .refresh_slots_with(&prober)
+            .expect("initial refresh succeeds");
+        state
+            .pin_cache(1)
+            .expect("cache created")
+            .lock()
+            .expect("cache lock")
+            .store_pin1(
+                refineid_pkcs15::ChipSerial::new("CARD-UNPLUGGED".to_owned()),
+                EVENTS_AT_LOGIN,
+                refineid_auth::PinReferenceScheme::Citizen,
+                pin,
+            )
+            .expect("store pin1");
+        assert!(state.is_logged_in(1));
+        assert!(state.slot(1).is_some_and(SlotRecord::card_present));
+
+        state
+            .refresh_slots_with(&EmptyProber)
+            .expect("refresh after unplug succeeds");
+        assert!(!state.is_logged_in(1));
+        assert!(!state.slot(1).is_some_and(SlotRecord::card_present));
+        assert_eq!(
+            state.ensure_token(1).err(),
+            Some(crate::ck::CKR_TOKEN_NOT_PRESENT)
+        );
     }
 
     impl super::SlotProber for ScriptedProber {

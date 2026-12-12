@@ -1365,6 +1365,7 @@ impl RappPairingBridge {
             .map_err(|_| RappBindingError::ProtocolFailure)?;
         let record = Arc::new(RappPairRecord {
             record: Mutex::new(Some(record)),
+            cached_routing_key: Mutex::new(None),
         });
         *state = PairingBridgeState::Storage {
             storage: Box::new(storage),
@@ -2894,6 +2895,7 @@ impl RappPairingCandidates {
 #[derive(uniffi::Object)]
 pub struct RappPairRecord {
     record: Mutex<Option<PairRecord>>,
+    cached_routing_key: Mutex<Option<super::RoutingKey>>,
 }
 
 #[uniffi::export]
@@ -2936,6 +2938,7 @@ impl RappPairRecord {
         }
         Ok(Arc::new(Self {
             record: Mutex::new(Some(record)),
+            cached_routing_key: Mutex::new(None),
         }))
     }
 
@@ -3204,6 +3207,9 @@ impl RappPairRecord {
             .revoke_device_only(pair_id.as_bytes().to_vec(), revoked_at_ms)
             .map_err(|_| RappBindingError::LocalStateFailure)?;
         record.take();
+        if let Ok(mut cached) = self.cached_routing_key.lock() {
+            cached.take();
+        }
         Ok(())
     }
 }
@@ -3962,12 +3968,66 @@ pub enum RappRoute {
     Refuse,
 }
 
+/// Maximum burst of unauthenticated preambles accepted before silent
+/// rate-limit refusal.
+const ROUTER_PREAUTH_BURST: u64 = 32;
+/// Refill interval per pre-authentication token (milliseconds): allows 16
+/// preambles per second sustained with O(1) memory and no per-attacker state.
+const ROUTER_PREAUTH_REFILL_MS: u64 = 62;
+
+/// Constant-memory token bucket gating unauthenticated routing preambles.
+#[derive(Debug)]
+struct PreAuthTokenBucket {
+    tokens: u64,
+    last_refill: std::time::Instant,
+}
+
+impl Default for PreAuthTokenBucket {
+    fn default() -> Self {
+        Self {
+            tokens: ROUTER_PREAUTH_BURST,
+            last_refill: std::time::Instant::now(),
+        }
+    }
+}
+
+impl PreAuthTokenBucket {
+    fn try_take(&mut self, now: std::time::Instant) -> bool {
+        let elapsed_ms = u64::try_from(now.saturating_duration_since(self.last_refill).as_millis())
+            .unwrap_or(u64::MAX);
+        let refilled = elapsed_ms / ROUTER_PREAUTH_REFILL_MS;
+        if refilled > 0 {
+            self.tokens = self
+                .tokens
+                .saturating_add(refilled)
+                .min(ROUTER_PREAUTH_BURST);
+            let consumed_ms = refilled.saturating_mul(ROUTER_PREAUTH_REFILL_MS);
+            self.last_refill = self
+                .last_refill
+                .checked_add(std::time::Duration::from_millis(consumed_ms))
+                .unwrap_or(now);
+        }
+        if self.tokens == 0 {
+            return false;
+        }
+        self.tokens -= 1;
+        true
+    }
+}
+
+#[derive(Debug, Default)]
+struct RouterState {
+    replay: super::RoutingReplayCache,
+    rate_limit: PreAuthTokenBucket,
+}
+
 /// A custodian's router for received routing preambles (RAPP section
-/// 2.2.1). It remembers the nonces of recently routed sessions, so one
-/// router serves every connection the custodian accepts.
+/// 2.2.1). It remembers the nonces of recently routed sessions and rate-limits
+/// unauthenticated preambles, so one router serves every connection the
+/// custodian accepts.
 #[derive(Debug, Default, uniffi::Object)]
 pub struct RappSessionRouter {
-    replay: Mutex<super::RoutingReplayCache>,
+    state: Mutex<RouterState>,
 }
 
 #[uniffi::export]
@@ -3983,7 +4043,7 @@ impl RappSessionRouter {
     /// `profile_name` against the custodian's non-revoked pair records.
     ///
     /// A malformed preamble, a routing value no record keyed, a replayed
-    /// nonce, and an unregistered profile name are all
+    /// nonce, a rate-limited burst, and an unregistered profile name are all
     /// [`RappRoute::Refuse`].
     ///
     /// # Errors
@@ -3999,6 +4059,15 @@ impl RappSessionRouter {
         preamble: Vec<u8>,
         records: Vec<Arc<RappPairRecord>>,
     ) -> Result<RappRoute, RappBindingError> {
+        let admitted = self
+            .state
+            .lock()
+            .map_err(|_| RappBindingError::LocalStateFailure)?
+            .rate_limit
+            .try_take(std::time::Instant::now());
+        if !admitted {
+            return Ok(RappRoute::Refuse);
+        }
         let Ok(profile) = transport_profile(&profile_name) else {
             return Ok(RappRoute::Refuse);
         };
@@ -4009,26 +4078,30 @@ impl RappSessionRouter {
         };
         // A record the peer never confirmed routes nothing (§4.3 item 4);
         // it is left out, and the answer indexes the caller's list.
-        let mut indices = Vec::with_capacity(records.len());
-        let mut keys = Vec::with_capacity(records.len());
+        // Every confirmed record caches its static-agreement RoutingKey on
+        // first use so unauthenticated preambles perform only symmetric HMAC
+        // checks rather than X25519 + HKDF per attempt, and every confirmed
+        // record is checked without short-circuiting.
+        let mut matched: Option<usize> = None;
         for (index, record) in records.iter().enumerate() {
-            match record.routing_key() {
-                Ok(key) => {
-                    indices.push(index);
-                    keys.push(key);
+            match record.matches_routing(profile, &routing) {
+                Ok(true) => {
+                    if matched.is_none() {
+                        matched = Some(index);
+                    }
                 }
-                Err(RappBindingError::StorageUnconfirmed) => {}
+                Ok(false) | Err(RappBindingError::StorageUnconfirmed) => {}
                 Err(error) => return Err(error),
             }
         }
-        let Some(position) = super::route_session(&keys, profile, &routing) else {
+        let Some(index) = matched else {
             return Ok(RappRoute::Refuse);
         };
-        let index = indices[position];
         let fresh = self
-            .replay
+            .state
             .lock()
             .map_err(|_| RappBindingError::LocalStateFailure)?
+            .replay
             .admit(routing.nonce());
         if !fresh {
             return Ok(RappRoute::Refuse);
@@ -4103,6 +4176,34 @@ impl RappPairRecord {
         let value = use_record(record);
         drop(guard);
         value
+    }
+
+    fn matches_routing(
+        &self,
+        profile: TransportProfile,
+        routing: &super::SessionRouting,
+    ) -> Result<bool, RappBindingError> {
+        let mut cached = self
+            .cached_routing_key
+            .lock()
+            .map_err(|_| RappBindingError::LocalStateFailure)?;
+        if let Some(key) = cached.as_ref() {
+            // Confirm the record has not been revoked.
+            let active = self
+                .record
+                .lock()
+                .map_err(|_| RappBindingError::LocalStateFailure)?
+                .is_some();
+            if !active {
+                cached.take();
+                return Err(RappBindingError::WrongPhase);
+            }
+            return Ok(bool::from(key.admits(profile, routing)));
+        }
+        let derived = self.routing_key()?;
+        let matched = bool::from(derived.admits(profile, routing));
+        *cached = Some(derived);
+        Ok(matched)
     }
 
     fn routing_key(&self) -> Result<super::RoutingKey, RappBindingError> {
@@ -4398,6 +4499,7 @@ mod routing_binding_tests {
         .expect("record");
         Arc::new(RappPairRecord {
             record: Mutex::new(Some(record)),
+            cached_routing_key: Mutex::new(None),
         })
     }
 
@@ -5411,6 +5513,39 @@ mod routing_binding_tests {
             assert_eq!(action.kind, RappBridgeActionKind::SendFrame);
             assert_eq!(action.operation_id, None);
             assert_pairing_revoked_close(action, &custodian);
+        }
+
+        #[test]
+        fn router_rate_limits_preauth_burst_silently() {
+            use crate::bindings::{ROUTER_PREAUTH_BURST, RappRoute, RappSessionRouter};
+            use crate::{RoutingPreamble, STREAM_PROFILE, TransportProfile};
+
+            const INVALID_PREAMBLE_LEN: usize = 4;
+
+            let router = RappSessionRouter::new();
+            let invalid_preamble = vec![0_u8; INVALID_PREAMBLE_LEN];
+            for _ in 0..ROUTER_PREAUTH_BURST {
+                assert_eq!(
+                    router
+                        .route(
+                            STREAM_PROFILE.to_owned(),
+                            invalid_preamble.clone(),
+                            Vec::new()
+                        )
+                        .expect("route succeeds"),
+                    RappRoute::Refuse
+                );
+            }
+            // Even a valid pairing preamble is refused once the burst is exhausted.
+            let pairing_preamble = RoutingPreamble::Pairing
+                .encode(TransportProfile::Stream)
+                .expect("encodes");
+            assert_eq!(
+                router
+                    .route(STREAM_PROFILE.to_owned(), pairing_preamble, Vec::new())
+                    .expect("rate-limited route refuses silently"),
+                RappRoute::Refuse
+            );
         }
     }
 }

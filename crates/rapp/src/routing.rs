@@ -299,7 +299,11 @@ impl RoutingKey {
         })
     }
 
-    fn admits(&self, profile: TransportProfile, routing: &SessionRouting) -> subtle::Choice {
+    pub(crate) fn admits(
+        &self,
+        profile: TransportProfile,
+        routing: &SessionRouting,
+    ) -> subtle::Choice {
         self.tag(profile, &routing.nonce).ct_eq(&routing.tag)
     }
 }

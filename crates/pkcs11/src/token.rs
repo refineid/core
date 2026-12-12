@@ -2225,7 +2225,15 @@ where
 
 /// The card lane of each local reader this process has signed or
 /// logged in on, by reader name.
-static CARD_LANES: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+pub(crate) static CARD_LANES: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+/// Drop all per-reader card lane locks after `fork(2)`.
+pub(crate) fn clear_card_lanes() {
+    CARD_LANES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
 
 /// The card lane of `reader`: held by one PIN-bearing card operation at
 /// a time, from before its PIN1 is checked out or verified until the
@@ -2807,6 +2815,8 @@ pub(super) fn card_change_pin1_with_profile(
     new_pin1: PinBytes,
     profile: &CardSessionProfile,
 ) -> Result<(), CkRv> {
+    let lane = card_lane(reader)?;
+    let _lane_guard = lane.lock().map_err(|_poisoned| CKR_DEVICE_ERROR)?;
     let backend = PcscBackend;
     // SELECT -> probe -> length read -> CHANGE REFERENCE DATA is one
     // held transaction, ended with a card reset; both PINs arrived

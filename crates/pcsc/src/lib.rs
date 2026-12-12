@@ -62,15 +62,19 @@ use refineid_apdu::{
 };
 use refineid_atr::{Atr, AtrError};
 
-/// Receive-buffer size for one PC/SC `transmit` call, sized to
-/// hold the ISO 7816-4 extended-length APDU max response data
-/// field. ISO 7816-4 §5.3.2 caps the extended Le response at
-/// `2^16` bytes (encoded as `00 00 00` in the trailing Le); the
-/// 2-byte trailing SW1 SW2 lives outside the data field for the
-/// purposes of PC/SC's `transmit` accounting. Allocated on the
-/// heap so transmitting a max-length response cannot stack-bust
-/// on embedded targets.
+/// Receive-buffer size for one PC/SC `transmit` call: the ISO 7816-4
+/// extended-length APDU max response data field (`2^16` bytes, §5.3.2)
+/// plus the 2 trailing status bytes (SW1, SW2). Allocated on the heap so
+/// transmitting a max-length response cannot stack-bust on embedded targets.
 const EXTENDED_RESPONSE_DATA_MAX_BYTES: usize = 1 << 16;
+/// Status word length in bytes (SW1 + SW2).
+const STATUS_WORD_BYTES: usize = 2;
+/// Full PC/SC receive buffer size: max extended response data plus SW1/SW2.
+const EXTENDED_RESPONSE_BUFFER_BYTES: usize = EXTENDED_RESPONSE_DATA_MAX_BYTES + STATUS_WORD_BYTES;
+/// Maximum number of `61xx` `GET RESPONSE` chaining iterations permitted for
+/// a single logical APDU exchange, preventing a misbehaving card from
+/// looping indefinitely with 1-byte chunks.
+const MAX_GET_RESPONSE_CHUNKS: usize = 256;
 
 /// ISO 7816-3 T=0 procedure-byte `SW1` prefixes the transport loop
 /// acts on. `61xx` -- more response bytes available; drive
@@ -450,8 +454,8 @@ fn run_t0_exchange<T: T0Transmitter>(
     transmitter: &mut T,
     apdu_bytes: &[u8],
 ) -> Result<TransportOutcome, PcscError> {
-    let mut recv_buf = vec![0_u8; EXTENDED_RESPONSE_DATA_MAX_BYTES];
-    let mut chain_buf = vec![0_u8; EXTENDED_RESPONSE_DATA_MAX_BYTES];
+    let mut recv_buf = vec![0_u8; EXTENDED_RESPONSE_BUFFER_BYTES];
+    let mut chain_buf = vec![0_u8; EXTENDED_RESPONSE_BUFFER_BYTES];
 
     let response = match transmitter.transmit(apdu_bytes, &mut recv_buf) {
         Ok(response) => response,
@@ -469,7 +473,14 @@ fn run_t0_exchange<T: T0Transmitter>(
         let mut next_le = sw2;
         let mut chained_sw1: u8;
         let mut chained_sw2: u8;
+        let mut iterations: usize = 0;
         loop {
+            if iterations >= MAX_GET_RESPONSE_CHUNKS {
+                return Err(PcscError::Transport(
+                    "61xx GET RESPONSE chain exceeded iteration ceiling".into(),
+                ));
+            }
+            iterations = iterations.saturating_add(1);
             let get_resp = GetResponse {
                 class: ApduClass::Plain,
                 le: next_le,
@@ -1395,5 +1406,57 @@ mod tests {
         assert_eq!(other_protocols_mask(Protocol::T0), Protocols::T1);
         assert_eq!(other_protocols_mask(Protocol::T1), Protocols::T0);
         assert_eq!(other_protocols_mask(Protocol::RAW), Protocols::T1);
+    }
+
+    #[test]
+    fn extended_response_buffer_holds_full_64kib_plus_status_word() {
+        const FULL_DATA_FILL: u8 = 0xA5;
+        const READ_BINARY_INS: u8 = 0xB0;
+
+        let mut full = vec![FULL_DATA_FILL; super::EXTENDED_RESPONSE_DATA_MAX_BYTES];
+        full.extend_from_slice(&success_bytes());
+        let mut card = ScriptedCard::new(vec![Step::Reply(full)]);
+        let command = refineid_apdu::CommandApdu::case_1(CommandHeader {
+            class: ApduClass::Plain,
+            instruction: READ_BINARY_INS,
+            p1: 0,
+            p2: 0,
+        });
+        let outcome =
+            exchange_plain(&mut card, Protocol::T1, &command).expect("64 KiB + SW fits buffer");
+        match outcome {
+            TransportOutcome::Response(resp) => {
+                assert!(resp.is_ok());
+                assert_eq!(resp.body.len(), super::EXTENDED_RESPONSE_DATA_MAX_BYTES);
+            }
+            other => panic!("expected response, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn get_response_chain_stops_at_iteration_ceiling() {
+        const ONE_BYTE_BODY: u8 = 0x01;
+        const NEXT_CHUNK_LE: u8 = 0x01;
+        const READ_BINARY_INS: u8 = 0xB0;
+
+        let steps = (0..=super::MAX_GET_RESPONSE_CHUNKS + 1)
+            .map(|_| {
+                Step::Reply(vec![
+                    ONE_BYTE_BODY,
+                    super::SW1_BYTES_AVAILABLE,
+                    NEXT_CHUNK_LE,
+                ])
+            })
+            .collect();
+        let mut card = ScriptedCard::new(steps);
+        let command = refineid_apdu::CommandApdu::case_1(CommandHeader {
+            class: ApduClass::Plain,
+            instruction: READ_BINARY_INS,
+            p1: 0,
+            p2: 0,
+        });
+        let err = exchange_plain(&mut card, Protocol::T0, &command)
+            .expect_err("endless 61xx chain hits iteration ceiling");
+        assert!(matches!(err, PcscError::Transport(_)));
     }
 }

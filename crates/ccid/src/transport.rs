@@ -532,10 +532,16 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
                         .host
                         .bulk_in(self.bulk_in_endpoint, &mut buf, transfer_timeout);
                     let ev = match res {
-                        Ok(len) => {
+                        Ok(len) if len <= buf.len() => {
                             buf.truncate(len);
                             InputEvent::IoCompleted(IoCompletion::BulkIn(buf))
                         }
+                        Ok(len) => InputEvent::IoCompleted(IoCompletion::Failure(CcidError::Io(
+                            crate::error::CcidIoError::BulkInOverflow {
+                                reported: len,
+                                capacity: buf.len(),
+                            },
+                        ))),
                         Err(e) => InputEvent::IoCompleted(IoCompletion::Failure(e)),
                     };
                     let now = get_now(start_instant);
@@ -1216,5 +1222,74 @@ mod tests {
         let new_atr = transport.reset().expect("reset succeeds with auto-abort");
         assert_eq!(new_atr, fresh_atr);
         assert!(!transport.engine().needs_recovery());
+    }
+
+    #[test]
+    fn bulk_in_length_exceeding_buffer_is_rejected_as_io_error() {
+        const SAMPLE_ATR: [u8; 3] = [0x3B, 0x80, 0x00];
+        const BULK_OUT_EP: u8 = 0x02;
+        const BULK_IN_EP: u8 = 0x82;
+
+        struct OverflowHost {
+            connect_done: bool,
+        }
+
+        impl UsbHostTransport for OverflowHost {
+            fn bulk_out(
+                &mut self,
+                _endpoint: u8,
+                data: &[u8],
+                _timeout_ms: u32,
+            ) -> Result<usize, CcidError> {
+                Ok(data.len())
+            }
+
+            fn bulk_in(
+                &mut self,
+                _endpoint: u8,
+                buffer: &mut [u8],
+                _timeout_ms: u32,
+            ) -> Result<usize, CcidError> {
+                if !self.connect_done {
+                    self.connect_done = true;
+                    let reply = mock_data_block_response(0, &SAMPLE_ATR);
+                    buffer[..reply.len()].copy_from_slice(&reply);
+                    return Ok(reply.len());
+                }
+                Ok(buffer.len() + 1)
+            }
+
+            fn control_transfer(
+                &mut self,
+                _request_type: u8,
+                _request: u8,
+                _value: u16,
+                _index: u16,
+                _data: &mut [u8],
+                _timeout_ms: u32,
+            ) -> Result<usize, CcidError> {
+                Ok(0)
+            }
+        }
+
+        let desc = test_descriptor();
+        let mut transport = CcidCardTransport::connect(
+            OverflowHost {
+                connect_done: false,
+            },
+            &desc,
+            0,
+            0,
+            BULK_OUT_EP,
+            BULK_IN_EP,
+        )
+        .expect("connect succeeds");
+        let err = transport
+            .execute_op(Operation::GetSlotStatus)
+            .expect_err("overflow bulk_in length must fail");
+        assert!(matches!(
+            err,
+            CcidError::Io(crate::error::CcidIoError::BulkInOverflow { .. })
+        ));
     }
 }
