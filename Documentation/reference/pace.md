@@ -180,5 +180,10 @@ families over NFC:
   generic-mapping PACE over `NIST P-384` with PIN 1, PIN 2, and the PUK,
   protected `EF.TokenInfo` and certificate reads, Case 1 empty `VERIFY`
   status probes inside secure messaging (requiring strict BSI TR-03110-3
-  §F.3 Case 1 MAC input with no trailing padding block), and
-  `change_pin2_after_pin2_pace`.
+  §F.3 Case 1 MAC input with no trailing padding block),
+  `change_pin2_after_pin2_pace`, and sub-full `MSE:Set AT` retry-counter
+  reporting (after one wrong PIN 1 PACE attempt returning `63C4` at
+  round 4, the next `MSE:Set AT` for PIN 1 answered `63C4` before any
+  `GENERAL AUTHENTICATE` command, confirming `9000` is returned only at
+  the full five tries and returns to `9000` once a valid PACE restores
+  the counter to `63C5`).
