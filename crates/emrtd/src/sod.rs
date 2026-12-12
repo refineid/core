@@ -41,7 +41,9 @@ impl BerTag for ContextImplicit1 {
     const TAG: u16 = 0xA1;
 }
 
-const BITS_PER_BYTE: u32 = 8;
+const MIN_DATA_GROUP_NUMBER: u8 = 1;
+const MAX_DATA_GROUP_NUMBER: u8 = 16;
+const SIGN_BIT_MASK: u8 = 0x80;
 
 /// Error returned when decoding an eMRTD `EF.SOD` or `LDSSecurityObject`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,10 +108,20 @@ impl<'a> EfSod<'a> {
         let signed_data_body = match u16::from(first) {
             <EfSodWrapper as BerTag>::TAG => {
                 let outer = BerTlv::<EfSodWrapper>::parse(input)?;
+                if outer.size() != input.len() {
+                    return Err(SodError::UnexpectedStructure(
+                        "trailing bytes after EF.SOD wrapper",
+                    ));
+                }
                 unwrap_content_info(outer.value())?
             }
             <Sequence as BerTag>::TAG => {
                 let outer = BerTlv::<Sequence>::parse(input)?;
+                if outer.size() != input.len() {
+                    return Err(SodError::UnexpectedStructure(
+                        "trailing bytes after EF.SOD SEQUENCE",
+                    ));
+                }
                 let mut it = BerTlvIter::new(outer.value());
                 let first_child = it.next().ok_or(SodError::UnexpectedStructure("empty"))??;
                 if first_child.tag() == <Oid as BerTag>::TAG {
@@ -126,6 +138,11 @@ impl<'a> EfSod<'a> {
 
 fn unwrap_content_info(input: &[u8]) -> Result<&[u8], SodError> {
     let ci = BerTlv::<Sequence>::parse(input)?;
+    if ci.size() != input.len() {
+        return Err(SodError::UnexpectedStructure(
+            "trailing bytes after ContentInfo",
+        ));
+    }
     let mut it = BerTlvIter::new(ci.value());
     let oid = it
         .next()
@@ -148,7 +165,17 @@ fn unwrap_content_info(input: &[u8]) -> Result<&[u8], SodError> {
         .or(Err(SodError::UnexpectedStructure(
             "ContentInfo content not [0] EXPLICIT",
         )))?;
+    if it.next().is_some() {
+        return Err(SodError::UnexpectedStructure(
+            "trailing elements in ContentInfo",
+        ));
+    }
     let sd = BerTlv::<Sequence>::parse(explicit.value())?;
+    if sd.size() != explicit.value().len() {
+        return Err(SodError::UnexpectedStructure(
+            "trailing bytes after SignedData in ContentInfo",
+        ));
+    }
     Ok(sd.value())
 }
 
@@ -197,24 +224,43 @@ fn parse_signed_data_body(body: &[u8]) -> Result<EfSod<'_>, SodError> {
                         "eContent not [0] EXPLICIT",
                     )))?;
             let octets = BerTlv::<OctetString>::parse(explicit.value())?;
+            if octets.size() != explicit.value().len() {
+                return Err(SodError::UnexpectedStructure(
+                    "trailing bytes after eContent OCTET STRING",
+                ));
+            }
             Some(octets.value())
         }
         None => None,
     };
+    if eci_it.next().is_some() {
+        return Err(SodError::UnexpectedStructure(
+            "trailing elements in EncapsulatedContentInfo",
+        ));
+    }
 
     let mut certificates_der = Vec::new();
+    let mut saw_certificates = false;
+    let mut saw_crls = false;
     let mut saw_signer_infos = false;
     for next in it {
         let item = next?;
-        if item.tag() == <ContextExplicit0 as BerTag>::TAG && !saw_signer_infos {
+        if item.tag() == <ContextExplicit0 as BerTag>::TAG
+            && !saw_certificates
+            && !saw_crls
+            && !saw_signer_infos
+        {
+            saw_certificates = true;
             certificates_der = collect_certificates(item.value())?;
-        } else if item.tag() == <ContextImplicit1 as BerTag>::TAG && !saw_signer_infos {
+        } else if item.tag() == <ContextImplicit1 as BerTag>::TAG && !saw_crls && !saw_signer_infos
+        {
             // Optional crls SET; skipped for structural SOD extraction.
-        } else if item.tag() == <Set as BerTag>::TAG {
+            saw_crls = true;
+        } else if item.tag() == <Set as BerTag>::TAG && !saw_signer_infos {
             saw_signer_infos = true;
         } else {
             return Err(SodError::UnexpectedStructure(
-                "unexpected element in SignedData",
+                "unexpected or duplicate element in SignedData",
             ));
         }
     }
@@ -258,10 +304,21 @@ impl<'a> LdsSecurityObject<'a> {
     /// Returns [`SodError`] on malformed BER or unsupported digest OID.
     pub fn parse(der: &'a [u8]) -> Result<Self, SodError> {
         let outer = BerTlv::<Sequence>::parse(der)?;
+        if outer.size() != der.len() {
+            return Err(SodError::UnexpectedStructure(
+                "trailing bytes after LDSSecurityObject",
+            ));
+        }
         let mut it = BerTlvIter::new(outer.value());
-        let _version = it.next().ok_or(SodError::UnexpectedStructure(
-            "LDSSecurityObject missing version",
-        ))??;
+        let _version = it
+            .next()
+            .ok_or(SodError::UnexpectedStructure(
+                "LDSSecurityObject missing version",
+            ))??
+            .expect::<Integer>()
+            .or(Err(SodError::UnexpectedStructure(
+                "LDSSecurityObject version not INTEGER",
+            )))?;
         let hash_alg_seq = it
             .next()
             .ok_or(SodError::UnexpectedStructure(
@@ -271,9 +328,21 @@ impl<'a> LdsSecurityObject<'a> {
             .or(Err(SodError::UnexpectedStructure(
                 "hashAlgorithm not SEQUENCE",
             )))?;
-        let hash_oid_tlv = BerTlv::<Oid>::parse(hash_alg_seq.value()).or(Err(
-            SodError::UnexpectedStructure("hashAlgorithm OID missing"),
-        ))?;
+        let mut alg_it = BerTlvIter::new(hash_alg_seq.value());
+        let hash_oid_tlv = alg_it
+            .next()
+            .ok_or(SodError::UnexpectedStructure("hashAlgorithm OID missing"))??
+            .expect::<Oid>()
+            .or(Err(SodError::UnexpectedStructure(
+                "hashAlgorithm OID not OID",
+            )))?;
+        // Optional AlgorithmIdentifier parameters (e.g. NULL); reject extras.
+        let _alg_params = alg_it.next().transpose()?;
+        if alg_it.next().is_some() {
+            return Err(SodError::UnexpectedStructure(
+                "trailing elements in hashAlgorithm",
+            ));
+        }
         let hash_oid = refineid_cms::oid::Oid::new(hash_oid_tlv.value()).or(Err(
             SodError::UnexpectedStructure("hashAlgorithm OID invalid"),
         ))?;
@@ -288,35 +357,81 @@ impl<'a> LdsSecurityObject<'a> {
             .or(Err(SodError::UnexpectedStructure(
                 "dataGroupHashValues not SEQUENCE",
             )))?;
+        // Optional LDSVersionInfo SEQUENCE (ICAO Doc 9303-10 section 4.6.2).
+        if let Some(version_info) = it.next().transpose()? {
+            let _ = version_info
+                .expect::<Sequence>()
+                .or(Err(SodError::UnexpectedStructure(
+                    "ldsVersionInfo not SEQUENCE",
+                )))?;
+        }
+        if it.next().is_some() {
+            return Err(SodError::UnexpectedStructure(
+                "trailing elements in LDSSecurityObject",
+            ));
+        }
         let mut data_group_hashes = Vec::new();
+        let mut seen_dgs = 0_u32;
         for dg in BerTlvIter::new(dgh_seq.value()) {
-            let Ok(dg) = dg?.expect::<Sequence>() else {
-                continue;
-            };
+            let dg = dg?
+                .expect::<Sequence>()
+                .or(Err(SodError::UnexpectedStructure(
+                    "DataGroupHash entry not SEQUENCE",
+                )))?;
             let mut dit = BerTlvIter::new(dg.value());
             let num_tlv = dit
                 .next()
-                .ok_or(SodError::UnexpectedStructure("DG hash missing number"))??;
-            let Ok(num_tlv) = num_tlv.expect::<Integer>() else {
-                continue;
-            };
-            let mut num = 0_u32;
-            for &b in num_tlv.value() {
-                num = num.wrapping_shl(BITS_PER_BYTE) | u32::from(b);
+                .ok_or(SodError::UnexpectedStructure("DG hash missing number"))??
+                .expect::<Integer>()
+                .or(Err(SodError::UnexpectedStructure(
+                    "DG hash number not INTEGER",
+                )))?;
+            let num = parse_data_group_number(num_tlv.value())?;
+            let bit = 1_u32 << num;
+            if seen_dgs & bit != 0 {
+                return Err(SodError::UnexpectedStructure(
+                    "duplicate data group number in LDSSecurityObject",
+                ));
             }
-            let hash_tlv = dit.next().ok_or(SodError::UnexpectedStructure(
-                "DG hash missing OCTET STRING",
-            ))??;
-            let Ok(hash_tlv) = hash_tlv.expect::<OctetString>() else {
-                continue;
-            };
-            data_group_hashes.push((num, hash_tlv.value()));
+            seen_dgs |= bit;
+            let hash_tlv = dit
+                .next()
+                .ok_or(SodError::UnexpectedStructure(
+                    "DG hash missing OCTET STRING",
+                ))??
+                .expect::<OctetString>()
+                .or(Err(SodError::UnexpectedStructure(
+                    "DG hash value not OCTET STRING",
+                )))?;
+            if dit.next().is_some() {
+                return Err(SodError::UnexpectedStructure(
+                    "trailing elements in DataGroupHash",
+                ));
+            }
+            data_group_hashes.push((u32::from(num), hash_tlv.value()));
         }
         Ok(Self {
             hash_algorithm,
             data_group_hashes,
         })
     }
+}
+
+/// Parses an ICAO Doc 9303 `DataGroupNumber ::= INTEGER (1..16)` without
+/// accepting multi-byte integers that could wrap or alias.
+fn parse_data_group_number(bytes: &[u8]) -> Result<u8, SodError> {
+    let &[byte] = bytes else {
+        return Err(SodError::UnexpectedStructure(
+            "DG number out of range (expected single-byte 1..=16)",
+        ));
+    };
+    if byte & SIGN_BIT_MASK != 0 || !(MIN_DATA_GROUP_NUMBER..=MAX_DATA_GROUP_NUMBER).contains(&byte)
+    {
+        return Err(SodError::UnexpectedStructure(
+            "DG number out of range (expected 1..=16)",
+        ));
+    }
+    Ok(byte)
 }
 
 #[cfg(test)]
@@ -419,5 +534,103 @@ mod tests {
         assert_eq!(parsed_lds.data_group_hashes.len(), EXPECTED_DG_COUNT);
         assert_eq!(parsed_lds.data_group_hashes[0].0, u32::from(DG1_NUM));
         assert_eq!(parsed_lds.data_group_hashes[1].0, u32::from(DG14_NUM));
+    }
+
+    fn make_dg_entry(num_bytes: &[u8]) -> Vec<u8> {
+        refineid_ber::tlv(
+            TAG_SEQUENCE,
+            [
+                refineid_ber::tlv(TAG_INTEGER, num_bytes).expect("dg num"),
+                refineid_ber::tlv(TAG_OCTET_STRING, [SAMPLE_HASH_BYTE; SAMPLE_HASH_LEN])
+                    .expect("dg hash"),
+            ]
+            .concat(),
+        )
+        .expect("dg entry")
+    }
+
+    fn make_lds(dgh_body: Vec<u8>) -> Vec<u8> {
+        refineid_ber::tlv(
+            TAG_SEQUENCE,
+            [
+                refineid_ber::tlv(TAG_INTEGER, [0_u8]).expect("lds ver"),
+                refineid_ber::tlv(
+                    TAG_SEQUENCE,
+                    refineid_ber::tlv(TAG_OID, known::SHA256.as_bytes()).expect("sha256 oid"),
+                )
+                .expect("hash alg"),
+                refineid_ber::tlv(TAG_SEQUENCE, dgh_body).expect("dgh seq"),
+            ]
+            .concat(),
+        )
+        .expect("lds")
+    }
+
+    const TRAILING_GARBAGE_BYTE: u8 = 0x00;
+    const OUT_OF_RANGE_DG_HIGH: u8 = 17;
+    const ALIASING_DG1_BYTES: &[u8] = &[0x01, 0x00, 0x00, 0x00, DG1_NUM];
+
+    #[test]
+    fn lds_rejects_trailing_bytes_duplicates_and_aliasing_dg_numbers() {
+        let dg1 = make_dg_entry(&[DG1_NUM]);
+
+        // Trailing byte after LDSSecurityObject SEQUENCE.
+        let mut with_trailing = make_lds(dg1.clone());
+        with_trailing.push(TRAILING_GARBAGE_BYTE);
+        assert!(LdsSecurityObject::parse(&with_trailing).is_err());
+
+        // Duplicate DG1 entry.
+        let dup_lds = make_lds([dg1.clone(), dg1].concat());
+        assert!(LdsSecurityObject::parse(&dup_lds).is_err());
+
+        // Multi-byte DG integer that would alias DG1 under wrapping_shl.
+        let aliasing = make_lds(make_dg_entry(ALIASING_DG1_BYTES));
+        assert!(LdsSecurityObject::parse(&aliasing).is_err());
+
+        // Out-of-range DG number (0 and 17).
+        assert!(LdsSecurityObject::parse(&make_lds(make_dg_entry(&[0]))).is_err());
+        assert!(
+            LdsSecurityObject::parse(&make_lds(make_dg_entry(&[OUT_OF_RANGE_DG_HIGH]))).is_err()
+        );
+
+        // Non-SEQUENCE element inside dataGroupHashValues is rejected rather than skipped.
+        let bogus = make_lds(refineid_ber::tlv(TAG_OCTET_STRING, [0_u8]).expect("bogus"));
+        assert!(LdsSecurityObject::parse(&bogus).is_err());
+    }
+
+    #[test]
+    fn sod_rejects_trailing_bytes_and_duplicate_signed_data_fields() {
+        let eci = refineid_ber::tlv(
+            TAG_SEQUENCE,
+            refineid_ber::tlv(TAG_OID, known::SHA256.as_bytes()).expect("oid"),
+        )
+        .expect("eci");
+        let sd_with_dup_signer_infos = refineid_ber::tlv(
+            TAG_SEQUENCE,
+            [
+                refineid_ber::tlv(TAG_INTEGER, [CMS_SIGNED_DATA_V3]).expect("ver"),
+                refineid_ber::tlv(TAG_SET, []).expect("algs"),
+                eci.clone(),
+                refineid_ber::tlv(TAG_SET, []).expect("si1"),
+                refineid_ber::tlv(TAG_SET, []).expect("si2"),
+            ]
+            .concat(),
+        )
+        .expect("sd");
+        assert!(EfSod::parse(&sd_with_dup_signer_infos).is_err());
+
+        let mut sd_with_trailing = refineid_ber::tlv(
+            TAG_SEQUENCE,
+            [
+                refineid_ber::tlv(TAG_INTEGER, [CMS_SIGNED_DATA_V3]).expect("ver"),
+                refineid_ber::tlv(TAG_SET, []).expect("algs"),
+                eci,
+                refineid_ber::tlv(TAG_SET, []).expect("si"),
+            ]
+            .concat(),
+        )
+        .expect("sd");
+        sd_with_trailing.push(TRAILING_GARBAGE_BYTE);
+        assert!(EfSod::parse(&sd_with_trailing).is_err());
     }
 }

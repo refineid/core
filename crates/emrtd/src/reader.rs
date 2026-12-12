@@ -46,10 +46,11 @@ pub const MAX_EMRTD_FILE_BYTES: usize = DirectOffset15::MAX as usize + 1;
 /// # Errors
 ///
 /// Returns an [`EmrtdError`] on transport faults or if reading is rejected
-/// by the card; [`EmrtdError::MalformedData`] when the probe answers more
-/// bytes than requested, the outer length does not decode, the file
-/// exceeds [`MAX_EMRTD_FILE_BYTES`], or a chunk answers more bytes than
-/// requested.
+/// by the card; [`EmrtdError::MalformedData`] when the probe answers fewer
+/// bytes than a BER-TLV header or more bytes than requested, the outer
+/// length does not decode, the file exceeds [`MAX_EMRTD_FILE_BYTES`], a
+/// chunk answers more bytes than requested, or the card stops returning
+/// bytes before the announced length is reached.
 pub fn read_emrtd_file<T: CardTransport + ?Sized>(
     transport: &mut T,
     sfi: Sfi,
@@ -87,7 +88,7 @@ pub fn read_emrtd_file<T: CardTransport + ?Sized>(
         return Err(EmrtdError::MalformedData);
     }
     if header.len() < MIN_HEADER_BYTES_FOR_LENGTH {
-        return Ok(header);
+        return Err(EmrtdError::MalformedData);
     }
 
     let total_expected_length =
@@ -138,6 +139,10 @@ pub fn read_emrtd_file<T: CardTransport + ?Sized>(
         if sw == SW_END_OF_FILE_REACHED {
             break;
         }
+    }
+
+    if buffer.len() != total_expected_length {
+        return Err(EmrtdError::MalformedData);
     }
 
     Ok(buffer)
@@ -452,5 +457,25 @@ mod tests {
             Err(EmrtdError::MalformedData)
         );
         assert_eq!(card.p1_bytes.len(), 1);
+    }
+
+    #[test]
+    fn truncated_header_probe_is_malformed_data() {
+        let mut card = ScriptedFile::new(vec![TAG_DG2]);
+        assert_eq!(
+            read_emrtd_file(&mut card, SFI_EF_DG2),
+            Err(EmrtdError::MalformedData)
+        );
+    }
+
+    #[test]
+    fn truncated_file_body_is_malformed_data() {
+        let mut truncated = header_announcing(usize::from(LONG_CONTENT));
+        truncated.extend(core::iter::repeat_n(FILLER, usize::from(SHORT_CONTENT)));
+        let mut card = ScriptedFile::new(truncated);
+        assert_eq!(
+            read_emrtd_file(&mut card, SFI_EF_DG2),
+            Err(EmrtdError::MalformedData)
+        );
     }
 }

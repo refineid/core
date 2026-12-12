@@ -55,23 +55,29 @@ impl ParsedMrzTd1 {
     #[must_use]
     pub fn parse(dg1_bytes: &[u8]) -> Option<Self> {
         let tlv = BerTlvAny::parse(dg1_bytes).ok()?;
-        if tlv.tag() != DG1_TAG {
+        if tlv.tag() != DG1_TAG || tlv.size() != dg1_bytes.len() {
             return None;
         }
 
         let mrz_bytes = if let Ok(inner) = BerTlvAny::parse(tlv.value()) {
+            if inner.size() != tlv.value().len() {
+                return None;
+            }
             inner.value()
         } else {
             tlv.value()
         };
 
-        if mrz_bytes.len() < TD1_TOTAL_LEN {
+        if mrz_bytes.len() != TD1_TOTAL_LEN {
             return None;
         }
 
-        let line1 = core::str::from_utf8(mrz_bytes.get(0..TD1_LINE_LEN)?).ok()?;
-        let line2 =
-            core::str::from_utf8(mrz_bytes.get(LINE_TWO_OFFSET..LINE_THREE_OFFSET)?).ok()?;
+        let line1_bytes = mrz_bytes.get(0..TD1_LINE_LEN)?;
+        let line2_bytes = mrz_bytes.get(LINE_TWO_OFFSET..LINE_THREE_OFFSET)?;
+        crate::dg::verify_td1_check_digits(line1_bytes, line2_bytes).ok()?;
+
+        let line1 = core::str::from_utf8(line1_bytes).ok()?;
+        let line2 = core::str::from_utf8(line2_bytes).ok()?;
         let line3 = core::str::from_utf8(mrz_bytes.get(LINE_THREE_OFFSET..TD1_TOTAL_LEN)?).ok()?;
 
         let doc_type = line1
@@ -128,9 +134,14 @@ impl ParsedMrzTd1 {
 mod tests {
     use super::ParsedMrzTd1;
 
-    const TEST_MRZ_RAW: &[u8] = b"I<FIN123456789<<<<<<<<<<<<<<<<\
-                                  800101<M300101<FIN<<<<<<<<<<<6\
-                                  MEIKALAINEN<<MATTI<<<<<<<<<<<<";
+    const TEST_MRZ_RAW: &[u8] = concat!(
+        "I<FIN1234567897<<<<<<<<<<<<<<<",
+        "8507147",
+        "M",
+        "3102282FIN<<<<<<<<<<<8",
+        "MEIKALAINEN<<MATTI<<<<<<<<<<<<",
+    )
+    .as_bytes();
 
     const DG1_HEADER_LEN: usize = 5;
     const TEST_DG1_HEADER: [u8; DG1_HEADER_LEN] = [0x61, 0x5D, 0x5F, 0x1F, 0x5A];
@@ -146,5 +157,21 @@ mod tests {
         assert_eq!(parsed.primary_identifier, "MEIKALAINEN");
         assert_eq!(parsed.secondary_identifier, "MATTI");
         assert_eq!(parsed.sex, 'M');
+    }
+
+    const TRAILING_BYTE: u8 = 0x00;
+
+    #[test]
+    fn rejects_trailing_bytes_and_bad_check_digit() {
+        let mut trailing = TEST_DG1_HEADER.to_vec();
+        trailing.extend_from_slice(TEST_MRZ_RAW);
+        trailing.push(TRAILING_BYTE);
+        assert!(ParsedMrzTd1::parse(&trailing).is_none());
+
+        let mut bad_digit = TEST_DG1_HEADER.to_vec();
+        bad_digit.extend_from_slice(TEST_MRZ_RAW);
+        let composite_pos = DG1_HEADER_LEN + super::LINE_THREE_OFFSET - 1;
+        bad_digit[composite_pos] = b'0';
+        assert!(ParsedMrzTd1::parse(&bad_digit).is_none());
     }
 }

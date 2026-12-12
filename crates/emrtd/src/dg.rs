@@ -533,6 +533,8 @@ pub struct ParsedMrz {
 pub enum TypedMrzError {
     /// Unexpected MRZ byte length or non-ASCII characters.
     Shape(&'static str),
+    /// Check digit did not match the ICAO Doc 9303 weighted mod-10 calculation.
+    CheckDigit(&'static str),
     /// Invalid country code in MRZ.
     Country(CountryError),
     /// Invalid date in MRZ.
@@ -545,6 +547,7 @@ impl fmt::Display for TypedMrzError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Shape(msg) => f.write_str(msg),
+            Self::CheckDigit(field) => write!(f, "MRZ check digit mismatch: {field}"),
             Self::Country(err) => write!(f, "MRZ country: {err}"),
             Self::Date(err) => write!(f, "MRZ date: {err}"),
             Self::Name(err) => write!(f, "MRZ name: {err}"),
@@ -560,12 +563,119 @@ const TD1_LINE2_END: usize = 60;
 const DOC_TYPE_END: usize = 2;
 const ISSUING_END: usize = 5;
 const DOC_NUM_END: usize = 14;
+const DOC_NUM_CHECK_INDEX: usize = 14;
+const OPT_DATA_1_START: usize = 15;
 const DOB_END: usize = 6;
+const DOB_CHECK_INDEX: usize = 6;
 const SEX_INDEX: usize = 7;
 const EXPIRY_START: usize = 8;
 const EXPIRY_END: usize = 14;
+const EXPIRY_CHECK_INDEX: usize = 14;
 const NATIONALITY_START: usize = 15;
 const NATIONALITY_END: usize = 18;
+const OPT_DATA_2_START: usize = 18;
+const COMPOSITE_CHECK_INDEX: usize = 29;
+const MRZ_CHECK_WEIGHTS: &[u32] = &[7, 3, 1];
+const MRZ_CHECK_MODULUS: u32 = 10;
+const MRZ_LETTER_OFFSET: u32 = 10;
+
+fn mrz_char_value(byte: u8) -> Option<u32> {
+    match byte {
+        b'0'..=b'9' => Some(u32::from(byte - b'0')),
+        b'A'..=b'Z' => Some(u32::from(byte - b'A') + MRZ_LETTER_OFFSET),
+        b'<' => Some(0),
+        _ => None,
+    }
+}
+
+fn verify_mrz_check_digit(
+    chunks: &[&[u8]],
+    check_byte: u8,
+    field: &'static str,
+) -> Result<(), TypedMrzError> {
+    if !check_byte.is_ascii_digit() {
+        return Err(TypedMrzError::CheckDigit(field));
+    }
+    let expected = u32::from(check_byte - b'0');
+    let mut sum = 0_u32;
+    let mut index = 0_usize;
+    for chunk in chunks {
+        for &byte in *chunk {
+            let value = mrz_char_value(byte).ok_or(TypedMrzError::CheckDigit(field))?;
+            let weight = MRZ_CHECK_WEIGHTS[index % MRZ_CHECK_WEIGHTS.len()];
+            sum += value * weight;
+            index += 1;
+        }
+    }
+    if sum % MRZ_CHECK_MODULUS != expected {
+        return Err(TypedMrzError::CheckDigit(field));
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_td1_check_digits(line1: &[u8], line2: &[u8]) -> Result<(), TypedMrzError> {
+    let doc_num_slice = line1
+        .get(ISSUING_END..DOC_NUM_END)
+        .ok_or(TypedMrzError::Shape("document_number"))?;
+    let doc_num_check = *line1
+        .get(DOC_NUM_CHECK_INDEX)
+        .ok_or(TypedMrzError::Shape("document_number_check"))?;
+    if doc_num_check == b'<' {
+        // ICAO Doc 9303 Part 5 section 4.2.2.2 extended document number:
+        // filler at position 14, continuation + check digit in optional data 1.
+        let opt1 = line1
+            .get(OPT_DATA_1_START..TD1_LINE_LEN)
+            .ok_or(TypedMrzError::Shape("document_number_extended"))?;
+        let ext_len = opt1
+            .iter()
+            .rposition(|&b| b != b'<')
+            .map_or(0, |pos| pos + 1);
+        let Some((&ext_check, ext_rest)) = opt1.get(..ext_len).and_then(<[u8]>::split_last) else {
+            return Err(TypedMrzError::CheckDigit("document_number"));
+        };
+        verify_mrz_check_digit(&[doc_num_slice, ext_rest], ext_check, "document_number")?;
+    } else {
+        verify_mrz_check_digit(&[doc_num_slice], doc_num_check, "document_number")?;
+    }
+
+    let dob_slice = line2
+        .get(0..DOB_END)
+        .ok_or(TypedMrzError::Shape("date_of_birth"))?;
+    let dob_check = *line2
+        .get(DOB_CHECK_INDEX)
+        .ok_or(TypedMrzError::Shape("date_of_birth_check"))?;
+    verify_mrz_check_digit(&[dob_slice], dob_check, "date_of_birth")?;
+
+    let exp_slice = line2
+        .get(EXPIRY_START..EXPIRY_END)
+        .ok_or(TypedMrzError::Shape("date_of_expiry"))?;
+    let exp_check = *line2
+        .get(EXPIRY_CHECK_INDEX)
+        .ok_or(TypedMrzError::Shape("date_of_expiry_check"))?;
+    verify_mrz_check_digit(&[exp_slice], exp_check, "date_of_expiry")?;
+
+    let composite_check = *line2
+        .get(COMPOSITE_CHECK_INDEX)
+        .ok_or(TypedMrzError::Shape("composite_check"))?;
+    verify_mrz_check_digit(
+        &[
+            line1
+                .get(ISSUING_END..TD1_LINE_LEN)
+                .ok_or(TypedMrzError::Shape("line1_composite"))?,
+            line2
+                .get(0..=DOB_CHECK_INDEX)
+                .ok_or(TypedMrzError::Shape("dob_composite"))?,
+            line2
+                .get(EXPIRY_START..=EXPIRY_CHECK_INDEX)
+                .ok_or(TypedMrzError::Shape("expiry_composite"))?,
+            line2
+                .get(OPT_DATA_2_START..COMPOSITE_CHECK_INDEX)
+                .ok_or(TypedMrzError::Shape("opt2_composite"))?,
+        ],
+        composite_check,
+        "composite",
+    )
+}
 
 impl ParsedMrz {
     /// Parse a TD1 MRZ string (90 ASCII characters, whitespace stripped).
@@ -609,21 +719,22 @@ impl ParsedMrz {
             .trim_end_matches('<')
             .to_owned();
 
-        let dob_bytes: [u8; MRZ_YYMMDD_LEN] = line2
-            .as_bytes()
+        let line1_bytes = line1.as_bytes();
+        let line2_bytes = line2.as_bytes();
+        verify_td1_check_digits(line1_bytes, line2_bytes)?;
+
+        let dob_bytes: [u8; MRZ_YYMMDD_LEN] = line2_bytes
             .get(0..DOB_END)
             .and_then(|s| s.try_into().ok())
             .ok_or(TypedMrzError::Shape("date_of_birth"))?;
         let date_of_birth = MrzDate::from_mrz_yymmdd(dob_bytes).map_err(TypedMrzError::Date)?;
 
-        let sex_byte = *line2
-            .as_bytes()
+        let sex_byte = *line2_bytes
             .get(SEX_INDEX)
             .ok_or(TypedMrzError::Shape("sex"))?;
         let sex = MrzSex::from_mrz_byte(sex_byte);
 
-        let exp_bytes: [u8; MRZ_YYMMDD_LEN] = line2
-            .as_bytes()
+        let exp_bytes: [u8; MRZ_YYMMDD_LEN] = line2_bytes
             .get(EXPIRY_START..EXPIRY_END)
             .and_then(|s| s.try_into().ok())
             .ok_or(TypedMrzError::Shape("date_of_expiry"))?;
@@ -1283,13 +1394,54 @@ pub fn parse_dg15_spki(dg15: Dg15Bytes<'_>) -> Vec<u8> {
 mod tests {
     use refineid_cms::identity::{FirstName, SecondName, Surname};
 
-    use super::{Dg11FullName, EmrtdConsistencyInputs, ParsedMrz, verify_emrtd_consistency};
+    use super::{
+        Dg11FullName, EmrtdConsistencyInputs, ParsedMrz, TypedMrzError, verify_emrtd_consistency,
+    };
     use crate::iso8601::DateOfBirth;
 
     const SAMPLE_TD1: &str = "\
-IDFIN1234567890<<<<<<<<<<<<<<<\
-8507140<3102287FIN<<<<<<<<<<<2\
+IDFIN1234567897<<<<<<<<<<<<<<<\
+8507147<3102282FIN<<<<<<<<<<<8\
 MAEKI<<MATTI<JOHANNES<<<<<<<<<";
+
+    #[test]
+    fn td1_mrz_rejects_bad_check_digits() {
+        let bad_doc = "\
+IDFIN1234567890<<<<<<<<<<<<<<<\
+8507147<3102282FIN<<<<<<<<<<<8\
+MAEKI<<MATTI<JOHANNES<<<<<<<<<";
+        assert_eq!(
+            ParsedMrz::parse_td1(bad_doc),
+            Err(TypedMrzError::CheckDigit("document_number"))
+        );
+
+        let bad_dob = "\
+IDFIN1234567897<<<<<<<<<<<<<<<\
+8507140<3102282FIN<<<<<<<<<<<8\
+MAEKI<<MATTI<JOHANNES<<<<<<<<<";
+        assert_eq!(
+            ParsedMrz::parse_td1(bad_dob),
+            Err(TypedMrzError::CheckDigit("date_of_birth"))
+        );
+
+        let bad_exp = "\
+IDFIN1234567897<<<<<<<<<<<<<<<\
+8507147<3102287FIN<<<<<<<<<<<8\
+MAEKI<<MATTI<JOHANNES<<<<<<<<<";
+        assert_eq!(
+            ParsedMrz::parse_td1(bad_exp),
+            Err(TypedMrzError::CheckDigit("date_of_expiry"))
+        );
+
+        let bad_composite = "\
+IDFIN1234567897<<<<<<<<<<<<<<<\
+8507147<3102282FIN<<<<<<<<<<<2\
+MAEKI<<MATTI<JOHANNES<<<<<<<<<";
+        assert_eq!(
+            ParsedMrz::parse_td1(bad_composite),
+            Err(TypedMrzError::CheckDigit("composite"))
+        );
+    }
 
     #[test]
     fn td1_mrz_and_consistency_check_match_finnish_transliteration() {
