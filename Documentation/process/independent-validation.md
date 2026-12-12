@@ -80,10 +80,20 @@ A failure carries DSS's whole report for that document.
 
 ## Where it gates
 
-The pre-push floor (`tools/verify-push.sh`) runs Clippy on the test
-target and then the gate. It is not in the pre-commit hook: it starts a
-Java runtime per format and the first run downloads the validator, which
-the commit gate's fast source checks must not depend on.
+The gate runs in three places, all invoking `sh tools/dss-gate.sh`
+alongside Clippy on the `testkit` test target:
+
+- **Local pre-push floor** (`tools/verify-push.sh`), before commits
+  leave a developer machine. It is not in the pre-commit hook: it starts
+  a Java runtime per format and the first run downloads the validator,
+  which the commit gate's fast source checks must not depend on.
+- **Continuous integration on `bob.refineid.fi`** (`tests-core` and
+  `tests-refineid-core` in `buildbot/master.cfg`), automatically on
+  every push to `main` using the builder's pinned JDK 25 and persistent
+  DSS jar cache, so `git push --no-verify` cannot bypass it.
+- **GitHub Actions Linux portability check**
+  (`.github/workflows/core-quality.yml`), enforced by
+  `tools/test-workflow-policy.py`.
 
 ## Updating DSS
 

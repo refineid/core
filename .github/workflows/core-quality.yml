@@ -71,6 +71,24 @@ jobs:
       - name: Test the document-signing library without PC/SC
         run: cargo test -p refineid-doc-sign --no-default-features --locked
 
+      - name: Set up JDK for the EU DSS validation gate
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Cache EU DSS validator jars
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/refineid/dss-gate
+          key: dss-gate-${{ hashFiles('tools/dss-gate/dss.lock') }}
+
+      - name: Lint the EU DSS validation gate without warnings
+        run: cargo clippy -p refineid-doc-sign --features testkit --all-targets --locked -- -D warnings
+
+      - name: Run the independent EU DSS validation gate
+        run: sh tools/dss-gate.sh
+
       - name: Build documentation without warnings
         env:
           RUSTDOCFLAGS: -D warnings
