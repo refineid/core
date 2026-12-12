@@ -3,6 +3,11 @@
 
 //! End-to-end cryptographic interoperability through the public RAPP API.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_rapp::{
     AuthenticatedViolation, BinaryFrame, BootstrapAnswer, CardOperation, CloseReason,
     CpaceKc2Initiator, CpaceKc2Responder, DisplayName, EndpointError, EndpointRole,

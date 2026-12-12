@@ -480,6 +480,10 @@ impl ServiceStatus {
 /// # Panics
 /// Never: the constant is a well-formed `xsd:dateTime`.
 fn directive_regime_end() -> DateTime {
+    #[expect(
+        clippy::expect_used,
+        reason = "DIRECTIVE_REGIME_END is a static well-formed xsd:dateTime constant"
+    )]
     xml_date_time(DIRECTIVE_REGIME_END).expect("the end of the Directive regime is a dateTime")
 }
 
@@ -1596,6 +1600,10 @@ pub fn lotl_signers() -> Vec<OwnedCert> {
 /// # Panics
 /// Never: the constant is a well-formed HTTPS URL.
 fn lotl_location() -> Uri {
+    #[expect(
+        clippy::expect_used,
+        reason = "LOTL_LOCATION is a static well-formed HTTPS URL constant"
+    )]
     Uri::parse(LOTL_LOCATION.to_owned()).expect("the LOTL location is a URL")
 }
 

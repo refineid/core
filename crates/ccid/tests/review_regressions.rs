@@ -3,6 +3,11 @@
 
 //! Isolated synthetic review probes. Assertions describe required behavior.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_apdu::{ApduClass, CardTransport, CommandApdu, CommandHeader};
 use refineid_ccid::codec::{
     CARD_STATUS_ACTIVE, CARD_STATUS_NOT_PRESENT, CCID_HEADER_SIZE, CHAIN_BEGIN, CHAIN_COMPLETE,

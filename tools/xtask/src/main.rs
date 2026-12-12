@@ -29,7 +29,14 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match (args.next().as_deref(), args.next()) {
         (Some("check-magic-numbers"), None) => {
-            if let Err(error) = check_magic_numbers(&workspace_root()) {
+            let root = match workspace_root() {
+                Ok(root) => root,
+                Err(error) => {
+                    eprintln!("{error}");
+                    process::exit(POLICY_EXIT_CODE);
+                }
+            };
+            if let Err(error) = check_magic_numbers(&root) {
                 eprintln!("{error}");
                 process::exit(POLICY_EXIT_CODE);
             }
@@ -45,14 +52,19 @@ fn main() {
 /// `cargo run` names at run time, never the one compiled in, so a
 /// binary built in one checkout and reused from another, as a shared
 /// target directory allows, still checks the checkout it runs in.
-fn workspace_root() -> PathBuf {
+fn workspace_root() -> Result<PathBuf, String> {
     let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
-        .expect("cargo run sets CARGO_MANIFEST_DIR for xtask");
+        .ok_or_else(|| "CARGO_MANIFEST_DIR is not set (run xtask via cargo run)".to_owned())?;
     Path::new(&manifest_dir)
         .parent()
         .and_then(Path::parent)
-        .expect("xtask is stored at tools/xtask")
-        .to_path_buf()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            format!(
+                "CARGO_MANIFEST_DIR '{}' is not nested under tools/xtask",
+                Path::new(&manifest_dir).display()
+            )
+        })
 }
 
 fn check_magic_numbers(root: &Path) -> Result<(), String> {
@@ -930,9 +942,11 @@ fn is_trusted_qualified_path(path: &syn::Path, trusted: &[&[&str]]) -> bool {
 }
 
 fn is_trusted_inert_attribute(path: &syn::Path) -> bool {
-    ["cfg", "doc", "must_use", "no_main", "test"]
-        .iter()
-        .any(|name| path_is_ident(path, name))
+    [
+        "allow", "cfg", "doc", "expect", "must_use", "no_main", "test",
+    ]
+    .iter()
+    .any(|name| path_is_ident(path, name))
 }
 
 fn is_trusted_derive(path: &syn::Path) -> bool {

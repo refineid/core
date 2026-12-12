@@ -313,8 +313,7 @@ impl PairingConfirmation {
             }
             EndpointRole::Requester => {}
         }
-        self.peer_hello = Some(hello);
-        Ok(self.peer_hello.as_ref().expect("just inserted"))
+        Ok(self.peer_hello.insert(hello))
     }
 
     /// Send the locally confirmed, sorted grant set.
@@ -374,8 +373,7 @@ impl PairingConfirmation {
         {
             return Err(PairingError::GrantMismatch);
         }
-        self.peer_grants = Some(confirm.granted_profiles);
-        Ok(self.peer_grants.as_deref().expect("just inserted"))
+        Ok(self.peer_grants.insert(confirm.granted_profiles))
     }
 
     /// Build the only persistable record after both explicit confirmations,

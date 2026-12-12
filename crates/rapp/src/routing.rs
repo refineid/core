@@ -274,6 +274,10 @@ impl RoutingKey {
         nonce: &[u8; ROUTING_NONCE_SIZE],
     ) -> [u8; ROUTING_TAG_SIZE] {
         let domain = profile.preamble_domain().as_bytes();
+        #[expect(
+            clippy::expect_used,
+            reason = "TransportProfile::preamble_domain returns a static ASCII constant well under 255 bytes"
+        )]
         let length = u8::try_from(domain.len()).expect("a preamble domain is short");
         let digest = super::pair_key_mac(&self.0, &[&[length], domain, nonce]);
         let mut tag = [0_u8; ROUTING_TAG_SIZE];
@@ -388,10 +392,18 @@ pub fn route_session(
     let mut position = 0_u64;
     for (index, key) in keys.iter().enumerate() {
         let admitted = key.admits(profile, routing);
+        #[expect(
+            clippy::expect_used,
+            reason = "index is a slice position in usize, which fits in u64 on every supported target"
+        )]
         let candidate = u64::try_from(index).expect("a pairing count fits in u64");
         position.conditional_assign(&candidate, admitted & !found);
         found |= admitted;
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "position was exclusively assigned from a valid usize slice index above"
+    )]
     bool::from(found).then(|| usize::try_from(position).expect("index came from a usize"))
 }
 

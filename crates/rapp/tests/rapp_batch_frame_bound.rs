@@ -5,6 +5,11 @@
 //! (RAPP v26.11.8 section 7.2 item 4, section 9.3), and a seal the frame
 //! limit refuses leaves the send sequence where it was (section 7.2 item 3).
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use std::collections::BTreeMap;
 
 use refineid_rapp::{

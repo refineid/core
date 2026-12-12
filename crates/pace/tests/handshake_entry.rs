@@ -8,6 +8,11 @@
 //! through the public reader, drive the public entry point through its
 //! first exchange and confirm the error surface, which needs no card.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_apdu::{
     CardTransport, CommandApdu, CredentialCommand, ResponseApdu, StatusWord, TransportOutcome,
 };

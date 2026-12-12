@@ -535,6 +535,10 @@ impl Sec1UncompressedPoint {
 /// Compiled only for unit tests and the `testkit` feature; never linked
 /// into production builds.
 #[cfg(any(test, feature = "testkit"))]
+#[allow(
+    clippy::expect_used,
+    reason = "testkit-only fixture signer; panics on invalid synthetic fixture"
+)]
 pub(crate) mod signing {
     use super::{NamedCurve, P256_FIELD_LEN, P384_FIELD_LEN, Sec1UncompressedPoint, pad_scalar};
     use crate::container::{EcdsaDer, Signature};

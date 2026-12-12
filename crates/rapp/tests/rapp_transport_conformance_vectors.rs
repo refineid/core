@@ -5,6 +5,11 @@
 //! offers, busy answers, CPace KC2 transcripts per transport, both Noise transcripts per
 //! transport (cross-checked against snow).
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_rapp::{
     BinaryFrame, BootstrapAnswer, CpaceKc2Initiator, CpaceKc2Responder, HandshakeRole, OfferId,
     PairingBusy, PairingCode, PairingOffer, TransportProfile,

@@ -11,6 +11,11 @@
 //! assembled from named tag and field constants, every instant comes
 //! from [`day`], and nothing here is a real identity.
 
+#![allow(
+    clippy::expect_used,
+    reason = "testkit-only fixture builder; panics on invalid synthetic fixture"
+)]
+
 pub use refineid_cms::testkit::{
     BIT_STRING, BOOLEAN, CONTEXT_0, CONTEXT_0_PRIMITIVE, CONTEXT_1, CONTEXT_2, CONTEXT_3,
     CertificateSpec, CmsParts, DER_TRUE, ENUMERATED, GENERALIZED_TIME, INTEGER, INTEGER_SIGN_BIT,

@@ -359,12 +359,20 @@ impl Cipher for CipherChaChaPoly {
         let mut nonce_bytes = [0_u8; CHACHA20_NONCE_SIZE];
         nonce_bytes[NOISE_NONCE_ZERO_PREFIX_LEN..].copy_from_slice(&nonce.to_le_bytes());
 
+        #[expect(
+            clippy::expect_used,
+            reason = "snow::Cipher::encrypt has an infallible signature; Noise caps frame length at 65,535 bytes so len + 16 cannot overflow usize"
+        )]
         let total_len = plaintext
             .len()
             .checked_add(NOISE_TAG_SIZE)
             .expect("Noise plaintext length plus tag cannot overflow");
         let (ciphertext_out, tag_out) = out[..total_len].split_at_mut(plaintext.len());
         ciphertext_out.copy_from_slice(plaintext);
+        #[expect(
+            clippy::expect_used,
+            reason = "snow::Cipher::encrypt has an infallible signature; Noise frame limits (65,535 bytes) stay far below ChaCha20-Poly1305's 256 GiB limit"
+        )]
         let tag = ChaCha20Poly1305::new((&self.key).into())
             .encrypt_inout_detached((&nonce_bytes).into(), authtext, ciphertext_out.into())
             .expect("ChaCha20-Poly1305 encryption cannot fail within Noise frame limits");

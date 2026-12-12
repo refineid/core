@@ -43,7 +43,13 @@ pub(crate) mod ber {
     /// preconditions statically.
     #[must_use]
     pub fn tlv(tag: u8, value: &[u8]) -> Vec<u8> {
-        refineid_ber::tlv(tag, value).expect("BER encode invariant: tag is valid single-byte identifier and length fits 32-bit bound")
+        #[expect(
+            clippy::expect_used,
+            reason = "crate-internal helper called only with single-byte ASN.1 tags and bounded in-memory buffers"
+        )]
+        refineid_ber::tlv(tag, value).expect(
+            "BER encode invariant: tag is valid single-byte identifier and length fits 32-bit bound",
+        )
     }
 }
 pub mod cades;

@@ -13,6 +13,11 @@
 //! revocation close in both directions, liveness, and the
 //! `protocol_violation` close that keeps the pairing.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use std::collections::VecDeque;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};

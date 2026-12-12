@@ -10,6 +10,11 @@
 //! the tests pin what the card received -- and that no VERIFY was among
 //! it.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_apdu::iso7816::{
     SelectByAidNoFci, SelectFile, SelectFileResponseMode, SelectFileTarget,
 };

@@ -155,6 +155,7 @@ broken_intra_doc_links = "deny"
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
+expect_used = "deny"
 todo = "deny"
 unimplemented = "deny"
 unwrap_used = "deny"

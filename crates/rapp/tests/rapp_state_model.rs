@@ -1,5 +1,10 @@
 //! Executable conformance against the normative RAPP state-machine grammar.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_rapp::{
     Action, EndpointRole, Guards, IDENTITY_OFFER_GRACE_MS, LIVENESS_PING_AFTER_SILENCE_MS,
     MINIMUM_REMAINING_ATTEMPTS, OFFER_TTL_MS, OperationEvent, OperationState,

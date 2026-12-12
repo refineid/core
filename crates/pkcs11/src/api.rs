@@ -96,28 +96,20 @@ const TOKEN_FIRMWARE_VERSION: CkVersion = CkVersion {
 /// byte, or a value above 255 aborts compilation, so the reported
 /// module / token versions can never drift from the workspace
 /// `version` in `Cargo.toml`.
-#[expect(
-    clippy::panic,
-    reason = "runs only during const evaluation of version constants; a malformed Cargo version stamp must abort the build, and panic is the const-eval abort mechanism"
-)]
 const fn version_component(text: &str) -> u8 {
     let mut bytes = text.as_bytes();
     assert!(!bytes.is_empty(), "empty Cargo version component");
-    let mut value: u8 = 0;
+    let mut value: u16 = 0;
     while let [digit, rest @ ..] = bytes {
         assert!(digit.is_ascii_digit(), "non-digit Cargo version byte");
-        value = match (value.checked_mul(10), digit.checked_sub(b'0')) {
-            (Some(scaled), Some(units)) => match scaled.checked_add(units) {
-                Some(total) => total,
-                None => panic!("Cargo version component exceeds 255"),
-            },
-            (None, Some(_) | None) | (Some(_), None) => {
-                panic!("Cargo version component exceeds 255")
-            }
-        };
+        value = value * 10 + (*digit - b'0') as u16;
+        assert!(
+            value <= u8::MAX as u16,
+            "Cargo version component exceeds 255"
+        );
         bytes = rest;
     }
-    value
+    value as u8
 }
 
 /// RSA-3072 modulus size in bits, reported as the min/max key size

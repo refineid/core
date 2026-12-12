@@ -532,6 +532,10 @@ impl OwnedCert {
     // cannot fail.
     #[must_use]
     pub fn view(&self) -> Certificate<'_> {
+        #[expect(
+            clippy::expect_used,
+            reason = "OwnedCert::from_der validated the exact DER bytes at construction"
+        )]
         Certificate::from_der(&self.der).expect("invariant: from_der validated DER at construction")
     }
 

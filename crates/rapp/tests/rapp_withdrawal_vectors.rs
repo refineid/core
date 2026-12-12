@@ -3,6 +3,11 @@
 
 //! Service withdrawal (RAPP v26.11.8 §4.5) against its corpus.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_rapp::{
     AnnouncementCandidate, CloseReason, InstanceName, PairId, SessionCloseMessage, TypedMessage,
     WireValue, WithdrawalKey, WithdrawnRecord, encode_deterministic_cbor, noise::x25519_public_key,

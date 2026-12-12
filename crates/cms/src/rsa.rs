@@ -986,6 +986,10 @@ fn mgf1_sha256(seed: &[u8], output_len: usize) -> Result<Vec<u8>, RsaVerifyError
 /// Encode `message` and `salt` into an `encoded_bits`-wide EMSA-PSS
 /// message block with SHA-256 and MGF1-SHA-256 (RFC 8017 sec. 9.1.1).
 #[cfg(any(test, feature = "testkit"))]
+#[allow(
+    clippy::expect_used,
+    reason = "testkit-only PSS encoder; panics on invalid synthetic fixture"
+)]
 fn emsa_pss_sha256_encode(message: &[u8], salt: &[u8], encoded_bits: usize) -> Vec<u8> {
     let encoded_len = encoded_bits.div_ceil(BITS_PER_BYTE_USIZE);
     let mut hasher = Sha256::new();
@@ -1025,6 +1029,10 @@ fn emsa_pss_sha256_encode(message: &[u8], salt: &[u8], encoded_bits: usize) -> V
 /// Signing is the textbook `m^d mod n` over `crypto-bigint`, with no
 /// blinding and no CRT: the keys it holds are public test keys.
 #[cfg(any(test, feature = "testkit"))]
+#[allow(
+    clippy::expect_used,
+    reason = "testkit-only fixture signer; panics on invalid synthetic fixture"
+)]
 pub(crate) mod signing {
     use super::{
         BITS_PER_BYTE, BOXED_UINT_LIMB_BITS, EMSA_PKCS1_V15_BLOCK_TYPE,

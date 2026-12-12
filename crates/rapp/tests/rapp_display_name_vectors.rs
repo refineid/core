@@ -7,6 +7,11 @@
 //! rejected one is refused, and the pair record keeps or replaces its name
 //! as the vector says.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use core::convert::Infallible;
 
 use refineid_rapp::{

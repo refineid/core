@@ -724,6 +724,10 @@ impl Peuin {
     /// Never under valid construction.
     #[must_use]
     pub fn as_str(&self) -> &str {
+        #[expect(
+            clippy::expect_used,
+            reason = "Peuin::parse validates every byte is ASCII digits/uppercase/hyphen at construction"
+        )]
         core::str::from_utf8(&self.0).expect("Peuin bytes are ASCII by construction")
     }
 

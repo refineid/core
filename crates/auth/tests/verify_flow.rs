@@ -8,6 +8,11 @@
 //! pinned by the crate's unit tests, where the framing constants are in
 //! scope by name.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_apdu::{
     CardTransport, CommandApdu, CredentialCommand, PinRetries, ResponseApdu, StatusWord,
     TransportOutcome,

@@ -12,14 +12,11 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
 };
 use curve25519_dalek::{montgomery::MontgomeryPoint, traits::Identity};
-use hmac::Hmac;
 use hmac::digest::Mac;
 use sha2::{Digest, Sha512};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{CryptoError, HandshakeRole, MANDATORY_SESSION_SUITE, NOISE_TAG_SIZE, X25519_KEY_SIZE};
-
-type HmacSha512 = Hmac<Sha512>;
 
 /// Length of each `Noise_KK` handshake message: one ephemeral public key and
 /// the tag over the empty payload.
@@ -183,25 +180,22 @@ impl NoiseSymmetricState {
 
     /// Key derivation helper using HMAC-SHA512 chaining.
     fn derive_2(ck: &[u8; 64], input_key_material: &[u8]) -> ([u8; 64], [u8; 32]) {
-        let mut temp_mac = HmacSha512::new_from_slice(ck).expect("64-byte key is valid for HMAC");
+        let mut temp_mac = crate::cpace::hmac_sha512(ck);
         temp_mac.update(input_key_material);
         let temp_key = temp_mac.finalize().into_bytes();
 
-        let mut mac1 =
-            HmacSha512::new_from_slice(&temp_key).expect("64-byte key is valid for HMAC");
+        let mut mac1 = crate::cpace::hmac_sha512(&temp_key);
         mac1.update(&[1]);
         let output1 = mac1.finalize().into_bytes();
 
-        let mut mac2 =
-            HmacSha512::new_from_slice(&temp_key).expect("64-byte key is valid for HMAC");
+        let mut mac2 = crate::cpace::hmac_sha512(&temp_key);
         mac2.update(&output1);
         mac2.update(&[2]);
         let output2 = mac2.finalize().into_bytes();
 
         let out1: [u8; 64] = output1.into();
-        let out2: [u8; 32] = output2[..32]
-            .try_into()
-            .expect("HMAC-SHA512 digest is at least 32 bytes");
+        let mut out2 = [0u8; 32];
+        out2.copy_from_slice(&output2[..32]);
         (out1, out2)
     }
 
@@ -235,28 +229,23 @@ impl NoiseSymmetricState {
     /// Split chaining key into two transport cipher keys: `(c1, c2) = HKDF(ck, zerolen, 2)`.
     #[must_use]
     pub fn split(&self) -> ([u8; 32], [u8; 32]) {
-        let mut temp_mac =
-            HmacSha512::new_from_slice(&self.chaining_key).expect("64-byte key is valid for HMAC");
+        let mut temp_mac = crate::cpace::hmac_sha512(&self.chaining_key);
         temp_mac.update(&[]);
         let temp_key = temp_mac.finalize().into_bytes();
 
-        let mut mac1 =
-            HmacSha512::new_from_slice(&temp_key).expect("64-byte key is valid for HMAC");
+        let mut mac1 = crate::cpace::hmac_sha512(&temp_key);
         mac1.update(&[1]);
         let output1 = mac1.finalize().into_bytes();
 
-        let mut mac2 =
-            HmacSha512::new_from_slice(&temp_key).expect("64-byte key is valid for HMAC");
+        let mut mac2 = crate::cpace::hmac_sha512(&temp_key);
         mac2.update(&output1);
         mac2.update(&[2]);
         let output2 = mac2.finalize().into_bytes();
 
-        let c1: [u8; 32] = output1[..32]
-            .try_into()
-            .expect("HMAC-SHA512 digest is at least 32 bytes");
-        let c2: [u8; 32] = output2[..32]
-            .try_into()
-            .expect("HMAC-SHA512 digest is at least 32 bytes");
+        let mut c1 = [0u8; 32];
+        c1.copy_from_slice(&output1[..32]);
+        let mut c2 = [0u8; 32];
+        c2.copy_from_slice(&output2[..32]);
         (c1, c2)
     }
 }

@@ -13,6 +13,11 @@
 //! SHA-256 message, whose salt is 32 bytes). Public exponents are written
 //! without the files' leading zero padding.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_cms::oid::{Oid, known};
 use refineid_cms::x509::{DigestCheckError, MessageSignatureAlgorithm, SpkiDer};
 use sha2::{Digest as _, Sha256, Sha384, Sha512};

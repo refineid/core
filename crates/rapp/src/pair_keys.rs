@@ -42,6 +42,15 @@ impl core::error::Error for DegenerateAgreement {}
 /// static public), info, L = 32)`.
 ///
 /// # Errors
+/// Constructs an `HMAC-SHA-256` instance for an arbitrary-length `key`.
+fn hmac_sha256(key: &[u8]) -> HmacSha256 {
+    #[expect(
+        clippy::expect_used,
+        reason = "HMAC-SHA-256 accepts keys of any length; InvalidLength is uninhabited"
+    )]
+    <HmacSha256 as KeyInit>::new_from_slice(key).expect("HMAC accepts any key length")
+}
+
 /// [`DegenerateAgreement`] when the agreement is the identity point.
 pub fn derive_pair_key(
     pair_id: PairId,
@@ -54,13 +63,11 @@ pub fn derive_pair_key(
         return Err(DegenerateAgreement);
     }
     let shared = Zeroizing::new(agreement.0);
-    let mut extract = <HmacSha256 as KeyInit>::new_from_slice(pair_id.as_bytes())
-        .expect("HMAC accepts any key length");
+    let mut extract = hmac_sha256(pair_id.as_bytes());
     extract.update(shared.as_slice());
     let mut prk = Zeroizing::new([0_u8; PAIR_KEY_SIZE]);
     prk.copy_from_slice(&extract.finalize().into_bytes());
-    let mut expand = <HmacSha256 as KeyInit>::new_from_slice(prk.as_slice())
-        .expect("HMAC accepts any key length");
+    let mut expand = hmac_sha256(prk.as_slice());
     expand.update(info);
     expand.update(&[HKDF_FIRST_BLOCK]);
     let mut key = Zeroizing::new([0_u8; PAIR_KEY_SIZE]);
@@ -70,8 +77,7 @@ pub fn derive_pair_key(
 
 /// `HMAC-SHA-256(key, message parts)`, the full 32-byte output.
 pub fn mac(key: &[u8; PAIR_KEY_SIZE], parts: &[&[u8]]) -> [u8; PAIR_KEY_SIZE] {
-    let mut mac =
-        <HmacSha256 as KeyInit>::new_from_slice(key).expect("HMAC accepts any key length");
+    let mut mac = hmac_sha256(key);
     for part in parts {
         mac.update(part);
     }

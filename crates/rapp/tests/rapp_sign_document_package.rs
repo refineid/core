@@ -7,6 +7,11 @@
 //! whole request within one frame (section 7.2 item 4). A single document
 //! carries none.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use std::collections::BTreeMap;
 
 use refineid_rapp::{

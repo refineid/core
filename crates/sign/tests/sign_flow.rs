@@ -8,6 +8,11 @@
 //! the chain issues and in what order - while the exact byte layout of
 //! each command is pinned by the command builders' unit tests.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_apdu::iso7816::{
     SelectByAidNoFci, SelectFile, SelectFileResponseMode, SelectFileTarget,
 };

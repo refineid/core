@@ -3,6 +3,11 @@
 
 //! Envelope rejection conformance vectors.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use std::{fs, path::PathBuf};
 
 use refineid_rapp::{Envelope, WireValue, decode_deterministic_cbor};

@@ -6,6 +6,11 @@
 //! lifecycle constants agree with the stamped ones, and every scenario of
 //! the lifecycle corpus walks the model as it says.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 

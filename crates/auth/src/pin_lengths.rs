@@ -182,6 +182,10 @@ const FINEID_PUK_BOUNDS: PasswordLengthRange = PUK_CAPACITY;
 /// that do not fit one octet or admit nothing fail the build.
 const fn length_range(min: usize, max: usize) -> PasswordLengthRange {
     assert!(min <= u8::MAX as usize && max <= u8::MAX as usize);
+    #[expect(
+        clippy::expect_used,
+        reason = "private const fn called only in const initializers; invalid bounds abort compilation"
+    )]
     PasswordLengthRange::new(min as u8, max as u8).expect("the bounds admit a length")
 }
 

@@ -4,6 +4,11 @@
 //! Discovery hints and session routing (RAPP v26.11.8 §2.2.1 and §4.3)
 //! against their corpus.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_rapp::{
     AnnouncementCandidate, DISCOVERY_HINT_EPOCH_SECONDS, DiscoveryKey, DiscoveryRecord,
     InstanceName, PairId, RoutingKey, RoutingPreamble, RoutingReplayCache, SessionRouting,

@@ -121,11 +121,13 @@ impl GrantedPeriod {
     /// Never: the Unix epoch is the floor of [`DateTime`].
     #[must_use]
     pub fn unbounded() -> Self {
-        Self {
-            from: DateTime::from_unix_duration(core::time::Duration::ZERO)
-                .expect("the Unix epoch is a DateTime"),
-            to: None,
-        }
+        #[expect(
+            clippy::expect_used,
+            reason = "Duration::ZERO is the Unix epoch floor of DateTime"
+        )]
+        let from = DateTime::from_unix_duration(core::time::Duration::ZERO)
+            .expect("the Unix epoch is a DateTime");
+        Self { from, to: None }
     }
 
     /// When the status was granted.

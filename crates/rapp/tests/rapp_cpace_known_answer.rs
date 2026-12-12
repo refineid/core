@@ -21,6 +21,11 @@
 //! Both vectors are transcribed from the draft. See
 //! <https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-cpace-21>.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use curve25519_dalek::ristretto::RistrettoPoint;
 use refineid_rapp::cpace::{calculate_generator_kc2, standard_pairing_context_v2};
 use sha2::{Digest, Sha512};

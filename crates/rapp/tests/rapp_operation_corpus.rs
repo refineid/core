@@ -7,6 +7,11 @@
 //! bytes, so an independently written peer and this crate put the same bytes
 //! on the wire. Every rejected body is refused.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use std::collections::BTreeMap;
 
 use refineid_rapp::{

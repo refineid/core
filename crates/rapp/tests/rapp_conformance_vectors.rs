@@ -3,6 +3,11 @@
 
 //! Verification of the versioned, implementation-independent RAPP corpus.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use std::collections::HashSet;
 
 use refineid_rapp::{

@@ -28,6 +28,10 @@ pub fn fresh_instance_name(
     let mut bytes = [0_u8; INSTANCE_NAME_RANDOM_SIZE];
     random(&mut bytes)?;
     let name = format!("{INSTANCE_NAME_PREFIX}{}", super::txt::lower_hex(&bytes));
+    #[expect(
+        clippy::expect_used,
+        reason = "refineid- followed by 8 lowercase hex digits is 17 valid ASCII instance-name bytes"
+    )]
     Ok(InstanceName::new(&name).expect("a fresh instance name is a valid instance portion"))
 }
 

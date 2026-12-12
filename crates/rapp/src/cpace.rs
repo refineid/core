@@ -397,11 +397,20 @@ pub fn calculate_transcript_hash_v2(
     hasher.finalize().into()
 }
 
+/// Constructs an `HMAC-SHA-512` instance for an arbitrary-length `key`.
+pub(crate) fn hmac_sha512(key: &[u8]) -> HmacSha512 {
+    #[expect(
+        clippy::expect_used,
+        reason = "HMAC-SHA-512 accepts keys of any length; InvalidLength is uninhabited"
+    )]
+    HmacSha512::new_from_slice(key).expect("HMAC supports arbitrary key length")
+}
+
 /// HKDF-Extract-SHA512 per RFC 5869 Section 2.2:
 /// `PRK = HMAC-SHA512(salt, IKM)`.
 #[must_use]
 pub fn hkdf_extract_sha512(salt: &[u8], ikm: &[u8]) -> [u8; CPACE_PRK_SIZE] {
-    let mut mac = HmacSha512::new_from_slice(salt).expect("HMAC supports arbitrary key length");
+    let mut mac = hmac_sha512(salt);
     mac.update(ikm);
     mac.finalize().into_bytes().into()
 }
@@ -410,13 +419,13 @@ pub fn hkdf_extract_sha512(salt: &[u8], ikm: &[u8]) -> [u8; CPACE_PRK_SIZE] {
 /// `OKM = HMAC-SHA512(PRK, info || 0x01)[..32]`.
 #[must_use]
 pub fn hkdf_expand_sha512_32(prk: &[u8; CPACE_PRK_SIZE], info: &[u8]) -> [u8; 32] {
-    let mut mac = HmacSha512::new_from_slice(prk).expect("HMAC supports arbitrary key length");
+    let mut mac = hmac_sha512(prk);
     mac.update(info);
     mac.update(&[1u8]);
     let result = mac.finalize().into_bytes();
-    result[..32]
-        .try_into()
-        .expect("HMAC-SHA512 digest is at least 32 bytes")
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&result[..32]);
+    out
 }
 
 /// Computes a 32-byte mutual confirmation tag (FIRST32 of HMAC-SHA-512) per RAPP v26.11.8 §6.1.3:
@@ -428,7 +437,7 @@ pub fn calculate_confirmation_tag(
     th: &[u8; CPACE_TRANSCRIPT_HASH_SIZE],
 ) -> [u8; CPACE_TAG_SIZE] {
     let data = lv_cat(&[tag_prefix, th]);
-    let mut mac = HmacSha512::new_from_slice(key).expect("HMAC supports arbitrary key length");
+    let mut mac = hmac_sha512(key);
     mac.update(&data);
     let result = mac.finalize().into_bytes();
     let mut tag = [0u8; CPACE_TAG_SIZE];

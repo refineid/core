@@ -524,6 +524,10 @@ impl OwnedSignedData {
     /// [`from_der`]: Self::from_der.
     #[must_use]
     pub fn view(&self) -> SignedData<'_> {
+        #[expect(
+            clippy::expect_used,
+            reason = "OwnedSignedData::from_der validated the exact DER bytes at construction"
+        )]
         SignedData::parse(&self.der)
             .expect("OwnedSignedData: from_der validated DER at construction")
     }

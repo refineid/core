@@ -11,6 +11,11 @@
 //! Every byte of structure is assembled from the named tag and field
 //! constants below. Nothing here is a real identity.
 
+#![allow(
+    clippy::expect_used,
+    reason = "testkit-only fixture builder; panics on invalid synthetic fixture"
+)]
+
 use crate::ecdsa::signing::SigningKey;
 use crate::oid::{Oid, known};
 use crate::rsa::signing::RsaSigningKey;

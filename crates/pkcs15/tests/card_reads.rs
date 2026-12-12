@@ -3,6 +3,11 @@
 
 //! Scripted-transport tests for the PKCS#15 read flows.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_apdu::iso7816::{
     AbsolutePath, DirectOffset15, ReadBinary, ReadBinaryOffset, SelectByAidNoFci, SelectEfNoFci,
     SelectFile, SelectFileResponseMode, SelectFileTarget,

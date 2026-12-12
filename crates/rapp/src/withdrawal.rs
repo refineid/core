@@ -168,6 +168,10 @@ impl WithdrawalKey {
     #[must_use]
     pub fn hint(&self, instance: &InstanceName, counter: u64) -> [u8; WITHDRAWAL_HINT_SIZE] {
         let name = instance.as_bytes();
+        #[expect(
+            clippy::expect_used,
+            reason = "InstanceName enforces length <= 63 octets at construction, which fits in u8"
+        )]
         let length = u8::try_from(name.len()).expect("an instance portion is at most 63 octets");
         let digest = super::pair_key_mac(&self.0, &[&[length], name, &counter.to_be_bytes()]);
         let mut hint = [0_u8; WITHDRAWAL_HINT_SIZE];

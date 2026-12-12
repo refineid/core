@@ -4,6 +4,11 @@
 //! Operation lifecycles of RAPP v26.11.8 section 8, with the requester and
 //! custodian engines exchanging messages through their wire encoding.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_rapp::{
     CardInspection, CardKeyProfile, CardOperation, CardOperationResult, Envelope, OperationId,
     OperationRequest, OperationResultMessage, ProfileName, ProxyDispatch, ProxyFailure,

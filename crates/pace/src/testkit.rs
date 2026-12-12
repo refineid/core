@@ -16,6 +16,11 @@
 //! The emulator mints no session and no password proof; only the
 //! terminal's own handshake does.
 
+#![allow(
+    clippy::expect_used,
+    reason = "testkit-only card emulator; panics on invalid synthetic fixture"
+)]
+
 use std::collections::VecDeque;
 
 use elliptic_curve::Scalar;

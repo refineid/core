@@ -1,5 +1,10 @@
 //! Portable conformance scenarios for authenticated session rejection.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use std::collections::BTreeMap;
 
 use refineid_rapp::{

@@ -91,13 +91,6 @@ impl EmailAddress {
     /// [`EmailAddressError`] variants for empty input, length
     /// over 254 octets, missing or duplicated `@`, empty
     /// local/domain part, or any whitespace.
-    ///
-    /// # Panics
-    /// Never. The single `.expect()` on `str::split` relies on
-    /// the documented invariant that `split` always yields at
-    /// least one element (the first call to `.next()` is
-    /// guaranteed `Some`); this is a proven invariant of the
-    /// Rust stdlib, not an assumption about the input.
     pub fn new(s: &str) -> Result<Self, EmailAddressError> {
         const MAX_LEN: usize = 254;
         if s.is_empty() {
@@ -112,23 +105,10 @@ impl EmailAddress {
         if let Some((i, _)) = s.char_indices().find(|(_, c)| c.is_whitespace()) {
             return Err(EmailAddressError::Whitespace { at: i });
         }
-        // Single-pass split-at-@: counts and locates
-        // simultaneously. str::split always yields at least
-        // one element, so the .expect on the first .next is a
-        // proven stdlib invariant (see # Panics above).
-        let mut parts = s.split('@');
-        #[expect(
-            clippy::expect_used,
-            reason = "str::split is documented to always yield at least one element on any input (incl. empty); the expect documents that proven stdlib invariant."
-        )]
-        let local = parts
-            .next()
-            .expect("str::split always yields at least one element");
-        let Some(domain) = parts.next() else {
+        let Some((local, domain)) = s.split_once('@') else {
             return Err(EmailAddressError::NoAtSign);
         };
-        // Any further parts means more than one '@'.
-        if parts.next().is_some() {
+        if domain.contains('@') {
             let count = s.bytes().filter(|&b| b == b'@').count();
             return Err(EmailAddressError::MultipleAtSigns { count });
         }

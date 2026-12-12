@@ -3,6 +3,11 @@
 
 //! Integration tests for the `Noise_KK_25519_ChaChaPoly_SHA512` session handshake.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use std::collections::BTreeMap;
 
 use refineid_rapp::{

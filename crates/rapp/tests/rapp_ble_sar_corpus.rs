@@ -4,6 +4,11 @@
 //! Byte-exact replay of the RAPP v26.11.8 §5.3 BLE SAR corpus, generated
 //! independently of this crate.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_rapp::ble_sar::{BleSarError, BleSarReassembler, payload_capacity, segment};
 use serde::Deserialize;
 

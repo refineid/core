@@ -4,6 +4,11 @@
 //! Scripted-transport tests for the change and unblock flows through the
 //! public, scheme-resolving entry points.
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration test helpers panic on setup failure"
+)]
+
 use refineid_apdu::{
     CardTransport, CommandApdu, CredentialCommand, PinRetries, ResponseApdu, StatusWord,
     TransportOutcome,
