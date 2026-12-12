@@ -842,8 +842,8 @@ fn get_encrypted_nonce<T: CardTransport>(
     .into_apdu()?;
     let response = exchange_round(transport, password, &command, "GA-1 encrypted nonce")?;
 
-    let outer = BerTlv::<DynamicAuthData>::parse(&response.body)?;
-    let inner = BerTlv::<EncryptedNonce>::parse(outer.value())?;
+    let outer = BerTlv::<DynamicAuthData>::parse_exact(&response.body)?;
+    let inner = BerTlv::<EncryptedNonce>::parse_exact(outer.value())?;
     let length = inner.value().len();
     if length == 0 || length % AES_BLOCK != 0 || length > NONCE_MAX_LEN {
         return Err(PaceError::UnexpectedResponse(
@@ -893,8 +893,8 @@ fn map_nonce_and_key_agreement<C: PaceCurve, T: CardTransport>(
     }
     .into_apdu()?;
     let response = exchange_round(transport, password, &command, "GA-2 map nonce")?;
-    let outer = BerTlv::<DynamicAuthData>::parse(&response.body)?;
-    let card_y = BerTlv::<MappingDataOut>::parse(outer.value())?;
+    let outer = BerTlv::<DynamicAuthData>::parse_exact(&response.body)?;
+    let card_y = BerTlv::<MappingDataOut>::parse_exact(outer.value())?;
     let y_picc = Point::<C>::decode_uncompressed(card_y.value()).ok_or(PaceError::InvalidPoint)?;
     reject_reflection(&x_pcd_public, &y_picc)?;
 
@@ -919,8 +919,8 @@ fn map_nonce_and_key_agreement<C: PaceCurve, T: CardTransport>(
     }
     .into_apdu()?;
     let response = exchange_round(transport, password, &command, "GA-3 key agreement")?;
-    let outer = BerTlv::<DynamicAuthData>::parse(&response.body)?;
-    let card_v = BerTlv::<KeyAgreeOut>::parse(outer.value())?;
+    let outer = BerTlv::<DynamicAuthData>::parse_exact(&response.body)?;
+    let card_v = BerTlv::<KeyAgreeOut>::parse_exact(outer.value())?;
     let v_picc = Point::<C>::decode_uncompressed(card_v.value()).ok_or(PaceError::InvalidPoint)?;
     reject_reflection(&u_pcd_public, &v_picc)?;
 
@@ -959,8 +959,8 @@ pub(crate) fn run_mutual_authentication<C: PaceCurve, T: CardTransport>(
     .into_apdu()?;
     let response = exchange_round(transport, password, &command, "GA-4 mutual authentication")?;
 
-    let outer = BerTlv::<DynamicAuthData>::parse(&response.body)?;
-    let card_tag = BerTlv::<AuthTokenOut>::parse(outer.value())?;
+    let outer = BerTlv::<DynamicAuthData>::parse_exact(&response.body)?;
+    let card_tag = BerTlv::<AuthTokenOut>::parse_exact(outer.value())?;
     if card_tag.value().len() != AUTH_TOKEN_LEN {
         return Err(PaceError::UnexpectedResponse("card token wrong length"));
     }
@@ -2254,5 +2254,40 @@ mod tests {
             super::run_mutual_authentication(&mut transport, suite, &Password::Can(&can), state)
                 .expect_err("a tampered token fails the check");
         assert!(matches!(error, PaceError::AuthMismatch));
+    }
+
+    #[test]
+    fn mutual_authentication_rejects_trailing_bytes_on_outer_and_inner_tlv() {
+        const TRAILING_OCTET: u8 = 0x00;
+
+        let suite = generic(PaceDomain::BrainpoolP384r1, &access(citizen_card_access()));
+        let can = can();
+
+        let (state, shared_x) = mutual_auth_state();
+        let mut transport = mutual_auth_transport(suite, &state, &shared_x, None);
+        transport.response.body.push(TRAILING_OCTET);
+        let error =
+            super::run_mutual_authentication(&mut transport, suite, &Password::Can(&can), state)
+                .expect_err("trailing byte after outer DynamicAuthData must fail");
+        assert!(matches!(
+            error,
+            PaceError::Ber(refineid_ber::BerError::TrailingBytes)
+        ));
+
+        let (state, shared_x) = mutual_auth_state();
+        let mut transport = mutual_auth_transport(suite, &state, &shared_x, None);
+        let outer =
+            BerTlv::<DynamicAuthData>::parse_exact(&transport.response.body).expect("valid outer");
+        let mut inner_with_trailing = outer.value().to_vec();
+        inner_with_trailing.push(TRAILING_OCTET);
+        transport.response.body =
+            refineid_ber::tlv(TAG_DYNAMIC_AUTH, inner_with_trailing).expect("encodes");
+        let error =
+            super::run_mutual_authentication(&mut transport, suite, &Password::Can(&can), state)
+                .expect_err("trailing byte inside DynamicAuthData must fail");
+        assert!(matches!(
+            error,
+            PaceError::Ber(refineid_ber::BerError::TrailingBytes)
+        ));
     }
 }

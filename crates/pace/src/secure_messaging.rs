@@ -203,7 +203,15 @@ impl<T: CardTransport, O> SmTransport<T, O> {
     /// (Chip Authentication, BSI TR-03110-3 section 3.4) and reset the send
     /// sequence counter to [`Ssc::INITIAL`]. The previous [`Aes256Key`]s are
     /// dropped and zeroized in place.
-    pub(crate) fn rekey_from_shared_secret(&mut self, shared_secret: &[u8]) {
+    ///
+    /// Refuses to resurrect an already-poisoned channel.
+    pub(crate) fn rekey_from_shared_secret(
+        &mut self,
+        shared_secret: &[u8],
+    ) -> Result<(), SmError<T::Error>> {
+        if self.poisoned {
+            return Err(SmError::Poisoned);
+        }
         self.k_enc = crate::crypto::symmetric::kdf_aes256(
             shared_secret,
             crate::crypto::symmetric::KdfParam::Encryption,
@@ -213,7 +221,13 @@ impl<T: CardTransport, O> SmTransport<T, O> {
             crate::crypto::symmetric::KdfParam::Mac,
         );
         self.ssc = Ssc::INITIAL;
-        self.poisoned = false;
+        Ok(())
+    }
+
+    /// Permanently poison the channel so no subsequent transmit can use it
+    /// and [`Self::into_parts`] drops the session keys.
+    pub(crate) fn poison(&mut self) {
+        self.poisoned = true;
     }
 
     /// Drop the secure-messaging layer and return the raw transport.
@@ -274,7 +288,24 @@ impl<T: CardTransport, O> SmTransport<T, O> {
             .ok_or(SmError::Malformed("command is not a short-form case"))?;
 
         self.ssc.increment();
+        match self.wrap_with_current_ssc(sm_header, data, le) {
+            Ok(wrapped) => Ok(wrapped),
+            Err(error) => {
+                self.poisoned = true;
+                Err(error)
+            }
+        }
+    }
 
+    /// Complete command wrapping after `self.ssc` has been incremented. Any
+    /// error returned from here leaves the channel desynchronized with the
+    /// card, so the caller poisons the transport.
+    fn wrap_with_current_ssc(
+        &self,
+        sm_header: CommandHeader,
+        data: &[u8],
+        le: Option<u8>,
+    ) -> Result<(CommandHeader, Vec<u8>), SmError<T::Error>> {
         let cryptogram = if data.is_empty() {
             Vec::new()
         } else {
@@ -284,7 +315,7 @@ impl<T: CardTransport, O> SmTransport<T, O> {
                 .map_err(|_unaligned| {
                 SmError::Malformed("padded plaintext not block-aligned")
             })?;
-            let (tag, value) = if (instruction & INS_ODD_MASK) != 0 {
+            let (tag, value) = if (sm_header.instruction & INS_ODD_MASK) != 0 {
                 (TAG_CRYPTOGRAM_ODD, cipher.as_bytes().to_vec())
             } else {
                 let mut v = Vec::with_capacity(1_usize.saturating_add(cipher.as_bytes().len()));
@@ -339,43 +370,64 @@ impl<T: CardTransport, O> SmTransport<T, O> {
     fn unwrap(&mut self, response: &[u8]) -> Result<(Vec<u8>, StatusWord), SmError<T::Error>> {
         self.ssc.increment();
 
-        let mut cryptogram: Option<(u8, Vec<u8>)> = None;
-        let mut status: Option<Vec<u8>> = None;
-        let mut mac: Option<Vec<u8>> = None;
+        let mut cryptogram: Option<(u8, &[u8], &[u8])> = None;
+        let mut status: Option<(&[u8], &[u8])> = None;
+        let mut mac: Option<&[u8]> = None;
+        let mut offset = 0_usize;
 
         for parsed in BerTlvIter::new(response) {
             let tlv = parsed.map_err(|_ber| SmError::Malformed("response BER parse"))?;
+            let end = offset
+                .checked_add(tlv.size())
+                .ok_or(SmError::Malformed("response TLV bounds"))?;
+            let raw_tlv = response
+                .get(offset..end)
+                .ok_or(SmError::Malformed("response TLV bounds"))?;
+            offset = end;
+
             let tag = tlv.tag();
             if tag == u16::from(TAG_CRYPTOGRAM) || tag == u16::from(TAG_CRYPTOGRAM_ODD) {
-                cryptogram = Some((tag as u8, tlv.value().to_vec()));
+                if cryptogram.is_some() {
+                    return Err(SmError::Malformed("duplicate cryptogram object"));
+                }
+                if status.is_some() || mac.is_some() {
+                    return Err(SmError::Malformed("cryptogram object out of order"));
+                }
+                cryptogram = Some((tag as u8, tlv.value(), raw_tlv));
             } else if tag == u16::from(TAG_PROTECTED_STATUS) {
-                status = Some(tlv.value().to_vec());
+                if status.is_some() {
+                    return Err(SmError::Malformed("duplicate protected status object"));
+                }
+                if mac.is_some() {
+                    return Err(SmError::Malformed("protected status object out of order"));
+                }
+                status = Some((tlv.value(), raw_tlv));
             } else if tag == u16::from(TAG_MAC) {
-                mac = Some(tlv.value().to_vec());
+                if mac.is_some() {
+                    return Err(SmError::Malformed("duplicate authentication object"));
+                }
+                mac = Some(tlv.value());
+            } else {
+                return Err(SmError::Malformed("unexpected response object"));
             }
         }
 
-        let status = status.ok_or(SmError::Malformed("no protected status object"))?;
+        let (status_value, status_raw) =
+            status.ok_or(SmError::Malformed("no protected status object"))?;
         let mac = mac.ok_or(SmError::Malformed("no authentication object"))?;
-        let status_bytes: [u8; STATUS_LEN] = status
-            .as_slice()
+        let status_bytes: [u8; STATUS_LEN] = status_value
             .try_into()
             .map_err(|_len| SmError::Malformed("status object wrong length"))?;
         let mac_bytes: [u8; MAC_LEN] = mac
-            .as_slice()
             .try_into()
             .map_err(|_len| SmError::Malformed("authentication object wrong length"))?;
 
         let mut mac_input = Vec::new();
         mac_input.extend_from_slice(self.ssc.as_bytes());
-        if let Some((tag, ref value)) = cryptogram {
-            let object = refineid_ber::tlv(tag, value)
-                .map_err(|_too_long| SmError::Malformed("cryptogram too long to re-encode"))?;
-            mac_input.extend_from_slice(&object);
+        if let Some((_, _, raw_tlv)) = cryptogram {
+            mac_input.extend_from_slice(raw_tlv);
         }
-        let status_object = refineid_ber::tlv(TAG_PROTECTED_STATUS, &status)
-            .map_err(|_too_long| SmError::Malformed("status too long to re-encode"))?;
-        mac_input.extend_from_slice(&status_object);
+        mac_input.extend_from_slice(status_raw);
         let mac_input = iso7816_4_pad(&mac_input);
         let computed = aes256_cmac_truncated(self.k_mac.as_bytes(), &mac_input);
         let authenticated = bool::from(computed.as_bytes().ct_eq(mac_bytes.as_slice()));
@@ -384,7 +436,7 @@ impl<T: CardTransport, O> SmTransport<T, O> {
         }
 
         let body = match cryptogram {
-            Some((tag, value)) => {
+            Some((tag, value, _)) => {
                 let cipher_bytes = if tag == TAG_CRYPTOGRAM {
                     let (indicator, cipher) = value
                         .split_first()
@@ -394,7 +446,7 @@ impl<T: CardTransport, O> SmTransport<T, O> {
                     }
                     cipher
                 } else {
-                    &value[..]
+                    value
                 };
                 if !cipher_bytes.len().is_multiple_of(AES_BLOCK) {
                     return Err(SmError::Malformed("cryptogram not whole blocks"));
@@ -447,8 +499,13 @@ impl<T: CardTransport, O> SmTransport<T, O> {
     /// One protected exchange: wrap, transmit, authenticate.
     fn transmit_single(&mut self, plain: &[u8]) -> Result<TransportOutcome, SmError<T::Error>> {
         let (header, body) = self.wrap(plain)?;
-        let wrapped = CommandApdu::case_4(header, &body, SM_LE_ANY)
-            .map_err(|_too_long| SmError::CommandTooLong)?;
+        let wrapped = match CommandApdu::case_4(header, &body, SM_LE_ANY) {
+            Ok(command) => command,
+            Err(_too_long) => {
+                self.poisoned = true;
+                return Err(SmError::CommandTooLong);
+            }
+        };
         let raw = match self.inner.transmit(&wrapped) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -638,8 +695,14 @@ impl<T: CardTransport, O> CardTransport for SmTransport<T, O> {
         // credential command.
         let (header, body) = command.expose_wire(|plain| self.wrap(plain))?;
         let body = Zeroizing::new(body);
-        let wrapped_credential = CredentialCommand::from_protected_parts(header, &body, SM_LE_ANY)
-            .map_err(|_too_long| SmError::CommandTooLong)?;
+        let wrapped_credential =
+            match CredentialCommand::from_protected_parts(header, &body, SM_LE_ANY) {
+                Ok(wrapped) => wrapped,
+                Err(_too_long) => {
+                    self.poisoned = true;
+                    return Err(SmError::CommandTooLong);
+                }
+            };
         let raw = match self.inner.transmit_credential(wrapped_credential) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -1496,5 +1559,109 @@ mod tests {
             chained_body[chained_body.len() - super::MAC_LEN..]
                 != plain_body[plain_body.len() - super::MAC_LEN..]
         );
+    }
+
+    #[test]
+    fn command_too_long_after_ssc_increment_poisons_channel() {
+        const OVERSIZED_FILL: u8 = 0x42;
+        const OVERSIZED_PLAIN_LEN: usize = 240;
+
+        // Fits a plain short-form Case 3 command, but once padded,
+        // encrypted, and wrapped with cryptogram and MAC objects it exceeds
+        // the short-form maximum.
+        let oversized = vec![OVERSIZED_FILL; OVERSIZED_PLAIN_LEN];
+        let command = CommandApdu::case_3(
+            CommandHeader {
+                class: ApduClass::Plain,
+                instruction: DATA_INS,
+                p1: P_ZERO,
+                p2: P_ZERO,
+            },
+            &oversized,
+        )
+        .expect("plain 240-byte Case 3 encodes");
+        let mut terminal = SmTransport::new(Null, session());
+        assert!(matches!(
+            terminal.transmit(&command),
+            Err(SmError::CommandTooLong)
+        ));
+        let follow_up = CommandApdu::case_2(read_binary_header(), READ_LE_TWO);
+        assert!(matches!(
+            terminal.transmit(&follow_up),
+            Err(SmError::Poisoned)
+        ));
+        assert!(terminal.into_parts().1.is_none());
+    }
+
+    #[test]
+    fn unwrap_rejects_duplicate_status_duplicate_cryptogram_and_unknown_tag() {
+        const UNKNOWN_TAG: u8 = 0x9A;
+        const UNKNOWN_VALUE: u8 = 0x01;
+        const ONE_BLOCK_WITH_INDICATOR: usize = super::AES_BLOCK + 1;
+
+        let valid_body = card_odd_response(EXCHANGE_STEPS, RESPONSE_PAYLOAD, StatusWord::Success);
+        let [sw1, sw2] = success_bytes();
+
+        // Duplicate status object prepended to valid response.
+        let dup_status_tlv = refineid_ber::tlv(TAG_PROTECTED_STATUS, [sw1, sw2]).expect("encodes");
+        let mut dup_status = Vec::new();
+        dup_status.extend_from_slice(&dup_status_tlv);
+        dup_status.extend_from_slice(&valid_body);
+        let mut terminal = SmTransport::new(
+            FixedResponse {
+                response: Some(ResponseApdu {
+                    body: dup_status,
+                    sw1,
+                    sw2,
+                }),
+            },
+            session(),
+        );
+        let cmd = CommandApdu::case_2(read_binary_header(), READ_LE_TWO);
+        assert!(matches!(
+            terminal.transmit(&cmd),
+            Err(SmError::Malformed(_))
+        ));
+
+        // Unknown TLV appended to valid response.
+        let mut with_unknown = valid_body.clone();
+        with_unknown
+            .extend_from_slice(&refineid_ber::tlv(UNKNOWN_TAG, [UNKNOWN_VALUE]).expect("encodes"));
+        let mut terminal = SmTransport::new(
+            FixedResponse {
+                response: Some(ResponseApdu {
+                    body: with_unknown,
+                    sw1,
+                    sw2,
+                }),
+            },
+            session(),
+        );
+        assert!(matches!(
+            terminal.transmit(&cmd),
+            Err(SmError::Malformed(_))
+        ));
+
+        // Duplicate cryptogram carrying both even and odd cryptogram tags.
+        let mut dup_crypto = refineid_ber::tlv(
+            TAG_CRYPTOGRAM,
+            [super::PADDING_INDICATOR; ONE_BLOCK_WITH_INDICATOR],
+        )
+        .expect("encodes");
+        dup_crypto.extend_from_slice(&valid_body);
+        let mut terminal = SmTransport::new(
+            FixedResponse {
+                response: Some(ResponseApdu {
+                    body: dup_crypto,
+                    sw1,
+                    sw2,
+                }),
+            },
+            session(),
+        );
+        assert!(matches!(
+            terminal.transmit(&cmd),
+            Err(SmError::Malformed(_))
+        ));
     }
 }

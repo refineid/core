@@ -466,26 +466,29 @@ pub struct CpaceKc2Keys {
 
 impl CpaceKc2Keys {
     /// 64-byte pseudorandom key (PRK) from HKDF-Extract.
+    #[cfg(test)]
     #[must_use]
-    pub const fn prk(&self) -> &[u8; CPACE_PRK_SIZE] {
+    pub(crate) const fn prk(&self) -> &[u8; CPACE_PRK_SIZE] {
         &self.prk
     }
 
     /// 32-byte pre-shared key (PSK) for Noise_XXpsk3.
     #[must_use]
-    pub const fn psk(&self) -> &[u8; CPACE_PSK_SIZE] {
+    pub(crate) const fn psk(&self) -> &[u8; CPACE_PSK_SIZE] {
         &self.psk
     }
 
     /// 32-byte Initiator confirmation key ($K_A$).
+    #[cfg(test)]
     #[must_use]
-    pub const fn k_a(&self) -> &[u8; CPACE_CONFIRMATION_KEY_SIZE] {
+    pub(crate) const fn k_a(&self) -> &[u8; CPACE_CONFIRMATION_KEY_SIZE] {
         &self.k_a
     }
 
     /// 32-byte Responder confirmation key ($K_B$).
+    #[cfg(test)]
     #[must_use]
-    pub const fn k_b(&self) -> &[u8; CPACE_CONFIRMATION_KEY_SIZE] {
+    pub(crate) const fn k_b(&self) -> &[u8; CPACE_CONFIRMATION_KEY_SIZE] {
         &self.k_b
     }
 

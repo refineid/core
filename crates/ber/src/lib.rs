@@ -243,6 +243,9 @@ pub enum BerError {
         /// The tag actually parsed.
         got: u16,
     },
+    /// Extra bytes remained after the parsed TLV when an exact single
+    /// object was required.
+    TrailingBytes,
 }
 
 impl fmt::Display for BerError {
@@ -256,6 +259,7 @@ impl fmt::Display for BerError {
             Self::UnexpectedTag { expected, got } => {
                 write!(f, "BER: expected tag {expected:#X}, got {got:#X}")
             }
+            Self::TrailingBytes => f.write_str("BER: trailing bytes after TLV"),
         }
     }
 }
@@ -318,6 +322,18 @@ impl<'a, T: BerTag> BerTlv<'a, T> {
     /// [`BerError::UnexpectedTag`] when the tag does not match.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, BerError> {
         BerTlvAny::parse(bytes)?.expect::<T>()
+    }
+
+    /// Parse `bytes` as a single TLV whose tag must equal `T::TAG`,
+    /// rejecting any trailing bytes after the object.
+    ///
+    /// # Errors
+    ///
+    /// Structural [`BerError`] values from the underlying parse,
+    /// [`BerError::TrailingBytes`] when bytes remain after the TLV, or
+    /// [`BerError::UnexpectedTag`] when the tag does not match.
+    pub fn parse_exact(bytes: &'a [u8]) -> Result<Self, BerError> {
+        BerTlvAny::parse_exact(bytes)?.expect::<T>()
     }
 
     /// Value bytes, without the tag and length octets.
@@ -442,6 +458,20 @@ impl<'a> BerTlvAny<'a> {
             value,
             size: value_end,
         })
+    }
+
+    /// Parse `bytes` as a single TLV and reject any trailing bytes.
+    ///
+    /// # Errors
+    ///
+    /// All errors from [`Self::parse`], plus [`BerError::TrailingBytes`]
+    /// when `bytes` contains extra data after the parsed TLV.
+    pub fn parse_exact(bytes: &'a [u8]) -> Result<Self, BerError> {
+        let parsed = Self::parse(bytes)?;
+        if parsed.size != bytes.len() {
+            return Err(BerError::TrailingBytes);
+        }
+        Ok(parsed)
     }
 
     /// The parsed tag value.
@@ -924,5 +954,35 @@ mod tests {
             BerTlvAny::parse(&leading_zero),
             Err(BerError::UnsupportedLengthForm)
         ));
+    }
+
+    #[test]
+    fn parse_exact_accepts_exact_tlv_and_rejects_trailing_bytes() {
+        const TRAILING_OCTET: u8 = 0x00;
+
+        let exact = encoded(TAG_CONTEXT_0, &[FILLER]);
+        let parsed = BerTlvAny::parse_exact(&exact).expect("exact untyped parses");
+        assert_eq!(parsed.tag(), u16::from(TAG_CONTEXT_0));
+        assert_eq!(parsed.value(), &[FILLER]);
+
+        let mut with_trailing = exact.clone();
+        with_trailing.push(TRAILING_OCTET);
+        assert_eq!(
+            BerTlvAny::parse_exact(&with_trailing),
+            Err(BerError::TrailingBytes)
+        );
+
+        let seq_exact = encoded(
+            u8::try_from(<Sequence as BerTag>::TAG).expect("universal tag fits one byte"),
+            &[FILLER],
+        );
+        assert!(BerTlv::<Sequence>::parse_exact(&seq_exact).is_ok());
+
+        let mut seq_trailing = seq_exact;
+        seq_trailing.extend_from_slice(&exact);
+        assert_eq!(
+            BerTlv::<Sequence>::parse_exact(&seq_trailing),
+            Err(BerError::TrailingBytes)
+        );
     }
 }

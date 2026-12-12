@@ -123,6 +123,11 @@ pub fn run_chip_authentication_brainpool_p384<T: CardTransport, O>(
     let Some(q_picc) = Point::<BrainpoolP384r1>::decode_uncompressed(q_picc_uncompressed) else {
         return Ok(CaOutcome::UnsupportedCurve);
     };
+    let Ok(sfi) = Sfi::new(probe_sfi) else {
+        return Ok(CaOutcome::VerificationFailed {
+            detail: "invalid post-rekey probe SFI".to_owned(),
+        });
+    };
 
     let mse_data = refineid_ber::tlv(TAG_CA_MECHANISM_OR_KEY, proto_oid).map_err(|_| {
         CaError::Command(CommandDataError::TooLong {
@@ -189,13 +194,10 @@ pub fn run_chip_authentication_brainpool_p384<T: CardTransport, O>(
     let Some(k_x) = shared_point.x_coordinate() else {
         return Ok(CaOutcome::UnsupportedCurve);
     };
-    transport.rekey_from_shared_secret(k_x.as_slice());
+    transport
+        .rekey_from_shared_secret(k_x.as_slice())
+        .map_err(CaError::Transport)?;
 
-    let Ok(sfi) = Sfi::new(probe_sfi) else {
-        return Ok(CaOutcome::VerificationFailed {
-            detail: "invalid post-rekey probe SFI".to_owned(),
-        });
-    };
     let probe_apdu = ReadBinary {
         class: ApduClass::Plain,
         offset: ReadBinaryOffset::BySfi { sfi, offset: 0 },
@@ -207,16 +209,25 @@ pub fn run_chip_authentication_brainpool_p384<T: CardTransport, O>(
             Ok(resp) if resp.is_ok() => Ok(CaOutcome::Verified {
                 protocol_label: proto_label,
             }),
-            Ok(resp) => Ok(CaOutcome::VerificationFailed {
-                detail: format!("post-rekey probe returned {}", resp.status_word()),
-            }),
-            Err(state) => Ok(CaOutcome::VerificationFailed {
-                detail: format!("post-rekey probe state: {state}"),
-            }),
+            Ok(resp) => {
+                transport.poison();
+                Ok(CaOutcome::VerificationFailed {
+                    detail: format!("post-rekey probe returned {}", resp.status_word()),
+                })
+            }
+            Err(state) => {
+                transport.poison();
+                Ok(CaOutcome::VerificationFailed {
+                    detail: format!("post-rekey probe state: {state}"),
+                })
+            }
         },
-        Err(err) => Ok(CaOutcome::VerificationFailed {
-            detail: format!("{err}"),
-        }),
+        Err(err) => {
+            transport.poison();
+            Ok(CaOutcome::VerificationFailed {
+                detail: format!("{err}"),
+            })
+        }
     }
 }
 
@@ -258,6 +269,7 @@ mod tests {
         inner: OrganizationalCard,
         ca_scalar: NonZeroScalar<BrainpoolP384r1>,
         wrong_key: bool,
+        probe_status: StatusWord,
     }
 
     impl CaMockCard {
@@ -276,6 +288,7 @@ mod tests {
                 inner: OrganizationalCard::new(PASSWORD_REF_CAN, TEST_CAN.as_bytes(), Vec::new()),
                 ca_scalar,
                 wrong_key,
+                probe_status: StatusWord::Success,
             };
             (card, q_picc)
         }
@@ -325,7 +338,17 @@ mod tests {
                 return Ok(TransportOutcome::Response(reply));
             }
             assert_eq!(plain[HEADER_INS_INDEX], READ_BINARY_INS);
-            let resp = self.inner.wrap_response(&ok_response(PROBE_BODY))?;
+            let [sw1, sw2] = self.probe_status.as_u16().to_be_bytes();
+            let probe_reply = ResponseApdu {
+                body: if self.probe_status == StatusWord::Success {
+                    PROBE_BODY.to_vec()
+                } else {
+                    Vec::new()
+                },
+                sw1,
+                sw2,
+            };
+            let resp = self.inner.wrap_response(&probe_reply)?;
             Ok(TransportOutcome::Response(resp))
         }
 
@@ -378,5 +401,66 @@ mod tests {
         )
         .expect("CA executes");
         assert!(matches!(outcome, CaOutcome::VerificationFailed { .. }));
+        assert!(sm.into_parts().1.is_none());
+    }
+
+    #[test]
+    fn chip_authentication_poisons_channel_when_probe_returns_error_status() {
+        const SW_FILE_NOT_FOUND_SW1: u8 = 0x6A;
+        const SW_FILE_NOT_FOUND_SW2: u8 = 0x82;
+
+        let (mut card, q_picc) = CaMockCard::new(false);
+        card.probe_status = StatusWord::from_bytes(SW_FILE_NOT_FOUND_SW1, SW_FILE_NOT_FOUND_SW2);
+        let access = organizational_card_access();
+        let can = Can::reconstruct(UnvalidatedCan::from_owned_text(TEST_CAN.to_owned()))
+            .expect("valid CAN");
+        let session = run_pace(&mut card, &access, &can).expect("PACE succeeds");
+        let mut sm = SmTransport::new(card, session);
+        let outcome = run_chip_authentication_brainpool_p384(
+            &mut sm,
+            OID_CA_ECDH_AES256,
+            PROTOCOL_LABEL,
+            &q_picc,
+            DG1_PROBE_SFI,
+        )
+        .expect("CA executes");
+        assert!(matches!(outcome, CaOutcome::VerificationFailed { .. }));
+        assert!(sm.into_parts().1.is_none());
+    }
+
+    #[test]
+    fn chip_authentication_invalid_sfi_leaves_channel_untouched() {
+        const INVALID_PROBE_SFI: u8 = 0xFF;
+
+        let (mut card, q_picc) = CaMockCard::new(false);
+        let access = organizational_card_access();
+        let can = Can::reconstruct(UnvalidatedCan::from_owned_text(TEST_CAN.to_owned()))
+            .expect("valid CAN");
+        let session = run_pace(&mut card, &access, &can).expect("PACE succeeds");
+        let mut sm = SmTransport::new(card, session);
+        let outcome = run_chip_authentication_brainpool_p384(
+            &mut sm,
+            OID_CA_ECDH_AES256,
+            PROTOCOL_LABEL,
+            &q_picc,
+            INVALID_PROBE_SFI,
+        )
+        .expect("CA executes");
+        assert!(matches!(outcome, CaOutcome::VerificationFailed { .. }));
+        // Channel was never rekeyed or poisoned, so a subsequent valid CA succeeds.
+        let retry = run_chip_authentication_brainpool_p384(
+            &mut sm,
+            OID_CA_ECDH_AES256,
+            PROTOCOL_LABEL,
+            &q_picc,
+            DG1_PROBE_SFI,
+        )
+        .expect("valid CA succeeds after invalid-SFI rejection");
+        assert_eq!(
+            retry,
+            CaOutcome::Verified {
+                protocol_label: PROTOCOL_LABEL
+            }
+        );
     }
 }

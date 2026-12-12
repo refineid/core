@@ -29,7 +29,7 @@ pub const KK_HANDSHAKE_MESSAGE_SIZE: usize = X25519_KEY_SIZE + NOISE_TAG_SIZE;
 const NONCE_ZERO_PREFIX_LEN: usize = 4;
 
 /// Single cipher state holding a 32-byte key and 64-bit sequence counter.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct NoiseCipherState {
     key: Option<[u8; 32]>,
     nonce: u64,
@@ -73,6 +73,12 @@ impl NoiseCipherState {
         let Some(key) = self.key else {
             return Ok(plaintext.to_vec());
         };
+        // Noise Protocol Framework rev 34 section 5.1: nonce 2^64 - 1 is
+        // reserved and MUST NOT be used. Checking before encrypting also
+        // guarantees a failed retry can never reuse a nonce under this key.
+        if self.nonce == u64::MAX {
+            return Err(CryptoError::NoiseHandshake);
+        }
         // codeql[rust/hard-coded-cryptographic-value]: Noise spec fixes the 4-byte zero prefix before the 64-bit LE counter.
         let mut nonce_bytes = [0_u8; 12];
         nonce_bytes[NONCE_ZERO_PREFIX_LEN..].copy_from_slice(&self.nonce.to_le_bytes());
@@ -101,6 +107,9 @@ impl NoiseCipherState {
         let Some(key) = self.key else {
             return Ok(ciphertext.to_vec());
         };
+        if self.nonce == u64::MAX {
+            return Err(CryptoError::NoiseHandshake);
+        }
         if ciphertext.len() < NOISE_TAG_SIZE {
             return Err(CryptoError::NoiseHandshake);
         }
@@ -303,10 +312,19 @@ impl NoiseTransport {
         payload: &[u8],
         message: &mut [u8],
     ) -> Result<usize, CryptoError> {
-        let ciphertext = self.send.encrypt(&[], payload)?;
-        if message.len() < ciphertext.len() {
+        let required = if self.send.has_key() {
+            payload
+                .len()
+                .checked_add(NOISE_TAG_SIZE)
+                .ok_or(CryptoError::NoiseHandshake)?
+        } else {
+            payload.len()
+        };
+        if message.len() < required {
             return Err(CryptoError::NoiseHandshake);
         }
+        let ciphertext = self.send.encrypt(&[], payload)?;
+        debug_assert_eq!(ciphertext.len(), required);
         message[..ciphertext.len()].copy_from_slice(&ciphertext);
         Ok(ciphertext.len())
     }
@@ -320,10 +338,19 @@ impl NoiseTransport {
         payload: &[u8],
         message: &mut [u8],
     ) -> Result<usize, CryptoError> {
-        let plaintext = Zeroizing::new(self.receive.decrypt(&[], payload)?);
-        if message.len() < plaintext.len() {
+        let required = if self.receive.has_key() {
+            payload
+                .len()
+                .checked_sub(NOISE_TAG_SIZE)
+                .ok_or(CryptoError::NoiseHandshake)?
+        } else {
+            payload.len()
+        };
+        if message.len() < required {
             return Err(CryptoError::NoiseHandshake);
         }
+        let plaintext = Zeroizing::new(self.receive.decrypt(&[], payload)?);
+        debug_assert_eq!(plaintext.len(), required);
         message[..plaintext.len()].copy_from_slice(&plaintext);
         Ok(plaintext.len())
     }
@@ -593,5 +620,73 @@ impl KkHandshakeState {
             }
         }
         Ok(NoiseTransport::new(send, receive))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_KEY_A: [u8; 32] = [0x5A; 32];
+    const TEST_KEY_TX: [u8; 32] = [0x33; 32];
+    const TEST_KEY_RX: [u8; 32] = [0x44; 32];
+    const SAMPLE_CIPHERTEXT_LEN: usize = NOISE_TAG_SIZE + 5;
+    const SHORT_CIPHER_BUF_LEN: usize = 4;
+    const SHORT_PLAIN_BUF_LEN: usize = 3;
+    const FULL_BUF_LEN: usize = 64;
+
+    #[test]
+    fn cipher_state_refuses_reserved_max_nonce_without_encrypting() {
+        let mut state = NoiseCipherState::new();
+        state.initialize_key(TEST_KEY_A);
+        state.nonce = u64::MAX;
+        assert!(matches!(
+            state.encrypt(&[], b"hello"),
+            Err(CryptoError::NoiseHandshake)
+        ));
+        assert_eq!(state.nonce, u64::MAX);
+        assert!(matches!(
+            state.decrypt(&[], &[0_u8; SAMPLE_CIPHERTEXT_LEN]),
+            Err(CryptoError::NoiseHandshake)
+        ));
+        assert_eq!(state.nonce, u64::MAX);
+    }
+
+    #[test]
+    fn transport_short_buffer_preserves_nonce_state() {
+        let mut send_a = NoiseCipherState::new();
+        let mut recv_a = NoiseCipherState::new();
+        let mut send_b = NoiseCipherState::new();
+        let mut recv_b = NoiseCipherState::new();
+        send_a.initialize_key(TEST_KEY_TX);
+        recv_b.initialize_key(TEST_KEY_TX);
+        send_b.initialize_key(TEST_KEY_RX);
+        recv_a.initialize_key(TEST_KEY_RX);
+
+        let mut tx = NoiseTransport::new(send_a, recv_a);
+        let mut rx = NoiseTransport::new(send_b, recv_b);
+
+        let mut too_small = [0_u8; SHORT_CIPHER_BUF_LEN];
+        assert!(matches!(
+            tx.write_message(b"payload", &mut too_small),
+            Err(CryptoError::NoiseHandshake)
+        ));
+
+        let mut wire = [0_u8; FULL_BUF_LEN];
+        let n = tx
+            .write_message(b"payload", &mut wire)
+            .expect("retry with full buffer succeeds at nonce 0");
+
+        let mut too_small_plain = [0_u8; SHORT_PLAIN_BUF_LEN];
+        assert!(matches!(
+            rx.read_message(&wire[..n], &mut too_small_plain),
+            Err(CryptoError::NoiseHandshake)
+        ));
+
+        let mut plain = [0_u8; FULL_BUF_LEN];
+        let m = rx
+            .read_message(&wire[..n], &mut plain)
+            .expect("retry decrypt with full buffer succeeds at nonce 0");
+        assert_eq!(&plain[..m], b"payload");
     }
 }

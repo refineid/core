@@ -197,6 +197,13 @@ impl TransactionManager {
             if matches!(*slot, Slot::Busy) {
                 return Err(busy());
             }
+            if let Slot::Active(ref state, _) = *slot
+                && state.origin != request_origin
+            {
+                return Err(TransactionError::forbidden(
+                    "execute Origin does not match begin Origin",
+                ));
+            }
             let Slot::Active(state, _) = core::mem::replace(&mut *slot, Slot::Busy) else {
                 *slot = Slot::Idle;
                 if expired {
@@ -210,11 +217,6 @@ impl TransactionManager {
             slot: &self.slot,
             keep: false,
         };
-        if state.origin != request_origin {
-            return Err(TransactionError::forbidden(
-                "execute Origin does not match begin Origin",
-            ));
-        }
         let payload_bytes = jwe::decrypt(compact_jwe, &state.key)?;
         let value: serde_json::Value = serde_json::from_slice(&payload_bytes)
             .map_err(|_| TransactionError::bad_request("execute payload is not valid JSON"))?;
@@ -787,5 +789,44 @@ mod tests {
             .expect_err("wrong digest length fails");
         assert_eq!(err.code, crate::values::REASON_BAD_REQUEST);
         assert!(err.message.contains("SHA256 digest must be 32 bytes"));
+    }
+
+    #[test]
+    fn wrong_origin_execute_does_not_consume_active_transaction() {
+        let service = service();
+        let backend = backend();
+        let manager = TransactionManager::new();
+        let begin_jws = mint_jws(&service.key, &qualified_begin_payload(&service));
+        let answer = manager
+            .begin(begin_jws.as_bytes(), Some(ORIGIN), test_now(), &backend)
+            .expect("begin succeeds");
+        let key = shared_array(&service, &answer);
+
+        let valid_digest = [RAW_PAYLOAD_FILL; RAW_PAYLOAD_LENGTH];
+        let execute = format!(
+            "{{\"version\":\"1.3\",\"content\":\"{}\",\"contentType\":\"digest\",\"signatureType\":\"cms-pades\"}}",
+            base64::encode(&valid_digest)
+        );
+        let envelope = crate::jwe::encrypt(execute.as_bytes(), &key).expect("encrypts");
+
+        let wrong_origin_err = manager
+            .execute(
+                envelope.as_bytes(),
+                Some("https://attacker.example"),
+                test_now(),
+                &backend,
+            )
+            .expect_err("wrong origin is forbidden");
+        assert_eq!(wrong_origin_err.code, crate::values::REASON_FORBIDDEN);
+
+        let sealed = manager
+            .execute(envelope.as_bytes(), Some(ORIGIN), test_now(), &backend)
+            .expect("legitimate execute still succeeds after wrong-origin probe");
+        let plaintext = crate::jwe::decrypt(sealed.as_bytes(), &key).expect("decrypts");
+        let response: serde_json::Value = serde_json::from_slice(&plaintext).expect("JSON");
+        assert_eq!(
+            response.get("status").and_then(serde_json::Value::as_str),
+            Some("ok")
+        );
     }
 }
