@@ -293,6 +293,15 @@ fn read_phone_for_session(session: CkSessionHandle) -> Result<(), CkRv> {
     slot_id.map_or(Ok(()), read_phone_for_slot)
 }
 
+/// Catch any Rust panic before it crosses a PKCS#11 C ABI boundary,
+/// mapping it to [`CKR_GENERAL_ERROR`] instead of aborting the host
+/// process (e.g., Firefox / NSS).
+///
+/// Effective when the workspace builds with `panic = "unwind"`.
+pub fn catch_ffi_panic<F: FnOnce() -> CkRv>(body: F) -> CkRv {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).unwrap_or(CKR_GENERAL_ERROR)
+}
+
 /// `C_Initialize`: bring up module state (v2.40 s5.6.1).
 ///
 /// Accepts a NULL argument or a [`CkCInitializeArgs`] with or without
@@ -302,89 +311,95 @@ fn read_phone_for_session(session: CkSessionHandle) -> Result<(), CkRv> {
 /// [`CKF_LIBRARY_CANT_CREATE_OS_THREADS`] is set while an installed remote
 /// token source requires OS threads.
 unsafe extern "C" fn c_initialize(init_args: CkVoidPtr) -> CkRv {
-    if !init_args.is_null() {
-        let args_ptr = init_args.cast::<CkCInitializeArgs>();
-        // SAFETY: a non-NULL pInitArgs must point to a valid
-        // CK_C_INITIALIZE_ARGS per the caller contract.
-        let args = unsafe { args_ptr.read() };
-        if !args.p_reserved.is_null() {
-            return CKR_ARGUMENTS_BAD;
+    catch_ffi_panic(|| {
+        if !init_args.is_null() {
+            let args_ptr = init_args.cast::<CkCInitializeArgs>();
+            // SAFETY: a non-NULL pInitArgs must point to a valid
+            // CK_C_INITIALIZE_ARGS per the caller contract.
+            let args = unsafe { args_ptr.read() };
+            if !args.p_reserved.is_null() {
+                return CKR_ARGUMENTS_BAD;
+            }
+            if (args.flags & CKF_LIBRARY_CANT_CREATE_OS_THREADS) != 0
+                && crate::remote::installed()
+                    .is_some_and(crate::remote::RemoteTokenSource::requires_os_threads)
+            {
+                return CKR_NEED_TO_CREATE_THREADS;
+            }
+            // Both locking modes are accepted: this module serializes all
+            // state through a Rust Mutex, so it is safe whether or not the
+            // caller sets CKF_OS_LOCKING_OK and whether or not it supplies
+            // its own locking callbacks.
         }
-        if (args.flags & CKF_LIBRARY_CANT_CREATE_OS_THREADS) != 0
-            && crate::remote::installed()
-                .is_some_and(crate::remote::RemoteTokenSource::requires_os_threads)
-        {
-            return CKR_NEED_TO_CREATE_THREADS;
+        diag!("C_Initialize");
+        match lock_module() {
+            Ok(guard) if guard.is_some() => return CKR_CRYPTOKI_ALREADY_INITIALIZED,
+            Ok(_) => {}
+            Err(err) => return err,
         }
-        // Both locking modes are accepted: this module serializes all
-        // state through a Rust Mutex, so it is safe whether or not the
-        // caller sets CKF_OS_LOCKING_OK and whether or not it supplies
-        // its own locking callbacks.
-    }
-    diag!("C_Initialize");
-    match lock_module() {
-        Ok(guard) if guard.is_some() => return CKR_CRYPTOKI_ALREADY_INITIALIZED,
-        Ok(_) => {}
-        Err(err) => return err,
-    }
-    // Initializing asks the phone for nothing: the slot listing that
-    // follows is the caller's first question.
-    let remote = crate::remote::read_installed(Patience::AtOnce);
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    if guard.is_some() {
-        return CKR_CRYPTOKI_ALREADY_INITIALIZED;
-    }
-    *guard = Some(ModuleState::new(remote));
-    CKR_OK
+        // Initializing asks the phone for nothing: the slot listing that
+        // follows is the caller's first question.
+        let remote = crate::remote::read_installed(Patience::AtOnce);
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        if guard.is_some() {
+            return CKR_CRYPTOKI_ALREADY_INITIALIZED;
+        }
+        *guard = Some(ModuleState::new(remote));
+        CKR_OK
+    })
 }
 
 /// `C_Finalize`: tear down module state, dropping sessions and
 /// zeroizing any cached PIN1 (v2.40 s5.6.2).
 unsafe extern "C" fn c_finalize(reserved: CkVoidPtr) -> CkRv {
-    diag!("C_Finalize");
-    if !reserved.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    if guard.is_none() {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    }
-    if let Some(module) = guard.as_ref() {
-        module.clear_all_positive_pins();
-    }
-    *guard = None;
-    drop(guard);
-    crate::remote::reset_wake_gate();
-    if let Some(source) = crate::remote::installed() {
-        source.stop();
-    }
-    CKR_OK
+    catch_ffi_panic(|| {
+        diag!("C_Finalize");
+        if !reserved.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        if guard.is_none() {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        }
+        if let Some(module) = guard.as_ref() {
+            module.clear_all_positive_pins();
+        }
+        *guard = None;
+        drop(guard);
+        crate::remote::reset_wake_gate();
+        if let Some(source) = crate::remote::installed() {
+            source.stop();
+        }
+        CKR_OK
+    })
 }
 
 /// `C_GetInfo`: report cryptoki + library versions and identity
 /// (v2.40 s5.6.3).
 unsafe extern "C" fn c_get_info(info: CkInfoPtr) -> CkRv {
-    if info.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    let value = CkInfo {
-        cryptoki_version: CRYPTOKI_VERSION,
-        manufacturer_id: padded_field("RefineID"),
-        flags: 0,
-        library_description: padded_field("RefineID FINEID PKCS11"),
-        library_version: LIBRARY_VERSION,
-    };
-    // SAFETY: caller guarantees info is a writable CK_INFO pointer.
-    unsafe {
-        info.write(value);
-    }
-    CKR_OK
+    catch_ffi_panic(|| {
+        if info.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        let value = CkInfo {
+            cryptoki_version: CRYPTOKI_VERSION,
+            manufacturer_id: padded_field("RefineID"),
+            flags: 0,
+            library_description: padded_field("RefineID FINEID PKCS11"),
+            library_version: LIBRARY_VERSION,
+        };
+        // SAFETY: caller guarantees info is a writable CK_INFO pointer.
+        unsafe {
+            info.write(value);
+        }
+        CKR_OK
+    })
 }
 
 /// `C_GetFunctionList`: hand back a pointer to the static vtable
@@ -394,15 +409,17 @@ unsafe extern "C" fn c_get_info(info: CkInfoPtr) -> CkRv {
 /// `list` must be null or a valid, writable location for one
 /// `CK_FUNCTION_LIST_PTR`, per the PKCS#11 caller contract.
 pub unsafe extern "C" fn c_get_function_list(list: CkFunctionListPtrPtr) -> CkRv {
-    if list.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    // SAFETY: caller guarantees `list` is a writable location for one
-    // CK_FUNCTION_LIST_PTR; the static outlives every caller.
-    unsafe {
-        list.write(ptr::addr_of!(FUNCTION_LIST).cast_mut());
-    }
-    CKR_OK
+    catch_ffi_panic(|| {
+        if list.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        // SAFETY: caller guarantees `list` is a writable location for one
+        // CK_FUNCTION_LIST_PTR; the static outlives every caller.
+        unsafe {
+            list.write(ptr::addr_of!(FUNCTION_LIST).cast_mut());
+        }
+        CKR_OK
+    })
 }
 
 /// `C_GetSlotList`: enumerate slots, optionally only those with a
@@ -413,37 +430,39 @@ unsafe extern "C" fn c_get_slot_list(
     slot_list: CkSlotIdPtr,
     count: CkUlongPtr,
 ) -> CkRv {
-    if count.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    match lock_module() {
-        Ok(guard) if guard.is_none() => return CKR_CRYPTOKI_NOT_INITIALIZED,
-        Ok(_) => {}
-        Err(err) => return err,
-    }
-    let remote = crate::remote::read_installed(Patience::Wake);
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    module.refresh_slots(remote);
-    let only_present = token_present != 0;
-    let ids: Vec<CkSlotId> = module
-        .slot_ids()
-        .into_iter()
-        .filter(|id| !only_present || module.slot(*id).is_some_and(SlotRecord::card_present))
-        .collect();
-    drop(guard);
-    diag!(
-        "C_GetSlotList token_present={only_present} slots={}",
-        ids.len()
-    );
-    // SAFETY: caller guarantees `count` is a readable/writable
-    // CK_ULONG; when slot_list is non-NULL it holds `*count` entries.
-    unsafe { write_handle_list(slot_list, count, &ids) }
+    catch_ffi_panic(|| {
+        if count.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        match lock_module() {
+            Ok(guard) if guard.is_none() => return CKR_CRYPTOKI_NOT_INITIALIZED,
+            Ok(_) => {}
+            Err(err) => return err,
+        }
+        let remote = crate::remote::read_installed(Patience::Wake);
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        module.refresh_slots(remote);
+        let only_present = token_present != 0;
+        let ids: Vec<CkSlotId> = module
+            .slot_ids()
+            .into_iter()
+            .filter(|id| !only_present || module.slot(*id).is_some_and(SlotRecord::card_present))
+            .collect();
+        drop(guard);
+        diag!(
+            "C_GetSlotList token_present={only_present} slots={}",
+            ids.len()
+        );
+        // SAFETY: caller guarantees `count` is a readable/writable
+        // CK_ULONG; when slot_list is non-NULL it holds `*count` entries.
+        unsafe { write_handle_list(slot_list, count, &ids) }
+    })
 }
 
 /// Write a slice of [`CkSlotId`] into a caller array with the
@@ -489,122 +508,127 @@ unsafe fn write_handle_list(list: CkSlotIdPtr, count: CkUlongPtr, ids: &[CkSlotI
 
 /// `C_GetSlotInfo`: describe a slot / reader (v2.40 s5.5.6).
 unsafe extern "C" fn c_get_slot_info(slot_id: CkSlotId, info: CkSlotInfoPtr) -> CkRv {
-    if info.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    if let Err(err) = read_phone_for_slot(slot_id) {
-        return err;
-    }
-    let guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_ref() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(slot) = module.slot(slot_id) else {
-        return CKR_SLOT_ID_INVALID;
-    };
-    // Not CKF_HW_SLOT, although the reader is hardware: NSS gives a
-    // hardware slot an object cache (lib/pk11wrap/dev3hack.c,
-    // nssToken_CreateFromPK11SlotInfo) and answers trust lookups from
-    // it, but it never caches a trust record's CKA_SERIAL_NUMBER while
-    // its lookup template requires it (lib/dev/devutil.c nssTrustAttr,
-    // find_objects_in_array; lib/dev/devtoken.c
-    // nssToken_FindTrustForCertificate), so the trust records this
-    // module presents for the card's CA certificates would never be
-    // found. Without the flag NSS searches the token directly, and this
-    // module answers from its own card-read cache.
-    let mut flags = CKF_REMOVABLE_DEVICE;
-    if slot.card_present() {
-        flags |= CKF_TOKEN_PRESENT;
-    }
-    // The slot describes the physical reader, not this module:
-    // vendor and IFD version come from the reader driver's own
-    // attributes (mirrors OpenSC's init_slot_info). PC/SC exposes
-    // one VENDOR_IFD_VERSION value rather than a separate hardware /
-    // firmware pair, so report it in both PKCS#11 fields instead of
-    // throwing away the reader firmware value as 0.0.
-    let identity = slot.reader_identity();
-    let manufacturer = identity.vendor_name.clone().unwrap_or_default();
-    let hardware_version = identity
-        .ifd_version
-        .map_or(CkVersion { major: 0, minor: 0 }, |ifd| CkVersion {
-            major: ifd.major,
-            minor: ifd.minor,
-        });
-    let firmware_version = hardware_version;
-    let value = CkSlotInfo {
-        slot_description: padded_field(&slot.display_name()),
-        manufacturer_id: padded_field(&manufacturer),
-        flags,
-        hardware_version,
-        firmware_version,
-    };
-    drop(guard);
-    // SAFETY: caller guarantees info is a writable CK_SLOT_INFO.
-    unsafe {
-        info.write(value);
-    }
-    CKR_OK
+    catch_ffi_panic(|| {
+        if info.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        if let Err(err) = read_phone_for_slot(slot_id) {
+            return err;
+        }
+        let guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_ref() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(slot) = module.slot(slot_id) else {
+            return CKR_SLOT_ID_INVALID;
+        };
+        // Not CKF_HW_SLOT, although the reader is hardware: NSS gives a
+        // hardware slot an object cache (lib/pk11wrap/dev3hack.c,
+        // nssToken_CreateFromPK11SlotInfo) and answers trust lookups from
+        // it, but it never caches a trust record's CKA_SERIAL_NUMBER while
+        // its lookup template requires it (lib/dev/devutil.c nssTrustAttr,
+        // find_objects_in_array; lib/dev/devtoken.c
+        // nssToken_FindTrustForCertificate), so the trust records this
+        // module presents for the card's CA certificates would never be
+        // found. Without the flag NSS searches the token directly, and this
+        // module answers from its own card-read cache.
+        let mut flags = CKF_REMOVABLE_DEVICE;
+        if slot.card_present() {
+            flags |= CKF_TOKEN_PRESENT;
+        }
+        // The slot describes the physical reader, not this module:
+        // vendor and IFD version come from the reader driver's own
+        // attributes (mirrors OpenSC's init_slot_info). PC/SC exposes
+        // one VENDOR_IFD_VERSION value rather than a separate hardware /
+        // firmware pair, so report it in both PKCS#11 fields instead of
+        // throwing away the reader firmware value as 0.0.
+        let identity = slot.reader_identity();
+        let manufacturer = identity.vendor_name.clone().unwrap_or_default();
+        let hardware_version =
+            identity
+                .ifd_version
+                .map_or(CkVersion { major: 0, minor: 0 }, |ifd| CkVersion {
+                    major: ifd.major,
+                    minor: ifd.minor,
+                });
+        let firmware_version = hardware_version;
+        let value = CkSlotInfo {
+            slot_description: padded_field(&slot.display_name()),
+            manufacturer_id: padded_field(&manufacturer),
+            flags,
+            hardware_version,
+            firmware_version,
+        };
+        drop(guard);
+        // SAFETY: caller guarantees info is a writable CK_SLOT_INFO.
+        unsafe {
+            info.write(value);
+        }
+        CKR_OK
+    })
 }
 
 /// `C_GetTokenInfo`: describe the token in a slot (v2.40 s5.5.7).
 unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkTokenInfoPtr) -> CkRv {
-    diag!("C_GetTokenInfo slot={slot_id}");
-    if info.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    if let Err(err) = read_phone_for_slot(slot_id) {
-        return err;
-    }
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(slot) = module.slot(slot_id) else {
-        return CKR_SLOT_ID_INVALID;
-    };
-    let rv = if slot.card_present() {
-        let kind = slot.kind().clone();
-        let (serial, key_gate, profile) = match module.ensure_token(slot_id) {
-            Ok(objects) => (
-                objects.token_serial().to_owned(),
-                objects.key_gate(),
-                objects.session_profile().clone(),
-            ),
-            Err(error) => {
-                diag!("C_GetTokenInfo slot={slot_id} ensure_token error={error:#06x}");
-                return error;
-            }
-        };
-        drop(guard);
-        let pin1_status = match crate::token::card_pin1_status_with_profile(&kind, &profile) {
-            Ok(status) => status,
-            Err(error) => {
-                diag!("C_GetTokenInfo slot={slot_id} auth_status error={error:#06x}");
-                return error;
-            }
-        };
-        // SAFETY: caller guarantees info is a writable CK_TOKEN_INFO.
-        unsafe {
-            info.write(token_info_value(
-                &serial,
-                pin1_status,
-                key_gate,
-                profile.pin_scheme(),
-                profile.pin1_length_range(),
-            ));
+    catch_ffi_panic(|| {
+        diag!("C_GetTokenInfo slot={slot_id}");
+        if info.is_null() {
+            return CKR_ARGUMENTS_BAD;
         }
-        CKR_OK
-    } else {
-        CKR_TOKEN_NOT_PRESENT
-    };
-    diag!("C_GetTokenInfo slot={slot_id} rv={rv:#06x}");
-    rv
+        if let Err(err) = read_phone_for_slot(slot_id) {
+            return err;
+        }
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(slot) = module.slot(slot_id) else {
+            return CKR_SLOT_ID_INVALID;
+        };
+        let rv = if slot.card_present() {
+            let kind = slot.kind().clone();
+            let (serial, key_gate, profile) = match module.ensure_token(slot_id) {
+                Ok(objects) => (
+                    objects.token_serial().to_owned(),
+                    objects.key_gate(),
+                    objects.session_profile().clone(),
+                ),
+                Err(error) => {
+                    diag!("C_GetTokenInfo slot={slot_id} ensure_token error={error:#06x}");
+                    return error;
+                }
+            };
+            drop(guard);
+            let pin1_status = match crate::token::card_pin1_status_with_profile(&kind, &profile) {
+                Ok(status) => status,
+                Err(error) => {
+                    diag!("C_GetTokenInfo slot={slot_id} auth_status error={error:#06x}");
+                    return error;
+                }
+            };
+            // SAFETY: caller guarantees info is a writable CK_TOKEN_INFO.
+            unsafe {
+                info.write(token_info_value(
+                    &serial,
+                    pin1_status,
+                    key_gate,
+                    profile.pin_scheme(),
+                    profile.pin1_length_range(),
+                ));
+            }
+            CKR_OK
+        } else {
+            CKR_TOKEN_NOT_PRESENT
+        };
+        diag!("C_GetTokenInfo slot={slot_id} rv={rv:#06x}");
+        rv
+    })
 }
 
 /// Fixed token label for the authentication (PIN1) credential.
@@ -757,44 +781,46 @@ unsafe extern "C" fn c_get_mechanism_list(
     mechanism_list: CkMechanismTypePtr,
     count: CkUlongPtr,
 ) -> CkRv {
-    if count.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    let mechanism = match card_mechanism(slot_id) {
-        Ok(mechanism) => mechanism,
-        Err(err) => return err,
-    };
-    let types = [mechanism.ck_type()];
-    if mechanism_list.is_null() {
+    catch_ffi_panic(|| {
+        if count.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        let mechanism = match card_mechanism(slot_id) {
+            Ok(mechanism) => mechanism,
+            Err(err) => return err,
+        };
+        let types = [mechanism.ck_type()];
+        if mechanism_list.is_null() {
+            // SAFETY: caller guarantees count is writable.
+            unsafe {
+                count.write(ulong_from_usize(types.len()));
+            }
+            return CKR_OK;
+        }
+        // SAFETY: caller guarantees count is readable.
+        let capacity = usize_from_ulong(unsafe { count.read() });
+        if capacity < types.len() {
+            // SAFETY: caller guarantees count is writable.
+            unsafe {
+                count.write(ulong_from_usize(types.len()));
+            }
+            return CKR_BUFFER_TOO_SMALL;
+        }
+        for (index, mech) in types.iter().enumerate() {
+            // SAFETY: index < types.len() <= capacity.
+            let cell = unsafe { mechanism_list.add(index) };
+            // SAFETY: cell is a valid, writable CK_MECHANISM_TYPE per the
+            // bounds check above.
+            unsafe {
+                cell.write(*mech);
+            }
+        }
         // SAFETY: caller guarantees count is writable.
         unsafe {
             count.write(ulong_from_usize(types.len()));
         }
-        return CKR_OK;
-    }
-    // SAFETY: caller guarantees count is readable.
-    let capacity = usize_from_ulong(unsafe { count.read() });
-    if capacity < types.len() {
-        // SAFETY: caller guarantees count is writable.
-        unsafe {
-            count.write(ulong_from_usize(types.len()));
-        }
-        return CKR_BUFFER_TOO_SMALL;
-    }
-    for (index, mech) in types.iter().enumerate() {
-        // SAFETY: index < types.len() <= capacity.
-        let cell = unsafe { mechanism_list.add(index) };
-        // SAFETY: cell is a valid, writable CK_MECHANISM_TYPE per the
-        // bounds check above.
-        unsafe {
-            cell.write(*mech);
-        }
-    }
-    // SAFETY: caller guarantees count is writable.
-    unsafe {
-        count.write(ulong_from_usize(types.len()));
-    }
-    CKR_OK
+        CKR_OK
+    })
 }
 
 /// `C_GetMechanismInfo`: key-size bounds and capability flags for a
@@ -804,37 +830,39 @@ unsafe extern "C" fn c_get_mechanism_info(
     mechanism: CkMechanismType,
     info: CkMechanismInfoPtr,
 ) -> CkRv {
-    if info.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    let card_mech = match card_mechanism(slot_id) {
-        Ok(mechanism) => mechanism,
-        Err(err) => return err,
-    };
-    if Mechanism::from_ck_type(mechanism) != Some(card_mech) {
-        return CKR_MECHANISM_INVALID;
-    }
-    // The EC capability bits (v2.40 s11.7) name the curve family,
-    // parameter form, and point form this module actually emits;
-    // some consumers filter on CKF_EC_NAMEDCURVE before offering an
-    // EC key at all.
-    let (key_bits, flags) = match card_mech {
-        Mechanism::RsaPkcs => (RSA_KEY_BITS, CKF_SIGN),
-        Mechanism::Ecdsa => (
-            EC_KEY_BITS,
-            CKF_SIGN | CKF_EC_F_P | CKF_EC_NAMEDCURVE | CKF_EC_UNCOMPRESS,
-        ),
-    };
-    let value = CkMechanismInfo {
-        ul_min_key_size: key_bits,
-        ul_max_key_size: key_bits,
-        flags,
-    };
-    // SAFETY: caller guarantees info is a writable CK_MECHANISM_INFO.
-    unsafe {
-        info.write(value);
-    }
-    CKR_OK
+    catch_ffi_panic(|| {
+        if info.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        let card_mech = match card_mechanism(slot_id) {
+            Ok(mechanism) => mechanism,
+            Err(err) => return err,
+        };
+        if Mechanism::from_ck_type(mechanism) != Some(card_mech) {
+            return CKR_MECHANISM_INVALID;
+        }
+        // The EC capability bits (v2.40 s11.7) name the curve family,
+        // parameter form, and point form this module actually emits;
+        // some consumers filter on CKF_EC_NAMEDCURVE before offering an
+        // EC key at all.
+        let (key_bits, flags) = match card_mech {
+            Mechanism::RsaPkcs => (RSA_KEY_BITS, CKF_SIGN),
+            Mechanism::Ecdsa => (
+                EC_KEY_BITS,
+                CKF_SIGN | CKF_EC_F_P | CKF_EC_NAMEDCURVE | CKF_EC_UNCOMPRESS,
+            ),
+        };
+        let value = CkMechanismInfo {
+            ul_min_key_size: key_bits,
+            ul_max_key_size: key_bits,
+            flags,
+        };
+        // SAFETY: caller guarantees info is a writable CK_MECHANISM_INFO.
+        unsafe {
+            info.write(value);
+        }
+        CKR_OK
+    })
 }
 
 /// Resolve the sign mechanism for a slot's card by reading its
@@ -860,109 +888,117 @@ unsafe extern "C" fn c_open_session(
     _notify: CkNotify,
     session: CkSessionHandlePtr,
 ) -> CkRv {
-    if session.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    if flags & CKF_SERIAL_SESSION == 0 {
-        return CKR_SESSION_PARALLEL_NOT_SUPPORTED;
-    }
-    if let Err(err) = read_phone_for_slot(slot_id) {
-        return err;
-    }
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(slot) = module.slot(slot_id) else {
-        return CKR_SLOT_ID_INVALID;
-    };
-    if !slot.card_present() {
-        return CKR_TOKEN_NOT_PRESENT;
-    }
-    let handle = module.open_session(slot_id, flags);
-    drop(guard);
-    diag!("C_OpenSession slot={slot_id} flags={flags:#06x} session={handle}");
-    // SAFETY: caller guarantees session is a writable handle slot.
-    unsafe {
-        session.write(handle);
-    }
-    CKR_OK
+    catch_ffi_panic(|| {
+        if session.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        if flags & CKF_SERIAL_SESSION == 0 {
+            return CKR_SESSION_PARALLEL_NOT_SUPPORTED;
+        }
+        if let Err(err) = read_phone_for_slot(slot_id) {
+            return err;
+        }
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(slot) = module.slot(slot_id) else {
+            return CKR_SLOT_ID_INVALID;
+        };
+        if !slot.card_present() {
+            return CKR_TOKEN_NOT_PRESENT;
+        }
+        let handle = module.open_session(slot_id, flags);
+        drop(guard);
+        diag!("C_OpenSession slot={slot_id} flags={flags:#06x} session={handle}");
+        // SAFETY: caller guarantees session is a writable handle slot.
+        unsafe {
+            session.write(handle);
+        }
+        CKR_OK
+    })
 }
 
 /// `C_CloseSession`: close one session (v2.40 s5.6.2).
 unsafe extern "C" fn c_close_session(session: CkSessionHandle) -> CkRv {
-    diag!("C_CloseSession session={session}");
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let closed = module.close_session(session);
-    drop(guard);
-    if closed {
-        CKR_OK
-    } else {
-        CKR_SESSION_HANDLE_INVALID
-    }
+    catch_ffi_panic(|| {
+        diag!("C_CloseSession session={session}");
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let closed = module.close_session(session);
+        drop(guard);
+        if closed {
+            CKR_OK
+        } else {
+            CKR_SESSION_HANDLE_INVALID
+        }
+    })
 }
 
 /// `C_CloseAllSessions`: close every session on a slot (v2.40
 /// s5.6.3).
 unsafe extern "C" fn c_close_all_sessions(slot_id: CkSlotId) -> CkRv {
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    if module.slot(slot_id).is_none() {
-        return CKR_SLOT_ID_INVALID;
-    }
-    module.close_all_sessions(slot_id);
-    drop(guard);
-    CKR_OK
+    catch_ffi_panic(|| {
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        if module.slot(slot_id).is_none() {
+            return CKR_SLOT_ID_INVALID;
+        }
+        module.close_all_sessions(slot_id);
+        drop(guard);
+        CKR_OK
+    })
 }
 
 /// `C_GetSessionInfo`: report a session's slot, state, and flags
 /// (v2.40 s5.6.4).
 unsafe extern "C" fn c_get_session_info(session: CkSessionHandle, info: CkSessionInfoPtr) -> CkRv {
-    if info.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    if let Err(err) = read_phone_for_session(session) {
-        return err;
-    }
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(session_state_ref) = module.session(session) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    let slot_id = session_state_ref.slot_id();
-    let flags = session_state_ref.flags();
-    let logged_in = module.is_logged_in(slot_id);
-    let value = CkSessionInfo {
-        slot_id,
-        state: session_state(flags, logged_in),
-        flags,
-        ul_device_error: 0,
-    };
-    drop(guard);
-    // SAFETY: caller guarantees info is a writable CK_SESSION_INFO.
-    unsafe {
-        info.write(value);
-    }
-    CKR_OK
+    catch_ffi_panic(|| {
+        if info.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        if let Err(err) = read_phone_for_session(session) {
+            return err;
+        }
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(session_state_ref) = module.session(session) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        let slot_id = session_state_ref.slot_id();
+        let flags = session_state_ref.flags();
+        let logged_in = module.is_logged_in(slot_id);
+        let value = CkSessionInfo {
+            slot_id,
+            state: session_state(flags, logged_in),
+            flags,
+            ul_device_error: 0,
+        };
+        drop(guard);
+        // SAFETY: caller guarantees info is a writable CK_SESSION_INFO.
+        unsafe {
+            info.write(value);
+        }
+        CKR_OK
+    })
 }
 
 /// `C_Login`: store PIN1 for the token (`CKU_USER` only) (v2.40
@@ -976,82 +1012,84 @@ unsafe extern "C" fn c_login(
     pin_ptr: CkUtf8CharPtr,
     pin_len: CkUlong,
 ) -> CkRv {
-    if user_type != CKU_USER {
-        return CKR_USER_TYPE_INVALID;
-    }
-    if let Err(err) = read_phone_for_session(session) {
-        return err;
-    }
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(session_ref) = module.session(session) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    let slot_id = session_ref.slot_id();
-    let Some(kind) = module.slot_kind(slot_id).cloned() else {
-        return CKR_DEVICE_ERROR;
-    };
-    // Protected authentication path: PIN1 is never typed on or
-    // transmitted by this computer, and the phone is not contacted.
-    // The token requires no login and its objects are public, so the
-    // login changes only the session state the caller reads back.
-    // Reached only for a slot admitted from the host's source.
-    if kind.is_remote() {
-        if !module.slot(slot_id).is_some_and(SlotRecord::card_present) {
-            return CKR_TOKEN_NOT_PRESENT;
+    catch_ffi_panic(|| {
+        if user_type != CKU_USER {
+            return CKR_USER_TYPE_INVALID;
+        }
+        if let Err(err) = read_phone_for_session(session) {
+            return err;
+        }
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(session_ref) = module.session(session) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        let slot_id = session_ref.slot_id();
+        let Some(kind) = module.slot_kind(slot_id).cloned() else {
+            return CKR_DEVICE_ERROR;
+        };
+        // Protected authentication path: PIN1 is never typed on or
+        // transmitted by this computer, and the phone is not contacted.
+        // The token requires no login and its objects are public, so the
+        // login changes only the session state the caller reads back.
+        // Reached only for a slot admitted from the host's source.
+        if kind.is_remote() {
+            if !module.slot(slot_id).is_some_and(SlotRecord::card_present) {
+                return CKR_TOKEN_NOT_PRESENT;
+            }
+            if module.is_logged_in(slot_id) {
+                return CKR_USER_ALREADY_LOGGED_IN;
+            }
+            module.set_remote_logged_in(slot_id, true);
+            diag!("C_Login remote reader session={session} logged in via protected auth path");
+            return CKR_OK;
         }
         if module.is_logged_in(slot_id) {
             return CKR_USER_ALREADY_LOGGED_IN;
         }
-        module.set_remote_logged_in(slot_id, true);
-        diag!("C_Login remote reader session={session} logged in via protected auth path");
-        return CKR_OK;
-    }
-    if module.is_logged_in(slot_id) {
-        return CKR_USER_ALREADY_LOGGED_IN;
-    }
 
-    if pin_ptr.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    // Hard rule: neither PIN bytes nor PIN lengths are ever logged.
-    diag!("C_Login session={session} user_type={user_type}");
-    // SAFETY: pin_ptr is non-null (checked above) and the caller
-    // guarantees it points to `pin_len` bytes.
-    let caller_bytes = unsafe { caller_pin(pin_ptr, pin_len) };
+        if pin_ptr.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        // Hard rule: neither PIN bytes nor PIN lengths are ever logged.
+        diag!("C_Login session={session} user_type={user_type}");
+        // SAFETY: pin_ptr is non-null (checked above) and the caller
+        // guarantees it points to `pin_len` bytes.
+        let caller_bytes = unsafe { caller_pin(pin_ptr, pin_len) };
 
-    let pin1 = match PinBytes::new(caller_bytes) {
-        Ok(pin) => pin,
-        Err(error) => return classify_pin_error(error),
-    };
-    if let Err(_role_err) = pin1.validate_digits(PIN1_MIN_DIGITS, PIN1_MAX_DIGITS) {
-        return CKR_PIN_LEN_RANGE;
-    }
-    let profile = match module.ensure_token(slot_id) {
-        Ok(objects) => objects.session_profile().clone(),
-        Err(error) => return error,
-    };
-    if let Some(range) = profile.pin1_length_range()
-        && !range.contains(pin1.as_bytes().len())
-    {
-        return CKR_PIN_LEN_RANGE;
-    }
-    let pin_cache = match module.pin_cache(slot_id) {
-        Ok(cache) => cache,
-        Err(error) => return error,
-    };
-    drop(guard);
-    let rv = match crate::token::card_login_with_profile(&kind, &pin_cache, pin1, &profile) {
-        Ok(()) => CKR_OK,
-        Err(error) => error,
-    };
-    diag!("C_Login rv={rv:#06x}");
-    rv
+        let pin1 = match PinBytes::new(caller_bytes) {
+            Ok(pin) => pin,
+            Err(error) => return classify_pin_error(error),
+        };
+        if let Err(_role_err) = pin1.validate_digits(PIN1_MIN_DIGITS, PIN1_MAX_DIGITS) {
+            return CKR_PIN_LEN_RANGE;
+        }
+        let profile = match module.ensure_token(slot_id) {
+            Ok(objects) => objects.session_profile().clone(),
+            Err(error) => return error,
+        };
+        if let Some(range) = profile.pin1_length_range()
+            && !range.contains(pin1.as_bytes().len())
+        {
+            return CKR_PIN_LEN_RANGE;
+        }
+        let pin_cache = match module.pin_cache(slot_id) {
+            Ok(cache) => cache,
+            Err(error) => return error,
+        };
+        drop(guard);
+        let rv = match crate::token::card_login_with_profile(&kind, &pin_cache, pin1, &profile) {
+            Ok(()) => CKR_OK,
+            Err(error) => error,
+        };
+        diag!("C_Login rv={rv:#06x}");
+        rv
+    })
 }
 
 /// Classify a rejected PIN1 without disclosing its bytes: a
@@ -1071,30 +1109,32 @@ const fn classify_pin_error(error: PinRoleError) -> CkRv {
 
 /// `C_Logout`: destroy the token's held PIN1 (v2.40 s5.6.6).
 unsafe extern "C" fn c_logout(session: CkSessionHandle) -> CkRv {
-    diag!("C_Logout session={session}");
-    if let Err(err) = read_phone_for_session(session) {
-        return err;
-    }
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(session_ref) = module.session(session) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    let slot_id = session_ref.slot_id();
-    // A PIN1 out on an in-flight signature is the slot's login too; the
-    // logout destroys it, so the signature's settlement cannot bring it
-    // back.
-    if !module.is_logged_in(slot_id) {
-        return CKR_USER_NOT_LOGGED_IN;
-    }
-    module.logout(slot_id);
-    drop(guard);
-    CKR_OK
+    catch_ffi_panic(|| {
+        diag!("C_Logout session={session}");
+        if let Err(err) = read_phone_for_session(session) {
+            return err;
+        }
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(session_ref) = module.session(session) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        let slot_id = session_ref.slot_id();
+        // A PIN1 out on an in-flight signature is the slot's login too; the
+        // logout destroys it, so the signature's settlement cannot bring it
+        // back.
+        if !module.is_logged_in(slot_id) {
+            return CKR_USER_NOT_LOGGED_IN;
+        }
+        module.logout(slot_id);
+        drop(guard);
+        CKR_OK
+    })
 }
 
 /// Read one `C_FindObjects` / `C_GetAttributeValue` template into a
@@ -1137,46 +1177,48 @@ unsafe extern "C" fn c_find_objects_init(
     template: CkAttributePtr,
     count: CkUlong,
 ) -> CkRv {
-    // A NULL template is only legal for the match-everything search
-    // (count == 0); with a nonzero count it cannot describe `count`
-    // readable entries, so reject it before `read_template` walks it.
-    if template.is_null() && count != 0 {
-        return CKR_ARGUMENTS_BAD;
-    }
-    // SAFETY: caller guarantees `template`/`count` describe a valid
-    // attribute array; the NULL/nonzero-count combination was
-    // rejected above.
-    let parsed = unsafe { read_template(template, count) };
-    // Attribute types and value lengths only -- template values (an
-    // object class, a CKA_ID) stay out of the log.
-    diag!(
-        "C_FindObjectsInit session={session} template=[{}]",
-        describe_template(&parsed)
-    );
-    if let Err(err) = read_phone_for_session(session) {
-        return err;
-    }
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(slot_id) = module.session(session).map(Session::slot_id) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    let token = match module.ensure_token(slot_id) {
-        Ok(token) => token,
-        Err(err) => return err,
-    };
-    let matches = matching_handles(&token, &parsed);
-    let Some(session_mut) = module.session_mut(session) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    session_mut.begin_find(matches);
-    drop(guard);
-    CKR_OK
+    catch_ffi_panic(|| {
+        // A NULL template is only legal for the match-everything search
+        // (count == 0); with a nonzero count it cannot describe `count`
+        // readable entries, so reject it before `read_template` walks it.
+        if template.is_null() && count != 0 {
+            return CKR_ARGUMENTS_BAD;
+        }
+        // SAFETY: caller guarantees `template`/`count` describe a valid
+        // attribute array; the NULL/nonzero-count combination was
+        // rejected above.
+        let parsed = unsafe { read_template(template, count) };
+        // Attribute types and value lengths only -- template values (an
+        // object class, a CKA_ID) stay out of the log.
+        diag!(
+            "C_FindObjectsInit session={session} template=[{}]",
+            describe_template(&parsed)
+        );
+        if let Err(err) = read_phone_for_session(session) {
+            return err;
+        }
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(slot_id) = module.session(session).map(Session::slot_id) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        let token = match module.ensure_token(slot_id) {
+            Ok(token) => token,
+            Err(err) => return err,
+        };
+        let matches = matching_handles(&token, &parsed);
+        let Some(session_mut) = module.session_mut(session) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        session_mut.begin_find(matches);
+        drop(guard);
+        CKR_OK
+    })
 }
 
 /// Describe a find template for diagnostics: attribute types and value
@@ -1211,72 +1253,76 @@ unsafe extern "C" fn c_find_objects(
     max_count: CkUlong,
     count: CkUlongPtr,
 ) -> CkRv {
-    if object.is_null() || count.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    if let Err(err) = read_phone_for_session(session) {
-        return err;
-    }
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(slot_id) = module.session(session).map(Session::slot_id) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    // A token withdrawn since the search began has nothing more to
-    // find: its handles name nothing.
-    let withdrawn = !module.slot(slot_id).is_some_and(SlotRecord::card_present);
-    let Some(session_mut) = module.session_mut(session) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    if withdrawn {
-        session_mut.exhaust_find();
-    }
-    let Some(batch) = session_mut.next_find_batch(usize_from_ulong(max_count)) else {
-        return CKR_OPERATION_NOT_INITIALIZED;
-    };
-    drop(guard);
-    diag!("C_FindObjects session={session} returned={}", batch.len());
-    for (index, handle) in batch.iter().enumerate() {
-        // SAFETY: index < wanted <= max_count, so object.add(index)
-        // is within the caller's array.
-        let cell = unsafe { object.add(index) };
-        // SAFETY: cell is a valid, writable CK_OBJECT_HANDLE per the
-        // bounds check above.
-        unsafe {
-            cell.write(*handle);
+    catch_ffi_panic(|| {
+        if object.is_null() || count.is_null() {
+            return CKR_ARGUMENTS_BAD;
         }
-    }
-    // SAFETY: caller guarantees count is writable.
-    unsafe {
-        count.write(ulong_from_usize(batch.len()));
-    }
-    CKR_OK
+        if let Err(err) = read_phone_for_session(session) {
+            return err;
+        }
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(slot_id) = module.session(session).map(Session::slot_id) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        // A token withdrawn since the search began has nothing more to
+        // find: its handles name nothing.
+        let withdrawn = !module.slot(slot_id).is_some_and(SlotRecord::card_present);
+        let Some(session_mut) = module.session_mut(session) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        if withdrawn {
+            session_mut.exhaust_find();
+        }
+        let Some(batch) = session_mut.next_find_batch(usize_from_ulong(max_count)) else {
+            return CKR_OPERATION_NOT_INITIALIZED;
+        };
+        drop(guard);
+        diag!("C_FindObjects session={session} returned={}", batch.len());
+        for (index, handle) in batch.iter().enumerate() {
+            // SAFETY: index < wanted <= max_count, so object.add(index)
+            // is within the caller's array.
+            let cell = unsafe { object.add(index) };
+            // SAFETY: cell is a valid, writable CK_OBJECT_HANDLE per the
+            // bounds check above.
+            unsafe {
+                cell.write(*handle);
+            }
+        }
+        // SAFETY: caller guarantees count is writable.
+        unsafe {
+            count.write(ulong_from_usize(batch.len()));
+        }
+        CKR_OK
+    })
 }
 
 /// `C_FindObjectsFinal`: end a search (v2.40 s5.7.3).
 unsafe extern "C" fn c_find_objects_final(session: CkSessionHandle) -> CkRv {
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(session_mut) = module.session_mut(session) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    let had_find = session_mut.take_find();
-    drop(guard);
-    if had_find {
-        CKR_OK
-    } else {
-        CKR_OPERATION_NOT_INITIALIZED
-    }
+    catch_ffi_panic(|| {
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(session_mut) = module.session_mut(session) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        let had_find = session_mut.take_find();
+        drop(guard);
+        if had_find {
+            CKR_OK
+        } else {
+            CKR_OPERATION_NOT_INITIALIZED
+        }
+    })
 }
 
 /// `C_GetAttributeValue`: read object attributes with the two-call
@@ -1287,34 +1333,36 @@ unsafe extern "C" fn c_get_attribute_value(
     template: CkAttributePtr,
     count: CkUlong,
 ) -> CkRv {
-    if template.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    diag!("C_GetAttributeValue session={session} object={object} count={count}");
-    if let Err(err) = read_phone_for_session(session) {
-        return err;
-    }
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(slot_id) = module.session(session).map(Session::slot_id) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    let token = match module.ensure_token(slot_id) {
-        Ok(token) => token,
-        Err(err) => return err,
-    };
-    let Some(kind) = token.kind_of(object) else {
-        return CKR_OBJECT_HANDLE_INVALID;
-    };
-    drop(guard);
-    // SAFETY: caller guarantees `template`/`count` describe a valid,
-    // writable attribute array.
-    unsafe { fill_attributes(&token, kind, template, count) }
+    catch_ffi_panic(|| {
+        if template.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        diag!("C_GetAttributeValue session={session} object={object} count={count}");
+        if let Err(err) = read_phone_for_session(session) {
+            return err;
+        }
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(slot_id) = module.session(session).map(Session::slot_id) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        let token = match module.ensure_token(slot_id) {
+            Ok(token) => token,
+            Err(err) => return err,
+        };
+        let Some(kind) = token.kind_of(object) else {
+            return CKR_OBJECT_HANDLE_INVALID;
+        };
+        drop(guard);
+        // SAFETY: caller guarantees `template`/`count` describe a valid,
+        // writable attribute array.
+        unsafe { fill_attributes(&token, kind, template, count) }
+    })
 }
 
 /// Fill each template entry from the object's attributes, tracking
@@ -1421,50 +1469,52 @@ unsafe extern "C" fn c_sign_init(
     mechanism: CkMechanismPtr,
     key: CkObjectHandle,
 ) -> CkRv {
-    if mechanism.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    // SAFETY: caller guarantees mechanism is a valid CK_MECHANISM.
-    let requested = unsafe { mechanism.read() }.mechanism;
-    diag!("C_SignInit session={session} mechanism={requested:#06x}");
-    let Some(requested_mechanism) = Mechanism::from_ck_type(requested) else {
-        return CKR_MECHANISM_INVALID;
-    };
-    if let Err(err) = read_phone_for_session(session) {
-        return err;
-    }
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(slot_id) = module.session(session).map(Session::slot_id) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    if module
-        .session(session)
-        .is_some_and(Session::has_active_sign)
-    {
-        return CKR_OPERATION_ACTIVE;
-    }
-    let token = match module.ensure_token(slot_id) {
-        Ok(token) => token,
-        Err(err) => return err,
-    };
-    if token.kind_of(key) != Some(ObjectKind::PrivateKey) {
-        return CKR_KEY_HANDLE_INVALID;
-    }
-    if token.mechanism() != requested_mechanism {
-        return CKR_MECHANISM_INVALID;
-    }
-    let Some(session_mut) = module.session_mut(session) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    session_mut.begin_sign(requested_mechanism);
-    drop(guard);
-    CKR_OK
+    catch_ffi_panic(|| {
+        if mechanism.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        // SAFETY: caller guarantees mechanism is a valid CK_MECHANISM.
+        let requested = unsafe { mechanism.read() }.mechanism;
+        diag!("C_SignInit session={session} mechanism={requested:#06x}");
+        let Some(requested_mechanism) = Mechanism::from_ck_type(requested) else {
+            return CKR_MECHANISM_INVALID;
+        };
+        if let Err(err) = read_phone_for_session(session) {
+            return err;
+        }
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(slot_id) = module.session(session).map(Session::slot_id) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        if module
+            .session(session)
+            .is_some_and(Session::has_active_sign)
+        {
+            return CKR_OPERATION_ACTIVE;
+        }
+        let token = match module.ensure_token(slot_id) {
+            Ok(token) => token,
+            Err(err) => return err,
+        };
+        if token.kind_of(key) != Some(ObjectKind::PrivateKey) {
+            return CKR_KEY_HANDLE_INVALID;
+        }
+        if token.mechanism() != requested_mechanism {
+            return CKR_MECHANISM_INVALID;
+        }
+        let Some(session_mut) = module.session_mut(session) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        session_mut.begin_sign(requested_mechanism);
+        drop(guard);
+        CKR_OK
+    })
 }
 
 /// `C_Sign`: single-part sign on the card (v2.40 s5.9.2).
@@ -1487,144 +1537,146 @@ unsafe extern "C" fn c_sign(
     signature: CkBytePtr,
     signature_len: CkUlongPtr,
 ) -> CkRv {
-    if signature_len.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(session_ref) = module.session(session) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    let slot_id = session_ref.slot_id();
-    let Some(sign_state) = session_ref.sign_state() else {
-        return CKR_OPERATION_NOT_INITIALIZED;
-    };
-    let mechanism = sign_state.mechanism();
-    if signature.is_null() {
-        // SAFETY: signature_len is writable per the caller contract.
-        unsafe {
-            signature_len.write(ulong_from_usize(mechanism.signature_len()));
+    catch_ffi_panic(|| {
+        if signature_len.is_null() {
+            return CKR_ARGUMENTS_BAD;
         }
-        return CKR_OK;
-    }
-    // SAFETY: signature_len is readable per the caller contract.
-    let capacity = usize_from_ulong(unsafe { signature_len.read() });
-    if capacity < mechanism.signature_len() {
-        // SAFETY: signature_len is writable.
-        unsafe {
-            signature_len.write(ulong_from_usize(mechanism.signature_len()));
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(session_ref) = module.session(session) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        let slot_id = session_ref.slot_id();
+        let Some(sign_state) = session_ref.sign_state() else {
+            return CKR_OPERATION_NOT_INITIALIZED;
+        };
+        let mechanism = sign_state.mechanism();
+        if signature.is_null() {
+            // SAFETY: signature_len is writable per the caller contract.
+            unsafe {
+                signature_len.write(ulong_from_usize(mechanism.signature_len()));
+            }
+            return CKR_OK;
         }
-        return CKR_BUFFER_TOO_SMALL;
-    }
-    let Some(kind) = module.slot_kind(slot_id).cloned() else {
-        clear_sign(module, session);
-        return CKR_DEVICE_ERROR;
-    };
-    let pin_cache = match module.pin_cache(slot_id) {
-        Ok(cache) => cache,
-        Err(error) => {
+        // SAFETY: signature_len is readable per the caller contract.
+        let capacity = usize_from_ulong(unsafe { signature_len.read() });
+        if capacity < mechanism.signature_len() {
+            // SAFETY: signature_len is writable.
+            unsafe {
+                signature_len.write(ulong_from_usize(mechanism.signature_len()));
+            }
+            return CKR_BUFFER_TOO_SMALL;
+        }
+        let Some(kind) = module.slot_kind(slot_id).cloned() else {
             clear_sign(module, session);
-            return error;
-        }
-    };
-    let session_profile = if kind.is_remote() {
-        CardSessionProfile::Fineid
-    } else {
-        match module.ensure_token(slot_id) {
-            Ok(objects) => objects.session_profile().clone(),
+            return CKR_DEVICE_ERROR;
+        };
+        let pin_cache = match module.pin_cache(slot_id) {
+            Ok(cache) => cache,
             Err(error) => {
                 clear_sign(module, session);
                 return error;
             }
-        }
-    };
-    // A phone-served token signs with the key its certificate names;
-    // the key is decided here, under the lock, from the cached objects.
-    let remote_key = if kind.is_remote() {
-        match module
-            .ensure_token(slot_id)
-            .and_then(|token| token.remote_key())
-        {
-            Ok(key) => Some(key),
-            Err(error) => {
-                clear_sign(module, session);
-                return error;
+        };
+        let session_profile = if kind.is_remote() {
+            CardSessionProfile::Fineid
+        } else {
+            match module.ensure_token(slot_id) {
+                Ok(objects) => objects.session_profile().clone(),
+                Err(error) => {
+                    clear_sign(module, session);
+                    return error;
+                }
             }
-        }
-    } else {
-        None
-    };
-    // The sign operation is single-shot: terminate it now, before the
-    // card round trip, so the module lock is not held across card IO
-    // (an unrelated PKCS#11 call must not block on the card).
-    clear_sign(module, session);
-    drop(guard);
-    let input_len = usize_from_ulong(data_len);
-    let input = if data.is_null() || input_len == 0 {
-        Vec::new()
-    } else {
-        // SAFETY: data points to `data_len` readable bytes per the
-        // caller contract.
-        unsafe { core::slice::from_raw_parts(data, input_len) }.to_vec()
-    };
-    diag!("C_Sign session={session} data_len={input_len}");
-    let outcome = match (&kind, remote_key) {
-        (
-            SlotKind::Remote {
-                pair_id, context, ..
+        };
+        // A phone-served token signs with the key its certificate names;
+        // the key is decided here, under the lock, from the cached objects.
+        let remote_key = if kind.is_remote() {
+            match module
+                .ensure_token(slot_id)
+                .and_then(|token| token.remote_key())
+            {
+                Ok(key) => Some(key),
+                Err(error) => {
+                    clear_sign(module, session);
+                    return error;
+                }
+            }
+        } else {
+            None
+        };
+        // The sign operation is single-shot: terminate it now, before the
+        // card round trip, so the module lock is not held across card IO
+        // (an unrelated PKCS#11 call must not block on the card).
+        clear_sign(module, session);
+        drop(guard);
+        let input_len = usize_from_ulong(data_len);
+        let input = if data.is_null() || input_len == 0 {
+            Vec::new()
+        } else {
+            // SAFETY: data points to `data_len` readable bytes per the
+            // caller contract.
+            unsafe { core::slice::from_raw_parts(data, input_len) }.to_vec()
+        };
+        diag!("C_Sign session={session} data_len={input_len}");
+        let outcome = match (&kind, remote_key) {
+            (
+                SlotKind::Remote {
+                    pair_id, context, ..
+                },
+                Some(key),
+            ) => match crate::remote::installed() {
+                Some(source) => {
+                    crate::token::remote_card_sign(source, pair_id, key, context, mechanism, &input)
+                }
+                None => Err(CKR_DEVICE_REMOVED),
             },
-            Some(key),
-        ) => match crate::remote::installed() {
-            Some(source) => {
-                crate::token::remote_card_sign(source, pair_id, key, context, mechanism, &input)
+            (SlotKind::Remote { .. }, None) => Err(CKR_DEVICE_ERROR),
+            (SlotKind::Local { .. }, _) => crate::token::card_sign_with_profile(
+                &kind,
+                &pin_cache,
+                mechanism,
+                &input,
+                &session_profile,
+            ),
+        };
+        let rv = match outcome {
+            Ok(bytes) => {
+                // The module lock was dropped across the card round trip,
+                // so another thread may have closed this session (or torn
+                // the module down) while the card signed. Re-validate the
+                // handle before writing into the caller's buffer: a
+                // signature must not be delivered into a context the
+                // caller already tore down (v2.40 [`CKR_SESSION_CLOSED`]:
+                // "the session was closed during the execution").
+                let guard = match lock_module() {
+                    Ok(guard) => guard,
+                    Err(err) => return err,
+                };
+                let Some(module) = guard.as_ref() else {
+                    return CKR_CRYPTOKI_NOT_INITIALIZED;
+                };
+                if module.session(session).is_none() {
+                    return CKR_SESSION_CLOSED;
+                }
+                drop(guard);
+                // SAFETY: signature has capacity >= mechanism length >=
+                // bytes.len(), and signature_len is writable.
+                unsafe { deliver_bytes(signature, signature_len, &bytes) }
             }
-            None => Err(CKR_DEVICE_REMOVED),
-        },
-        (SlotKind::Remote { .. }, None) => Err(CKR_DEVICE_ERROR),
-        (SlotKind::Local { .. }, _) => crate::token::card_sign_with_profile(
-            &kind,
-            &pin_cache,
-            mechanism,
-            &input,
-            &session_profile,
-        ),
-    };
-    let rv = match outcome {
-        Ok(bytes) => {
-            // The module lock was dropped across the card round trip,
-            // so another thread may have closed this session (or torn
-            // the module down) while the card signed. Re-validate the
-            // handle before writing into the caller's buffer: a
-            // signature must not be delivered into a context the
-            // caller already tore down (v2.40 [`CKR_SESSION_CLOSED`]:
-            // "the session was closed during the execution").
-            let guard = match lock_module() {
-                Ok(guard) => guard,
-                Err(err) => return err,
-            };
-            let Some(module) = guard.as_ref() else {
-                return CKR_CRYPTOKI_NOT_INITIALIZED;
-            };
-            if module.session(session).is_none() {
-                return CKR_SESSION_CLOSED;
-            }
-            drop(guard);
-            // SAFETY: signature has capacity >= mechanism length >=
-            // bytes.len(), and signature_len is writable.
-            unsafe { deliver_bytes(signature, signature_len, &bytes) }
-        }
-        // `card_sign` destructively checks the held PIN1 out before its
-        // VERIFY; it comes back only when the card accepted it and
-        // stayed in the reader, or left the VERIFY unanswered.
-        Err(err) => err,
-    };
-    diag!("C_Sign rv={rv:#06x}");
-    rv
+            // `card_sign` destructively checks the held PIN1 out before its
+            // VERIFY; it comes back only when the card accepted it and
+            // stayed in the reader, or left the VERIFY unanswered.
+            Err(err) => err,
+        };
+        diag!("C_Sign rv={rv:#06x}");
+        rv
+    })
 }
 
 /// `C_SetPIN` (login-only build): PIN change is gated off until the
@@ -1656,76 +1708,80 @@ unsafe extern "C" fn c_set_pin(
     new_pin: CkUtf8CharPtr,
     new_len: CkUlong,
 ) -> CkRv {
-    if old_pin.is_null() || new_pin.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    // SAFETY: old_pin is non-null (checked above) and the caller
-    // guarantees it points to `old_len` octets; `caller_pin` reads at
-    // most `PIN_READ_LIMIT` octets straight into zeroizing `PinBytes`
-    // without logging (PIN secrecy rule).
-    let current = match PinBytes::new(unsafe { caller_pin(old_pin, old_len) }) {
-        Ok(pin) => pin,
-        Err(error) => return classify_pin_error(error),
-    };
-    // SAFETY: new_pin is non-null (checked above) and the caller
-    // guarantees it points to `new_len` octets; same bounded,
-    // zeroizing, never-logged handling.
-    let new = match PinBytes::new(unsafe { caller_pin(new_pin, new_len) }) {
-        Ok(pin) => pin,
-        Err(error) => return classify_pin_error(error),
-    };
-    if let Err(_role_err) = current.validate_digits(PIN1_MIN_DIGITS, PIN1_MAX_DIGITS) {
-        return CKR_PIN_LEN_RANGE;
-    }
-    if let Err(_role_err) = new.validate_digits(PIN1_MIN_DIGITS, PIN1_MAX_DIGITS) {
-        return CKR_PIN_LEN_RANGE;
-    }
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(session_ref) = module.session(session) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    let slot_id = session_ref.slot_id();
-    let Some(kind) = module.slot_kind(slot_id).cloned() else {
-        return CKR_DEVICE_ERROR;
-    };
-    // Invalidate the cached login PIN1 *before* the card round trip.
-    // The module re-verifies the cached PIN inside every sign; once
-    // CHANGE REFERENCE DATA runs, the old cached value is dead, so a
-    // stale cache would make each later sign re-verify the wrong PIN
-    // and burn a retry per operation -- straight to a lockout. On
-    // 2026 cards that lockout is unrecoverable, so this invalidation
-    // is a card-safety measure, not a nicety. Dropping the login
-    // (rather than replacing it with the new value) forces a fresh
-    // C_Login with the new PIN, so the module never *assumes* a PIN
-    // it has not seen the card accept via a real VERIFY.
-    module.logout(slot_id);
-    // PIN1 for a paired device lives in that device's protected
-    // storage; this computer has no PIN1 to change.
-    let Some(reader) = kind.local_reader().cloned() else {
-        return CKR_FUNCTION_NOT_SUPPORTED;
-    };
-    let profile = match module.ensure_token(slot_id) {
-        Ok(objects) => objects.session_profile().clone(),
-        Err(error) => return error,
-    };
-    if let Some(range) = profile.pin1_length_range()
-        && !range.contains(new.as_bytes().len())
-    {
-        return CKR_PIN_LEN_RANGE;
-    }
-    // Drop the lock before card IO (an unrelated PKCS#11 call must
-    // not block on the card round trip).
-    drop(guard);
-    if let Err(err) = crate::token::card_change_pin1_with_profile(&reader, current, new, &profile) {
-        return err;
-    }
-    CKR_OK
+    catch_ffi_panic(|| {
+        if old_pin.is_null() || new_pin.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        // SAFETY: old_pin is non-null (checked above) and the caller
+        // guarantees it points to `old_len` octets; `caller_pin` reads at
+        // most `PIN_READ_LIMIT` octets straight into zeroizing `PinBytes`
+        // without logging (PIN secrecy rule).
+        let current = match PinBytes::new(unsafe { caller_pin(old_pin, old_len) }) {
+            Ok(pin) => pin,
+            Err(error) => return classify_pin_error(error),
+        };
+        // SAFETY: new_pin is non-null (checked above) and the caller
+        // guarantees it points to `new_len` octets; same bounded,
+        // zeroizing, never-logged handling.
+        let new = match PinBytes::new(unsafe { caller_pin(new_pin, new_len) }) {
+            Ok(pin) => pin,
+            Err(error) => return classify_pin_error(error),
+        };
+        if let Err(_role_err) = current.validate_digits(PIN1_MIN_DIGITS, PIN1_MAX_DIGITS) {
+            return CKR_PIN_LEN_RANGE;
+        }
+        if let Err(_role_err) = new.validate_digits(PIN1_MIN_DIGITS, PIN1_MAX_DIGITS) {
+            return CKR_PIN_LEN_RANGE;
+        }
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(session_ref) = module.session(session) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        let slot_id = session_ref.slot_id();
+        let Some(kind) = module.slot_kind(slot_id).cloned() else {
+            return CKR_DEVICE_ERROR;
+        };
+        // Invalidate the cached login PIN1 *before* the card round trip.
+        // The module re-verifies the cached PIN inside every sign; once
+        // CHANGE REFERENCE DATA runs, the old cached value is dead, so a
+        // stale cache would make each later sign re-verify the wrong PIN
+        // and burn a retry per operation -- straight to a lockout. On
+        // 2026 cards that lockout is unrecoverable, so this invalidation
+        // is a card-safety measure, not a nicety. Dropping the login
+        // (rather than replacing it with the new value) forces a fresh
+        // C_Login with the new PIN, so the module never *assumes* a PIN
+        // it has not seen the card accept via a real VERIFY.
+        module.logout(slot_id);
+        // PIN1 for a paired device lives in that device's protected
+        // storage; this computer has no PIN1 to change.
+        let Some(reader) = kind.local_reader().cloned() else {
+            return CKR_FUNCTION_NOT_SUPPORTED;
+        };
+        let profile = match module.ensure_token(slot_id) {
+            Ok(objects) => objects.session_profile().clone(),
+            Err(error) => return error,
+        };
+        if let Some(range) = profile.pin1_length_range()
+            && !range.contains(new.as_bytes().len())
+        {
+            return CKR_PIN_LEN_RANGE;
+        }
+        // Drop the lock before card IO (an unrelated PKCS#11 call must
+        // not block on the card round trip).
+        drop(guard);
+        if let Err(err) =
+            crate::token::card_change_pin1_with_profile(&reader, current, new, &profile)
+        {
+            return err;
+        }
+        CKR_OK
+    })
 }
 
 /// Clear a session's active sign operation, ignoring an unknown
@@ -1750,34 +1806,36 @@ unsafe extern "C" fn c_wait_for_slot_event(
     slot: CkSlotIdPtr,
     _reserved: CkVoidPtr,
 ) -> CkRv {
-    if flags & CKF_DONT_BLOCK == 0 {
-        return CKR_FUNCTION_NOT_SUPPORTED;
-    }
-    if slot.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    // A non-blocking poll reads the phone without waiting for it.
-    let remote = crate::remote::read_installed(Patience::AtOnce);
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    module.refresh_slots(remote);
-    let event = module.take_slot_event();
-    drop(guard);
-    let Some(slot_id) = event else {
-        return CKR_NO_EVENT;
-    };
-    diag!("C_WaitForSlotEvent slot={slot_id}");
-    // SAFETY: caller guarantees `slot` is a writable CK_SLOT_ID
-    // location (checked non-NULL above).
-    unsafe {
-        slot.write(slot_id);
-    }
-    CKR_OK
+    catch_ffi_panic(|| {
+        if flags & CKF_DONT_BLOCK == 0 {
+            return CKR_FUNCTION_NOT_SUPPORTED;
+        }
+        if slot.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        // A non-blocking poll reads the phone without waiting for it.
+        let remote = crate::remote::read_installed(Patience::AtOnce);
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        module.refresh_slots(remote);
+        let event = module.take_slot_event();
+        drop(guard);
+        let Some(slot_id) = event else {
+            return CKR_NO_EVENT;
+        };
+        diag!("C_WaitForSlotEvent slot={slot_id}");
+        // SAFETY: caller guarantees `slot` is a writable CK_SLOT_ID
+        // location (checked non-NULL above).
+        unsafe {
+            slot.write(slot_id);
+        }
+        CKR_OK
+    })
 }
 
 // ---- Unsupported-function stubs ----
@@ -1796,7 +1854,7 @@ unsafe extern "C" fn c_init_token(
     _pin_len: CkUlong,
     _label: CkUtf8CharPtr,
 ) -> CkRv {
-    CKR_TOKEN_WRITE_PROTECTED
+    catch_ffi_panic(|| CKR_TOKEN_WRITE_PROTECTED)
 }
 
 /// `C_InitPIN` stub: PIN management is out of scope.
@@ -1983,7 +2041,7 @@ unsafe extern "C" fn c_digest_update(
 /// `C_DigestKey` stub: no key on this token can be digested, which
 /// v2.40 names [`CKR_KEY_INDIGESTIBLE`].
 unsafe extern "C" fn c_digest_key(_session: CkSessionHandle, _key: CkObjectHandle) -> CkRv {
-    CKR_KEY_INDIGESTIBLE
+    catch_ffi_panic(|| CKR_KEY_INDIGESTIBLE)
 }
 
 /// `C_DigestFinal` stub: digesting is out of scope.
@@ -2022,7 +2080,7 @@ unsafe extern "C" fn c_sign_recover_init(
     _mechanism: CkMechanismPtr,
     _key: CkObjectHandle,
 ) -> CkRv {
-    CKR_KEY_FUNCTION_NOT_PERMITTED
+    catch_ffi_panic(|| CKR_KEY_FUNCTION_NOT_PERMITTED)
 }
 
 /// `C_SignRecover` stub: sign-recover is out of scope.
@@ -2045,47 +2103,49 @@ unsafe extern "C" fn c_verify_init(
     mechanism: CkMechanismPtr,
     key: CkObjectHandle,
 ) -> CkRv {
-    if mechanism.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
-    // SAFETY: caller guarantees mechanism is a valid CK_MECHANISM.
-    let requested = unsafe { mechanism.read() }.mechanism;
-    diag!("C_VerifyInit session={session} mechanism={requested:#06x}");
-    let Some(requested_mechanism) = Mechanism::from_ck_type(requested) else {
-        return CKR_MECHANISM_INVALID;
-    };
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(slot_id) = module.session(session).map(Session::slot_id) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    if module
-        .session(session)
-        .is_some_and(Session::has_active_verify)
-    {
-        return CKR_OPERATION_ACTIVE;
-    }
-    let token = match module.ensure_token(slot_id) {
-        Ok(token) => token,
-        Err(err) => return err,
-    };
-    if token.kind_of(key) != Some(ObjectKind::PublicKey) {
-        return CKR_KEY_HANDLE_INVALID;
-    }
-    if token.mechanism() != requested_mechanism {
-        return CKR_MECHANISM_INVALID;
-    }
-    let Some(session_mut) = module.session_mut(session) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    session_mut.begin_verify(requested_mechanism);
-    drop(guard);
-    CKR_OK
+    catch_ffi_panic(|| {
+        if mechanism.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
+        // SAFETY: caller guarantees mechanism is a valid CK_MECHANISM.
+        let requested = unsafe { mechanism.read() }.mechanism;
+        diag!("C_VerifyInit session={session} mechanism={requested:#06x}");
+        let Some(requested_mechanism) = Mechanism::from_ck_type(requested) else {
+            return CKR_MECHANISM_INVALID;
+        };
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(slot_id) = module.session(session).map(Session::slot_id) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        if module
+            .session(session)
+            .is_some_and(Session::has_active_verify)
+        {
+            return CKR_OPERATION_ACTIVE;
+        }
+        let token = match module.ensure_token(slot_id) {
+            Ok(token) => token,
+            Err(err) => return err,
+        };
+        if token.kind_of(key) != Some(ObjectKind::PublicKey) {
+            return CKR_KEY_HANDLE_INVALID;
+        }
+        if token.mechanism() != requested_mechanism {
+            return CKR_MECHANISM_INVALID;
+        }
+        let Some(session_mut) = module.session_mut(session) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        session_mut.begin_verify(requested_mechanism);
+        drop(guard);
+        CKR_OK
+    })
 }
 
 /// `C_Verify`: single-part software verification (v2.40 s5.10.2).
@@ -2100,50 +2160,52 @@ unsafe extern "C" fn c_verify(
     signature: CkBytePtr,
     signature_len: CkUlong,
 ) -> CkRv {
-    let mut guard = match lock_module() {
-        Ok(guard) => guard,
-        Err(err) => return err,
-    };
-    let Some(module) = guard.as_mut() else {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    };
-    let Some(session_ref) = module.session(session) else {
-        return CKR_SESSION_HANDLE_INVALID;
-    };
-    let slot_id = session_ref.slot_id();
-    let Some(verify_state) = session_ref.verify_state() else {
-        return CKR_OPERATION_NOT_INITIALIZED;
-    };
-    let mechanism = verify_state.mechanism();
-    let token = match module.ensure_token(slot_id) {
-        Ok(token) => token,
-        Err(err) => return err,
-    };
-    // Single-shot: the operation terminates now, whatever the
-    // outcome (v2.40 s5.10.2).
-    if let Some(session_mut) = module.session_mut(session) {
-        session_mut.clear_verify();
-    }
-    drop(guard);
-    let input_len = usize_from_ulong(data_len);
-    let input = if data.is_null() || input_len == 0 {
-        Vec::new()
-    } else {
-        // SAFETY: data points to `data_len` readable bytes per the
-        // caller contract.
-        unsafe { core::slice::from_raw_parts(data, input_len) }.to_vec()
-    };
-    let sig_len = usize_from_ulong(signature_len);
-    let sig = if signature.is_null() || sig_len == 0 {
-        Vec::new()
-    } else {
-        // SAFETY: signature points to `signature_len` readable
-        // bytes per the caller contract.
-        unsafe { core::slice::from_raw_parts(signature, sig_len) }.to_vec()
-    };
-    let rv = token.verify_signature(mechanism, &input, &sig);
-    diag!("C_Verify session={session} data_len={input_len} sig_len={sig_len} rv={rv:#06x}");
-    rv
+    catch_ffi_panic(|| {
+        let mut guard = match lock_module() {
+            Ok(guard) => guard,
+            Err(err) => return err,
+        };
+        let Some(module) = guard.as_mut() else {
+            return CKR_CRYPTOKI_NOT_INITIALIZED;
+        };
+        let Some(session_ref) = module.session(session) else {
+            return CKR_SESSION_HANDLE_INVALID;
+        };
+        let slot_id = session_ref.slot_id();
+        let Some(verify_state) = session_ref.verify_state() else {
+            return CKR_OPERATION_NOT_INITIALIZED;
+        };
+        let mechanism = verify_state.mechanism();
+        let token = match module.ensure_token(slot_id) {
+            Ok(token) => token,
+            Err(err) => return err,
+        };
+        // Single-shot: the operation terminates now, whatever the
+        // outcome (v2.40 s5.10.2).
+        if let Some(session_mut) = module.session_mut(session) {
+            session_mut.clear_verify();
+        }
+        drop(guard);
+        let input_len = usize_from_ulong(data_len);
+        let input = if data.is_null() || input_len == 0 {
+            Vec::new()
+        } else {
+            // SAFETY: data points to `data_len` readable bytes per the
+            // caller contract.
+            unsafe { core::slice::from_raw_parts(data, input_len) }.to_vec()
+        };
+        let sig_len = usize_from_ulong(signature_len);
+        let sig = if signature.is_null() || sig_len == 0 {
+            Vec::new()
+        } else {
+            // SAFETY: signature points to `signature_len` readable
+            // bytes per the caller contract.
+            unsafe { core::slice::from_raw_parts(signature, sig_len) }.to_vec()
+        };
+        let rv = token.verify_signature(mechanism, &input, &sig);
+        diag!("C_Verify session={session} data_len={input_len} sig_len={sig_len} rv={rv:#06x}");
+        rv
+    })
 }
 
 /// `C_VerifyUpdate` stub: verification is out of scope.
@@ -2278,7 +2340,7 @@ unsafe extern "C" fn c_unwrap_key(
     _count: CkUlong,
     _key: CkObjectHandlePtr,
 ) -> CkRv {
-    CKR_KEY_FUNCTION_NOT_PERMITTED
+    catch_ffi_panic(|| CKR_KEY_FUNCTION_NOT_PERMITTED)
 }
 
 /// `C_DeriveKey` stub: key derivation is out of scope.
@@ -2300,7 +2362,7 @@ unsafe extern "C" fn c_seed_random(
     _seed: CkBytePtr,
     _seed_len: CkUlong,
 ) -> CkRv {
-    CKR_RANDOM_SEED_NOT_SUPPORTED
+    catch_ffi_panic(|| CKR_RANDOM_SEED_NOT_SUPPORTED)
 }
 
 /// `C_GenerateRandom` stub: RNG services are out of scope.
@@ -2569,6 +2631,8 @@ mod tests {
         requires_os_threads: bool,
         /// Count of `reset_after_fork` notifications observed.
         fork_resets: usize,
+        /// Whether `offered` should trigger a panic to test FFI panic catching.
+        panic_on_read: bool,
     }
 
     /// The test phone's script, shared by every module test in turn.
@@ -2597,31 +2661,36 @@ mod tests {
 
     impl crate::remote::RemoteTokenSource for TestPhone {
         fn offered(&self, wait: core::time::Duration) -> Option<crate::remote::RemoteOffer> {
-            let (offer, hold) = {
+            let (should_panic, offer, hold) = {
                 let mut guard = PHONE_SCRIPT
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let script = guard.get_or_insert_with(PhoneScript::default);
                 script.waits.push(wait);
-                let tokenless = script
-                    .offer
-                    .as_ref()
-                    .is_none_or(|offer| offer.certificate().is_none());
-                if wait.is_zero() || !tokenless {
-                    (script.offer.clone(), core::time::Duration::ZERO)
+                if script.panic_on_read {
+                    (true, None, core::time::Duration::ZERO)
                 } else {
-                    match script.answer.take() {
-                        Some((after, raised)) if after <= wait => {
-                            script.offer = Some(raised);
-                            (script.offer.clone(), after)
-                        }
-                        unanswered => {
-                            script.answer = unanswered;
-                            (script.offer.clone(), wait)
+                    let tokenless = script
+                        .offer
+                        .as_ref()
+                        .is_none_or(|offer| offer.certificate().is_none());
+                    if wait.is_zero() || !tokenless {
+                        (false, script.offer.clone(), core::time::Duration::ZERO)
+                    } else {
+                        match script.answer.take() {
+                            Some((after, raised)) if after <= wait => {
+                                script.offer = Some(raised);
+                                (false, script.offer.clone(), after)
+                            }
+                            unanswered => {
+                                script.answer = unanswered;
+                                (false, script.offer.clone(), wait)
+                            }
                         }
                     }
                 }
             };
+            assert!(!should_panic, "simulated panic inside remote token source");
             std::thread::sleep(hold);
             offer
         }
@@ -3450,5 +3519,25 @@ mod tests {
         assert_eq!(rv, CKR_OK);
         let rv = unsafe { super::c_finalize(core::ptr::null_mut()) };
         assert_eq!(rv, CKR_OK);
+    }
+
+    #[test]
+    fn panic_inside_ffi_entry_point_returns_general_error() {
+        use crate::ck::CKR_GENERAL_ERROR;
+
+        let _turn = MODULE_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        install_test_phone();
+        script_phone(PhoneScript {
+            panic_on_read: true,
+            ..PhoneScript::default()
+        });
+        *crate::state::MODULE.lock().expect("module lock") = None;
+
+        let rv = unsafe { super::c_initialize(core::ptr::null_mut()) };
+        assert_eq!(rv, CKR_GENERAL_ERROR);
+
+        script_phone(PhoneScript::default());
     }
 }

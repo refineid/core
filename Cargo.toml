@@ -169,7 +169,9 @@ debug = 1
 codegen-units = 1
 lto = "fat"
 overflow-checks = true
-panic = "abort"
+# PKCS#11 cdylibs loaded into Firefox/NSS must catch panics at ABI
+# boundaries and return CKR_GENERAL_ERROR rather than aborting the host.
+panic = "unwind"
 strip = "symbols"
 
 [patch.crates-io]

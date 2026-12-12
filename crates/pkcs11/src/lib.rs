@@ -33,12 +33,13 @@
 //! another card, card removal, `C_Logout`, the last `C_CloseSession`,
 //! and `C_Finalize`.
 //!
-//! Panics. The workspace builds with `panic = "abort"`, so a panic
-//! aborts the host process rather than unwinding across the C ABI
-//! (defined behaviour, never UB). The code is panic-free by
-//! construction under the workspace clippy gate (no `unwrap` /
-//! `expect` / indexing / unchecked arithmetic), so no `catch_unwind`
-//! shim is needed in this minimal scope.
+//! Panics. Workspaces shipping the PKCS#11 cdylib build with
+//! `panic = "unwind"`, and every non-stub `extern "C"` entry point
+//! wraps its body in [`catch_ffi_panic`] (`std::panic::catch_unwind`),
+//! mapping any caught panic to `CKR_GENERAL_ERROR` instead of aborting
+//! the consuming host process (Firefox / NSS / p11-kit). If a panic
+//! occurs while holding the module mutex, the resulting poisoned lock
+//! also maps to `CKR_GENERAL_ERROR` on subsequent calls.
 
 // This crate is unsafe FFI by construction: PKCS#11 is a C function
 // table the caller (NSS / p11-kit) invokes through raw pointers.
@@ -74,11 +75,12 @@ mod token;
 #[cfg(feature = "export-entry-point")]
 use crate::ck::{CkFunctionListPtrPtr, CkRv};
 
+pub use crate::api::c_get_function_list as get_function_list;
 /// The function-list entry point for a host that exports the
 /// `C_GetFunctionList` symbol itself (feature `export-entry-point`
 /// off). The host installs its [`remote::RemoteTokenSource`] first
 /// and then forwards the call here.
-pub use crate::api::c_get_function_list as get_function_list;
+pub use crate::api::catch_ffi_panic;
 
 /// Returns the static PKCS#11 function list (OASIS PKCS#11 v2.40 s5.6.4).
 ///
