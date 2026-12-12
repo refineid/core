@@ -8,12 +8,12 @@
 //! Protocol Framework revision 34.
 
 use chacha20poly1305::{
-    ChaCha20Poly1305, Nonce,
-    aead::{Aead, KeyInit as AeadKeyInit, Payload},
+    ChaCha20Poly1305,
+    aead::{Aead, KeyInit, Payload},
 };
 use curve25519_dalek::{montgomery::MontgomeryPoint, traits::Identity};
 use hmac::Hmac;
-use hmac::digest::{KeyInit as HmacKeyInit, Mac};
+use hmac::digest::Mac;
 use sha2::{Digest, Sha512};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -77,10 +77,9 @@ impl NoiseCipherState {
         let mut nonce_bytes = [0_u8; 12];
         nonce_bytes[NONCE_ZERO_PREFIX_LEN..].copy_from_slice(&self.nonce.to_le_bytes());
         let cipher = ChaCha20Poly1305::new((&key).into());
-        let nonce = Nonce::from_slice(&nonce_bytes);
         let ciphertext = cipher
             .encrypt(
-                nonce,
+                (&nonce_bytes).into(),
                 Payload {
                     msg: plaintext,
                     aad: ad,
@@ -109,10 +108,9 @@ impl NoiseCipherState {
         let mut nonce_bytes = [0_u8; 12];
         nonce_bytes[NONCE_ZERO_PREFIX_LEN..].copy_from_slice(&self.nonce.to_le_bytes());
         let cipher = ChaCha20Poly1305::new((&key).into());
-        let nonce = Nonce::from_slice(&nonce_bytes);
         let plaintext = cipher
             .decrypt(
-                nonce,
+                (&nonce_bytes).into(),
                 Payload {
                     msg: ciphertext,
                     aad: ad,

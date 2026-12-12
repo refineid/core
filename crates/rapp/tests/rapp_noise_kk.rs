@@ -531,7 +531,7 @@ fn test_generate_standard_noise_kk_vector() {
 
 #[test]
 fn test_standard_noise_kk_vector_matches_snow_implementation() {
-    use chacha20poly1305::{AeadInPlace, KeyInit};
+    use chacha20poly1305::{KeyInit, aead::AeadInOut};
 
     let p: snow::params::NoiseParams = "Noise_KK_25519_ChaChaPoly_SHA512"
         .parse()
@@ -635,12 +635,15 @@ fn test_standard_noise_kk_vector_matches_snow_implementation() {
         chacha20poly1305::ChaCha20Poly1305::new_from_slice(&c1_bytes).expect("cipher from c1");
     let mut nonce_bytes = [0u8; 12];
     nonce_bytes[4..12].copy_from_slice(&0_u64.to_le_bytes());
-    let nonce = chacha20poly1305::Nonce::from_slice(&nonce_bytes);
-
     let mut ciphertext = transport_msg[..tlen - 16].to_vec();
-    let tag = chacha20poly1305::Tag::from_slice(&transport_msg[tlen - 16..tlen]);
+    let tag = chacha20poly1305::Tag::try_from(&transport_msg[tlen - 16..tlen]).expect("valid tag");
     cipher
-        .decrypt_in_place_detached(nonce, &[], &mut ciphertext, tag)
+        .decrypt_inout_detached(
+            (&nonce_bytes).into(),
+            &[],
+            ciphertext.as_mut_slice().into(),
+            &tag,
+        )
         .expect("decrypt with derived c1");
     assert_eq!(&ciphertext, b"RAPP-TEST");
 }

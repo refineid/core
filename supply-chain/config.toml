@@ -35,6 +35,10 @@ audit-as-crates-io = false
 version = "0.5.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.aead]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+
 [[exemptions.aes]]
 version = "0.8.4"
 criteria = "safe-to-deploy"
@@ -107,12 +111,8 @@ criteria = "safe-to-deploy"
 version = "1.0.5"
 criteria = "safe-to-deploy"
 
-[[exemptions.chacha20]]
-version = "0.9.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.chacha20poly1305]]
-version = "0.10.1"
+version = "0.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.cipher]]
@@ -144,7 +144,7 @@ version = "0.5.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.const-oid]]
-version = "0.10.2"
+version = "0.10.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.cpubits]]
@@ -256,7 +256,7 @@ version = "0.8.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.granit-parser]]
-version = "2.1.0"
+version = "2.2.0"
 criteria = "safe-to-run"
 
 [[exemptions.group]]
@@ -352,7 +352,7 @@ version = "0.2.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.poly1305]]
-version = "0.8.0"
+version = "0.9.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.polyval]]
@@ -420,7 +420,7 @@ version = "1.0.230"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde-saphyr]]
-version = "2.1.1"
+version = "2.2.0"
 criteria = "safe-to-run"
 
 [[exemptions.serde_core]]
@@ -480,7 +480,7 @@ version = "2.0.119"
 criteria = "safe-to-deploy"
 
 [[exemptions.syn]]
-version = "3.0.9"
+version = "3.0.10"
 criteria = "safe-to-deploy"
 
 [[exemptions.target-lexicon]]
@@ -528,7 +528,7 @@ version = "1.2.0+spec-1.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.trybuild]]
-version = "1.0.122"
+version = "1.0.127"
 criteria = "safe-to-run"
 
 [[exemptions.typenum]]
@@ -549,6 +549,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.universal-hash]]
 version = "0.5.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.universal-hash]]
+version = "0.6.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.version_check]]
@@ -580,7 +584,7 @@ version = "0.14.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.x509-cert]]
-version = "0.3.0"
+version = "0.3.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.zeroize_derive]]

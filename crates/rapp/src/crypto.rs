@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce, Tag, aead::AeadInPlace};
+use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Tag, aead::AeadInOut};
 use curve25519_dalek::{montgomery::MontgomeryPoint, traits::Identity};
 use sha2::{Digest, Sha256, Sha512};
 use snow::{
@@ -366,7 +366,7 @@ impl Cipher for CipherChaChaPoly {
         let (ciphertext_out, tag_out) = out[..total_len].split_at_mut(plaintext.len());
         ciphertext_out.copy_from_slice(plaintext);
         let tag = ChaCha20Poly1305::new((&self.key).into())
-            .encrypt_in_place_detached(Nonce::from_slice(&nonce_bytes), authtext, ciphertext_out)
+            .encrypt_inout_detached((&nonce_bytes).into(), authtext, ciphertext_out.into())
             .expect("ChaCha20-Poly1305 encryption cannot fail within Noise frame limits");
         tag_out.copy_from_slice(tag.as_slice());
 
@@ -390,14 +390,10 @@ impl Cipher for CipherChaChaPoly {
         let mut nonce_bytes = [0_u8; CHACHA20_NONCE_SIZE];
         nonce_bytes[NOISE_NONCE_ZERO_PREFIX_LEN..].copy_from_slice(&nonce.to_le_bytes());
 
+        let tag = Tag::try_from(&ciphertext[message_len..]).map_err(|_| snow::Error::Decrypt)?;
         out_plain.copy_from_slice(&ciphertext[..message_len]);
         if ChaCha20Poly1305::new((&self.key).into())
-            .decrypt_in_place_detached(
-                Nonce::from_slice(&nonce_bytes),
-                authtext,
-                out_plain,
-                Tag::from_slice(&ciphertext[message_len..]),
-            )
+            .decrypt_inout_detached((&nonce_bytes).into(), authtext, out_plain.into(), &tag)
             .is_err()
         {
             out_plain.zeroize();
@@ -934,7 +930,7 @@ mod tests {
     #[test]
     fn resolver_cipher_matches_noise_asymmetric_nonce_and_rekey() {
         use chacha20poly1305::{
-            ChaCha20Poly1305, KeyInit, Nonce,
+            ChaCha20Poly1305, KeyInit,
             aead::{Aead, Payload},
         };
 
@@ -957,7 +953,7 @@ mod tests {
             .copy_from_slice(&nonce_counter.to_le_bytes());
         let expected = ChaCha20Poly1305::new((&key).into())
             .encrypt(
-                Nonce::from_slice(&expected_nonce),
+                (&expected_nonce).into(),
                 Payload {
                     msg: plaintext,
                     aad,
@@ -973,7 +969,7 @@ mod tests {
         max_nonce[super::NOISE_NONCE_ZERO_PREFIX_LEN..].copy_from_slice(&u64::MAX.to_le_bytes());
         let rekey_ct = ChaCha20Poly1305::new((&key).into())
             .encrypt(
-                Nonce::from_slice(&max_nonce),
+                (&max_nonce).into(),
                 Payload {
                     msg: &[0_u8; CHACHA20_KEY_SIZE],
                     aad: &[],
@@ -993,7 +989,7 @@ mod tests {
             .copy_from_slice(&1_u64.to_le_bytes());
         let post_rekey_expected = ChaCha20Poly1305::new((&rekeyed_key).into())
             .encrypt(
-                Nonce::from_slice(&post_rekey_nonce),
+                (&post_rekey_nonce).into(),
                 Payload {
                     msg: plaintext,
                     aad,
