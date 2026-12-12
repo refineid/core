@@ -719,6 +719,7 @@ fn finish_phone_document(
         pin_retries_after: None,
         local_verify: LocalVerifyOutcome::Ok,
         below_requested_level: assembled.below_requested,
+        timestamp_warnings: assembled.timestamp_warnings,
     })
 }
 

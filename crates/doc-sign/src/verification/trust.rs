@@ -837,6 +837,9 @@ impl MaterialPool {
                 continue;
             };
             let single = verified.response_for(certificate)?;
+            if is_post_dated(single.this_update, when.now) {
+                return None;
+            }
             return match single.status {
                 CertStatus::Revoked { revoked_at, reason } => {
                     Some(Answer::Revoked(revoked_at, reason))
@@ -1187,6 +1190,9 @@ fn crl_answer(
     if !budget.spend() {
         return None;
     }
+    if is_post_dated(view.this_update, when.now) {
+        return None;
+    }
     let verified = VerifiedCrl::verify(&view, issuer).ok()?;
     // Read at the CRL's own `thisUpdate`, where it is never stale; the
     // acceptance window is applied below.
@@ -1207,17 +1213,25 @@ fn crl_answer(
 }
 
 /// Whether `crl` can speak for `certificate`: it names the
-/// certificate's issuer and is not stale at its own `thisUpdate`, and
-/// either it lists the serial, so a revocation counts whatever the
-/// window, or a good answer from it would be current at `at`. The
-/// cheap, unverified relevance screening [`crl_answer`] applies before
-/// it spends a signature verification; it decides where verification
-/// effort goes, so the budget is spent on answers that could count.
+/// certificate's issuer, is not post-dated past the verifier's clock,
+/// is not stale at its own `thisUpdate`, and either lists the serial,
+/// so a revocation counts whatever the window, or a good answer from
+/// it would be current at `at`. The cheap, unverified relevance
+/// screening [`crl_answer`] applies before it spends a signature
+/// verification; it decides where verification effort goes, so the
+/// budget is spent on answers that could count.
 fn crl_speaks_for(crl: &Crl<'_>, certificate: Certificate<'_>, when: When) -> bool {
     crl.issuer == certificate.issuer
+        && !is_post_dated(crl.this_update, when.now)
         && crl.next_update.is_none_or(|next| crl.this_update <= next)
         && (crl.find_serial(&certificate.serial()).is_some()
             || accepted_window(certificate, crl.this_update, crl.next_update, when))
+}
+
+/// Whether revocation evidence with `this_update` is dated later than
+/// the verifier's clock beyond [`MAX_CLOCK_SKEW`].
+fn is_post_dated(this_update: DateTime, now: DateTime) -> bool {
+    this_update.unix_duration() > now.unix_duration().saturating_add(MAX_CLOCK_SKEW)
 }
 
 /// Whether a good answer with this window speaks for `certificate` at
@@ -1237,8 +1251,7 @@ fn accepted_window(
     when: When,
 ) -> bool {
     let at = when.at;
-    let post_dated =
-        this_update.unix_duration() > when.now.unix_duration().saturating_add(MAX_CLOCK_SKEW);
+    let post_dated = is_post_dated(this_update, when.now);
     let contains_at = this_update <= at && at <= next_update.unwrap_or(this_update);
     let issued_after_at = at <= this_update && this_update <= certificate.not_after;
     !post_dated && (contains_at || issued_after_at)
@@ -3657,5 +3670,71 @@ mod tests {
             assert_eq!(revocation, Revocation::Good { at: day(ANSWERED) });
             assert_eq!(budget.spent(), 1, "the pooled signer is found at once");
         }
+    }
+
+    #[test]
+    fn future_dated_revoked_ocsp_and_crl_are_rejected() {
+        let chain = chain(ENDS);
+        let issuer = OwnedCert::from_der(&chain.intermediate).expect("intermediate parses");
+
+        // Future-dated revoked OCSP (thisUpdate = ENDS, now = VALIDATED).
+        let mut ocsp_pool = chain.pool();
+        ocsp_pool.add_material(&ValidationMaterial {
+            certificates: Vec::new(),
+            ocsp_responses: vec![ocsp_response(&OcspSpec {
+                responder_key: &chain.intermediate_key,
+                responder: ResponderName::ByName(INTERMEDIATE),
+                issuer: &issuer,
+                serial: SIGNER_SERIAL,
+                revoked: Some(day(ANSWERED)),
+                produced_at: day(ENDS),
+                this_update: day(ENDS),
+                next_update: None,
+                embedded: Vec::new(),
+                cert_id: crate::testkit::CertIdAlgorithm::Sha1,
+                revocation_reason: None,
+                response_extensions: Vec::new(),
+            })],
+            crls: Vec::new(),
+        });
+        let mut budget = RevocationBudget::new();
+        let responders = ResponderIndex::of_pool(&ocsp_pool);
+        assert_eq!(
+            ocsp_pool.revocation_of(
+                chain.signer.view(),
+                issuer.view(),
+                at(VALIDATED),
+                &mut budget,
+                &responders,
+            ),
+            Revocation::Unavailable
+        );
+
+        // Future-dated revoked CRL (thisUpdate = ENDS, now = VALIDATED).
+        let mut crl_pool = chain.pool();
+        crl_pool.add_material(&ValidationMaterial {
+            certificates: Vec::new(),
+            ocsp_responses: Vec::new(),
+            crls: vec![crate::testkit::crl(
+                INTERMEDIATE,
+                &chain.intermediate_key,
+                day(ENDS),
+                None,
+                &[SIGNER_SERIAL],
+                day(ANSWERED),
+            )],
+        });
+        let mut crl_budget = RevocationBudget::new();
+        let crl_responders = ResponderIndex::of_pool(&crl_pool);
+        assert_eq!(
+            crl_pool.revocation_of(
+                chain.signer.view(),
+                issuer.view(),
+                at(VALIDATED),
+                &mut crl_budget,
+                &crl_responders,
+            ),
+            Revocation::Unavailable
+        );
     }
 }

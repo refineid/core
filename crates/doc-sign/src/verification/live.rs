@@ -96,14 +96,16 @@ impl AnswerSource for HttpAnswers {
     }
 }
 
-/// The first usable answer about `subject`, issued by `issuer`, at
-/// `now`: each OCSP responder in turn, then each CRL distribution
-/// point, at most [`MAX_ADDRESSES`] of each. An answer is usable when
-/// it holds up as the signing flow holds a timestamp authority's
-/// answers ([`check_response`] accepting a pre-produced answer that
-/// echoes no nonce but refusing a changed one, [`check_crl`]) and says
-/// good or revoked; anything else moves to the next address.
-fn first_usable_answer(
+/// Collect usable answers about `subject`, issued by `issuer`, at
+/// `now` across every advertised OCSP responder and CRL distribution
+/// point (at most [`MAX_ADDRESSES`] of each). An answer is usable when
+/// it holds up under [`check_response`] (accepting RFC 5019 cached
+/// responses that omit the nonce while refusing a mismatched nonce) or
+/// [`check_crl`] and says good or revoked. All bounded sources are
+/// consulted unless a verified revocation arrives first, so a stale or
+/// cached good response from one endpoint cannot mask a revocation from
+/// another.
+fn collect_usable_answers(
     source: &impl AnswerSource,
     subject: &Certificate<'_>,
     issuer: &Certificate<'_>,
@@ -121,16 +123,20 @@ fn first_usable_answer(
         let Some(response) = source.ocsp(&url, request.as_der()) else {
             continue;
         };
-        if usable(check_response(
+        match check_response(
             NoncePolicy::AllowMissingEcho,
             &response,
             subject,
             issuer,
             &nonce,
             now,
-        )) {
-            material.ocsp_responses.push(response);
-            return material;
+        ) {
+            Ok(()) => material.ocsp_responses.push(response),
+            Err(MaterialError::Revoked { .. }) => {
+                material.ocsp_responses.push(response);
+                return material;
+            }
+            Err(_) => {}
         }
     }
     for url in subject
@@ -141,17 +147,16 @@ fn first_usable_answer(
         let Some(list) = source.crl(&url) else {
             continue;
         };
-        if usable(check_crl(&list, subject, issuer, now)) {
-            material.crls.push(list);
-            return material;
+        match check_crl(&list, subject, issuer, now) {
+            Ok(()) => material.crls.push(list),
+            Err(MaterialError::Revoked { .. }) => {
+                material.crls.push(list);
+                return material;
+            }
+            Err(_) => {}
         }
     }
     material
-}
-
-/// Whether a checked answer speaks: good, or revoked.
-fn usable(checked: Result<(), MaterialError>) -> bool {
-    matches!(checked, Ok(()) | Err(MaterialError::Revoked { .. }))
 }
 
 /// [`live_revocation`] with its answers from `source`.
@@ -173,7 +178,7 @@ pub(super) fn live_revocation_from(
     let links: Vec<_> = core::iter::once(signer).chain(path.iter()).collect();
     for pair in links.windows(2) {
         if let [subject, issuer] = pair {
-            pool.add_material(&first_usable_answer(
+            pool.add_material(&collect_usable_answers(
                 source,
                 &subject.view(),
                 &issuer.view(),
@@ -212,9 +217,6 @@ pub(super) fn live_tsa_revocation_from(
     let CertificationPath::Anchored(path) = authority.chain() else {
         return Revocation::Unavailable;
     };
-    if path.is_empty() {
-        return Revocation::Good { at: now };
-    }
     let signer = authority.signer();
     let mut pool = MaterialPool::new();
     pool.add_anchors(anchors);
@@ -224,7 +226,7 @@ pub(super) fn live_tsa_revocation_from(
     let links: Vec<_> = core::iter::once(signer).chain(path.iter()).collect();
     for pair in links.windows(2) {
         if let [subject, issuer] = pair {
-            pool.add_material(&first_usable_answer(
+            pool.add_material(&collect_usable_answers(
                 source,
                 &subject.view(),
                 &issuer.view(),

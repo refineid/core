@@ -740,6 +740,7 @@ where
         pin_retries_after: chain.pin_retries_after,
         local_verify: chain.local_verify,
         below_requested_level: chain.below_requested_level,
+        timestamp_warnings: chain.timestamp_warnings,
     })
 }
 
@@ -1298,6 +1299,9 @@ struct SignChainOutput {
     /// Set when a development build saved the document below the
     /// requested level.
     below_requested_level: Option<BelowRequestedLevel>,
+    /// Non-fatal timestamp authority refusals when another authority
+    /// succeeded.
+    timestamp_warnings: Vec<String>,
 }
 
 /// Complete the signature once the card session is closed.
@@ -1329,6 +1333,7 @@ fn finish_signature(
             timestamps: 0,
             best_signature_time: None,
             below_requested: None,
+            timestamp_warnings: Vec::new(),
         },
     };
 
@@ -1342,6 +1347,7 @@ fn finish_signature(
         output_bytes: assembled.bytes,
         local_verify,
         below_requested_level: assembled.below_requested,
+        timestamp_warnings: assembled.timestamp_warnings,
     })
 }
 

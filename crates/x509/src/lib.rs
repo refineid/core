@@ -195,11 +195,24 @@ impl RsaPublicExponent {
     }
 }
 
-/// A validated RSA public key: its modulus and public exponent.
+/// Algorithm identifier carried by an RSA `SubjectPublicKeyInfo`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RsaKeyAlgorithm {
+    /// Standard `rsaEncryption` (RFC 3279 section 2.3.1).
+    RsaEncryption,
+    /// `id-RSASSA-PSS` (RFC 4055 section 3.1), retaining any DER-encoded
+    /// `RSASSA-PSS-params` SEQUENCE verbatim so PSS restrictions are never
+    /// downgraded to `rsaEncryption` on re-serialization.
+    RsassaPss { parameters_der: Option<Vec<u8>> },
+}
+
+/// A validated RSA public key: its modulus, public exponent, and SPKI
+/// algorithm declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RsaPublicKey {
     modulus: RsaModulus,
     exponent: RsaPublicExponent,
+    algorithm: RsaKeyAlgorithm,
 }
 
 impl RsaPublicKey {
@@ -217,7 +230,10 @@ impl RsaPublicKey {
 
     /// Deconstruct the PKCS#1 `RSAPublicKey ::= SEQUENCE { modulus INTEGER,
     /// publicExponent INTEGER }` a subjectPublicKey BIT STRING carries.
-    fn reconstruct(rsa_public_key_der: &[u8]) -> Result<Self, X509Error> {
+    fn reconstruct(
+        rsa_public_key_der: &[u8],
+        algorithm: RsaKeyAlgorithm,
+    ) -> Result<Self, X509Error> {
         let rsa_public_key = sequence(rsa_public_key_der)?;
         expect_children(rsa_public_key.value(), RSA_PUBLIC_KEY_FIELDS)?;
         let modulus = child(rsa_public_key.value(), 0)?;
@@ -227,6 +243,7 @@ impl RsaPublicKey {
         Ok(Self {
             modulus: RsaModulus::reconstruct(modulus.value())?,
             exponent: RsaPublicExponent::reconstruct(exponent.value())?,
+            algorithm,
         })
     }
 }
@@ -322,11 +339,11 @@ impl PublicKey {
     /// Serialize this key as a SubjectPublicKeyInfo, for a host verifier
     /// that consumes SPKI DER.
     ///
-    /// The bytes are produced from the typed meaning, which DER's
-    /// canonical encoding makes exact: an RSA key is emitted under
-    /// `rsaEncryption` with NULL parameters -- also for a key a
-    /// certificate declared under RSASSA-PSS -- and an elliptic-curve key
-    /// under `id-ecPublicKey` with its named curve.
+    /// The bytes are produced from the typed meaning, preserving each key's
+    /// declared algorithm: an `rsaEncryption` key is emitted under
+    /// `rsaEncryption` with NULL parameters, an `id-RSASSA-PSS` key under
+    /// `id-RSASSA-PSS` with its declared parameters intact, and an
+    /// elliptic-curve key under `id-ecPublicKey` with its named curve.
     ///
     /// # Errors
     ///
@@ -343,8 +360,20 @@ impl PublicKey {
                 let mut bit_string = vec![0];
                 bit_string.extend_from_slice(&rsa_public_key);
 
-                let mut algorithm_value = encode(TAG_OID, OID_RSA_ENCRYPTION)?;
-                algorithm_value.extend_from_slice(&encode(TAG_NULL, &[])?);
+                let algorithm_value = match &rsa.algorithm {
+                    RsaKeyAlgorithm::RsaEncryption => {
+                        let mut value = encode(TAG_OID, OID_RSA_ENCRYPTION)?;
+                        value.extend_from_slice(&encode(TAG_NULL, &[])?);
+                        value
+                    }
+                    RsaKeyAlgorithm::RsassaPss { parameters_der } => {
+                        let mut value = encode(TAG_OID, OID_RSASSA_PSS)?;
+                        if let Some(params) = parameters_der {
+                            value.extend_from_slice(params);
+                        }
+                        value
+                    }
+                };
                 let algorithm = encode(TAG_SEQUENCE, &algorithm_value)?;
 
                 let mut spki_value = algorithm;
@@ -419,10 +448,27 @@ impl PublicKey {
             } else {
                 expect_children(algorithm.value(), ALG_ID_OID_ONLY)?;
             }
-            return Ok(Self::Rsa(RsaPublicKey::reconstruct(key_bytes)?));
+            return Ok(Self::Rsa(RsaPublicKey::reconstruct(
+                key_bytes,
+                RsaKeyAlgorithm::RsaEncryption,
+            )?));
         }
         if oid == OID_RSASSA_PSS {
-            return Ok(Self::Rsa(RsaPublicKey::reconstruct(key_bytes)?));
+            // RFC 4055 sec.3.1: RSASSA-PSS parameters are optional; when
+            // present they are a single RSASSA-PSS-params SEQUENCE.
+            let parameters_der =
+                if let Ok((parameters, raw)) = child_with_bytes(algorithm.value(), 1) {
+                    expect_children(algorithm.value(), ALG_ID_WITH_PARAMS)?;
+                    expect_tag(parameters, TAG_SEQUENCE)?;
+                    Some(raw.to_vec())
+                } else {
+                    expect_children(algorithm.value(), ALG_ID_OID_ONLY)?;
+                    None
+                };
+            return Ok(Self::Rsa(RsaPublicKey::reconstruct(
+                key_bytes,
+                RsaKeyAlgorithm::RsassaPss { parameters_der },
+            )?));
         }
         if oid == OID_EC_PUBLIC_KEY {
             expect_children(algorithm.value(), ALG_ID_WITH_PARAMS)?;
@@ -918,6 +964,35 @@ mod tests {
         assert_eq!(
             parse(certificate(&spki, true)),
             Err(X509Error::Malformed("subjectPublicKey with unused bits"))
+        );
+    }
+
+    #[test]
+    fn rsassa_pss_spki_preserves_oid_and_parameters() {
+        let mut modulus = vec![SIGN_BYTE, MODULUS_TOP_BYTE];
+        modulus.resize(1 + RSA_3072_BYTES, FILL);
+        let rsa_public_key = seq(&[
+            &der(TAG_INTEGER, &modulus),
+            &der(TAG_INTEGER, EXPONENT_65537),
+        ]);
+        let mut bit_string = vec![NO_UNUSED_BITS];
+        bit_string.extend_from_slice(&rsa_public_key);
+
+        // RSASSA-PSS without parameters.
+        let pss_no_params_alg = seq(&[&der(TAG_OID, super::OID_RSASSA_PSS)]);
+        let pss_no_params_spki = seq(&[&pss_no_params_alg, &der(TAG_BIT_STRING, &bit_string)]);
+        let parsed = parse(certificate(&pss_no_params_spki, true)).expect("PSS parses");
+        assert_eq!(parsed.to_spki_der().expect("encodes"), pss_no_params_spki);
+
+        // RSASSA-PSS with empty RSASSA-PSS-params SEQUENCE.
+        let pss_params = seq(&[]);
+        let pss_with_params_alg = seq(&[&der(TAG_OID, super::OID_RSASSA_PSS), &pss_params]);
+        let pss_with_params_spki = seq(&[&pss_with_params_alg, &der(TAG_BIT_STRING, &bit_string)]);
+        let parsed_params =
+            parse(certificate(&pss_with_params_spki, true)).expect("PSS with params parses");
+        assert_eq!(
+            parsed_params.to_spki_der().expect("encodes"),
+            pss_with_params_spki
         );
     }
 }

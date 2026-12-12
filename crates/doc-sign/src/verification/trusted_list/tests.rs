@@ -116,6 +116,8 @@ fn entry(status: ServiceStatus, since: DateTime, service_type: &str) -> StatusEn
         status,
         since,
         service_type: ServiceType::from_uri(service_type),
+        certificates: Vec::new(),
+        has_explicit_identity: false,
     }
 }
 
@@ -1134,5 +1136,83 @@ fn sequence_number_is_parsed_and_zero_or_missing_is_refused() {
     assert_eq!(
         TrustedList::read(missing_signed, &[national]).err(),
         Some(TrustedListError::Malformed("TSLSequenceNumber"))
+    );
+}
+
+#[test]
+fn history_digital_identity_binds_its_period_only_to_its_own_certificate() {
+    let world = World::new();
+    let old_cert = world.ca.clone();
+    let current_cert = world.tsu.clone();
+    let service_xml = format!(
+        "<TSPService><ServiceInformation><ServiceTypeIdentifier>{}</ServiceTypeIdentifier><ServiceName><Name xml:lang=\"en\">{CA}</Name></ServiceName>{}<ServiceStatus>{}</ServiceStatus><StatusStartingTime>{}</StatusStartingTime></ServiceInformation><ServiceHistory><ServiceHistoryInstance><ServiceTypeIdentifier>{}</ServiceTypeIdentifier><ServiceName><Name xml:lang=\"en\">{CA}</Name></ServiceName>{}<ServiceStatus>{}</ServiceStatus><StatusStartingTime>{}</StatusStartingTime></ServiceHistoryInstance></ServiceHistory></TSPService>",
+        super::SERVICE_TYPE_CA_QC,
+        identity(&current_cert),
+        status_uri(ServiceStatus::Granted),
+        stamp(day(WITHDRAWN)),
+        super::SERVICE_TYPE_CA_QC,
+        identity(&old_cert),
+        status_uri(ServiceStatus::Granted),
+        stamp(day(GRANTED)),
+    );
+    let national = OwnedCert::from_der(&world.national).expect("parses");
+    let list = TrustedList::read(world.signed_national(&service_xml), &[national]).expect("reads");
+    let anchors = TrustAnchors::new(
+        list.services()
+            .iter()
+            .flat_map(TrustService::anchors)
+            .collect(),
+    );
+    let old_owned = OwnedCert::from_der(&old_cert).expect("old parses");
+    let current_owned = OwnedCert::from_der(&current_cert).expect("current parses");
+
+    // Inside period 1 (GRANTED..WITHDRAWN): only the historical cert is anchored.
+    assert!(anchors.is_anchor(
+        old_owned.view(),
+        AnchorRole::CertificateIssuing,
+        day(INSIDE)
+    ));
+    assert!(!anchors.is_anchor(
+        current_owned.view(),
+        AnchorRole::CertificateIssuing,
+        day(INSIDE)
+    ));
+
+    // After rotation (AFTER > WITHDRAWN): only the current cert is anchored.
+    assert!(anchors.is_anchor(
+        current_owned.view(),
+        AnchorRole::CertificateIssuing,
+        day(AFTER)
+    ));
+    assert!(!anchors.is_anchor(old_owned.view(), AnchorRole::CertificateIssuing, day(AFTER)));
+}
+
+#[test]
+fn list_signed_outside_signer_certificate_validity_is_rejected() {
+    let world = World::new();
+    let expired_key = TestKey::derive(TestCurve::P256, b"expired tl signer");
+    let expired_cert = certificate(
+        &CertificateSpec {
+            serial: NATIONAL_SERIAL,
+            subject: "Expired National Signer",
+            issuer: "Expired National Signer",
+            not_before: new_year(DIRECTIVE_YEAR),
+            not_after: new_year(REGULATION_YEAR),
+            extensions: Vec::new(),
+        },
+        &expired_key,
+        &expired_key,
+    );
+    let expired_owned = OwnedCert::from_der(&expired_cert).expect("parses");
+    let xml = national_xml(&world.services());
+    let signed = sign_list(
+        &xml,
+        &expired_key,
+        &expired_cert,
+        SIGNATURE_METHOD_ECDSA_SHA256,
+    );
+    assert_eq!(
+        TrustedList::read(signed, &[expired_owned]).err(),
+        Some(TrustedListError::SignatureInvalid)
     );
 }

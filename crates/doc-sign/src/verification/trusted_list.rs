@@ -224,6 +224,8 @@ const ELEMENT_SERVICE_STATUS: &str = "ServiceStatus";
 const ELEMENT_STATUS_STARTING_TIME: &str = "StatusStartingTime";
 /// `ServiceHistory`.
 const ELEMENT_SERVICE_HISTORY: &str = "ServiceHistory";
+/// `xades:SigningTime`.
+const ELEMENT_SIGNING_TIME: &str = "SigningTime";
 /// `ServiceHistoryInstance`.
 const ELEMENT_SERVICE_HISTORY_INSTANCE: &str = "ServiceHistoryInstance";
 
@@ -493,7 +495,8 @@ enum Grant {
     OpenEnded,
 }
 
-/// One status a service held, from when.
+/// One status a service held, from when, and any certificates explicitly
+/// named in that history instance's `ServiceDigitalIdentity`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusEntry {
     /// The status.
@@ -502,6 +505,15 @@ pub struct StatusEntry {
     since: DateTime,
     /// The service type the entry was recorded under.
     service_type: ServiceType,
+    /// Certificates explicitly carried by this entry's
+    /// `ServiceDigitalIdentity` (only populated for `ServiceHistoryInstance`
+    /// records that carry `X509Certificate` elements).
+    certificates: Vec<OwnedCert>,
+    /// Whether this entry's `ServiceDigitalIdentity` carried one or more
+    /// `X509Certificate` elements (readable or unreadable). When `true`,
+    /// this period binds only to `certificates`, never to the service's
+    /// current certificates.
+    has_explicit_identity: bool,
 }
 
 impl StatusEntry {
@@ -665,20 +677,67 @@ impl TrustService {
         periods
     }
 
-    /// The anchors this service yields: one per certificate, for the
-    /// role its type names, granted for [`Self::granted_periods`]; none
-    /// for a type no anchor is taken from, and none for a service never
-    /// granted.
+    /// The anchors this service yields: one per certificate referenced by
+    /// the current service information or a granting history instance, for
+    /// the role its type names, with each certificate granted only for the
+    /// status periods bound to its own digital identity; none for a type no
+    /// anchor is taken from, and none for a service never granted.
     fn anchors(&self) -> Vec<TrustAnchor> {
         let Some(role) = self.service_type.anchor_role() else {
             return Vec::new();
         };
-        let periods = self.granted_periods();
-        self.certificates
+        let mut entries: Vec<&StatusEntry> = self
+            .history
             .iter()
-            .filter_map(|certificate| {
-                TrustAnchor::new(certificate.clone(), role, periods.clone()).ok()
-            })
+            .rev()
+            .chain(core::iter::once(&self.current))
+            .collect();
+        entries.sort_by_key(|entry| entry.since);
+
+        let mut per_cert: Vec<(OwnedCert, Vec<GrantedPeriod>)> = Vec::new();
+        for (idx, entry) in entries.iter().enumerate() {
+            let next_since = entries.get(idx + 1).map(|next| next.since);
+            let to = match entry.grant(&self.service_type) {
+                Grant::Nothing => continue,
+                Grant::OpenEnded => next_since,
+                Grant::Until(until) => match next_since {
+                    Some(next) if next < until => Some(next),
+                    _ => Some(until),
+                },
+            };
+            if to.is_some_and(|end| end <= entry.since) {
+                continue;
+            }
+            let Ok(period) = GrantedPeriod::new(entry.since, to) else {
+                continue;
+            };
+            let certs: &[OwnedCert] = if entry.has_explicit_identity {
+                &entry.certificates
+            } else {
+                &self.certificates
+            };
+            for cert in certs {
+                if let Some((_, periods)) = per_cert
+                    .iter_mut()
+                    .find(|(existing, _)| existing.as_der() == cert.as_der())
+                {
+                    if let Some(last) = periods.last_mut()
+                        && last.to() == Some(period.from())
+                        && let Ok(merged) = GrantedPeriod::new(last.from(), period.to())
+                    {
+                        *last = merged;
+                        continue;
+                    }
+                    periods.push(period);
+                } else {
+                    per_cert.push((cert.clone(), vec![period]));
+                }
+            }
+        }
+
+        per_cert
+            .into_iter()
+            .filter_map(|(certificate, periods)| TrustAnchor::new(certificate, role, periods).ok())
             .collect()
     }
 }
@@ -803,7 +862,8 @@ impl TrustedList {
             (Some(signature), None) => signature,
             _ => return Err(TrustedListError::NoSignature),
         };
-        let signer = verify_enveloped_signature(&document, root, signature, signers)?;
+        let (signer, signing_time) =
+            verify_enveloped_signature(&document, root, signature, signers)?;
 
         let scheme = root
             .child(NAMESPACE_TSL, ELEMENT_SCHEME_INFORMATION)
@@ -826,6 +886,11 @@ impl TrustedList {
             .ok_or(TrustedListError::Malformed(
                 "ListIssueDateTime is not a dateTime",
             ))?;
+        let validity_time = signing_time.unwrap_or(issued_at);
+        let signer_view = signer.view();
+        if validity_time < signer_view.not_before || validity_time > signer_view.not_after {
+            return Err(TrustedListError::SignatureInvalid);
+        }
         let next_update = scheme
             .child(NAMESPACE_TSL, ELEMENT_NEXT_UPDATE)
             .ok_or(TrustedListError::Malformed("no NextUpdate"))?
@@ -1637,8 +1702,12 @@ fn read_pointer(pointer: ElementRef<'_>) -> Result<ListPointer, TrustedListError
 }
 
 /// Read the type, status and status starting time of a
-/// `ServiceInformation` or `ServiceHistoryInstance`.
-fn read_status_entry(information: ElementRef<'_>) -> Result<StatusEntry, TrustedListError> {
+/// `ServiceInformation` or `ServiceHistoryInstance`, plus any explicit
+/// `X509Certificate` digital identity carried by a history instance.
+fn read_status_entry(
+    information: ElementRef<'_>,
+    read_identity: bool,
+) -> Result<StatusEntry, TrustedListError> {
     let service_type = ServiceType::from_uri(&required_text(
         information,
         ELEMENT_SERVICE_TYPE_IDENTIFIER,
@@ -1648,10 +1717,23 @@ fn read_status_entry(information: ElementRef<'_>) -> Result<StatusEntry, Trusted
     let since = xml_date_time(&required_text(information, ELEMENT_STATUS_STARTING_TIME)?).ok_or(
         TrustedListError::Malformed("StatusStartingTime is not a dateTime"),
     )?;
+    let (certificates, has_explicit_identity) = if read_identity {
+        if let Some(identity) = information.child(NAMESPACE_TSL, ELEMENT_SERVICE_DIGITAL_IDENTITY) {
+            let (certs, unreadable) = read_certificates(identity, ListBound::IdentityCertificates)?;
+            let explicit = !certs.is_empty() || unreadable > 0;
+            (certs, explicit)
+        } else {
+            (Vec::new(), false)
+        }
+    } else {
+        (Vec::new(), false)
+    };
     Ok(StatusEntry {
         status,
         since,
         service_type,
+        certificates,
+        has_explicit_identity,
     })
 }
 
@@ -1662,7 +1744,7 @@ fn read_service(service: ElementRef<'_>, provider: &str) -> Result<TrustService,
         .ok_or(TrustedListError::Malformed(
             "service without ServiceInformation",
         ))?;
-    let current = read_status_entry(information)?;
+    let current = read_status_entry(information, false)?;
     let name = information
         .child(NAMESPACE_TSL, ELEMENT_SERVICE_NAME)
         .and_then(preferred_name)
@@ -1691,7 +1773,7 @@ fn read_service(service: ElementRef<'_>, provider: &str) -> Result<TrustService,
         if history.len() >= MAX_HISTORY {
             return Err(TrustedListError::Bound(ListBound::History));
         }
-        history.push(read_status_entry(instance)?);
+        history.push(read_status_entry(instance, true)?);
     }
     Ok(TrustService {
         provider: provider.to_owned(),
@@ -1724,7 +1806,7 @@ fn verify_enveloped_signature(
     root: ElementRef<'_>,
     signature: ElementRef<'_>,
     signers: &[OwnedCert],
-) -> Result<OwnedCert, TrustedListError> {
+) -> Result<(OwnedCert, Option<DateTime>), TrustedListError> {
     let signed_info = signature
         .child(NAMESPACE_DSIG, ELEMENT_SIGNED_INFO)
         .ok_or(TrustedListError::Malformed("no SignedInfo"))?;
@@ -1769,13 +1851,19 @@ fn verify_enveloped_signature(
         .find_map(|object| object.child(NAMESPACE_XADES, ELEMENT_QUALIFYING_PROPERTIES))
         .and_then(|properties| properties.child(NAMESPACE_XADES, ELEMENT_SIGNED_PROPERTIES))
         .ok_or(TrustedListError::Malformed("no SignedProperties"))?;
-    let binding = signed_properties
+    let signed_signature_properties = signed_properties
         .child(NAMESPACE_XADES, ELEMENT_SIGNED_SIGNATURE_PROPERTIES)
-        .and_then(|properties| {
-            properties
-                .child(NAMESPACE_XADES, ELEMENT_SIGNING_CERTIFICATE_V2)
-                .or_else(|| properties.child(NAMESPACE_XADES, ELEMENT_SIGNING_CERTIFICATE))
+        .ok_or(TrustedListError::Malformed("no SigningCertificate"))?;
+    let signing_time = signed_signature_properties
+        .child(NAMESPACE_XADES, ELEMENT_SIGNING_TIME)
+        .map(|time| {
+            xml_date_time(time.text().trim())
+                .ok_or(TrustedListError::Malformed("SigningTime is not a dateTime"))
         })
+        .transpose()?;
+    let binding = signed_signature_properties
+        .child(NAMESPACE_XADES, ELEMENT_SIGNING_CERTIFICATE_V2)
+        .or_else(|| signed_signature_properties.child(NAMESPACE_XADES, ELEMENT_SIGNING_CERTIFICATE))
         .ok_or(TrustedListError::Malformed("no SigningCertificate"))?;
     let binding = read_cert_digest(binding)?.ok_or(TrustedListError::Unverifiable(
         "SigningCertificate digest algorithm",
@@ -1874,7 +1962,7 @@ fn verify_enveloped_signature(
             "no reference to the SignedProperties",
         ));
     }
-    Ok(signer)
+    Ok((signer, signing_time))
 }
 
 #[cfg(test)]

@@ -679,6 +679,9 @@ pub struct SignReport {
     /// to be shown it; `None` for a document at the requested level and
     /// for a bare signature.
     pub below_requested_level: Option<BelowRequestedLevel>,
+    /// Non-fatal timestamp authority refusals recorded when another
+    /// configured authority succeeded.
+    pub timestamp_warnings: Vec<String>,
 }
 
 /// Whether refineid re-verified the on-card signature against
@@ -1087,12 +1090,7 @@ fn post_timestamp_query(
     }
     retry_timestamp_query(
         || post_timestamp_query_once(uri, timestamp_query_der, max_response, credentials),
-        |attempt, delay, error| {
-            eprintln!(
-                "timestamp authority temporarily unavailable ({error}); attempt {attempt} of \
-                 {TIMESTAMP_RETRY_MAX_ATTEMPTS}, retrying in {} seconds",
-                delay.as_secs()
-            );
+        |_attempt, delay, _error| {
             std::thread::sleep(delay);
         },
     )
@@ -1195,6 +1193,7 @@ fn require_live_timestamp_time(
 struct CollectedTimestamps {
     tokens: Vec<VerifiedTimestampToken>,
     material: ValidationMaterial,
+    warnings: Vec<String>,
 }
 
 /// Obtain and verify every signature timestamp that remains usable.
@@ -1271,10 +1270,11 @@ fn collect_document_timestamps(
             "{NO_SIGNATURE_TIMESTAMP} -- {detail}"
         )));
     }
-    for refusal in &refusals {
-        eprintln!("timestamp authority declined, continuing without it -- {refusal}");
-    }
-    Ok(CollectedTimestamps { tokens, material })
+    Ok(CollectedTimestamps {
+        tokens,
+        material,
+        warnings: refusals,
+    })
 }
 
 /// Finish one document from the signature its signer returned: the
@@ -1427,6 +1427,7 @@ fn assemble_at_requested_level(
     let CollectedTimestamps {
         tokens,
         material: mut timestamp_material,
+        mut warnings,
     } = collect_document_timestamps(request, authorities, &plan, parameters, signature_bytes)?;
     let keep_material = request.requires_long_term_material();
     let material = if keep_material {
@@ -1491,10 +1492,11 @@ fn assemble_at_requested_level(
                     parameters.digest_algorithm,
                     &material,
                     &timestamp_anchors,
+                    &mut warnings,
                 )
             },
         )?;
-        return Ok(AssembledDocument::new(archived, &tokens, true));
+        return Ok(AssembledDocument::new(archived, &tokens, true, warnings));
     }
     let document = plan
         .finish(parameters, signature_bytes, &token_bytes, &material)
@@ -1516,6 +1518,7 @@ fn assemble_at_requested_level(
                 parameters.digest_algorithm,
                 &material,
                 &timestamp_anchors,
+                &mut warnings,
             )?,
             true,
         )
@@ -1526,6 +1529,7 @@ fn assemble_at_requested_level(
         bytes,
         &tokens,
         archive_timestamp_obtained,
+        warnings,
     ))
 }
 
@@ -1568,6 +1572,9 @@ pub(crate) struct AssembledDocument {
     /// Set when a development build saved the document below the
     /// requested level.
     pub(crate) below_requested: Option<BelowRequestedLevel>,
+    /// Non-fatal timestamp authority refusals when another authority
+    /// succeeded.
+    pub(crate) timestamp_warnings: Vec<String>,
 }
 
 impl AssembledDocument {
@@ -1577,6 +1584,7 @@ impl AssembledDocument {
         bytes: Vec<u8>,
         signature_timestamps: &[VerifiedTimestampToken],
         archive_timestamp_obtained: bool,
+        timestamp_warnings: Vec<String>,
     ) -> Self {
         Self {
             bytes,
@@ -1586,6 +1594,7 @@ impl AssembledDocument {
             ),
             best_signature_time: BestSignatureTime::of_signature_timestamps(signature_timestamps),
             below_requested: None,
+            timestamp_warnings,
         }
     }
 }
@@ -1648,6 +1657,7 @@ fn archive_timestamp(
     algorithm: DigestAlgorithm,
     covered_material: &ValidationMaterial,
     timestamp_anchors: &[&[u8]],
+    warnings: &mut Vec<String>,
 ) -> Result<Vec<u8>, SignErrorKind> {
     /// Room for the token. Generous: a token with the authority's
     /// certificate chain in it runs to a few kilobytes.
@@ -1661,6 +1671,7 @@ fn archive_timestamp(
         algorithm,
         covered_material,
         timestamp_anchors,
+        warnings,
     )?;
     placeholder
         .finish(token.token())
@@ -1681,6 +1692,7 @@ fn first_answering_token(
     algorithm: DigestAlgorithm,
     covered_material: &ValidationMaterial,
     timestamp_anchors: &[&[u8]],
+    warnings: &mut Vec<String>,
 ) -> Result<VerifiedTimestampToken, SignErrorKind> {
     let mut refusals = Vec::new();
     for url in urls {
@@ -1711,9 +1723,7 @@ fn first_answering_token(
                         continue;
                     }
                 }
-                for refusal in &refusals {
-                    eprintln!("archive timestamp: {refusal}");
-                }
+                warnings.extend(refusals);
                 return Ok(token);
             }
             Err(why) => refusals.push(format!("{url} declined ({why}), trying the next")),
@@ -2850,6 +2860,7 @@ mod tests {
             pin_retries_after: None,
             local_verify: LocalVerifyOutcome::Ok,
             below_requested_level: None,
+            timestamp_warnings: Vec::new(),
         }
     }
 

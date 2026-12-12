@@ -4218,7 +4218,41 @@ fn a_live_lookup_asks_the_next_responder_after_one_that_does_not_hold_up() {
     let live = super::live::live_revocation_from(only(&report), &anchors, day(NOW), &source);
     assert_eq!(live, Revocation::Good { at: day(NOW) });
     assert_eq!(source.ocsp_asked.get(), 2, "both responders were asked");
-    assert_eq!(source.crl_asked.get(), 0, "no list once OCSP answered");
+    assert_eq!(
+        source.crl_asked.get(),
+        1,
+        "all bounded sources are checked so a revocation outweighs an earlier good answer"
+    );
+}
+
+#[test]
+fn a_live_revoked_crl_overrides_an_earlier_good_ocsp() {
+    let world = World::new();
+    let anchors = world.anchors();
+    let report = unstamped_direct(&world);
+    let list = crate::testkit::crl(
+        ROOT,
+        &world.root_key,
+        day(NOW),
+        Some(day(ENDS)),
+        &[DIRECT_SIGNER_SERIAL],
+        day(REVOKED_LATER),
+    );
+    let source = ScriptedAnswers::new(
+        &world,
+        vec![Responder::Good(NOW), Responder::Good(NOW)],
+        vec![list],
+    );
+    let live = super::live::live_revocation_from(only(&report), &anchors, day(NOW), &source);
+    assert_eq!(
+        live,
+        Revocation::Revoked {
+            at: day(REVOKED_LATER),
+            reason: None,
+        }
+    );
+    assert_eq!(source.ocsp_asked.get(), 2);
+    assert_eq!(source.crl_asked.get(), 1);
 }
 
 #[test]
@@ -4752,4 +4786,24 @@ fn live_tsa_revocation_checks_authority_responders() {
         &source,
     );
     assert!(matches!(status, Revocation::Good { .. }));
+}
+
+#[test]
+fn live_tsa_revocation_for_anchor_itself_does_not_claim_freshness() {
+    let world = World::new();
+    let root_cert = OwnedCert::from_der(&world.tsa_root).expect("root parses");
+    let authority = TimestampAuthority {
+        signer: root_cert,
+        chain: CertificationPath::Anchored(Vec::new()),
+    };
+    let source = TsaOcspSource(Vec::new());
+    let anchors = TrustAnchors::new(vec![anchor(&world.tsa_root, AnchorRole::TimeStamping)]);
+    let status = super::live::live_tsa_revocation_from(
+        &authority,
+        &anchors,
+        day(STAMPED),
+        day(NOW),
+        &source,
+    );
+    assert_eq!(status, Revocation::Unavailable);
 }

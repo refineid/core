@@ -1271,12 +1271,13 @@ fn push_certificate(material: &mut ValidationMaterial, der: &[u8]) -> bool {
     true
 }
 
-/// Obtain one authenticated, current status answer for `subject`.
+/// Obtain an authenticated, current status answer for `subject`.
 ///
-/// Every advertised OCSP service is tried before every full CRL. A
-/// malformed or unreachable endpoint does not mask a later usable one,
-/// but an authenticated revoked verdict stops immediately. Absence of
-/// all usable evidence is an error rather than partial LT material.
+/// Every bounded OCSP service and CRL distribution point is checked so
+/// an authenticated revoked verdict from any source outweighs an earlier
+/// good answer. Among good answers, OCSP is preferred over CRL for
+/// embedding. Absence of all usable evidence is an error rather than
+/// partial LT material.
 fn collect_status(
     nonce_policy: NoncePolicy,
     subject: &Certificate<'_>,
@@ -1291,10 +1292,11 @@ fn collect_status(
     let mut failures = Vec::new();
     let (ocsp_response, random_failure) =
         collect_ocsp_status(nonce_policy, subject, issuer, evidence_time, &mut failures)?;
+    let crl_response = collect_crl_status(subject, issuer, evidence_time, &mut failures)?;
     if let Some(response) = ocsp_response {
         return Ok(StatusEvidence::Ocsp(response));
     }
-    if let Some(list) = collect_crl_status(subject, issuer, evidence_time, &mut failures)? {
+    if let Some(list) = crl_response {
         return Ok(StatusEvidence::Crl(list));
     }
     if let Some(why) = random_failure {
@@ -1308,7 +1310,8 @@ fn collect_status(
     Err(MaterialError::Revocation(failures.join("; ")))
 }
 
-/// Try all advertised OCSP services, retaining why each failed.
+/// Try all advertised OCSP services, retaining the first usable good
+/// answer while continuing to check remaining responders for revocation.
 fn collect_ocsp_status(
     nonce_policy: NoncePolicy,
     subject: &Certificate<'_>,
@@ -1318,12 +1321,13 @@ fn collect_ocsp_status(
 ) -> Result<(Option<Vec<u8>>, Option<String>), MaterialError> {
     let key_hash = ocsp::IssuerKeyHash::from_subject_public_key(&issuer.spki);
     let name_hash = ocsp::IssuerNameHash::from_name(subject.issuer);
+    let mut first_good = None;
 
     for url in bounded_certificate_addresses(subject.ocsp_urls()) {
         let nonce = match ocsp::OcspNonce::random() {
             Ok(nonce) => nonce,
             Err(why) => {
-                return Ok((None, Some(why.to_string())));
+                return Ok((first_good, Some(why.to_string())));
             }
         };
         let request =
@@ -1348,21 +1352,27 @@ fn collect_ocsp_status(
             &nonce,
             reference_time,
         ) {
-            Ok(()) => return Ok((Some(response), None)),
+            Ok(()) => {
+                if first_good.is_none() {
+                    first_good = Some(response);
+                }
+            }
             Err(revoked @ MaterialError::Revoked { .. }) => return Err(revoked),
             Err(why) => failures.push(format!("{url}: {why}")),
         }
     }
-    Ok((None, None))
+    Ok((first_good, None))
 }
 
-/// Try all advertised full CRLs, retaining why each failed.
+/// Try all advertised full CRLs, retaining the first usable good answer
+/// while continuing to check remaining distribution points for revocation.
 fn collect_crl_status(
     subject: &Certificate<'_>,
     issuer: &Certificate<'_>,
     reference_time: DateTime,
     failures: &mut Vec<String>,
 ) -> Result<Option<Vec<u8>>, MaterialError> {
+    let mut first_good = None;
     for url in bounded_certificate_addresses(subject.crl_distribution_urls()) {
         let der = match http::get(&url, MAX_CRL_BYTES) {
             Ok(der) => der,
@@ -1372,7 +1382,11 @@ fn collect_crl_status(
             }
         };
         match check_crl(&der, subject, issuer, reference_time) {
-            Ok(()) => return Ok(Some(der)),
+            Ok(()) => {
+                if first_good.is_none() {
+                    first_good = Some(der);
+                }
+            }
             Err(MaterialError::Revoked {
                 revoked_at,
                 reason,
@@ -1387,7 +1401,7 @@ fn collect_crl_status(
             Err(why) => failures.push(format!("{url}: {why}")),
         }
     }
-    Ok(None)
+    Ok(first_good)
 }
 
 /// Check one full CRL about `subject`: it parses, is current at

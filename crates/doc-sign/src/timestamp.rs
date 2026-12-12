@@ -1437,7 +1437,6 @@ fn parse_ess_certificate_reference(
         let oid = parse_algorithm_identifier(algorithm.value())
             .map_err(|_ignored| TimestampError::SigningCertificateAttributeInvalid)?;
         let algorithm = match oid.value() {
-            value if value == known::SHA1.as_bytes() => EssHashAlgorithm::Sha1,
             value if value == known::SHA256.as_bytes() => EssHashAlgorithm::Sha256,
             value if value == known::SHA384.as_bytes() => EssHashAlgorithm::Sha384,
             value if value == known::SHA512.as_bytes() => EssHashAlgorithm::Sha512,
