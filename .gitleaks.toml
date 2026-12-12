@@ -17,11 +17,11 @@ paths = ['''(^|/)Cargo\.lock$''']
 
 [[allowlists]]
 description = "published protocol test vectors"
-paths = ['''^docs?/protocols/vectors/.*\.json$''']
+paths = ['''^(Documentation|docs?)/protocols/vectors/.*\.json$''']
 
 [[allowlists]]
 description = "domain-separation strings named in the protocol specifications"
 condition = "AND"
 regexTarget = "line"
-paths = ['''^docs?/protocols/rapp-v[0-9.]+\.md$''']
+paths = ['''^(Documentation|docs?)/protocols/rapp-v[0-9.]+\.md$''']
 regexes = ['''Key DSI: `[A-Za-z0-9_]+`''']

@@ -17,7 +17,7 @@ workspace = true
 [dependencies]
 getrandom.workspace = true
 refineid-cms.workspace = true
-refineid-doc-sign = { workspace = true, default-features = false }
+refineid-doc-sign = { workspace = true }
 refineid-rapp.workspace = true
 refineid-remote.workspace = true
 socket2.workspace = true
