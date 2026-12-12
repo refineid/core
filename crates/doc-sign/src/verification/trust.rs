@@ -1072,8 +1072,13 @@ pub fn judge(
     let view = certificate.view();
     let at = when.at;
     if anchors.is_anchor(view, role, at) {
+        let path = if valid_at(view, at) {
+            CertificationPath::Anchored(Vec::new())
+        } else {
+            CertificationPath::Partial(Vec::new())
+        };
         return ChainVerdict {
-            path: CertificationPath::Anchored(Vec::new()),
+            path,
             revocation: Revocation::Unavailable,
             compromise: None,
             search_exhausted: false,
@@ -1812,6 +1817,21 @@ mod tests {
         );
         assert!(!verdict.path.is_anchored());
         assert!(!verdict.path.certificates().is_empty());
+    }
+
+    #[test]
+    fn an_expired_anchor_signer_is_not_anchored() {
+        let chain = chain_with(ENDED_EARLY, ENDS, ca_extensions());
+        let expired_anchor = OwnedCert::from_der(&chain.intermediate).expect("intermediate parses");
+        let verdict = judge(
+            &expired_anchor,
+            &MaterialPool::new(),
+            &issuing(&chain.intermediate),
+            AnchorRole::CertificateIssuing,
+            at(VALIDATED),
+        );
+        assert!(!verdict.path.is_anchored());
+        assert_eq!(verdict.revocation, Revocation::Unavailable);
     }
 
     #[test]

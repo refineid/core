@@ -38,7 +38,7 @@ pub use handshake::{
     OpenedByCan, OpenedByPin1, OpenedByPin2, OpenedByPuk, PASSWORD_REF_CAN, PaceError,
     PacePassword, PaceSession, Pin2PresentationSpent, Ssc, run_pace,
 };
-pub use secure_messaging::{SmError, SmTransport};
+pub use secure_messaging::{PoisonedTransport, SmError, SmTransport};
 
 #[cfg(test)]
 mod public_contract_tests {

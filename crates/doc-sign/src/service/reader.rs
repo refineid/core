@@ -1412,6 +1412,9 @@ fn sign_err_to_kind<TE: fmt::Display>(e: SignError<TE>) -> ReaderSignError {
         SignError::UnexpectedSignatureLength { got, .. } => {
             ReaderSignError::UnexpectedSignatureLength(got)
         }
+        SignError::MalformedSignature => {
+            ReaderSignError::Transport("card returned a degenerate zero signature".to_owned())
+        }
     }
 }
 

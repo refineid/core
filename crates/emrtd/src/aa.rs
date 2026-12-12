@@ -31,6 +31,11 @@ const AA_LE_ANY: u8 = 0x00;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AaOutcome {
     /// Chip's ISO/IEC 9796-2 DS1 signature verified against DG15's public key.
+    ///
+    /// Note: ICAO Doc 9303-11 section 6.1 specifies ISO/IEC 9796-2 DS1 with
+    /// SHA-1 (single-byte trailer) on legacy eMRTDs alongside SHA-256+ on
+    /// newer chips. The decoded `hash` is surfaced explicitly so callers can
+    /// distinguish SHA-1 from SHA-256+.
     Verified {
         /// Hash algorithm decoded from the ISO 9796-2 trailer.
         hash: HashAlg,

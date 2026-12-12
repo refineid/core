@@ -84,10 +84,9 @@ const PSS_SEPARATOR_AND_TRAILER_BYTES: usize = 2;
 /// - first byte non-zero (canonical PKCS#1; the ASN.1 INTEGER
 ///   sign-byte must already be stripped by the parser before
 ///   calling here);
-/// - bit length in [512, 16384] -- below 512 isn't real RSA
-///   (FIPS 186-5 floor is 2048, but FINEID legacy cards still
-///   issue some 1024-bit), above 16384 is past anything the
-///   ecosystem produces;
+/// - bit length in [2048, 8192] -- below 2048 is weak RSA, above
+///   8192 is past anything the eIDAS/FINEID ecosystem produces and
+///   bounds worst-case modular exponentiation work on untrusted inputs;
 /// - low byte odd -- RSA moduli are products of two odd primes;
 ///   an even modulus means the parser gave us garbage and the
 ///   verifier would reject it later anyway.
@@ -147,10 +146,10 @@ impl RsaModulus {
     /// RSA has been factored publicly since 1999 and 1024-bit is
     /// deprecated everywhere; nothing legitimate here is below 2048.
     pub const MIN_BITS: usize = 2048;
-    /// Maximum modulus size accepted. 16 kbit ceiling is well
-    /// past anything the ecosystem produces (current upper end
-    /// is 4096-bit RSA in the FINEID issuing CAs).
-    pub const MAX_BITS: usize = 16384;
+    /// Maximum modulus size accepted. An 8192-bit ceiling stays twice the
+    /// largest real eIDAS/FINEID CA key (4096-bit RSA) while bounding
+    /// worst-case modular exponentiation work on untrusted inputs.
+    pub const MAX_BITS: usize = 8192;
 
     /// Build from PKCS#1 magnitude bytes (no sign byte).
     ///

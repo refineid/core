@@ -62,6 +62,10 @@ mod sealed {
     impl Sealed for super::EcdsaP256 {}
 }
 
+/// Number of equal-width big-endian scalar components (`r || s`) in a raw
+/// ECDSA signature.
+const ECDSA_COMPONENT_COUNT: usize = 2;
+
 /// An algorithm marker whose signature length is fixed at design time.
 ///
 /// ECDSA widths follow from the curve. The RSA widths are modulus-wide
@@ -71,6 +75,14 @@ mod sealed {
 pub trait SignatureLength: sealed::Sealed {
     /// The signature length the algorithm fixes, in bytes.
     const SIG_BYTES: usize;
+
+    /// Whether `bytes` (already known to be [`Self::SIG_BYTES`] long) is a
+    /// degenerate all-zero signature (for RSA) or has a zero `r` or `s`
+    /// component (for raw ECDSA `r || s`).
+    #[must_use]
+    fn is_degenerate(bytes: &[u8]) -> bool {
+        bytes.iter().all(|&b| b == 0)
+    }
 }
 
 impl SignatureLength for RsaPkcs1Sha256 {
@@ -99,10 +111,22 @@ impl SignatureLength for RsaPssSha512 {
 
 impl SignatureLength for EcdsaP384 {
     const SIG_BYTES: usize = ECDSA_P384_SIG_BYTES;
+
+    fn is_degenerate(bytes: &[u8]) -> bool {
+        let half = Self::SIG_BYTES / ECDSA_COMPONENT_COUNT;
+        let (r, s) = bytes.split_at(half);
+        r.iter().all(|&b| b == 0) || s.iter().all(|&b| b == 0)
+    }
 }
 
 impl SignatureLength for EcdsaP256 {
     const SIG_BYTES: usize = ECDSA_P256_SIG_BYTES;
+
+    fn is_degenerate(bytes: &[u8]) -> bool {
+        let half = Self::SIG_BYTES / ECDSA_COMPONENT_COUNT;
+        let (r, s) = bytes.split_at(half);
+        r.iter().all(|&b| b == 0) || s.iter().all(|&b| b == 0)
+    }
 }
 
 /// The card returned signature bytes of the wrong length for the
@@ -153,6 +177,13 @@ impl<Alg: SignatureLength> Signature<Alg> {
             bytes,
             algorithm: PhantomData,
         })
+    }
+
+    /// Whether this signature is structurally degenerate (all-zero RSA
+    /// signature or zero `r`/`s` ECDSA component).
+    #[must_use]
+    pub fn is_degenerate(&self) -> bool {
+        Alg::is_degenerate(&self.bytes)
     }
 }
 
@@ -347,6 +378,42 @@ mod tests {
             RsaCryptogram::from_bytes(vec![SAMPLE_BYTE; ECDSA_P384_SIG_BYTES]).expect_err("short");
         assert_eq!(error.got, ECDSA_P384_SIG_BYTES);
         assert_eq!(error.expected, RSA_3072_MODULUS_BYTES);
+    }
+
+    #[test]
+    fn degenerate_signatures_are_detected() {
+        let all_zero_rsa =
+            Signature::<RsaPkcs1Sha256>::from_card_bytes(vec![0_u8; RSA_3072_MODULUS_BYTES])
+                .expect("exact RSA width");
+        assert!(all_zero_rsa.is_degenerate());
+
+        let nonzero_rsa =
+            Signature::<RsaPkcs1Sha256>::from_card_bytes(vec![SAMPLE_BYTE; RSA_3072_MODULUS_BYTES])
+                .expect("exact RSA width");
+        assert!(!nonzero_rsa.is_degenerate());
+
+        let half_p384 = ECDSA_P384_SIG_BYTES / super::ECDSA_COMPONENT_COUNT;
+        let mut zero_r = vec![0_u8; half_p384];
+        zero_r.extend(core::iter::repeat_n(SAMPLE_BYTE, half_p384));
+        assert!(
+            Signature::<EcdsaP384>::from_card_bytes(zero_r)
+                .expect("exact ECDSA width")
+                .is_degenerate()
+        );
+
+        let mut zero_s = vec![SAMPLE_BYTE; half_p384];
+        zero_s.extend(core::iter::repeat_n(0_u8, half_p384));
+        assert!(
+            Signature::<EcdsaP384>::from_card_bytes(zero_s)
+                .expect("exact ECDSA width")
+                .is_degenerate()
+        );
+
+        assert!(
+            !Signature::<EcdsaP384>::from_card_bytes(vec![SAMPLE_BYTE; ECDSA_P384_SIG_BYTES])
+                .expect("exact ECDSA width")
+                .is_degenerate()
+        );
     }
 
     #[test]

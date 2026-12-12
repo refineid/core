@@ -30,6 +30,12 @@ const OID_SUBJECT_ALT_NAME: Oid<'static> = Oid::const_new(&[0x55, 0x1D, 0x11]);
 
 /// `[0] EXPLICIT` wrapper for `DistributionPointName`.
 const TAG_DP_DISTRIBUTION_POINT_NAME: u16 = 0xA0;
+/// `[1] IMPLICIT` `ReasonFlags` in `DistributionPoint` (RFC 5280 sec.4.2.1.13).
+const TAG_DP_REASONS: u16 = 0x81;
+/// `[1]` constructed `ReasonFlags` variant in `DistributionPoint`.
+const TAG_DP_REASONS_CONSTRUCTED: u16 = 0xA1;
+/// `[2] IMPLICIT` `cRLIssuer` (`GeneralNames`) in `DistributionPoint`.
+const TAG_DP_CRL_ISSUER: u16 = 0xA2;
 /// `[0] IMPLICIT` choice `fullName` in `DistributionPointName`.
 const TAG_DP_FULL_NAME: u16 = 0xA0;
 /// `[1] IMPLICIT` `rfc822Name` in `GeneralName` (RFC 5280 sec.4.2.1.6).
@@ -156,26 +162,42 @@ pub fn extract_crl_distribution_urls(extensions: &[u8]) -> Vec<Uri> {
         let Ok(dp) = dp.and_then(BerTlvAny::expect::<Sequence>) else {
             continue;
         };
+        let mut dp_urls = Vec::new();
+        let mut restricted = false;
         for field in BerTlvIter::new(dp.value()) {
-            let Ok(field) = field else { continue };
-            if field.tag() != TAG_DP_DISTRIBUTION_POINT_NAME {
-                continue;
-            }
-            for gn_wrap in BerTlvIter::new(field.value()) {
-                let Ok(gn_wrap) = gn_wrap else { continue };
-                if gn_wrap.tag() != TAG_DP_FULL_NAME {
-                    continue;
+            let Ok(field) = field else {
+                restricted = true;
+                break;
+            };
+            match field.tag() {
+                TAG_DP_REASONS | TAG_DP_REASONS_CONSTRUCTED | TAG_DP_CRL_ISSUER => {
+                    // Skip reason-partitioned or indirect CRL distribution
+                    // points: our CRL verifier validates complete direct CRLs.
+                    restricted = true;
+                    break;
                 }
-                for gn in BerTlvIter::new(gn_wrap.value()) {
-                    let Ok(gn) = gn else { continue };
-                    if gn.tag() == TAG_GN_URI
-                        && let Ok(s) = core::str::from_utf8(gn.value())
-                        && let Ok(url) = Uri::parse(s.to_owned())
-                    {
-                        urls.push(url);
+                TAG_DP_DISTRIBUTION_POINT_NAME => {
+                    for gn_wrap in BerTlvIter::new(field.value()) {
+                        let Ok(gn_wrap) = gn_wrap else { continue };
+                        if gn_wrap.tag() != TAG_DP_FULL_NAME {
+                            continue;
+                        }
+                        for gn in BerTlvIter::new(gn_wrap.value()) {
+                            let Ok(gn) = gn else { continue };
+                            if gn.tag() == TAG_GN_URI
+                                && let Ok(s) = core::str::from_utf8(gn.value())
+                                && let Ok(url) = Uri::parse(s.to_owned())
+                            {
+                                dp_urls.push(url);
+                            }
+                        }
                     }
                 }
+                _ => {}
             }
+        }
+        if !restricted {
+            urls.extend(dp_urls);
         }
     }
     urls
@@ -692,6 +714,50 @@ mod tests {
             &rfc4514_name(&trailing_dn),
             &None,
             "ATV with trailing TLV is rejected",
+        )
+    }
+
+    #[test]
+    fn crl_distribution_points_skip_reason_restricted_and_indirect_entries() -> TestResult {
+        const TEST_DIRECT_CRL_URL: &str = "http://crl.example.test/full.crl";
+        const TEST_REASON_CRL_URL: &str = "http://crl.example.test/reasons.crl";
+        const TEST_INDIRECT_CRL_URL: &str = "http://crl.example.test/indirect.crl";
+        const REASON_FLAGS_BITS: &[u8] = &[0x01, 0x80];
+
+        let dp_name = |url: &str| {
+            tlv(
+                TAG_DP_DISTRIBUTION_POINT_NAME as u8,
+                &tlv(
+                    TAG_DP_FULL_NAME as u8,
+                    &tlv(TAG_GN_URI as u8, url.as_bytes()),
+                ),
+            )
+        };
+        let mut reason_dp = dp_name(TEST_REASON_CRL_URL);
+        reason_dp.extend_from_slice(&tlv(super::TAG_DP_REASONS as u8, REASON_FLAGS_BITS));
+
+        let mut indirect_dp = dp_name(TEST_INDIRECT_CRL_URL);
+        indirect_dp.extend_from_slice(&tlv(
+            super::TAG_DP_CRL_ISSUER as u8,
+            &tlv(TAG_GN_URI as u8, b"http://issuer.example.test"),
+        ));
+
+        let direct_dp = dp_name(TEST_DIRECT_CRL_URL);
+
+        let mut dp_seq = tlv(DER_TAG_SEQUENCE, &reason_dp);
+        dp_seq.extend_from_slice(&tlv(DER_TAG_SEQUENCE, &indirect_dp));
+        dp_seq.extend_from_slice(&tlv(DER_TAG_SEQUENCE, &direct_dp));
+        let ext = extension(
+            OID_CRL_DISTRIBUTION_POINTS,
+            false,
+            &tlv(DER_TAG_SEQUENCE, &dp_seq),
+            None,
+        );
+        let urls = extract_crl_distribution_urls(&ext);
+        check(
+            &urls,
+            &vec![super::Uri::parse(TEST_DIRECT_CRL_URL.to_owned()).expect("valid test URL")],
+            "only unrestricted direct CRL distribution points are extracted",
         )
     }
 }

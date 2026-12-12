@@ -283,18 +283,35 @@ impl ListCache {
     }
 
     /// Every stored record that reads; files that do not are skipped.
+    ///
+    /// When duplicate files on disk carry the same list location, only the
+    /// record with the newest `fetched_at` is kept so an older stray file
+    /// cannot shadow a newer list.
     #[must_use]
     pub fn load(&self) -> Vec<CachedList> {
         let Ok(entries) = fs::read_dir(&self.directory) else {
             return Vec::new();
         };
-        entries
+        let mut by_location: Vec<CachedList> = Vec::new();
+        for record in entries
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .filter(|path| path.extension().is_some_and(|ext| ext == LIST_EXTENSION))
             .filter_map(|path| fs::read(path).ok())
             .filter_map(|bytes| decode(&bytes))
-            .collect()
+        {
+            if let Some(existing) = by_location
+                .iter_mut()
+                .find(|entry| entry.location() == record.location())
+            {
+                if record.fetched_at() > existing.fetched_at() {
+                    *existing = record;
+                }
+            } else {
+                by_location.push(record);
+            }
+        }
+        by_location
     }
 
     /// Replace the stored lists by `records`: each written atomically,

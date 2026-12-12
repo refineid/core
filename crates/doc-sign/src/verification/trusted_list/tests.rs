@@ -1216,3 +1216,26 @@ fn list_signed_outside_signer_certificate_validity_is_rejected() {
         Some(TrustedListError::SignatureInvalid)
     );
 }
+
+#[test]
+fn duplicate_cached_location_prefers_newest_fetched_record() {
+    let world = World::new();
+    let (_lists, base_cache) = world.lists();
+    let lotl_record = base_cache[0].clone();
+    let newer_national = base_cache[1].clone();
+    let older_national = CachedList::new(
+        newer_national.location().clone(),
+        day(GRANTED),
+        newer_national.next_update(),
+        world.signed_national(""),
+    );
+
+    // Older duplicate appears first; newer record must still win.
+    let records = vec![lotl_record, older_national, newer_national];
+    let lists = TrustedLists::from_cache(&records, &[world.lotl_cert()]).expect("reads");
+    let national_list = lists.national()[0].outcome().expect("national list loaded");
+    assert!(
+        !national_list.services().is_empty(),
+        "newer cached list must not be shadowed by an older duplicate"
+    );
+}

@@ -26,13 +26,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           gh label create dependency-overdue --description 'A dependency update open past its due time' --color D93F0B --force --repo "$REPO"
           cutoff=$(date -u -d "-${DUE_DAYS} days" +%Y-%m-%dT%H:%M:%SZ)
-          gh pr list --repo "$REPO" --author app/dependabot --state open --limit 100 \
+          overdue=$(gh pr list --repo "$REPO" --author app/dependabot --state open --limit 100 \
             --json number,createdAt,labels,url \
-            --jq --arg cutoff "$cutoff" '.[] | select(.createdAt < $cutoff) | select(all(.labels[]; .name != "dependency-overdue")) | "\(.number) \(.url)"' |
+            --jq --arg cutoff "$cutoff" '.[] | select(.createdAt < $cutoff) | select(all(.labels[]; .name != "dependency-overdue")) | "\(.number) \(.url)"')
+          if [ -z "$overdue" ]; then
+            exit 0
+          fi
           while read -r number url; do
+            [ -n "$number" ] || continue
             echo "overdue: $url"
-            gh pr edit "$number" --repo "$REPO" --add-label dependency-overdue --add-assignee "$MAINTAINER"
+            gh pr edit "$number" --repo "$REPO" --add-assignee "$MAINTAINER"
             gh pr comment "$number" --repo "$REPO" --body "@${MAINTAINER} this dependency update has been open for more than ${DUE_DAYS} days. Merge it, or close it with the reason."
-          done
+            gh pr edit "$number" --repo "$REPO" --add-label dependency-overdue
+          done <<< "$overdue"

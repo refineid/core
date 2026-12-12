@@ -202,7 +202,8 @@ impl AcceptedPin1 {
                 SignError::Status(..)
                 | SignError::Command(_)
                 | SignError::UnsupportedKey { .. }
-                | SignError::UnexpectedSignatureLength { .. },
+                | SignError::UnexpectedSignatureLength { .. }
+                | SignError::MalformedSignature,
             ) => false,
             Some(SignError::Transport(error)) => {
                 ExchangeFailure::of(error.kind()) == ExchangeFailure::CardLeft

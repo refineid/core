@@ -333,17 +333,36 @@ impl CachedCertId {
 }
 
 impl RevocationCache {
-    /// Store evidence for `cert`, replacing any prior evidence for the
-    /// same identity. Population is always explicit -- the cache never
-    /// fetches anything itself. A cert whose issuer DN fails the strict
-    /// key reparse is silently not cached (the cache key cannot be
-    /// built, so the caller re-checks).
+    /// Store evidence for `cert`. A cached [`RevocationStatus::Revoked`]
+    /// verdict is sticky: a subsequent non-revoked verdict never replaces
+    /// it, and a second revocation replaces it only when earlier.
+    /// Population is always explicit -- the cache never fetches anything
+    /// itself. A cert whose issuer DN fails the strict key reparse is
+    /// silently not cached (the cache key cannot be built, so the caller
+    /// re-checks).
     pub fn insert(&mut self, cert: Certificate<'_>, evidence: RevocationEvidence) {
         let Some(id) = CachedCertId::for_cert(cert) else {
             return;
         };
         if let Some(slot) = self.entries.iter_mut().find(|entry| entry.id == id) {
-            slot.evidence = evidence;
+            match (&slot.evidence.status, &evidence.status) {
+                (
+                    RevocationStatus::Revoked {
+                        at: existing_at, ..
+                    },
+                    RevocationStatus::Revoked {
+                        at: incoming_at, ..
+                    },
+                ) => {
+                    if incoming_at < existing_at {
+                        slot.evidence = evidence;
+                    }
+                }
+                (RevocationStatus::Revoked { .. }, _) => {}
+                _ => {
+                    slot.evidence = evidence;
+                }
+            }
         } else {
             self.entries.push(CacheEntry { id, evidence });
         }
@@ -934,5 +953,51 @@ mod tests {
         let cert = Certificate::from_der(&cert_der).expect("cert");
         let cache = RevocationCache::default();
         assert!(cache.get(cert, now()).is_none());
+    }
+
+    #[test]
+    fn cache_never_replaces_revoked_with_good() {
+        const CERT_SERIAL: &[u8] = &[0x43];
+        const TAG_GOOD: u8 = 0x80;
+        const TAG_REVOKED: u8 = 0xA1;
+        const TAG_REASON_EXPLICIT: u8 = 0xA0;
+        const REASON_SUPERSEDED_ENUM: &[u8] = &[0x0A, 0x01, 0x04];
+        const OCSP_TOP_SUCCESSFUL: u8 = 0;
+
+        let cert_der = build_cert(CERT_SERIAL, &issuer_name());
+        let cert = Certificate::from_der(&cert_der).expect("cert");
+        let revocation_time = gen_time("20260501080000");
+        let reason_explicit = wrap(TAG_REASON_EXPLICIT, REASON_SUPERSEDED_ENUM);
+        let mut revoked_info = Vec::new();
+        revoked_info.extend_from_slice(&revocation_time);
+        revoked_info.extend_from_slice(&reason_explicit);
+        let revoked_der = build_ocsp_response(
+            CERT_SERIAL,
+            TAG_REVOKED,
+            &revoked_info,
+            Some("20260622120000"),
+            OCSP_TOP_SUCCESSFUL,
+        );
+        let revoked_verified =
+            verified_for_test(OcspResponse::parse(&revoked_der).expect("revoked ocsp"));
+        let revoked = RevocationEvidence::from_ocsp(cert, &revoked_verified, now());
+        assert!(matches!(revoked.status(), RevocationStatus::Revoked { .. }));
+
+        let good_der = build_ocsp_response(
+            CERT_SERIAL,
+            TAG_GOOD,
+            &[],
+            Some("20260622120000"),
+            OCSP_TOP_SUCCESSFUL,
+        );
+        let good_verified = verified_for_test(OcspResponse::parse(&good_der).expect("good ocsp"));
+        let good = RevocationEvidence::from_ocsp(cert, &good_verified, now());
+        assert!(matches!(good.status(), RevocationStatus::Good));
+
+        let mut cache = RevocationCache::default();
+        cache.insert(cert, revoked);
+        cache.insert(cert, good);
+        let stored = cache.get(cert, now()).expect("sticky revoked entry");
+        assert!(matches!(stored.status(), RevocationStatus::Revoked { .. }));
     }
 }

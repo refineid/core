@@ -1280,10 +1280,15 @@ impl TrustedLists {
         lotl_signers: &[OwnedCert],
     ) -> Result<Self, TrustedListError> {
         let lotl_location = lotl_location();
-        let lotl = records
-            .iter()
-            .find(|record| record.location == lotl_location)
-            .ok_or(TrustedListError::NotFetched)?;
+        // If duplicate records for a location exist, prefer the newest
+        // `fetched_at` so a stale duplicate cannot shadow a newer list.
+        let latest_for = |location: &Uri| {
+            records
+                .iter()
+                .filter(|record| record.location == *location)
+                .max_by_key(|record| record.fetched_at)
+        };
+        let lotl = latest_for(&lotl_location).ok_or(TrustedListError::NotFetched)?;
         let fetched_at = records
             .iter()
             .map(|record| record.fetched_at)
@@ -1292,12 +1297,7 @@ impl TrustedLists {
         let (lists, _records) = Self::read(
             lotl.bytes.clone(),
             lotl_signers,
-            |location| {
-                records
-                    .iter()
-                    .find(|record| record.location == *location)
-                    .map(|record| record.bytes.clone())
-            },
+            |location| latest_for(location).map(|record| record.bytes.clone()),
             fetched_at,
         )?;
         Ok(lists)

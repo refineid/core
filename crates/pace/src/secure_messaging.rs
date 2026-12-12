@@ -183,6 +183,36 @@ impl<E: TransportErrorExt> TransportErrorExt for SmError<E> {
     }
 }
 
+/// Raw card transport recovered from a poisoned [`SmTransport`].
+///
+/// Returned as the `Err` variant of [`SmTransport::into_inner`] so callers
+/// cannot accidentally continue using a card whose secure-messaging state
+/// desynchronized or failed authentication without explicitly acknowledging
+/// the poisoned state (for example, to issue a power reset before discarding).
+pub struct PoisonedTransport<T>(T);
+
+impl<T> PoisonedTransport<T> {
+    /// Extract the underlying transport explicitly for cleanup or power reset.
+    #[must_use]
+    pub fn into_transport_for_reset(self) -> T {
+        self.0
+    }
+}
+
+impl<T> core::fmt::Debug for PoisonedTransport<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("PoisonedTransport(..)")
+    }
+}
+
+impl<T> core::fmt::Display for PoisonedTransport<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("secure-messaging channel was poisoned before transport release")
+    }
+}
+
+impl<T> core::error::Error for PoisonedTransport<T> {}
+
 impl<T: CardTransport, O> SmTransport<T, O> {
     /// Adopt the keys, counter and password proof from a completed PACE
     /// handshake. The session is consumed, so the caller keeps no copy
@@ -230,9 +260,24 @@ impl<T: CardTransport, O> SmTransport<T, O> {
         self.poisoned = true;
     }
 
-    /// Drop the secure-messaging layer and return the raw transport.
-    pub fn into_inner(self) -> T {
-        self.inner
+    /// Whether the secure-messaging channel has been poisoned.
+    #[must_use]
+    pub const fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
+    /// Drop the secure-messaging layer and return the raw transport when the
+    /// channel is still intact.
+    ///
+    /// # Errors
+    /// Returns [`PoisonedTransport`] wrapping the raw transport when the
+    /// channel was poisoned so callers cannot silently continue as if the
+    /// secure channel exited cleanly.
+    pub fn into_inner(self) -> Result<T, PoisonedTransport<T>> {
+        if self.poisoned {
+            return Err(PoisonedTransport(self.inner));
+        }
+        Ok(self.inner)
     }
 
     /// Split into the raw transport and, when the channel is still intact,
@@ -1375,7 +1420,7 @@ mod tests {
         combined.extend_from_slice(&second_payload);
         assert_eq!(response.body, combined);
 
-        let seen = terminal.into_inner().seen;
+        let seen = terminal.into_inner().expect("clean channel").seen;
         assert_eq!(seen.len(), FRAGMENTED_EXCHANGE_COUNT);
         assert_eq!(
             protected_le(&seen[0]).expect("first Le"),
@@ -1402,7 +1447,14 @@ mod tests {
         let outcome = terminal.transmit(&command).expect("short read ends");
         let response = outcome.into_response().expect("real response");
         assert_eq!(response.body.as_slice(), SHORT_PAYLOAD);
-        assert_eq!(terminal.into_inner().seen.len(), SINGLE_EXCHANGE_COUNT);
+        assert_eq!(
+            terminal
+                .into_inner()
+                .unwrap_or_else(super::PoisonedTransport::into_transport_for_reset)
+                .seen
+                .len(),
+            SINGLE_EXCHANGE_COUNT
+        );
     }
 
     #[test]
@@ -1422,7 +1474,14 @@ mod tests {
             .expect("a surplus ends the span");
         let response = outcome.into_response().expect("real response");
         assert_eq!(response.body, surplus);
-        assert_eq!(terminal.into_inner().seen.len(), SINGLE_EXCHANGE_COUNT);
+        assert_eq!(
+            terminal
+                .into_inner()
+                .unwrap_or_else(super::PoisonedTransport::into_transport_for_reset)
+                .seen
+                .len(),
+            SINGLE_EXCHANGE_COUNT
+        );
     }
 
     #[test]
@@ -1437,7 +1496,14 @@ mod tests {
         let command = read_command(P_ZERO, P_ZERO, SPLIT_TOTAL_LE);
         let outcome = terminal.transmit(&command).expect("fault passes through");
         assert!(matches!(outcome, TransportOutcome::NoCard));
-        assert_eq!(terminal.into_inner().seen.len(), SINGLE_EXCHANGE_COUNT);
+        assert_eq!(
+            terminal
+                .into_inner()
+                .unwrap_or_else(super::PoisonedTransport::into_transport_for_reset)
+                .seen
+                .len(),
+            SINGLE_EXCHANGE_COUNT
+        );
     }
 
     /// Odd instruction GET DATA for test verification.
@@ -1675,5 +1741,21 @@ mod tests {
             terminal.transmit(&cmd),
             Err(SmError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn into_inner_surfaces_poisoned_channel_state() {
+        let clean = SmTransport::new(FixedResponse { response: None }, session());
+        assert!(!clean.is_poisoned());
+        assert!(clean.into_inner().is_ok());
+
+        let mut poisoned = SmTransport::new(FixedResponse { response: None }, session());
+        poisoned.poison();
+        assert!(poisoned.is_poisoned());
+        let poisoned_res = poisoned.into_inner();
+        assert!(poisoned_res.is_err());
+        if let Err(err) = poisoned_res {
+            let _raw = err.into_transport_for_reset();
+        }
     }
 }

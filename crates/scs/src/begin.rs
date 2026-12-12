@@ -36,6 +36,13 @@ pub(crate) struct Outcome {
 }
 
 /// Run the whole begin step over already-split JWS segments.
+///
+/// Per DVV SCS specification v1.3 sec.2.7.2, `serverCert` rides in the
+/// JWS payload and verifies the compact JWS over the payload (which
+/// carries and therefore cryptographically signs `serverKey`). No CA
+/// chain is built for `serverCert` and its subject name is never shown
+/// in the consent prompt: the prompt displays the browser-asserted HTTP
+/// `Origin`, and authentication challenges are bound to `origin;nonce;serverKey`.
 pub(crate) fn perform(
     segments: &[&str],
     origin: &str,
@@ -128,10 +135,13 @@ fn server_key(payload: &BeginDocument) -> Result<p256::PublicKey, TransactionErr
         .map_err(|()| TransactionError::bad_request("serverKey is not a P-256 SPKI"))
 }
 
-/// Draw an ephemeral scalar by rejection sampling: a draw is kept
+/// Maximum rejection-sampling attempts before treating the OS RNG as broken.
+const MAX_SCALAR_DRAW_ATTEMPTS: usize = 64;
+
+/// Draw an ephemeral scalar by bounded rejection sampling: a draw is kept
 /// only when its big-endian value is a canonical, nonzero scalar.
 fn draw_scalar() -> Result<Zeroizing<NonZeroScalar<NistP256>>, TransactionError> {
-    loop {
+    for _ in 0..MAX_SCALAR_DRAW_ATTEMPTS {
         let mut buffer = Zeroizing::new(elliptic_curve::FieldBytes::<NistP256>::default());
         getrandom::fill(&mut buffer)
             .map_err(|_| TransactionError::internal_error("transaction key agreement failed"))?;
@@ -139,6 +149,9 @@ fn draw_scalar() -> Result<Zeroizing<NonZeroScalar<NistP256>>, TransactionError>
             return Ok(Zeroizing::new(scalar));
         }
     }
+    Err(TransactionError::internal_error(
+        "transaction key agreement failed",
+    ))
 }
 
 /// The ephemeral key as DER SPKI.

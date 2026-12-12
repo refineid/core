@@ -20,7 +20,6 @@ concurrency:
 
 permissions:
   contents: read
-  issues: write
 
 env:
   MAINTAINER: petri-koistinen-refineid
@@ -30,6 +29,8 @@ jobs:
   audit:
     name: Audit the lock files against the RustSec advisory database
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,8 +43,8 @@ jobs:
           tool: cargo-audit
 
       - name: Audit every lock file
-        id: audit
         run: |
+          set -euo pipefail
           status=0
           for dir in $LOCK_DIRS; do
             echo "::group::$dir"
@@ -52,17 +53,26 @@ jobs:
           done
           exit $status
 
-      - name: Report a failed audit to the maintainer
-        if: failure() && steps.audit.outcome == 'failure'
+  report:
+    name: Report a failed audit to the maintainer
+    needs: audit
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: File or update the dependency-audit issue
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          gh label create dependency-audit --description 'A dependency carries a published advisory' --color B60205 --force
-          number=$(gh issue list --label dependency-audit --state open --json number --jq '.[0].number')
+          set -euo pipefail
+          gh label create dependency-audit --description 'A dependency carries a published advisory' --color B60205 --force --repo "$REPO"
+          number=$(gh issue list --repo "$REPO" --label dependency-audit --state open --json number --jq '.[0].number')
           if [ -z "$number" ]; then
-            gh issue create --title 'Dependency audit failed' --label dependency-audit --assignee "$MAINTAINER" \
+            gh issue create --repo "$REPO" --title 'Dependency audit failed' --label dependency-audit --assignee "$MAINTAINER" \
               --body "The scheduled advisory audit failed. See the run: $RUN_URL"
           else
-            gh issue comment "$number" --body "The advisory audit failed again: $RUN_URL"
+            gh issue comment "$number" --repo "$REPO" --body "The advisory audit failed again: $RUN_URL"
           fi

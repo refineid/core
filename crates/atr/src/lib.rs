@@ -577,33 +577,43 @@ impl HistoricalBytes {
         self.category_indicator() == Some(CATEGORY_COMPACT_TLV)
     }
 
-    /// Walk the compact-TLV body (after the `80h` category
-    /// indicator) and yield each `(tag, value)` pair per ISO
-    /// 7816-4 §8.1.1.2. Empty when the historical bytes aren't
-    /// in compact-TLV format.
+    /// Walk the compact-TLV body (after the `80h` category indicator) and
+    /// yield each `(tag, value)` pair per ISO 7816-4 §8.1.1.2, failing
+    /// closed when an entry's declared length extends past the historical
+    /// bytes. Returns an empty `Ok(Vec::new())` when the historical bytes
+    /// are not in compact-TLV format.
     ///
-    /// In compact-TLV, each entry packs `(tag, length)` into
-    /// one byte: high nibble = tag (0..=15), low nibble =
-    /// length (0..=15 bytes of value follow).
-    #[must_use]
-    pub fn compact_tlv_entries(&self) -> Vec<CompactTlv> {
+    /// # Errors
+    /// Returns [`CompactTlvError::Truncated`] when a compact-TLV entry
+    /// declares more value bytes than remain in the historical bytes.
+    pub fn try_compact_tlv_entries(&self) -> Result<Vec<CompactTlv>, CompactTlvError> {
         if !self.is_compact_tlv() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut out = Vec::new();
         let mut idx = 1; // skip the category indicator byte
         while idx < self.bytes.len() {
+            let entry_offset = idx;
             let Some(&header) = self.bytes.get(idx) else {
                 break;
             };
             idx = idx.saturating_add(1);
             let tag = header >> NIBBLE_BITS;
             let len = usize::from(header & NIBBLE_MASK);
+            let remaining = self.bytes.len().saturating_sub(idx);
             let Some(value_end) = idx.checked_add(len) else {
-                break;
+                return Err(CompactTlvError::Truncated {
+                    offset: entry_offset,
+                    declared_len: len,
+                    remaining,
+                });
             };
             let Some(value) = self.bytes.get(idx..value_end) else {
-                break;
+                return Err(CompactTlvError::Truncated {
+                    offset: entry_offset,
+                    declared_len: len,
+                    remaining,
+                });
             };
             out.push(CompactTlv {
                 tag,
@@ -611,7 +621,19 @@ impl HistoricalBytes {
             });
             idx = value_end;
         }
-        out
+        Ok(out)
+    }
+
+    /// Walk the compact-TLV body (after the `80h` category
+    /// indicator) and yield each `(tag, value)` pair per ISO
+    /// 7816-4 §8.1.1.2. Empty when the historical bytes aren't
+    /// in compact-TLV format or when a compact-TLV entry is truncated.
+    ///
+    /// Prefer [`Self::try_compact_tlv_entries`] when distinguishing a
+    /// truncated entry from absent historical objects matters.
+    #[must_use]
+    pub fn compact_tlv_entries(&self) -> Vec<CompactTlv> {
+        self.try_compact_tlv_entries().unwrap_or_default()
     }
 
     /// Walk the compact-TLV body and lift each entry into a typed
@@ -626,6 +648,37 @@ impl HistoricalBytes {
             .collect()
     }
 }
+
+/// Error decoding ISO 7816-4 compact-TLV historical bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactTlvError {
+    /// A compact-TLV entry declared more value octets than remain.
+    Truncated {
+        /// Byte offset of the truncated entry header within the historical bytes.
+        offset: usize,
+        /// Value length declared in the low nibble of the header.
+        declared_len: usize,
+        /// Remaining octets available after the header.
+        remaining: usize,
+    },
+}
+
+impl fmt::Display for CompactTlvError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated {
+                offset,
+                declared_len,
+                remaining,
+            } => write!(
+                f,
+                "ATR compact-TLV truncated at offset {offset}: declared {declared_len} bytes, only {remaining} remain"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for CompactTlvError {}
 
 /// One compact-TLV entry from [`HistoricalBytes::compact_tlv_entries`].
 ///
@@ -1645,5 +1698,38 @@ mod tests {
             AtrError::TckMismatch { expected, got }
                 if expected == correct_tck && got == wrong_tck
         ));
+    }
+
+    #[test]
+    fn truncated_compact_tlv_reports_error() -> Result<(), AtrError> {
+        const HISTORICAL_LEN: u8 = 3;
+        const TRUNCATED_HEADER_TAG_6_LEN_5: u8 = 0x65;
+        const DECLARED_VALUE_LEN: usize = 5;
+        const REMAINING_OCTETS: usize = 1;
+        const TRUNCATED_OFFSET: usize = 1;
+        const SAMPLE_VALUE_BYTE: u8 = 0xB0;
+
+        let t0 = T0 {
+            y1: Yi::from_nibble(0),
+            historical_byte_count: HISTORICAL_LEN,
+        }
+        .as_byte();
+        let atr = Atr::new([
+            Convention::Direct.as_ts(),
+            t0,
+            CATEGORY_COMPACT_TLV,
+            TRUNCATED_HEADER_TAG_6_LEN_5,
+            SAMPLE_VALUE_BYTE,
+        ])?;
+        assert_eq!(
+            atr.historical_bytes().try_compact_tlv_entries(),
+            Err(super::CompactTlvError::Truncated {
+                offset: TRUNCATED_OFFSET,
+                declared_len: DECLARED_VALUE_LEN,
+                remaining: REMAINING_OCTETS,
+            })
+        );
+        assert!(atr.historical_bytes().compact_tlv_entries().is_empty());
+        Ok(())
     }
 }

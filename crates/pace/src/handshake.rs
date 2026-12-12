@@ -1010,21 +1010,26 @@ fn reject_reflection<C: PaceCurve, E>(
     Ok(())
 }
 
+/// Maximum rejection-sampling attempts before concluding the randomness
+/// source is broken rather than spinning forever.
+const MAX_SCALAR_DRAW_ATTEMPTS: usize = 64;
+
 /// Draw a random scalar in the range one up to the subgroup order minus
-/// one, by rejection sampling: a draw is kept only when its big-endian
-/// value is a canonical, nonzero scalar. The draw buffer and the scalar
-/// are both scrubbed owners: the scalar is a private key for the rest of
-/// the handshake.
+/// one, by bounded rejection sampling: a draw is kept only when its
+/// big-endian value is a canonical, nonzero scalar. The draw buffer and
+/// the scalar are both scrubbed owners: the scalar is a private key for
+/// the rest of the handshake.
 fn random_scalar_mod_n<C: PaceCurve, E>(
     draw: ScalarSource<'_>,
 ) -> Result<Zeroizing<NonZeroScalar<C>>, PaceError<E>> {
-    loop {
+    for _ in 0..MAX_SCALAR_DRAW_ATTEMPTS {
         let mut buffer = Zeroizing::new(FieldBytes::<C>::default());
         draw(buffer.as_mut_slice()).map_err(PaceError::Random)?;
         if let Some(scalar) = NonZeroScalar::<C>::from_repr(*buffer).into_option() {
             return Ok(Zeroizing::new(scalar));
         }
     }
+    Err(PaceError::Random(rng::Failure::UNEXPECTED))
 }
 
 /// Lift a nonce to the mapping scalar: the nonce read as a big-endian
@@ -2312,5 +2317,18 @@ mod tests {
             error,
             PaceError::Ber(refineid_ber::BerError::TrailingBytes)
         ));
+    }
+
+    #[test]
+    fn random_scalar_rejection_sampling_fails_after_bounded_attempts() {
+        let mut draws = 0_usize;
+        let error = random_scalar_mod_n::<p256::NistP256, ()>(&mut |buf| {
+            draws += 1;
+            buf.fill(0);
+            Ok(())
+        })
+        .expect_err("all-zero RNG must fail instead of looping forever");
+        assert!(matches!(error, PaceError::Random(_)));
+        assert_eq!(draws, super::MAX_SCALAR_DRAW_ATTEMPTS);
     }
 }

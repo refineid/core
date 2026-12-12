@@ -178,7 +178,9 @@ fn a_pin2_channel_enters_esign_and_signs_inline_with_no_verify_on_the_wire() {
         .expect("the synthetic card signs");
     assert_eq!(result.as_bytes(), signature.as_slice());
 
-    let card = channel.into_inner();
+    let card = channel
+        .into_inner()
+        .unwrap_or_else(refineid_pace::PoisonedTransport::into_transport_for_reset);
     let le = expected_length_le(RSA_3072_SIG_BYTES);
     assert_eq!(
         card.protected_commands(),
@@ -226,7 +228,9 @@ fn the_presentation_is_spent_once_and_stays_spent_across_a_rebuild() {
         .expect_err("the rebuilt channel carries the spent presentation");
     assert!(matches!(error, Pin2ChannelError::PresentationSpent(_)));
 
-    let card = channel.into_inner();
+    let card = channel
+        .into_inner()
+        .unwrap_or_else(refineid_pace::PoisonedTransport::into_transport_for_reset);
     assert_eq!(
         card.protected_commands().len(),
         SIGNATURE_COMMANDS,
@@ -266,7 +270,9 @@ fn a_second_signature_on_the_channel_takes_a_protected_verify() {
         .sign_prehashed_sha256_rsa(digest)
         .expect("second signature");
 
-    let card = channel.into_inner();
+    let card = channel
+        .into_inner()
+        .unwrap_or_else(refineid_pace::PoisonedTransport::into_transport_for_reset);
     assert_eq!(card.credential_commands(), 1, "one protected VERIFY");
     assert_eq!(card.answers_left(), 0);
     assert!(
@@ -325,7 +331,9 @@ fn a_channel_recording_two_tries_left_refuses_pin2_with_nothing_sent() {
             ..
         }))
     ));
-    let card = channel.into_inner();
+    let card = channel
+        .into_inner()
+        .unwrap_or_else(refineid_pace::PoisonedTransport::into_transport_for_reset);
     assert_eq!(
         card.credential_commands(),
         1,

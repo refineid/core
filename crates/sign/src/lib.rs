@@ -199,6 +199,9 @@ pub enum SignError<E> {
         /// The length the algorithm requires.
         expected: usize,
     },
+    /// The card returned a structurally degenerate signature (all-zero
+    /// RSA signature or zero ECDSA `r`/`s` component).
+    MalformedSignature,
 }
 
 impl<E: core::fmt::Display> core::fmt::Display for SignError<E> {
@@ -217,6 +220,9 @@ impl<E: core::fmt::Display> core::fmt::Display for SignError<E> {
                     "sign: card returned a {got}-byte signature, expected {expected}"
                 )
             }
+            Self::MalformedSignature => {
+                f.write_str("sign: card returned a degenerate zero signature")
+            }
         }
     }
 }
@@ -230,6 +236,18 @@ impl<E> From<container::SignatureLengthError> for SignError<E> {
             expected: error.expected,
         }
     }
+}
+
+/// Construct a typed [`Signature`] from card bytes and reject structurally
+/// degenerate zero signatures.
+fn finish_signature<Alg: SignatureLength, E>(
+    bytes: Vec<u8>,
+) -> Result<Signature<Alg>, SignError<E>> {
+    let signature = Signature::<Alg>::from_card_bytes(bytes)?;
+    if signature.is_degenerate() {
+        return Err(SignError::MalformedSignature);
+    }
+    Ok(signature)
 }
 
 /// Why the qualified-signature key was not made ready to sign.
@@ -835,7 +853,7 @@ impl<T: CardTransport> SigningKey<'_, T> {
             ExternalHashValue::Sha256(digest),
             expected_length_le(RSA_3072_SIG_BYTES),
         )?;
-        Ok(Signature::from_card_bytes(bytes)?)
+        finish_signature(bytes)
     }
 
     /// Sign a SHA-384 digest with an RSA-3072 key under
@@ -857,7 +875,7 @@ impl<T: CardTransport> SigningKey<'_, T> {
             ExternalHashValue::Sha384(digest),
             expected_length_le(RSA_3072_SIG_BYTES),
         )?;
-        Ok(Signature::from_card_bytes(bytes)?)
+        finish_signature(bytes)
     }
 
     /// Sign a SHA-512 digest with an RSA-3072 key under
@@ -876,7 +894,7 @@ impl<T: CardTransport> SigningKey<'_, T> {
             ExternalHashValue::Sha512(digest),
             expected_length_le(RSA_3072_SIG_BYTES),
         )?;
-        Ok(Signature::from_card_bytes(bytes)?)
+        finish_signature(bytes)
     }
 
     /// Sign a SHA-256 digest with an RSA-3072 key under RSASSA-PSS,
@@ -901,7 +919,7 @@ impl<T: CardTransport> SigningKey<'_, T> {
             ExternalHashValue::Sha256(digest),
             expected_length_le(RSA_3072_SIG_BYTES),
         )?;
-        Ok(Signature::from_card_bytes(bytes)?)
+        finish_signature(bytes)
     }
 
     /// Sign a SHA-384 digest with an RSA-3072 key under RSASSA-PSS,
@@ -923,7 +941,7 @@ impl<T: CardTransport> SigningKey<'_, T> {
             ExternalHashValue::Sha384(digest),
             expected_length_le(RSA_3072_SIG_BYTES),
         )?;
-        Ok(Signature::from_card_bytes(bytes)?)
+        finish_signature(bytes)
     }
 
     /// Sign a SHA-512 digest with an RSA-3072 key under RSASSA-PSS,
@@ -945,7 +963,7 @@ impl<T: CardTransport> SigningKey<'_, T> {
             ExternalHashValue::Sha512(digest),
             expected_length_le(RSA_3072_SIG_BYTES),
         )?;
-        Ok(Signature::from_card_bytes(bytes)?)
+        finish_signature(bytes)
     }
 
     /// Sign a SHA-256 digest with a P-256 key, returning the raw ECDSA
@@ -964,7 +982,7 @@ impl<T: CardTransport> SigningKey<'_, T> {
             ExternalHashValue::Sha256(digest),
             expected_length_le(ECDSA_P256_SIG_BYTES),
         )?;
-        Ok(Signature::from_card_bytes(bytes)?)
+        finish_signature(bytes)
     }
 
     /// Sign a SHA-256 digest with a P-384 key, returning the raw ECDSA
@@ -988,7 +1006,7 @@ impl<T: CardTransport> SigningKey<'_, T> {
             ExternalHashValue::Sha256(digest),
             expected_length_le(ECDSA_P384_SIG_BYTES),
         )?;
-        Ok(Signature::from_card_bytes(bytes)?)
+        finish_signature(bytes)
     }
 
     /// Sign a SHA-384 digest with a P-384 key, returning the raw ECDSA
@@ -1007,7 +1025,7 @@ impl<T: CardTransport> SigningKey<'_, T> {
             ExternalHashValue::Sha384(digest),
             expected_length_le(ECDSA_P384_SIG_BYTES),
         )?;
-        Ok(Signature::from_card_bytes(bytes)?)
+        finish_signature(bytes)
     }
 
     /// Sign a SHA-512 digest with a P-384 key, returning the raw ECDSA
@@ -1026,7 +1044,7 @@ impl<T: CardTransport> SigningKey<'_, T> {
             ExternalHashValue::Sha512(digest),
             expected_length_le(ECDSA_P384_SIG_BYTES),
         )?;
-        Ok(Signature::from_card_bytes(bytes)?)
+        finish_signature(bytes)
     }
 
     /// Drive the resolved signing chain end to end and return the raw

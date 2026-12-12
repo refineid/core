@@ -401,6 +401,10 @@ pub trait PukPaceChannelOps: PukPaceChannel + Sized {
 
     /// Reset PIN 2's retry counter and set `new`.
     ///
+    /// PIN 2 is the Signature PIN SIG local to `DF.ESIGN` (FINEID S4-2 v4.0
+    /// section 4.2); the caller must select `DF.ESIGN` before calling this
+    /// method (see `Documentation/reference/pace.md`).
+    ///
     /// # Errors
     ///
     /// As [`PukPaceChannelOps::reset_pin1_after_puk_pace`].

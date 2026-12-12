@@ -220,7 +220,9 @@ fn presenting_pin2_again_sends_the_verify_alone_and_an_accepted_one_leaves_pin2_
         .expect("served at the floor");
     assert_eq!(outcome, VerifyOutcome::Ok);
     assert_eq!(channel.pin2_counter(), PinStatus::Verified);
-    let card = channel.into_inner();
+    let card = channel
+        .into_inner()
+        .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset);
     assert_eq!(
         card.protected_commands(),
         [verify_pin2_wire()],
@@ -256,7 +258,9 @@ fn a_refused_pin2_lowers_the_record_and_the_floor_then_refuses_with_nothing_sent
             remaining,
         })) if remaining.get() == TRIES_BELOW_FLOOR
     ));
-    let card = channel.into_inner();
+    let card = channel
+        .into_inner()
+        .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset);
     assert_eq!(card.protected_commands(), [verify_pin2_wire()]);
 }
 
@@ -305,7 +309,9 @@ fn the_handshake_proof_resets_each_pin_with_only_the_new_pin_and_no_puk() {
         .expect("sent");
     assert_eq!(pin1_outcome, ManageOutcome::Ok);
     assert_eq!(pin2_outcome, ManageOutcome::Ok);
-    let card = channel.into_inner();
+    let card = channel
+        .into_inner()
+        .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset);
     assert_eq!(
         card.protected_commands(),
         [
@@ -346,7 +352,9 @@ fn presenting_the_puk_again_verifies_it_inside_the_channel_before_the_reset() {
         )
         .expect("sent");
     assert_eq!(outcome, ManageOutcome::Ok);
-    let card = channel.into_inner();
+    let card = channel
+        .into_inner()
+        .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset);
     assert_eq!(
         card.protected_commands(),
         [verify_puk_wire(), reset_wire(PinSlot::Pin2, NEW_PIN2)]
@@ -385,7 +393,9 @@ fn a_refused_puk_sends_no_reset_and_the_floor_then_refuses_it_with_nothing_sent(
             remaining,
         })) if remaining.get() == TRIES_BELOW_FLOOR
     ));
-    let card = channel.into_inner();
+    let card = channel
+        .into_inner()
+        .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset);
     assert_eq!(card.protected_commands(), [verify_puk_wire()]);
 }
 
@@ -447,7 +457,13 @@ fn a_new_pin_the_card_does_not_accept_is_refused_before_any_command() {
         ChannelProof::PaceHandshake,
     );
     assert!(matches!(refused, Err(AuthError::PinLength(_))));
-    assert!(channel.into_inner().protected_commands().is_empty());
+    assert!(
+        channel
+            .into_inner()
+            .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset)
+            .protected_commands()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -459,7 +475,10 @@ fn the_handshake_proof_changes_pin1_with_a_reset_carrying_only_the_new_pin() {
         .expect("sent");
     assert_eq!(outcome, ManageOutcome::Ok);
     assert_eq!(
-        channel.into_inner().protected_commands(),
+        channel
+            .into_inner()
+            .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset)
+            .protected_commands(),
         [reset_wire(PinSlot::Pin1, NEW_PIN1)]
     );
 }
@@ -500,7 +519,10 @@ fn presenting_pin1_again_changes_it_with_the_current_and_the_new_pin() {
         }))
     ));
     assert_eq!(
-        channel.into_inner().protected_commands(),
+        channel
+            .into_inner()
+            .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset)
+            .protected_commands(),
         [plain(
             CHANGE_REFERENCE_DATA_INS,
             CHANGE_P1_CURRENT_THEN_NEW,
@@ -542,7 +564,10 @@ fn an_accepted_pin1_change_sends_current_and_new_and_keeps_the_record() {
     assert_eq!(outcome, ManageOutcome::Ok);
     assert_eq!(channel.pin1_counter(), before);
     assert_eq!(
-        channel.into_inner().protected_commands(),
+        channel
+            .into_inner()
+            .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset)
+            .protected_commands(),
         [plain(
             CHANGE_REFERENCE_DATA_INS,
             CHANGE_P1_CURRENT_THEN_NEW,
@@ -610,7 +635,9 @@ fn an_accepted_pin2_change_enters_esign_sends_current_and_new_and_keeps_the_reco
     let outcome = change_pin2_presenting_again(&mut channel).expect("sent");
     assert_eq!(outcome, ManageOutcome::Ok);
     assert_eq!(channel.pin2_counter(), before);
-    let card = channel.into_inner();
+    let card = channel
+        .into_inner()
+        .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset);
     assert_eq!(
         card.protected_commands(),
         [
@@ -659,7 +686,9 @@ fn a_pin2_change_at_two_tries_left_is_refused_with_nothing_sent() {
             }
         ))) if remaining.get() == TRIES_BELOW_FLOOR
     ));
-    let card = channel.into_inner();
+    let card = channel
+        .into_inner()
+        .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset);
     assert_eq!(
         card.protected_commands(),
         [
@@ -681,7 +710,10 @@ fn the_handshake_proof_changes_pin2_in_esign_with_a_reset_carrying_only_the_new_
         .expect("sent");
     assert_eq!(outcome, ManageOutcome::Ok);
     assert_eq!(
-        channel.into_inner().protected_commands(),
+        channel
+            .into_inner()
+            .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset)
+            .protected_commands(),
         [
             select_mf_wire(),
             select_esign_by_name_wire(),
@@ -702,7 +734,13 @@ fn a_new_pin2_the_card_does_not_accept_is_refused_before_any_command() {
         refused,
         Err(Pin2ChangeError::Auth(AuthError::PinLength(_)))
     ));
-    assert!(channel.into_inner().protected_commands().is_empty());
+    assert!(
+        channel
+            .into_inner()
+            .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset)
+            .protected_commands()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -719,7 +757,9 @@ fn a_directory_the_card_refuses_sends_no_pin2() {
         channel.pin2_counter(),
         PinStatus::Remaining(tries(PIN_INITIAL_TRIES))
     );
-    let card = channel.into_inner();
+    let card = channel
+        .into_inner()
+        .unwrap_or_else(crate::PoisonedTransport::into_transport_for_reset);
     assert_eq!(card.credential_commands(), 0);
     assert_eq!(card.answers_left(), 0);
 }
