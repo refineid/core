@@ -21,7 +21,7 @@ fi
 root=$(git rev-parse --show-toplevel)
 
 # Only an entirely prose-only staged change takes the documentation lane.
-if python3 "$root/tools/documentation-gate.py" commit; then
+if PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/documentation-gate.py" commit; then
     exit 0
 else
     status=$?
@@ -31,11 +31,20 @@ fi
 # Stamp the workspace version YY.M.D on the UTC day of the last code-level
 # change. Commits touching only documentation, workflows, or hooks keep it.
 if git diff --cached --name-only | grep -q -v -E '^(\.github/|git/hook/|Documentation/)|\.md$|^LICENSE|^\.gitignore$|^\.editorconfig$' ; then
-    stamped=$("$root/tools/version-stamp.sh")
-    if [ -n "$stamped" ]; then
-        echo "$stamped"
-        git add "$root/Cargo.toml" "$root/Cargo.lock"
+    if git diff --cached --name-only | grep -q -E '\.rs$|^Cargo\.(toml|lock)$|/Cargo\.toml$|^crates/|^tools/xtask/|^tools/dss-gate|^tools/rapp-vectors/'; then
+        stamped=$("$root/tools/version-stamp.sh")
+        if [ -n "$stamped" ]; then
+            echo "$stamped"
+            git add "$root/Cargo.toml" "$root/Cargo.lock"
+        fi
     fi
+fi
+
+# Non-Rust script/hook/workflow edits skip cargo fmt and xtask compilation.
+if ! git diff --cached --name-only | grep -q -E '\.rs$|^Cargo\.(toml|lock)$|/Cargo\.toml$|^crates/|^tools/xtask/|^tools/rapp-vectors/'; then
+    sh "$root/tools/run-source-checks.sh" --meta-only
+    echo "pre-commit gates passed (meta-only)"
+    exit 0
 fi
 
 exec "$root/tools/verify-commit.sh"

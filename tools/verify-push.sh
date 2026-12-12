@@ -3,11 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Keep this script 100% POSIX sh compatible.
 #
-# The full quality floor for the pre-push hook, exactly as AGENTS.md
-# states it: formatting, build, tests, Clippy across every target with
-# zero warnings, rustdoc with warnings denied, and the magic-number
-# policy. Bypassing this gate is prohibited for every contributor,
-# human or AI agent alike.
+# Smart quality gate for pre-push and release verification.
+#
+# Usage:
+#   tools/verify-push.sh                         # full matrix (all lanes, collects all failures)
+#   tools/verify-push.sh --full                  # full matrix (all lanes, collects all failures)
+#   tools/verify-push.sh --base <rev> --head <rev>  # scoped to affected crates & lanes
+#
+# Bypassing this gate is prohibited for every contributor, human or AI agent alike.
 set -eu
 
 root=$(git rev-parse --show-toplevel)
@@ -22,55 +25,159 @@ if command -v brew > /dev/null 2>&1; then
     fi
 fi
 
-sh "$root/tools/run-source-checks.sh"
-RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings"
-export RUSTFLAGS
-cargo build
-rustc_sysroot=$(rustc --print sysroot)
-if command -v cygpath > /dev/null 2>&1; then
-    rustc_sysroot=$(cygpath -u "$rustc_sysroot")
+mode_arg="--full"
+base_rev=""
+head_rev="HEAD"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --full)
+            mode_arg="--full"
+            shift
+            ;;
+        --base)
+            mode_arg="--scoped"
+            base_rev="${2:-}"
+            shift 2
+            ;;
+        --head)
+            head_rev="${2:-HEAD}"
+            shift 2
+            ;;
+        *)
+            echo "verify-push: unknown argument '$1'" >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [ "$mode_arg" = "--scoped" ] && [ -n "$base_rev" ]; then
+    scope_env=$(PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/push-scope.py" --root "$root" --base "$base_rev" --head "$head_rev")
 else
-    rustc_sysroot=$(printf '%s' "$rustc_sysroot" | tr "\\" "/")
+    scope_env=$(PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/push-scope.py" --root "$root" --full)
 fi
-if [ ! -d "$rustc_sysroot/lib/rustlib/src/rust/library/core/src" ]; then
-    echo "pre-push: active Rust toolchain is missing the rust-src component required by trybuild UI tests." >&2
-    echo "Install it with: rustup component add rust-src" >&2
-    exit 1
-fi
-cargo test
-cargo clippy --all-targets -- -D warnings
-# The library alone, without dev-dependencies: the RAPP crate's
-# test-vectors feature stays off, as in every platform build.
-cargo clippy -p refineid-rapp -- -D warnings
-# The UniFFI surface is off by default; the platform apps build with it,
-# library alone as above.
-cargo clippy -p refineid-rapp --features bindings -- -D warnings
-cargo clippy -p refineid-rapp --features bindings --all-targets -- -D warnings
-cargo test -p refineid-rapp --features bindings
-# The PIN-change surface is off by default; keep it under the same lint
-# and test floor.
-cargo clippy -p refineid-pkcs11 --features pin-change --all-targets -- -D warnings
-cargo test -p refineid-pkcs11 --features pin-change
-# The document-signing library as a platform without PC/SC builds it:
-# the local-reader session off, the phone path and the shared finish on.
-cargo build -p refineid-doc-sign --no-default-features
-cargo clippy -p refineid-doc-sign --no-default-features --all-targets -- -D warnings
-cargo test -p refineid-doc-sign --no-default-features
-# The independent validation gate: the EU DSS library judges every
-# format at the level a release build must reach. It needs a JDK, so it
-# runs here and not at commit (Documentation/process/independent-validation.md).
-cargo clippy -p refineid-doc-sign --features testkit --all-targets -- -D warnings
-sh "$root/tools/dss-gate.sh"
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
-RUSTDOCFLAGS="-D warnings" cargo doc -p refineid-rapp --features bindings --no-deps
-RUSTDOCFLAGS="-D warnings" cargo doc -p refineid-pkcs11 --features pin-change --no-deps
-RUSTDOCFLAGS="-D warnings" cargo doc -p refineid-doc-sign --no-default-features --no-deps
-if command -v cargo-audit > /dev/null 2>&1; then
-    cargo audit -D warnings
-fi
-cargo vet --locked
-git diff --exit-code --quiet || {
-    echo "pre-push: working tree has unstaged modifications"
-    exit 1
+eval "$scope_env"
+
+echo "pre-push scope: $SCOPE_MODE ($SCOPE_REASON)"
+
+failed_lanes=""
+run_lane() {
+    label="$1"
+    shift
+    echo "=== $label ==="
+    if "$@"; then
+        return 0
+    fi
+    echo "FAILED: $label" >&2
+    if [ -n "$failed_lanes" ]; then
+        failed_lanes="${failed_lanes}
+  - ${label}"
+    else
+        failed_lanes="  - ${label}"
+    fi
+    return 0
 }
-echo "pre-push gates passed"
+
+run_cargo_for_affected() {
+    subcmd="$1"
+    shift
+    if [ "$RUN_ALL_CRATES" = "1" ] || [ -z "$AFFECTED_PACKAGES" ]; then
+        cargo "$subcmd" --workspace "$@"
+        return $?
+    fi
+    PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import os, sys
+cmd = sys.argv[1]
+pkgs = sys.argv[2].split()
+args = ["cargo", cmd]
+for pkg in pkgs:
+    args.extend(["-p", pkg])
+args.extend(sys.argv[3:])
+os.execvp(args[0], args)
+' "$subcmd" "$AFFECTED_PACKAGES" "$@"
+}
+
+if [ "$RUN_RUST" = "0" ]; then
+    run_lane "source checks (meta-only)" sh "$root/tools/run-source-checks.sh" --meta-only
+else
+    run_lane "source checks" sh "$root/tools/run-source-checks.sh"
+
+    rustc_sysroot=$(rustc --print sysroot)
+    if command -v cygpath > /dev/null 2>&1; then
+        rustc_sysroot=$(cygpath -u "$rustc_sysroot")
+    else
+        rustc_sysroot=$(printf '%s' "$rustc_sysroot" | tr "\\" "/")
+    fi
+    if [ ! -d "$rustc_sysroot/lib/rustlib/src/rust/library/core/src" ]; then
+        echo "pre-push: active Rust toolchain is missing the rust-src component required by trybuild UI tests." >&2
+        echo "Install it with: rustup component add rust-src" >&2
+        exit 1
+    fi
+
+    # Note: do NOT override RUSTFLAGS with -D warnings here; changing RUSTFLAGS
+    # invalidates the entire Cargo build cache vs. dev builds. `cargo clippy -- -D warnings`
+    # denies both rustc and clippy warnings while keeping target/ warm.
+    run_lane "cargo test" run_cargo_for_affected test
+    run_lane "cargo clippy" run_cargo_for_affected clippy --all-targets -- -D warnings
+
+    if [ "$RUN_RAPP_BINDINGS" = "1" ]; then
+        # Library alone without dev-dependencies keeps test-vectors off.
+        run_lane "clippy refineid-rapp (lib)" cargo clippy -p refineid-rapp -- -D warnings
+        run_lane "clippy refineid-rapp (bindings lib)" cargo clippy -p refineid-rapp --features bindings -- -D warnings
+        run_lane "clippy refineid-rapp (bindings all-targets)" cargo clippy -p refineid-rapp --features bindings --all-targets -- -D warnings
+        run_lane "test refineid-rapp (bindings)" cargo test -p refineid-rapp --features bindings
+    fi
+
+    if [ "$RUN_PKCS11_PIN_CHANGE" = "1" ]; then
+        run_lane "clippy refineid-pkcs11 (pin-change)" cargo clippy -p refineid-pkcs11 --features pin-change --all-targets -- -D warnings
+        run_lane "test refineid-pkcs11 (pin-change)" cargo test -p refineid-pkcs11 --features pin-change
+    fi
+
+    if [ "$RUN_DOC_SIGN_NO_DEFAULT" = "1" ]; then
+        run_lane "clippy refineid-doc-sign (no-default-features)" cargo clippy -p refineid-doc-sign --no-default-features --all-targets -- -D warnings
+        run_lane "test refineid-doc-sign (no-default-features)" cargo test -p refineid-doc-sign --no-default-features
+    fi
+
+    if [ "$RUN_DSS_GATE" = "1" ]; then
+        run_lane "clippy refineid-doc-sign (testkit)" cargo clippy -p refineid-doc-sign --features testkit --all-targets -- -D warnings
+        run_lane "EU DSS validation gate" sh "$root/tools/dss-gate.sh"
+    fi
+
+    if [ "$RUN_DOCS" = "1" ]; then
+        run_lane "cargo doc" env RUSTDOCFLAGS="-D warnings" run_cargo_for_affected doc --no-deps
+        if [ "$RUN_RAPP_BINDINGS" = "1" ]; then
+            run_lane "cargo doc refineid-rapp (bindings)" env RUSTDOCFLAGS="-D warnings" cargo doc -p refineid-rapp --features bindings --no-deps
+        fi
+        if [ "$RUN_PKCS11_PIN_CHANGE" = "1" ]; then
+            run_lane "cargo doc refineid-pkcs11 (pin-change)" env RUSTDOCFLAGS="-D warnings" cargo doc -p refineid-pkcs11 --features pin-change --no-deps
+        fi
+        if [ "$RUN_DOC_SIGN_NO_DEFAULT" = "1" ]; then
+            run_lane "cargo doc refineid-doc-sign (no-default-features)" env RUSTDOCFLAGS="-D warnings" cargo doc -p refineid-doc-sign --no-default-features --no-deps
+        fi
+    fi
+
+    if [ "$RUN_AUDIT" = "1" ] && command -v cargo-audit > /dev/null 2>&1; then
+        run_lane "cargo audit" cargo audit -D warnings
+    fi
+    if [ "$RUN_VET" = "1" ]; then
+        run_lane "cargo vet" cargo vet --locked
+    fi
+fi
+
+if ! git diff --exit-code --quiet; then
+    echo "pre-push: working tree has unstaged modifications" >&2
+    if [ -n "$failed_lanes" ]; then
+        failed_lanes="${failed_lanes}
+  - clean working tree"
+    else
+        failed_lanes="  - clean working tree"
+    fi
+fi
+
+if [ -n "$failed_lanes" ]; then
+    echo "" >&2
+    echo "pre-push FAILED in the following lanes:" >&2
+    printf '%s\n' "$failed_lanes" >&2
+    exit 1
+fi
+
+echo "pre-push gates passed ($SCOPE_MODE)"

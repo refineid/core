@@ -23,8 +23,15 @@ def git(*args):
 
 
 def is_prose(path):
-    return path in {'AGENTS.md', 'README.md'} or (
-        path.startswith(('Documentation/policy/', 'Documentation/process/', 'Documentation/design/', 'Documentation/architecture/', 'Documentation/security/'))
+    return path in {'AGENTS.md', 'README.md', 'SECURITY.md'} or (
+        path.startswith((
+            'Documentation/policy/',
+            'Documentation/process/',
+            'Documentation/design/',
+            'Documentation/architecture/',
+            'Documentation/reference/',
+            'Documentation/security/',
+        ))
         and path.endswith('.md') and '\n' not in path and '\r' not in path
     )
 
@@ -89,7 +96,7 @@ def ranges(mode, remote, updates):
         if len(fields) != 4:
             return None
         local_ref, local, remote_ref, old = fields
-        if not all(re.fullmatch('[0-9a-f]{40}', value) for value in (local, old)):
+        if not all(re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', value) for value in (local, old)):
             return None
         if set(local) == {'0'}:  # A deleted ref introduces no tree.
             continue

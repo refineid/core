@@ -118,6 +118,47 @@ class DocumentationGateTests(unittest.TestCase):
         self.git('update-ref', '-d', 'refs/remotes/origin/main')
         self.assertEqual(self.gate('push').returncode, 1)
 
+    def test_push_sha256_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.check_call(
+                ['git', 'init', '-q', '-b', 'main', '--object-format=sha256'],
+                cwd=root,
+                env=self.env,
+            )
+            subprocess.check_call(['git', 'config', 'user.name', 'Synthetic Author'], cwd=root, env=self.env)
+            subprocess.check_call(['git', 'config', 'user.email', 'author@example.com'], cwd=root, env=self.env)
+            (root / 'Documentation' / 'reference').mkdir(parents=True)
+            (root / 'Documentation' / 'reference' / 'pace.md').write_text('Initial\n')
+            subprocess.check_call(['git', 'add', '.'], cwd=root, env=self.env)
+            subprocess.check_call(
+                ['git', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'Initial'],
+                cwd=root,
+                env=self.env,
+            )
+            base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, env=self.env).strip()
+            self.assertEqual(len(base), 64)
+            subprocess.check_call(['git', 'update-ref', 'refs/remotes/origin/main', base], cwd=root, env=self.env)
+
+            (root / 'Documentation' / 'reference' / 'pace.md').write_text('Updated\n')
+            subprocess.check_call(['git', 'add', '.'], cwd=root, env=self.env)
+            subprocess.check_call(
+                ['git', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'Doc update'],
+                cwd=root,
+                env=self.env,
+            )
+            head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, env=self.env).strip()
+            for old in ('0' * 64, base):
+                res = subprocess.run(
+                    ['python3', '-B', str(SCRIPT), 'push', 'origin'],
+                    cwd=root,
+                    input=f'refs/heads/main {head} refs/heads/main {old}\n',
+                    text=True,
+                    capture_output=True,
+                    env=self.env,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()
