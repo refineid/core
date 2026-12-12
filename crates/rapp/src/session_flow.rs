@@ -12,8 +12,8 @@ use super::{
 
 /// Evidence supplied by the requester integration that this dial is one
 /// the requester may make (RAPP v26.11.8 section 8.3): the custodian
-/// appeared, a local consumer asked for the card, a redial within the
-/// redial window, or a revoking pairing's one attempt (section 4.6 item 6).
+/// appeared, a local consumer asked for the card, or a redial within the
+/// redial window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExplicitUserIntent(());
 
@@ -168,9 +168,7 @@ impl fmt::Debug for SessionHandshake {
 
 /// A completed Noise KK session that is not healthy until `session.ready`:
 /// the Custodian sends it, the Requester verifies it and answers with
-/// `session.hello` (RAPP v26.11.8 section 7.1 items 5 and 6). A revoking
-/// endpoint sends the `pairing_revoked` close in their place (section 4.6
-/// item 2).
+/// `session.hello` (RAPP v26.11.8 section 7.1 items 5 and 6).
 pub struct SessionAuthentication {
     role: EndpointRole,
     pair_id: super::PairId,
@@ -306,39 +304,11 @@ impl SessionAuthentication {
         Ok(frame)
     }
 
-    /// The first and only message of a session whose pairing this endpoint
-    /// revoked: the sealed `session.close` with reason `pairing_revoked`
-    /// (section 4.6 item 2). No card session starts; the session waits for
-    /// the peer's echo, read with [`Self::receive_close_echo`] (section 7.1
-    /// item 7).
-    ///
-    /// # Errors
-    /// [`SessionError`] after the Custodian sent `session.ready`, on a closed
-    /// channel, or on a seal failure.
-    pub fn send_revocation_notice(&mut self) -> Result<BinaryFrame, SessionError> {
-        if self.role == EndpointRole::Proxy && self.ready {
-            return Err(SessionError::DuplicateReady);
-        }
-        if self.close_sent.is_some() {
-            return Err(SessionError::Closed);
-        }
-        let sealed = self.seal(&TypedMessage::SessionClose(SessionCloseMessage {
-            reason: CloseReason::PairingRevoked,
-        }));
-        match sealed {
-            Ok(_) => self.close_sent = Some(CloseReason::PairingRevoked),
-            Err(_) => self.channel = None,
-        }
-        sealed
-    }
-
     /// One frame from the peer while this endpoint waits for the echo of
-    /// the close it sent in place of `session.ready` or `session.hello`
-    /// (section 7.1 item 7): a close is the echo, or a close that crossed
-    /// this endpoint's, and ends the session unanswered; any other
-    /// authenticated message, the Custodian's `session.ready` and
-    /// `card.status` included, is ignored; a frame that fails
-    /// authentication ends the session.
+    /// a close it sent during authentication (section 7.1 item 7): a close is
+    /// the echo, or a close that crossed this endpoint's, and ends the session
+    /// unanswered; any other authenticated message is ignored; a frame that
+    /// fails authentication ends the session.
     ///
     /// # Errors
     /// [`SessionError::Closed`] when no close of this endpoint awaits its
@@ -448,9 +418,9 @@ pub enum ReadyOutcome {
         /// The Custodian's current display name.
         custodian_name: DisplayName,
     },
-    /// The Custodian closed the session in place of `session.ready`, as a
-    /// revoking Custodian does; the session is closed. Deliver `echo`, the
-    /// close that acknowledges it, then drop the link (section 7.1 item 7).
+    /// The Custodian closed the session in place of `session.ready`; the
+    /// session is closed. Deliver `echo`, the close that acknowledges it, then
+    /// drop the link (section 7.1 item 7).
     PeerClosed {
         /// The received reason.
         reason: CloseReason,

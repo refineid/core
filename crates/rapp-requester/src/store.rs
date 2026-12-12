@@ -5,11 +5,9 @@
 //!
 //! A pairing record is the engine's [`PairRecord`] -- the pair keys,
 //! `pair_id`, the granted profiles and their `grants_hash`, whether the
-//! peer confirmed its storage (RAPP v26.11.8 section 4.3 item 4), when
-//! this computer's user forgot it or it expired (section 4.6 items 2 and
-//! 5), its latest session time (item 5) and the phone's display name
-//! (section 4.3 item 4) -- with what this computer keeps beside it: the
-//! phone's platform label.
+//! peer confirmed its storage (RAPP v26.11.8 section 4.3 item 4), and the
+//! phone's display name (section 4.3 item 4) -- with what this computer keeps
+//! beside it: the phone's platform label.
 //! Operations leave nothing here: an operation lives and ends inside its
 //! session (section 8.1), and a session that fails before authentication
 //! changes nothing stored (section 10.1 item 1).
@@ -27,9 +25,7 @@
 //! contains a credential value, a card identifier, or message plaintext.
 
 pub use refineid_rapp::PairingState;
-use refineid_rapp::{
-    ActivePairing, DisplayName, EndpointRole, PairRecord, RecordStoreError, SweepOutcome,
-};
+use refineid_rapp::{ActivePairing, DisplayName, EndpointRole, PairRecord, RecordStoreError};
 
 use crate::ids::PairId;
 use crate::persistence::frame_pairing_record;
@@ -97,22 +93,19 @@ impl PairingRecord {
 
     /// Where the stored pairing stands in the pairing machine of RAPP
     /// v26.11.8: awaiting the peer's storage confirmation
-    /// ([`PairingState::StorageConfirming`]), usable
-    /// ([`PairingState::PairedDisconnected`]), or forgotten and keeping
-    /// its key for the close ([`PairingState::Revoking`]).
+    /// ([`PairingState::StorageConfirming`]), or usable
+    /// ([`PairingState::PairedDisconnected`]).
     #[must_use]
     pub const fn state(&self) -> PairingState {
-        if self.pairing.forgotten_at_ms().is_some() {
-            PairingState::Revoking
-        } else if self.pairing.is_storage_confirmed() {
+        if self.pairing.is_storage_confirmed() {
             PairingState::PairedDisconnected
         } else {
             PairingState::StorageConfirming
         }
     }
 
-    /// Whether the pairing is storage-confirmed and not forgotten, so it may
-    /// serve sessions and card operations.
+    /// Whether the pairing is storage-confirmed, so it may serve sessions and
+    /// card operations.
     #[must_use]
     pub const fn serves(&self) -> bool {
         matches!(self.state(), PairingState::PairedDisconnected)
@@ -150,43 +143,6 @@ impl PairingRecord {
         Ok(Self { pairing, platform })
     }
 
-    /// The record its user forgot at `at_ms`, milliseconds since the Unix
-    /// epoch (section 4.6 item 2): it serves nothing from then on, and
-    /// keeps the key for the close.
-    #[must_use]
-    pub fn forgotten(self, at_ms: u64) -> Self {
-        Self {
-            pairing: self.pairing.forgotten(at_ms),
-            ..self
-        }
-    }
-
-    /// The pairing's idle-expiry sweep at `now_ms`, milliseconds since the
-    /// Unix epoch (section 4.6 item 5), with `session_established` saying
-    /// whether a session to it is established now: the engine's
-    /// [`PairRecord::sweep`]. A change is handed to `write` as the whole
-    /// stored record and taken into this one only once `write` returned
-    /// `Ok`; with nothing to change, `write` is not called.
-    ///
-    /// # Errors
-    /// [`RecordStoreError::Store`] with `write`'s error, or with
-    /// [`StoreError::WriteRefused`] for a record that does not frame, and
-    /// [`RecordStoreError::Encoding`] when the engine's record does not
-    /// encode; the record is unchanged.
-    pub fn sweep(
-        &mut self,
-        now_ms: u64,
-        session_established: bool,
-        write: impl FnOnce(&[u8]) -> Result<(), StoreError>,
-    ) -> Result<SweepOutcome, RecordStoreError<StoreError>> {
-        let Self { pairing, platform } = self;
-        pairing.sweep(now_ms, session_established, |encoded| {
-            let blob = frame_pairing_record(encoded.as_bytes(), platform)
-                .map_err(|_| StoreError::WriteRefused)?;
-            write(&blob)
-        })
-    }
-
     /// Keeps `name`, the display name the phone sent in `session.ready`,
     /// as the record's (section 4.3 item 4): the engine's
     /// [`PairRecord::record_peer_display_name`]. A different name is
@@ -195,7 +151,10 @@ impl PairingRecord {
     /// writes nothing (`Ok(false)`).
     ///
     /// # Errors
-    /// As [`Self::sweep`]; the record keeps its old name.
+    /// [`RecordStoreError::Store`] with `write`'s error, or with
+    /// [`StoreError::WriteRefused`] for a record that does not frame, and
+    /// [`RecordStoreError::Encoding`] when the engine's record does not
+    /// encode; the record keeps its old name.
     pub fn rename_peer(
         &mut self,
         name: &DisplayName,
@@ -264,31 +223,14 @@ pub trait PairingStore {
         self.update(pair_id, &mut |_| None)
     }
 
-    /// One record's idle-expiry sweep at `now_ms` (section 4.6 item 5), as
-    /// [`PairingRecord::sweep`] on the record as the store durably holds it
-    /// now: a change is written before it is taken.
-    ///
-    /// # Errors
-    ///
-    /// [`RecordStoreError::Store`] with [`StoreError::Unknown`] when no
-    /// record exists, and as [`PairingRecord::sweep`]; a refused write
-    /// leaves the record as the store last held it durably, and the next
-    /// sweep repeats the step.
-    fn sweep(
-        &mut self,
-        pair_id: PairId,
-        now_ms: u64,
-        session_established: bool,
-    ) -> Result<SweepOutcome, RecordStoreError<StoreError>>;
-
     /// One record's new peer display name (section 4.3 item 4), as
     /// [`PairingRecord::rename_peer`] on the record as the store durably
     /// holds it now: the new name is written before it is taken.
     ///
     /// # Errors
-    ///
-    /// As [`Self::sweep`]; a refused write keeps the old name, and the next
-    /// session tries again.
+    /// [`RecordStoreError::Store`] with [`StoreError::Unknown`] when no
+    /// record exists, and as [`PairingRecord::rename_peer`]; a refused write
+    /// keeps the old name, and the next session tries again.
     fn rename_peer(
         &mut self,
         pair_id: PairId,
@@ -345,19 +287,6 @@ impl PairingStore for MemoryPairingStore {
             })
             .collect();
         outcome
-    }
-
-    fn sweep(
-        &mut self,
-        pair_id: PairId,
-        now_ms: u64,
-        session_established: bool,
-    ) -> Result<SweepOutcome, RecordStoreError<StoreError>> {
-        self.records
-            .iter_mut()
-            .find(|entry| entry.pair_id() == pair_id)
-            .ok_or(RecordStoreError::Store(StoreError::Unknown))?
-            .sweep(now_ms, session_established, |_| Ok(()))
     }
 
     fn rename_peer(
@@ -448,37 +377,21 @@ mod tests {
 
     /// A synthetic pair identifier.
     const PAIR_ID: [u8; refineid_rapp::PAIR_ID_SIZE] = *b"synthetic-pair-1";
-    /// When the fixture's user forgot it.
-    const FORGOTTEN_AT_MS: u64 = 1_800_000_000_000;
     /// The phone's name after its user renamed it.
     const RENAMED_PHONE: &str = "Beta Phone";
 
     #[test]
-    fn records_update_into_their_successor_and_go_with_their_key() {
+    fn records_are_stored_and_removed_with_their_key() {
         let mut store = MemoryPairingStore::new();
         let pair_id = PairId::from_array(PAIR_ID);
         store.insert(record(pair_id)).expect("test fixture");
-        store
-            .update(pair_id, &mut |entry| Some(entry.forgotten(FORGOTTEN_AT_MS)))
-            .expect("test fixture");
         assert_eq!(
             store.get(pair_id).expect("test fixture").state(),
-            PairingState::Revoking
+            PairingState::PairedDisconnected
         );
         store.remove(pair_id).expect("test fixture");
         assert!(matches!(store.get(pair_id), Err(StoreError::Unknown)));
         assert_eq!(store.remove(pair_id), Err(StoreError::Unknown));
-    }
-
-    #[test]
-    fn a_forgotten_record_is_revoking_and_serves_nothing() {
-        let usable = record(PairId::from_array(PAIR_ID));
-        assert_eq!(usable.state(), PairingState::PairedDisconnected);
-        assert!(!usable.pairing().serving_profiles().is_empty());
-        let forgotten = usable.forgotten(FORGOTTEN_AT_MS);
-        assert_eq!(forgotten.state(), PairingState::Revoking);
-        assert_eq!(forgotten.pairing().forgotten_at_ms(), Some(FORGOTTEN_AT_MS));
-        assert!(forgotten.pairing().serving_profiles().is_empty());
     }
 
     #[test]

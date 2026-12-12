@@ -4,7 +4,7 @@
 //! End-to-end cryptographic interoperability through the public RAPP API.
 
 use refineid_rapp::{
-    AuthenticatedViolation, BinaryFrame, BootstrapAnswer, CardOperation, CloseEcho, CloseReason,
+    AuthenticatedViolation, BinaryFrame, BootstrapAnswer, CardOperation, CloseReason,
     CpaceKc2Initiator, CpaceKc2Responder, DisplayName, EndpointError, EndpointRole,
     EstablishedEndpoint, EstablishedSessionRuntime, ExplicitUserIntent, HandshakeChannel,
     HandshakeRole, MessageType, OfferId, OperationId, OperationRequest, PairRecord, PairingCode,
@@ -608,96 +608,6 @@ fn a_closing_endpoint_ignores_everything_but_the_echo() {
             reason: CloseReason::ServiceWithdrawn,
             crossing: false,
         }
-    ));
-}
-
-#[test]
-fn a_revoking_custodian_sends_the_close_in_place_of_ready() {
-    let (requester_record, proxy_record) = paired_records();
-    let (mut requester, mut proxy) = authenticating_sessions(&requester_record, &proxy_record);
-    let notice = proxy
-        .send_revocation_notice()
-        .expect("the close is the custodian's first message");
-    let echo = match requester
-        .receive_ready(&notice, READY_AT_MS)
-        .expect("requester reads the custodian's first message")
-    {
-        ReadyOutcome::PeerClosed {
-            reason: CloseReason::PairingRevoked,
-            echo: Some(echo),
-        } => echo,
-        other => panic!("the revocation close was not echoed: {other:?}"),
-    };
-    assert!(matches!(
-        requester.into_established(),
-        Err(SessionError::ReadyIncomplete)
-    ));
-    assert!(matches!(
-        proxy.send_ready(ready_nonce(), &name(CUSTODIAN_NAME)),
-        Err(SessionError::Closed)
-    ));
-    assert_eq!(
-        proxy
-            .receive_close_echo(&echo, READY_AT_MS)
-            .expect("the custodian reads the echo"),
-        CloseEcho::Acknowledged {
-            reason: CloseReason::PairingRevoked,
-            crossing: false,
-        }
-    );
-}
-
-#[test]
-fn a_revoking_requester_sends_the_close_as_its_first_message() {
-    let (requester_record, proxy_record) = paired_records();
-    let (mut requester, mut proxy) = authenticating_sessions(&requester_record, &proxy_record);
-    let ready = proxy
-        .send_ready(ready_nonce(), &name(CUSTODIAN_NAME))
-        .expect("custodian session.ready seals");
-    let notice = requester
-        .send_revocation_notice()
-        .expect("the close is the requester's first message");
-    let mut proxy = EstablishedSessionRuntime::new(
-        proxy.into_established().expect("custodian is healthy"),
-        SESSION_START_MS,
-    );
-    let RuntimeReceive::PeerClosed {
-        reason: CloseReason::PairingRevoked,
-        echo: Some(echo),
-    } = proxy
-        .receive(&notice, SESSION_START_MS)
-        .expect("the close opens")
-    else {
-        panic!("the revocation close was not echoed");
-    };
-    assert_eq!(
-        requester
-            .receive_close_echo(&ready, SESSION_START_MS)
-            .expect("the requester reads the ready"),
-        CloseEcho::Ignored,
-        "the custodian's session.ready is ignored while the echo is awaited"
-    );
-    assert_eq!(
-        requester
-            .receive_close_echo(&echo, SESSION_START_MS)
-            .expect("the requester reads the echo"),
-        CloseEcho::Acknowledged {
-            reason: CloseReason::PairingRevoked,
-            crossing: false,
-        }
-    );
-}
-
-#[test]
-fn a_custodian_that_sent_ready_cannot_send_the_revocation_close_first() {
-    let (requester_record, proxy_record) = paired_records();
-    let (_, mut proxy) = authenticating_sessions(&requester_record, &proxy_record);
-    proxy
-        .send_ready(ready_nonce(), &name(CUSTODIAN_NAME))
-        .expect("custodian session.ready seals");
-    assert!(matches!(
-        proxy.send_revocation_notice(),
-        Err(SessionError::DuplicateReady)
     ));
 }
 

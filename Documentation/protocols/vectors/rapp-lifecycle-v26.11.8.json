@@ -329,8 +329,8 @@
       ]
     },
     {
-      "name": "a-forgotten-pairing-goes-at-its-idle-expiry",
-      "section": "4.6 items 3 and 6",
+      "name": "forget-disconnected-destroys-immediately",
+      "section": "4.6",
       "machine": "pairing",
       "role": "requester",
       "start": "paired_disconnected",
@@ -341,56 +341,18 @@
             "local_user_action"
           ],
           "outcome": "transition",
-          "state": "revoking",
-          "actions": [
-            "mark_record_revoked",
-            "withdraw_identity",
-            "show_forgotten"
-          ]
-        },
-        {
-          "event": "notice_window_expired",
-          "outcome": "transition",
           "state": "revoked",
           "actions": [
-            "destroy_pair_keys"
-          ]
-        }
-      ]
-    },
-    {
-      "name": "a-forgotten-pairing-goes-on-the-echo",
-      "section": "4.6 item 6",
-      "machine": "pairing",
-      "role": "requester",
-      "start": "paired_disconnected",
-      "steps": [
-        {
-          "event": "forget_pairing",
-          "guards": [
-            "local_user_action"
-          ],
-          "outcome": "transition",
-          "state": "revoking",
-          "actions": [
-            "mark_record_revoked",
+            "destroy_pair_keys",
             "withdraw_identity",
             "show_forgotten"
-          ]
-        },
-        {
-          "event": "revocation_notice_echoed",
-          "outcome": "transition",
-          "state": "revoked",
-          "actions": [
-            "destroy_pair_keys"
           ]
         }
       ]
     },
     {
       "name": "switch-off-in-session-sends-the-close",
-      "section": "4.6 item 6",
+      "section": "4.6",
       "machine": "pairing",
       "role": "requester",
       "start": "paired_connected",
@@ -401,21 +363,13 @@
             "local_user_action"
           ],
           "outcome": "transition",
-          "state": "revoking",
-          "actions": [
-            "mark_record_revoked",
-            "send_close_pairing_revoked",
-            "close_session",
-            "withdraw_identity",
-            "show_forgotten"
-          ]
-        },
-        {
-          "event": "revocation_notice_echoed",
-          "outcome": "transition",
           "state": "revoked",
           "actions": [
-            "destroy_pair_keys"
+            "send_close_pairing_revoked",
+            "close_session",
+            "destroy_pair_keys",
+            "withdraw_identity",
+            "show_forgotten"
           ]
         }
       ]
@@ -610,7 +564,6 @@
           "outcome": "transition",
           "state": "paired_disconnected",
           "actions": [
-            "record_last_session",
             "show_peer_withdrawn"
           ]
         },
@@ -619,7 +572,6 @@
           "outcome": "transition",
           "state": "paired_connected",
           "actions": [
-            "record_last_session",
             "show_connected"
           ]
         }
@@ -637,7 +589,6 @@
           "outcome": "transition",
           "state": "revoked",
           "actions": [
-            "mark_record_revoked",
             "close_session",
             "destroy_pair_keys",
             "withdraw_identity",
@@ -772,51 +723,6 @@
       ]
     },
     {
-      "name": "requester-idle-expiry-is-silent",
-      "section": "4.6 item 5",
-      "machine": "pairing",
-      "role": "requester",
-      "start": "paired_disconnected",
-      "steps": [
-        {
-          "event": "idle_expired",
-          "outcome": "transition",
-          "state": "revoked",
-          "actions": [
-            "mark_record_revoked",
-            "destroy_pair_keys",
-            "withdraw_identity"
-          ]
-        }
-      ]
-    },
-    {
-      "name": "custodian-idle-expiry-keeps-the-key-for-the-close",
-      "section": "4.6 item 5",
-      "machine": "pairing",
-      "role": "custodian",
-      "start": "paired_disconnected",
-      "steps": [
-        {
-          "event": "idle_expired",
-          "outcome": "transition",
-          "state": "revoking",
-          "actions": [
-            "mark_record_revoked",
-            "withdraw_identity"
-          ]
-        },
-        {
-          "event": "notice_window_expired",
-          "outcome": "transition",
-          "state": "revoked",
-          "actions": [
-            "destroy_pair_keys"
-          ]
-        }
-      ]
-    },
-    {
       "name": "switch-off-with-a-local-card-forgets-too",
       "section": "4.6 item 6, hierarchy 5.2",
       "machine": "requester_remote_use",
@@ -876,35 +782,6 @@
           "actions": [
             "send_close_service_withdrawn",
             "show_disconnecting"
-          ]
-        },
-        {
-          "event": "peer_close_received",
-          "outcome": "transition",
-          "state": "closed",
-          "actions": [
-            "record_peer_close_reason",
-            "destroy_session_material",
-            "destroy_credential_buffers",
-            "show_connection_stopped"
-          ]
-        }
-      ]
-    },
-    {
-      "name": "a-revoking-requester-waits-for-the-echo",
-      "section": "7.1 item 7, 4.6 items 2 and 6",
-      "machine": "session",
-      "role": "requester",
-      "start": "authenticating",
-      "steps": [
-        {
-          "event": "handshake_complete_while_revoking",
-          "outcome": "transition",
-          "state": "closing",
-          "actions": [
-            "derive_session_identifiers",
-            "send_close_pairing_revoked"
           ]
         },
         {

@@ -9,8 +9,7 @@
 //! handshake, the custodian's `session.ready` and this computer's
 //! `session.hello` (section 7.1 items 5 and 6), the acknowledged close of
 //! item 7, the liveness rule of section 8.3, the requester operation
-//! engine of section 8, and the revocation and idle expiry of section
-//! 4.6. Nothing of an
+//! engine of section 8, and revocation of section 4.6. Nothing of an
 //! operation outlives its session: a lost result is asked for again as a new
 //! operation.
 //!
@@ -19,8 +18,7 @@
 //! [`Withdrawal`] closes its open session with `service_withdrawn` once
 //! another thread raises it (section 4.5 item 8).
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
@@ -35,10 +33,9 @@ use refineid_rapp::{
     ActivePairing, CloseEcho, DisplayName, EndpointRole, EstablishedSessionRuntime,
     ExplicitUserIntent, NextCandidate, NextEndpoint, OperationRequest, OperationViolation,
     PairingCandidates, PairingCode, PairingHandshake, PairingSecret, PairingState, PairingStorage,
-    PingChallenge, ProfileName, ReadyOutcome, RecordStoreError, RequesterDispatch,
-    RequesterEngineError, RequesterOperationEngine, RequesterSessionEnd, RuntimePoll,
-    RuntimeReceive, SessionAuthentication, SessionHandshake, SweepOutcome, TransportProfile,
-    generate_pair_key_material,
+    PingChallenge, ProfileName, ReadyOutcome, RequesterDispatch, RequesterEngineError,
+    RequesterOperationEngine, RequesterSessionEnd, RuntimePoll, RuntimeReceive,
+    SessionAuthentication, SessionHandshake, TransportProfile, generate_pair_key_material,
 };
 
 /// How long one receive waits before the liveness clock is read again: a
@@ -59,14 +56,6 @@ const WITHDRAWAL_LOOKS_PER_BOUND: u64 = 4;
 /// bound (section 4.5 item 8).
 const WITHDRAWAL_POLL: Duration =
     Duration::from_millis(refineid_rapp::QUIT_WITHDRAWAL_BOUND_MS / WITHDRAWAL_LOOKS_PER_BOUND);
-
-/// Seconds in a day.
-const SECONDS_PER_DAY: u64 = 86_400;
-
-/// How often a program that runs sweeps its pairings for idle expiry, and
-/// notes the time of a session it holds open: once a day (RAPP v26.11.8
-/// section 4.6 item 5).
-pub const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(SECONDS_PER_DAY);
 
 /// The wait of a Custodian that refused `CPace` step 1 and then served its
 /// offer again: it counts as busy with no wait (section 4.2, "Busy Refusal"
@@ -480,9 +469,6 @@ impl SessionEnd {
 /// item 7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct EchoOutcome {
-    /// The peer answered the close, with its echo or with a close that
-    /// crossed it.
-    echoed: bool,
     /// A close of the peer's that crossed this side's, which the caller
     /// acts on.
     crossing: Option<CloseReason>,
@@ -491,18 +477,12 @@ struct EchoOutcome {
 impl EchoOutcome {
     /// The close left and the peer answered it, crossing with `crossing`.
     const fn answered(crossing: Option<CloseReason>) -> Self {
-        Self {
-            echoed: true,
-            crossing,
-        }
+        Self { crossing }
     }
 
-    /// The close never left, or no answer arrived: the peer was not told.
+    /// The close never left, or no answer arrived.
     const fn unanswered() -> Self {
-        Self {
-            echoed: false,
-            crossing: None,
-        }
+        Self { crossing: None }
     }
 
     /// The close never left; as [`Self::unanswered`].
@@ -524,14 +504,6 @@ pub struct Session<Transport: FrameTransport> {
     /// What the custodian last said about its card (section 8.4), once it
     /// has said anything on this session.
     card: Option<CardStatusMessage>,
-    /// Raised from the verified `session.ready` until the session ends;
-    /// the requester that opened it reads it for idle expiry (section 4.6
-    /// item 5).
-    established: Arc<AtomicBool>,
-    /// When the pairing's session time was last noted.
-    noted: Instant,
-    /// Whether the session's end was noted.
-    end_noted: bool,
 }
 
 impl<Transport: FrameTransport> Session<Transport> {
@@ -576,7 +548,6 @@ impl<Transport: FrameTransport> Session<Transport> {
         let _ = self.operations.session_closed();
         self.card = None;
         self.end = Some(end);
-        self.established.store(false, Ordering::Release);
     }
 
     /// Delivers a sealed close, best effort, waits for its echo within
@@ -643,9 +614,6 @@ pub struct Requester<Store: PairingStore> {
     config: RequesterConfig,
     store: Store,
     withdrawal: Option<Withdrawal>,
-    /// The sessions this engine opened, by pairing: one is established
-    /// while it lives and its flag is raised.
-    sessions: Vec<(PairId, Weak<AtomicBool>)>,
 }
 
 impl<Store: PairingStore> Requester<Store> {
@@ -655,7 +623,6 @@ impl<Store: PairingStore> Requester<Store> {
             config,
             store,
             withdrawal: None,
-            sessions: Vec::new(),
         }
     }
 
@@ -1090,7 +1057,7 @@ impl<Store: PairingStore> Requester<Store> {
         if record.state() != PairingState::PairedDisconnected {
             return Err(SessionError::NotPaired(record.state()));
         }
-        let granted_profiles = record.pairing().serving_profiles().to_vec();
+        let granted_profiles = record.pairing().profiles().to_vec();
         let mut authentication = self.authenticate(pair_id, &mut transport)?;
         let first = transport.receive_frame().map_err(SessionError::Transport)?;
         let first = BinaryFrame::reconstruct(first)
@@ -1138,11 +1105,7 @@ impl<Store: PairingStore> Requester<Store> {
             .into_established()
             .map_err(|_| SessionError::EngineFault)?;
         let started = Instant::now();
-        let established = Arc::new(AtomicBool::new(true));
-        self.sessions
-            .retain(|(_, session)| session.strong_count() > 0);
-        self.sessions.push((pair_id, Arc::downgrade(&established)));
-        let mut session = Session {
+        Ok(Session {
             transport,
             runtime: EstablishedSessionRuntime::new(endpoint, 0),
             operations: RequesterOperationEngine::new(),
@@ -1151,87 +1114,7 @@ impl<Store: PairingStore> Requester<Store> {
             started,
             end: None,
             card: None,
-            established,
-            noted: started,
-            end_noted: false,
-        };
-        self.note_session(&mut session);
-        Ok(session)
-    }
-
-    /// Notes that `session`'s pairing is in session now, for idle expiry
-    /// (section 4.6 item 5). A note the store refused is made by the next.
-    fn note_session<Transport: FrameTransport>(&mut self, session: &mut Session<Transport>) {
-        let _ = self.store.sweep(session.pair_id, current_time_ms(), true);
-        session.noted = Instant::now();
-    }
-
-    /// Notes the end of `session` once, when it ended.
-    fn note_end<Transport: FrameTransport>(&mut self, session: &mut Session<Transport>) {
-        if session.end.is_some() && !session.end_noted {
-            session.end_noted = true;
-            self.note_session(session);
-        }
-    }
-
-    /// Whether a session this engine opened to `pair_id` is established.
-    fn in_session(&self, pair_id: PairId) -> bool {
-        self.sessions.iter().any(|(held, session)| {
-            *held == pair_id
-                && session
-                    .upgrade()
-                    .is_some_and(|established| established.load(Ordering::Acquire))
         })
-    }
-
-    /// Tells the custodian that this computer forgot the pairing (section
-    /// 4.6 items 2 and 6): completes the session handshake, sends
-    /// `session.close` with reason `pairing_revoked` as the session's first
-    /// message, and waits for the custodian's echo until `deadline`
-    /// (section 7.1 item 7). No card session starts. The pairing's key and
-    /// record go only on the echo; without it they stay in the revocation
-    /// backlog until the pairing's idle expiry would have passed (item 3).
-    /// Returns whether the echo arrived.
-    ///
-    /// `now_ms` is the wall clock: a record whose notice expired then sends
-    /// nothing and is revoked untold (item 3), as
-    /// [`Self::expire_revocation_notices`] does in the sweep.
-    ///
-    /// # Errors
-    /// [`SessionError`] on an unknown pairing, one that was not forgotten,
-    /// one whose notice expired at `now_ms`, or a failed handshake or
-    /// transport loss before the close was sent; the record stays in the
-    /// backlog in every case but the echo and the expiry, which destroy it.
-    pub fn send_revocation_notice<Transport: FrameTransport>(
-        &mut self,
-        pair_id: PairId,
-        mut transport: Transport,
-        deadline: Instant,
-        now_ms: u64,
-    ) -> Result<bool, SessionError> {
-        let record = self
-            .store
-            .get(pair_id)
-            .map_err(|_| SessionError::UnknownPairing)?;
-        if record.state() != PairingState::Revoking {
-            return Err(SessionError::NotPaired(record.state()));
-        }
-        if record.pairing().revocation_notice_expired(now_ms) {
-            let _ = self.store.remove(pair_id);
-            return Err(SessionError::UnknownPairing);
-        }
-        let mut authentication = self.authenticate(pair_id, &mut transport)?;
-        let notice = authentication
-            .send_revocation_notice()
-            .map_err(|_| SessionError::EngineFault)?;
-        transport
-            .send_frame(notice.as_bytes())
-            .map_err(SessionError::Transport)?;
-        let echo = await_close_echo(&mut authentication, &mut transport, deadline);
-        if echo.is_some() {
-            let _ = self.store.remove(pair_id);
-        }
-        Ok(echo.is_some())
     }
 
     /// Runs the `Noise_KK` handshake for `pair_id` as initiator and enters
@@ -1364,34 +1247,23 @@ impl<Store: PairingStore> Requester<Store> {
         if let Some(crossing) = session.close_with(notice, SessionEnd::LocalClose).crossing {
             self.apply_peer_close_reason(session.pair_id, crossing);
         }
-        self.note_end(session);
     }
 
     /// Tells the custodian on `session` that this computer forgot the
-    /// pairing (section 4.6 items 1 and 6): sends `session.close` with
-    /// reason `pairing_revoked`, waits at most the quit bound for the
-    /// echo, and closes the session; the key of a record the store durably
-    /// holds as forgotten is destroyed only on the echo (item 3), and kept
-    /// in the revocation backlog otherwise. A session that already ended
-    /// leaves the record to the backlog.
+    /// pairing (best effort) and removes the pairing record and keys
+    /// immediately (section 4.6).
     pub fn revoke_in_session<Transport: FrameTransport>(
         &mut self,
         session: &mut Session<Transport>,
     ) {
-        if session.end.is_some() {
-            return;
+        if session.end.is_none() {
+            let notice = session
+                .runtime
+                .close_with_reason(CloseReason::PairingRevoked)
+                .ok();
+            let _ = session.close_with(notice, SessionEnd::LocalClose);
         }
-        let notice = session
-            .runtime
-            .close_with_reason(CloseReason::PairingRevoked)
-            .ok();
-        let outcome = session.close_with(notice, SessionEnd::LocalClose);
-        self.note_end(session);
-        if outcome.echoed {
-            let _ = self.store.update(session.pair_id, &mut |record| {
-                (record.state() != PairingState::Revoking).then_some(record)
-            });
-        }
+        let _ = self.store.remove(session.pair_id);
     }
 
     /// Runs one typed operation to its outcome (section 8): the request
@@ -1439,7 +1311,6 @@ impl<Store: PairingStore> Requester<Store> {
             .is_ok_and(|frame| session.transport.send_frame(frame.as_bytes()).is_ok());
         if !sent {
             session.finish(SessionEnd::TransportLoss);
-            self.note_end(session);
             return Ok(OperationOutcome::Lost);
         }
         loop {
@@ -1467,23 +1338,8 @@ impl<Store: PairingStore> Requester<Store> {
     /// liveness rule. Pings, pongs, and card reports are handled here; the
     /// live operation's progress and end are returned. A raised withdrawal
     /// closes the session with `service_withdrawn` instead (section 4.5
-    /// item 8). The pairing's session time is noted daily while the
-    /// session is open, and when it ends (section 4.6 item 5).
+    /// item 8).
     fn pump<Transport: FrameTransport>(
-        &mut self,
-        session: &mut Session<Transport>,
-        wait: Duration,
-    ) -> Result<Option<RequesterDispatch>, SessionError> {
-        if session.end.is_none() && session.noted.elapsed() >= IDLE_SWEEP_INTERVAL {
-            self.note_session(session);
-        }
-        let pumped = self.pump_frame(session, wait);
-        self.note_end(session);
-        pumped
-    }
-
-    /// One step of [`Self::pump`].
-    fn pump_frame<Transport: FrameTransport>(
         &mut self,
         session: &mut Session<Transport>,
         wait: Duration,
@@ -1648,67 +1504,16 @@ impl<Store: PairingStore> Requester<Store> {
         self.remove_where(|record| record.state() == PairingState::StorageConfirming)
     }
 
-    /// Forgets a pairing at the user's word (section 4.6) at `now_ms`, the
-    /// wall clock. A usable pairing is marked forgotten: it serves nothing
-    /// from now on and keeps its key only for the `pairing_revoked` close,
-    /// which a session holding it sends at once and otherwise the next
-    /// session sends first. A pairing the peer never confirmed is removed
-    /// with its key, and nobody is told.
+    /// Forgets a pairing at the user's word (section 4.6), destroying the
+    /// stored record and its key immediately. With an open session, call
+    /// [`Self::revoke_in_session`] instead to send a best-effort
+    /// `pairing_revoked` close first.
     ///
     /// # Errors
     /// [`StoreError`] when no record names `pair_id` or the store refuses
     /// the write.
-    pub fn forget(&mut self, pair_id: PairId, now_ms: u64) -> Result<(), StoreError> {
-        self.store
-            .update(pair_id, &mut |record| match record.state() {
-                PairingState::PairedDisconnected => Some(record.forgotten(now_ms)),
-                PairingState::Revoking => Some(record),
-                _ => None,
-            })
-    }
-
-    /// Destroys, untold, every forgotten pairing whose idle expiry would
-    /// have passed: 30 days after its latest established session, or its
-    /// creation while it had none (section 4.6 item 3); `now_ms` is the
-    /// wall clock. Returns how many were destroyed.
-    pub fn expire_revocation_notices(&mut self, now_ms: u64) -> usize {
-        self.remove_where(|record| record.pairing().revocation_notice_expired(now_ms))
-    }
-
-    /// Sweeps every stored pairing for idle expiry at `now_ms`, the wall
-    /// clock (section 4.6 item 5). A pairing in a session this engine holds
-    /// has the time noted; any other that had no session for
-    /// [`refineid_rapp::PAIRING_IDLE_EXPIRY_MS`] expires, and its key and
-    /// record are destroyed at once (item 6). Nothing is sent. A session another program on this computer holds
-    /// is not seen here; that program notes its time daily. Returns how
-    /// many expired.
-    ///
-    /// # Errors
-    /// [`StoreError`] when the store refused a pairing's change: that
-    /// pairing stays as it was for the next sweep, and the others are
-    /// swept.
-    pub fn expire_idle_pairings(&mut self, now_ms: u64) -> Result<usize, StoreError> {
-        let mut expired = 0;
-        let mut refused = None;
-        for pair_id in self.store.pair_ids() {
-            let established = self.in_session(pair_id);
-            match self.store.sweep(pair_id, now_ms, established) {
-                Ok(SweepOutcome::Expired) => {
-                    expired += 1;
-                    // An expired pairing sends nothing: no revocation
-                    // attempt follows it.
-                    if let Err(error) = self.store.remove(pair_id) {
-                        refused = Some(error);
-                    }
-                }
-                Ok(SweepOutcome::Recorded | SweepOutcome::Kept) => {}
-                // Another program removed the record meanwhile.
-                Err(RecordStoreError::Store(StoreError::Unknown)) => {}
-                Err(RecordStoreError::Store(error)) => refused = Some(error),
-                Err(RecordStoreError::Encoding(_)) => refused = Some(StoreError::WriteRefused),
-            }
-        }
-        refused.map_or(Ok(expired), Err)
+    pub fn forget(&mut self, pair_id: PairId) -> Result<(), StoreError> {
+        self.store.remove(pair_id)
     }
 
     /// Removes every record `doomed` names, as the store durably holds it,

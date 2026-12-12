@@ -7,8 +7,8 @@
 //! This crate owns every OS-neutral part of the workstation requester role:
 //! frame transport contracts and length-prefixed TCP framing, monotonic and
 //! wall clocks, pairing-code canonicalization, durable pairing-store contract
-//! and record codec, custodian discovery view, revocation-backlog appearance
-//! memory, card-presence sighting bounds, the synchronous RAPP v26.11.8
+//! and record codec, custodian discovery view, card-presence sighting bounds,
+//! the synchronous RAPP v26.11.8
 //! requester engine, the `refineid-remote` ↔ `refineid-rapp` signing bridge,
 //! and the `fi.refineid.stream` mDNS/DNS-SD discovery and dial tier.
 //!
@@ -17,7 +17,6 @@
 //! platform BLE `FrameTransport` implementations, and optional OS-specific
 //! `MonotonicClock` overrides.
 
-pub mod backlog;
 pub mod bridge;
 pub mod clock;
 pub mod engine;

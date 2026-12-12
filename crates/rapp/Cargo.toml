@@ -45,4 +45,3 @@ refineid-rapp = { path = ".", features = ["test-vectors"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 serde-saphyr.workspace = true
-trybuild.workspace = true

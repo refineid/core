@@ -3,9 +3,8 @@
 use refineid_rapp::{
     Action, EndpointRole, Guards, IDENTITY_OFFER_GRACE_MS, LIVENESS_PING_AFTER_SILENCE_MS,
     MINIMUM_REMAINING_ATTEMPTS, OFFER_TTL_MS, OperationEvent, OperationState,
-    PAIRING_CANDIDATES_MAX, PAIRING_IDLE_EXPIRY_DAYS, PairingEvent, PairingState,
-    QUIT_WITHDRAWAL_BOUND_MS, REDIAL_WINDOW_MS, REVOCATION_NOTICE_DAYS, SESSION_SILENCE_LIMIT_MS,
-    SessionEvent, SessionState,
+    PAIRING_CANDIDATES_MAX, PairingEvent, PairingState, QUIT_WITHDRAWAL_BOUND_MS, REDIAL_WINDOW_MS,
+    SESSION_SILENCE_LIMIT_MS, SessionEvent, SessionState,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -31,8 +30,6 @@ struct Constants {
     offer_ttl_ms: u64,
     liveness_ping_after_silence_ms: u64,
     session_silence_limit_ms: u64,
-    revocation_notice_days: u64,
-    pairing_idle_expiry_days: u64,
     identity_offer_grace_ms: u64,
     quit_withdrawal_bound_ms: u64,
     redial_window_ms: u64,
@@ -132,8 +129,6 @@ fn formal_constants_are_the_engine_constants() {
         LIVENESS_PING_AFTER_SILENCE_MS
     );
     assert_eq!(constants.session_silence_limit_ms, SESSION_SILENCE_LIMIT_MS);
-    assert_eq!(constants.revocation_notice_days, REVOCATION_NOTICE_DAYS);
-    assert_eq!(constants.pairing_idle_expiry_days, PAIRING_IDLE_EXPIRY_DAYS);
     assert_eq!(constants.identity_offer_grace_ms, IDENTITY_OFFER_GRACE_MS);
     assert_eq!(constants.quit_withdrawal_bound_ms, QUIT_WITHDRAWAL_BOUND_MS);
     assert_eq!(constants.redial_window_ms, REDIAL_WINDOW_MS);
@@ -160,7 +155,6 @@ const PAIRING_CHANGING_ACTIONS: &[&str] = &[
     "store_pair_record_atomically",
     "mark_record_confirmed",
     "revoke_unconfirmed_pair_record",
-    "mark_record_revoked",
     "send_close_pairing_revoked",
     "destroy_pair_keys",
     "clear_residual_pair_record",
@@ -214,10 +208,7 @@ fn both_endpoints_withdraw_and_only_the_custodian_shows_its_peer_off() {
         )
         .expect("the custodian records the computer's withdrawal");
     assert_eq!(off.state, PairingState::PairedDisconnected);
-    assert_eq!(
-        off.actions,
-        &[Action::RecordLastSession, Action::ShowPeerWithdrawn]
-    );
+    assert_eq!(off.actions, &[Action::ShowPeerWithdrawn]);
     let back = off
         .state
         .transition(
@@ -238,45 +229,6 @@ fn both_endpoints_withdraw_and_only_the_custodian_shows_its_peer_off() {
     );
 }
 
-/// Actions that tell anyone anything: a user or the peer.
-fn is_notice(action: &str) -> bool {
-    action.starts_with("show_") || action.starts_with("send_")
-}
-
-#[test]
-fn no_pairing_expires_while_a_session_to_it_is_established() {
-    let model = model();
-    let expiries = model
-        .pairing
-        .transitions
-        .iter()
-        .filter(|rule| rule.event == "idle_expired")
-        .collect::<Vec<_>>();
-    assert!(!expiries.is_empty(), "the model names idle expiry");
-    for rule in expiries {
-        assert!(
-            rule.from.values().all(|from| from == "paired_disconnected"),
-            "a pairing expires only with no session established"
-        );
-        assert!(
-            rule.actions.iter().all(|action| !is_notice(action)),
-            "idle expiry is silent"
-        );
-    }
-    for role in [EndpointRole::Requester, EndpointRole::Proxy] {
-        assert!(
-            PairingState::PairedConnected
-                .transition(role, PairingEvent::IdleExpired, all_guards())
-                .is_err()
-        );
-        let check = PairingState::PairedConnected
-            .transition(role, PairingEvent::ExpiryCheck, all_guards())
-            .expect("the sweep checks a pairing in session");
-        assert_eq!(check.state, PairingState::PairedConnected);
-        assert_eq!(check.actions, &[Action::RecordLastSession]);
-    }
-}
-
 /// Conditions every requester guard that reaches a phone carries
 /// (hierarchy specification section 5.2).
 const REMOTE_USE_CONDITIONS: &[&str] =
@@ -290,12 +242,6 @@ fn nothing_reaches_a_phone_while_remote_use_is_off_or_suspended() {
             .guards
             .get(guard)
             .unwrap_or_else(|| panic!("the model names {guard}"));
-        if guard == "initiation_permitted" {
-            assert!(
-                statement.contains("revocation backlog"),
-                "{guard} names the revocation backlog as its only exception"
-            );
-        }
         for condition in REMOTE_USE_CONDITIONS {
             assert!(
                 statement.contains(condition),
@@ -346,85 +292,28 @@ fn nothing_reaches_a_phone_while_remote_use_is_off_or_suspended() {
 }
 
 #[test]
-fn a_requester_keeps_every_pairing_its_user_forgot_until_the_echo_or_its_expiry() {
-    for (from, held) in [
-        (PairingState::PairedDisconnected, "with no session open"),
-        (PairingState::PairedConnected, "in session"),
-    ] {
-        let forgotten = from
-            .transition(
-                EndpointRole::Requester,
-                PairingEvent::ForgetPairing,
-                all_guards(),
-            )
-            .unwrap_or_else(|_| panic!("the holder forgets the pairing {held}"));
-        assert_eq!(forgotten.state, PairingState::Revoking, "{held}");
+fn forgetting_a_pairing_destroys_its_keys_immediately() {
+    for role in [EndpointRole::Requester, EndpointRole::Proxy] {
+        let disconnected = PairingState::PairedDisconnected
+            .transition(role, PairingEvent::ForgetPairing, all_guards())
+            .expect("forgetting disconnected destroys immediately");
+        assert_eq!(disconnected.state, PairingState::Revoked);
+        assert!(disconnected.actions.contains(&Action::DestroyPairKeys));
+        assert!(disconnected.actions.contains(&Action::WithdrawIdentity));
         assert!(
-            !forgotten.actions.contains(&Action::DestroyPairKeys),
-            "{held}: the key stays for the close"
+            !disconnected
+                .actions
+                .contains(&Action::SendClosePairingRevoked)
         );
-        assert!(forgotten.actions.contains(&Action::WithdrawIdentity));
-    }
-    assert!(
-        PairingState::Revoking
-            .transition(
-                EndpointRole::Requester,
-                PairingEvent::RevocationNoticeSent,
-                all_guards(),
-            )
-            .is_err(),
-        "a requester must not destroy pair keys on sent-without-echo"
-    );
-    for event in [
-        PairingEvent::RevocationNoticeEchoed,
-        PairingEvent::NoticeWindowExpired,
-    ] {
-        let ended = PairingState::Revoking
-            .transition(EndpointRole::Requester, event, all_guards())
-            .expect("the echo arrives, or the idle expiry would have passed");
-        assert_eq!(ended.state, PairingState::Revoked);
-        assert_eq!(ended.actions, &[Action::DestroyPairKeys]);
-    }
-    let custodian = PairingState::PairedDisconnected
-        .transition(
-            EndpointRole::Proxy,
-            PairingEvent::ForgetPairing,
-            all_guards(),
-        )
-        .expect("the custodian's user forgets the computer");
-    assert_eq!(custodian.state, PairingState::Revoking);
-    let in_session = PairingState::PairedConnected
-        .transition(
-            EndpointRole::Proxy,
-            PairingEvent::ForgetPairing,
-            all_guards(),
-        )
-        .expect("the custodian's user forgets the computer in session");
-    assert_eq!(in_session.state, PairingState::Revoked);
-}
 
-#[test]
-fn every_session_start_and_end_records_the_last_session() {
-    let model = model();
-    for event in [
-        "session_healthy",
-        "session_closed",
-        "peer_withdrawal_notice",
-    ] {
-        let rules = model
-            .pairing
-            .transitions
-            .iter()
-            .filter(|rule| rule.event == event)
-            .collect::<Vec<_>>();
-        assert!(!rules.is_empty(), "the model names {event}");
-        for rule in rules {
-            assert_eq!(
-                rule.actions.first().map(String::as_str),
-                Some("record_last_session"),
-                "{event}"
-            );
-        }
+        let connected = PairingState::PairedConnected
+            .transition(role, PairingEvent::ForgetPairing, all_guards())
+            .expect("forgetting in session sends close and destroys immediately");
+        assert_eq!(connected.state, PairingState::Revoked);
+        assert!(connected.actions.contains(&Action::SendClosePairingRevoked));
+        assert!(connected.actions.contains(&Action::CloseSession));
+        assert!(connected.actions.contains(&Action::DestroyPairKeys));
+        assert!(connected.actions.contains(&Action::WithdrawIdentity));
     }
 }
 
@@ -553,11 +442,9 @@ const fn formal_action_name(action: Action) -> &'static str {
         Action::MarkRecordConfirmed => "mark_record_confirmed",
         Action::ClosePairingChannel => "close_pairing_channel",
         Action::RevokeUnconfirmedPairRecord => "revoke_unconfirmed_pair_record",
-        Action::MarkRecordRevoked => "mark_record_revoked",
         Action::SendClosePairingRevoked => "send_close_pairing_revoked",
         Action::CloseSession => "close_session",
         Action::DestroyPairKeys => "destroy_pair_keys",
-        Action::RecordLastSession => "record_last_session",
         Action::WithdrawIdentity => "withdraw_identity",
         Action::ShowConnected => "show_connected",
         Action::ShowPairedDisconnected => "show_paired_disconnected",
@@ -743,7 +630,6 @@ const PAIRING_STATES: &[(&str, PairingState)] = &[
     ("storage_confirming", PairingState::StorageConfirming),
     ("paired_disconnected", PairingState::PairedDisconnected),
     ("paired_connected", PairingState::PairedConnected),
-    ("revoking", PairingState::Revoking),
     ("revoked", PairingState::Revoked),
 ];
 
@@ -797,14 +683,6 @@ const PAIRING_EVENTS: &[(&str, PairingEvent)] = &[
     ("session_healthy", PairingEvent::SessionHealthy),
     ("session_closed", PairingEvent::SessionClosed),
     ("forget_pairing", PairingEvent::ForgetPairing),
-    ("expiry_check", PairingEvent::ExpiryCheck),
-    ("idle_expired", PairingEvent::IdleExpired),
-    (
-        "revocation_notice_echoed",
-        PairingEvent::RevocationNoticeEchoed,
-    ),
-    ("revocation_notice_sent", PairingEvent::RevocationNoticeSent),
-    ("notice_window_expired", PairingEvent::NoticeWindowExpired),
     (
         "pair_record_store_failed",
         PairingEvent::PairRecordStoreFailed,
@@ -819,10 +697,6 @@ const SESSION_EVENTS: &[(&str, SessionEvent)] = &[
     ("transport_connected", SessionEvent::TransportConnected),
     ("transport_failed", SessionEvent::TransportFailed),
     ("handshake_complete", SessionEvent::HandshakeComplete),
-    (
-        "handshake_complete_while_revoking",
-        SessionEvent::HandshakeCompleteWhileRevoking,
-    ),
     ("ready_verified", SessionEvent::ReadyVerified),
     ("candidate_failure", SessionEvent::CandidateFailure),
     (

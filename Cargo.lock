@@ -1236,7 +1236,6 @@ dependencies = [
  "sha2",
  "snow",
  "subtle",
- "trybuild",
  "uniffi",
  "zeroize",
 ]

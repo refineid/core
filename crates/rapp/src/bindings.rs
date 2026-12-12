@@ -124,54 +124,6 @@ pub struct RappPairMetadata {
     /// confirmation window: it opens no session, routes nothing, and the
     /// caller revokes it.
     pub storage_confirmed: bool,
-    /// When the local user forgot the pairing, or it expired, while no
-    /// session was open: the record serves nothing and keeps its key only
-    /// to deliver the `pairing_revoked` close on the next session (RAPP
-    /// §4.6 item 2).
-    pub forgotten_at_ms: Option<u64>,
-    /// The latest wall-clock time [`RappPairRecord::sweep`] recorded at
-    /// which the pairing had an established session, or `None` while it has
-    /// had none (RAPP §4.6 item 5).
-    pub last_session_at_ms: Option<u64>,
-}
-
-/// What an idle-expiry sweep did with one pairing (RAPP §4.6 item 5).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
-pub enum RappSweepOutcome {
-    /// A session to the pairing is established: its time is recorded and
-    /// stored, and the pairing stays.
-    Recorded,
-    /// Nothing changed: no session is established and the pairing is short
-    /// of the idle limit, or the record is forgotten already.
-    Kept,
-    /// The pairing went 30 days without an established session; withdraw
-    /// its identity, send nothing and tell no user (RAPP §4.6 item 5). On a
-    /// custodian it is stored as forgotten and keeps its key only for the
-    /// close (items 2 to 4); on a requester it is revoked and its key
-    /// destroyed at once (item 6), and the record serves nothing more.
-    Expired,
-}
-
-impl From<super::SweepOutcome> for RappSweepOutcome {
-    fn from(value: super::SweepOutcome) -> Self {
-        match value {
-            super::SweepOutcome::Recorded => Self::Recorded,
-            super::SweepOutcome::Kept => Self::Kept,
-            super::SweepOutcome::Expired => Self::Expired,
-        }
-    }
-}
-
-/// What forgetting a pairing did (RAPP §4.6).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
-pub enum RappForgetOutcome {
-    /// The record is marked forgotten and keeps its key until the next
-    /// session delivers the close, or for 30 days: dial or route as usual,
-    /// then call [`RappSessionBridge::deliver_revocation_notice`].
-    NoticePending,
-    /// The pairing was never confirmed; its key is destroyed and nobody is
-    /// told.
-    Destroyed,
 }
 
 /// Deliberately coarse binding failure. Protocol internals and secrets never
@@ -3196,157 +3148,6 @@ impl RappPairRecord {
             .map_err(|_| RappBindingError::LocalStateFailure)
     }
 
-    /// The user forgets the pairing while no session to the peer is open
-    /// (RAPP §4.6); idle expiry is [`Self::sweep`]'s. A confirmed record
-    /// is stored as forgotten and keeps its key only to deliver the
-    /// `pairing_revoked` close as the first message of a session; an
-    /// unconfirmed one is destroyed at once. `forgotten_at_ms` is
-    /// milliseconds since the Unix epoch.
-    ///
-    /// A custodian keeps the key for the next session, at most 30 days. A
-    /// requester, whose user forgets by turning remote use off or by pairing
-    /// another phone, local card or not, keeps the forgotten record in its
-    /// revocation backlog (§4.6 item 6): each time the custodian appears for
-    /// the pairing it opens at most one connection, sends the close with
-    /// [`RappSessionBridge::deliver_revocation_notice`], waits at most
-    /// [`rapp_quit_withdrawal_bound_ms`] for the custodian's echo with
-    /// [`RappSessionBridge::receive_close_echo`], and calls [`Self::revoke`]
-    /// on `CloseAcknowledged` with `close_reason` `PairingRevoked` alone
-    /// (§7.1 item 7); a crossing close of another reason keeps the record. A failed
-    /// connection or a close without its echo keeps the record for the
-    /// custodian's next appearance, until [`Self::revocation_notice_expired`]
-    /// says its idle expiry passed. The record offers no identity and starts
-    /// no operation.
-    ///
-    /// With a session open, forget the record here, close the session with
-    /// reason `pairing_revoked`, wait at most
-    /// [`rapp_quit_withdrawal_bound_ms`] for the echo (`CloseAcknowledged`
-    /// from the operation bridge with `close_reason` `PairingRevoked`), and
-    /// call [`Self::revoke`] on it; a custodian calls it once the wait ended
-    /// either way.
-    ///
-    /// # Errors
-    /// [`RappBindingError`] on an already-revoked record or a storage
-    /// failure.
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "uniffi lowers exported arguments as owned values"
-    )]
-    pub fn forget(
-        &self,
-        vault: Arc<dyn RappPairVault>,
-        forgotten_at_ms: u64,
-    ) -> Result<RappForgetOutcome, RappBindingError> {
-        let mut guard = self
-            .record
-            .lock()
-            .map_err(|_| RappBindingError::LocalStateFailure)?;
-        let record = guard.take().ok_or(RappBindingError::WrongPhase)?;
-        let pair_id = record.pair_id().as_bytes().to_vec();
-        if !record.is_storage_confirmed() {
-            let outcome = vault
-                .revoke_device_only(pair_id, forgotten_at_ms)
-                .map(|()| RappForgetOutcome::Destroyed);
-            if outcome.is_err() {
-                *guard = Some(record);
-            }
-            return outcome.map_err(|_| RappBindingError::LocalStateFailure);
-        }
-        let forgotten = record.forgotten(forgotten_at_ms);
-        let stored = encode_pair_record(&forgotten).and_then(|encoded| {
-            vault
-                .replace_device_only(pair_id, encoded.as_bytes().to_vec())
-                .map_err(|_| RappBindingError::LocalStateFailure)
-        });
-        *guard = Some(forgotten);
-        drop(guard);
-        stored.map(|()| RappForgetOutcome::NoticePending)
-    }
-
-    /// Whether a forgotten record kept its key as long as its role allows,
-    /// at `now_ms`, milliseconds since the Unix epoch: a custodian 30 days
-    /// after the forget, a requester until the pairing's idle expiry would
-    /// have passed, 30 days after its latest recorded session or its
-    /// creation (RAPP §4.6 item 3). Destroy it then with [`Self::revoke`];
-    /// a requester checks this at launch, before serving or dialing
-    /// anything, and at least once a day.
-    ///
-    /// # Errors
-    /// [`RappBindingError`] when the record was already revoked.
-    pub fn revocation_notice_expired(&self, now_ms: u64) -> Result<bool, RappBindingError> {
-        self.with_record(|record| Ok(record.revocation_notice_expired(now_ms)))
-    }
-
-    /// Check this pairing for idle expiry at `now_ms`, milliseconds since
-    /// the Unix epoch, and store what changed (RAPP §4.6 item 5).
-    /// `session_established` says whether a session to the pairing is
-    /// established now. With one, the time is recorded and the pairing kept,
-    /// whatever was recorded before, so no order of calls expires a pairing
-    /// in session; the recorded time never moves back. Without one, the
-    /// pairing expires 30 days after its latest recorded session, or its
-    /// creation while it has had none, and is then stored as forgotten. The
-    /// change is stored first and taken into memory only once the vault
-    /// confirmed it, so a sweep that failed to store is repeated whole by
-    /// the next one.
-    ///
-    /// On a requester an expired pairing is then revoked at once, as
-    /// [`Self::revoke`] does: nothing is sent (RAPP §4.6 item 6). Should
-    /// that revocation fail, the record is stored forgotten, and the next
-    /// sweep revokes it, as it revokes any forgotten requester record whose
-    /// idle expiry would have passed ([`Self::revocation_notice_expired`]).
-    ///
-    /// Sweep every pairing at launch and at least once a day, and sweep a
-    /// pairing with `session_established` true once
-    /// [`RappSessionBridge::enter_established`] succeeded and when that
-    /// session ends.
-    ///
-    /// # Errors
-    /// [`RappBindingError::WrongPhase`] for a revoked record,
-    /// [`RappBindingError::StorageUnconfirmed`] for one the peer has not
-    /// confirmed, and [`RappBindingError::LocalStateFailure`] on a storage
-    /// failure, which changes nothing.
-    #[allow(
-        clippy::significant_drop_tightening,
-        reason = "the record lock covers the vault write so the record in memory changes only with the stored one"
-    )]
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "uniffi lowers exported arguments as owned values"
-    )]
-    pub fn sweep(
-        &self,
-        vault: Arc<dyn RappPairVault>,
-        now_ms: u64,
-        session_established: bool,
-    ) -> Result<RappSweepOutcome, RappBindingError> {
-        let mut guard = self
-            .record
-            .lock()
-            .map_err(|_| RappBindingError::LocalStateFailure)?;
-        let record = guard.as_mut().ok_or(RappBindingError::WrongPhase)?;
-        if !record.is_storage_confirmed() {
-            return Err(RappBindingError::StorageUnconfirmed);
-        }
-        let pair_id = record.pair_id().as_bytes().to_vec();
-        let outcome = record
-            .sweep(now_ms, session_established, |encoded| {
-                vault.replace_device_only(pair_id, encoded.as_bytes().to_vec())
-            })
-            .map_err(|error| store_error(&error))?;
-        let requester_drops = record.role() == EndpointRole::Requester
-            && (outcome == super::SweepOutcome::Expired
-                || record.revocation_notice_expired(now_ms));
-        if requester_drops {
-            let pair_id = record.pair_id().as_bytes().to_vec();
-            vault
-                .revoke_device_only(pair_id, now_ms)
-                .map_err(|_| RappBindingError::LocalStateFailure)?;
-            guard.take();
-        }
-        drop(guard);
-        Ok(outcome.into())
-    }
-
     /// Keep `display_name`, the name the peer sent at the start of a
     /// session, as the record's (RAPP §4.3 item 4). Only an authenticated
     /// name from `session.ready` or `session.hello` belongs here, never a
@@ -3375,12 +3176,11 @@ impl RappPairRecord {
         self.record_peer_display_name(vault.as_ref(), &display_name)
     }
 
-    /// Irreversibly delete active secret material and retain only a local
-    /// tombstone. The in-memory private key is dropped only after the vault
+    /// Irreversibly delete active secret material from the vault and process
+    /// memory. The in-memory private key is dropped only after the vault
     /// confirms deletion; `revoked_at_ms` is milliseconds since the Unix
-    /// epoch. A requester revokes a pairing its user forgot this way on
-    /// the custodian's echo of its `pairing_revoked` close, or once
-    /// [`Self::revocation_notice_expired`] holds (RAPP §4.6 items 3 and 6).
+    /// epoch. With an open session, send a best-effort `pairing_revoked` close
+    /// and call [`Self::revoke`] immediately (RAPP §4.6).
     ///
     /// # Errors
     /// [`RappBindingError`] on an already-revoked record or a storage
@@ -3588,8 +3388,7 @@ impl RappSessionBridge {
     }
 
     /// Enter `session.ready` authentication: the Custodian sends it, the
-    /// Requester verifies it (RAPP §7.1 item 5). For a forgotten record,
-    /// call [`Self::deliver_revocation_notice`] instead.
+    /// Requester verifies it (RAPP §7.1 item 5).
     ///
     /// # Errors
     /// [`RappBindingError`] on the wrong phase or an incomplete handshake.
@@ -3618,7 +3417,7 @@ impl RappSessionBridge {
     /// # Errors
     /// [`RappBindingError::InvalidInput`] on a wrong-size nonce or a blank
     /// or over-long name, and [`RappBindingError`] on the wrong phase, a
-    /// Requester, a forgotten record, or a second ready.
+    /// Requester, a revoked record, or a second ready.
     pub fn send_ready(
         &self,
         nonce: Vec<u8>,
@@ -3626,7 +3425,7 @@ impl RappSessionBridge {
     ) -> Result<Vec<u8>, RappBindingError> {
         let nonce = fixed_array(nonce)?;
         let display_name = display_name_input(display_name)?;
-        let record = self.unforgotten_record()?;
+        let record = self.active_record()?;
         let mut state = self.lock_state()?;
         let SessionBridgeState::Authentication(authentication) = &mut *state else {
             return Err(RappBindingError::WrongPhase);
@@ -3669,15 +3468,12 @@ impl RappSessionBridge {
     ///   `close_reason`; deliver the echo, drop the link, and treat the end
     ///   as `session_end` says.
     ///
-    /// The pairing stays in every case but a received `PairingRevoked`. A
-    /// requester whose record is forgotten does not wait for `session.ready`:
-    /// it calls [`Self::deliver_revocation_notice`] instead, and this call
-    /// refuses it, so a forgotten record never sends `session.hello`.
+    /// The pairing stays in every case but a received `PairingRevoked`.
     ///
     /// # Errors
     /// [`RappBindingError::InvalidInput`] on an oversized frame or a blank
     /// or over-long name, read before the frame, and [`RappBindingError`]
-    /// on the wrong phase, a forgotten record or a Custodian.
+    /// on the wrong phase, a revoked record or a Custodian.
     pub fn receive_ready(
         &self,
         bytes: Vec<u8>,
@@ -3687,8 +3483,8 @@ impl RappSessionBridge {
         let frame = BinaryFrame::reconstruct(bytes).map_err(|_| RappBindingError::InvalidInput)?;
         let display_name = display_name_input(display_name)?;
         // The record is held, then the state (the one lock order), from the
-        // forgotten check to the hello, so no forget lands between them.
-        let record = self.unforgotten_record()?;
+        // active check to the hello, so no revoke lands between them.
+        let record = self.active_record()?;
         let mut state = self.lock_state()?;
         let SessionBridgeState::Authentication(authentication) = &mut *state else {
             return Err(RappBindingError::WrongPhase);
@@ -3736,27 +3532,13 @@ impl RappSessionBridge {
     }
 
     /// One frame from the peer after this endpoint's close went out before
-    /// the session was established: its revocation close from
-    /// [`Self::deliver_revocation_notice`], or the `protocol_violation`
-    /// close [`Self::receive_ready`] gave (RAPP §7.1 item 7):
+    /// the session was established, such as the `protocol_violation` close
+    /// [`Self::receive_ready`] gave (RAPP §7.1 item 7):
     ///
     /// - `CloseAcknowledged`: the peer's echo arrived, or a close with
     ///   another reason crossed this one, in `close_reason`; drop the link.
-    ///   After a revocation close the peer forgot the pairing only when
-    ///   `close_reason` is `PairingRevoked`, its echo or its own revocation
-    ///   crossing this one; then revoke the record with
-    ///   [`RappPairRecord::revoke`]. A crossing close with another reason
-    ///   is not the echo: a requester keeps the record in its revocation
-    ///   backlog (RAPP §4.6 item 6).
-    /// - `NoAction`: another message, such as the Custodian's
-    ///   `session.ready` or `card.status`; it is ignored and the wait goes
-    ///   on.
+    /// - `NoAction`: another message; it is ignored and the wait goes on.
     /// - `SessionClosed`: a frame failed authentication; drop the link.
-    ///
-    /// The wait is the caller's: at most [`rapp_quit_withdrawal_bound_ms`];
-    /// without the echo the close is not known to have been delivered, and
-    /// a requester keeps the forgotten record for the next session (RAPP
-    /// §4.6 item 6).
     ///
     /// # Errors
     /// [`RappBindingError::InvalidInput`] on an oversized frame, and
@@ -3810,15 +3592,13 @@ impl RappSessionBridge {
 
     /// Promote the authenticated channel to healthy established use once the
     /// Custodian sent `session.ready`, or the Requester verified it and its
-    /// `session.hello` was produced by [`Self::receive_ready`]. The
-    /// session is then established: sweep its pairing with
-    /// [`RappPairRecord::sweep`], `session_established` true.
+    /// `session.hello` was produced by [`Self::receive_ready`].
     ///
     /// # Errors
-    /// [`RappBindingError`] on the wrong phase, a forgotten record, or a
+    /// [`RappBindingError`] on the wrong phase, a revoked record, or a
     /// ready not yet sent or verified.
     pub fn enter_established(&self) -> Result<(), RappBindingError> {
-        let record = self.unforgotten_record()?;
+        let record = self.active_record()?;
         let mut state = self.lock_state()?;
         let previous = core::mem::replace(&mut *state, SessionBridgeState::Failed);
         let SessionBridgeState::Authentication(authentication) = previous else {
@@ -3840,54 +3620,6 @@ impl RappSessionBridge {
     pub fn is_established(&self) -> Result<bool, RappBindingError> {
         let state = self.lock_state()?;
         Ok(matches!(&*state, SessionBridgeState::Established(_)))
-    }
-
-    /// The first and only message of a session whose record was forgotten:
-    /// the sealed `session.close` with reason `pairing_revoked` (RAPP §4.6
-    /// item 2), sent once [`Self::enter_authentication`] ran and before
-    /// anything else. No card session starts. Deliver the frame, feed what
-    /// arrives to [`Self::receive_close_echo`] until it gives
-    /// `CloseAcknowledged` or the wait ends (§7.1 item 7), drop the link,
-    /// then destroy the record with [`RappPairRecord::revoke`].
-    ///
-    /// `now_ms` is milliseconds since the Unix epoch: a record whose
-    /// notice expired then ([`RappPairRecord::revocation_notice_expired`])
-    /// sends nothing, and the caller revokes it untold (§4.6 item 3).
-    ///
-    /// # Errors
-    /// [`RappBindingError::WrongPhase`] outside authentication, after the
-    /// Custodian's `session.ready`, for a record that is not forgotten, or
-    /// for one whose notice expired at `now_ms`, and
-    /// [`RappBindingError::ProtocolFailure`] when the close cannot be
-    /// sealed.
-    pub fn deliver_revocation_notice(&self, now_ms: u64) -> Result<Vec<u8>, RappBindingError> {
-        let record = self
-            .pair
-            .record
-            .lock()
-            .map_err(|_| RappBindingError::LocalStateFailure)?;
-        let owes_notice = record.as_ref().is_some_and(|record| {
-            record.forgotten_at_ms().is_some() && !record.revocation_notice_expired(now_ms)
-        });
-        if !owes_notice {
-            return Err(RappBindingError::WrongPhase);
-        }
-        let mut state = self.lock_state()?;
-        let SessionBridgeState::Authentication(authentication) = &mut *state else {
-            return Err(RappBindingError::WrongPhase);
-        };
-        let sealed = match authentication.send_revocation_notice() {
-            Err(super::SessionError::DuplicateReady) => return Err(RappBindingError::WrongPhase),
-            sealed => sealed,
-        };
-        if sealed.is_err() {
-            *state = SessionBridgeState::Closed;
-        }
-        drop(state);
-        drop(record);
-        sealed
-            .map(super::BinaryFrame::into_bytes)
-            .map_err(|_| RappBindingError::ProtocolFailure)
     }
 
     /// Close only the ephemeral session while retaining the pairing.
@@ -3956,17 +3688,18 @@ impl RappSessionBridge {
     }
 
     /// The pair record, held: [`RappBindingError::WrongPhase`] once it is
-    /// revoked or forgotten. Holding it across a step on the session state
-    /// (always taken after it) keeps a forget from landing in that step.
-    fn unforgotten_record(&self) -> Result<MutexGuard<'_, Option<PairRecord>>, RappBindingError> {
+    /// revoked. Holding it across a step on the session state (always taken
+    /// after it) keeps a revoke from landing in that step.
+    fn active_record(&self) -> Result<MutexGuard<'_, Option<PairRecord>>, RappBindingError> {
         let record = self
             .pair
             .record
             .lock()
             .map_err(|_| RappBindingError::LocalStateFailure)?;
-        match record.as_ref() {
-            Some(held) if held.forgotten_at_ms().is_none() => Ok(record),
-            _ => Err(RappBindingError::WrongPhase),
+        if record.is_some() {
+            Ok(record)
+        } else {
+            Err(RappBindingError::WrongPhase)
         }
     }
 
@@ -4005,7 +3738,7 @@ impl RappSessionBridge {
             .map_err(|_| RappBindingError::LocalStateFailure)?
             .as_ref()
             .ok_or(RappBindingError::PairNotFound)?
-            .serving_profiles()
+            .profiles()
             .to_vec();
         Ok((
             endpoint,
@@ -4041,8 +3774,6 @@ fn pair_metadata(record: &PairRecord) -> RappPairMetadata {
         peer_display_name: record.peer_display_name().as_str().to_owned(),
         created_at_ms: record.created_at_ms(),
         storage_confirmed: record.is_storage_confirmed(),
-        forgotten_at_ms: record.forgotten_at_ms(),
-        last_session_at_ms: record.last_session_at_ms(),
     }
 }
 
@@ -4217,14 +3948,6 @@ impl RappCardAnnouncement {
     }
 }
 
-/// How long a pairing lives without an established session before it
-/// expires (RAPP v26.11.8 section 4.6 item 5).
-#[uniffi::export]
-#[must_use]
-pub const fn rapp_pairing_idle_expiry_ms() -> u64 {
-    super::PAIRING_IDLE_EXPIRY_MS
-}
-
 /// Where a custodian sends one received routing preamble.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum RappRoute {
@@ -4318,9 +4041,8 @@ impl RappSessionRouter {
 
 impl RappPairRecord {
     /// Run `serve` while this record stays active, holding the record so a
-    /// forget or revoke cannot land in the middle; `None`, without running
-    /// `serve`, once the record is forgotten or revoked, since such a
-    /// pairing serves nothing (RAPP v26.11.8 §4.6).
+    /// revoke cannot land in the middle; `None`, without running `serve`, once
+    /// the record is revoked, since such a pairing serves nothing (RAPP §4.6).
     pub(super) fn serve_while_active<T>(
         &self,
         serve: impl FnOnce() -> Result<T, RappBindingError>,
@@ -4329,10 +4051,11 @@ impl RappPairRecord {
             .record
             .lock()
             .map_err(|_| RappBindingError::LocalStateFailure)?;
-        let active = guard
-            .as_ref()
-            .is_some_and(|record| record.forgotten_at_ms().is_none());
-        let served = if active { serve().map(Some) } else { Ok(None) };
+        let served = if guard.is_some() {
+            serve().map(Some)
+        } else {
+            Ok(None)
+        };
         drop(guard);
         served
     }
@@ -4618,13 +4341,11 @@ pub fn rapp_ble_sar_segment(
 mod routing_binding_tests {
     use super::{
         RappAnnouncementCandidate, RappPairRecord, RappPairVault, RappRoute, RappSessionRouter,
-        RappSweepOutcome, RappVaultError, rapp_pairing_preamble, rapp_session_record,
-        rapp_withdrawn_record,
+        RappVaultError, rapp_pairing_preamble, rapp_session_record, rapp_withdrawn_record,
     };
     use crate::{
-        BLE_PROFILE, EndpointRole, GrantsHash, PAIR_ID_SIZE, PAIRING_IDLE_EXPIRY_DAYS,
-        PAIRING_IDLE_EXPIRY_MS, PairId, PairRecord, ProfileName, STREAM_PROFILE, X25519_KEY_SIZE,
-        noise::x25519_public_key,
+        BLE_PROFILE, EndpointRole, GrantsHash, PAIR_ID_SIZE, PairId, PairRecord, ProfileName,
+        STREAM_PROFILE, X25519_KEY_SIZE, noise::x25519_public_key,
     };
     use std::sync::{Arc, Mutex};
 
@@ -4641,7 +4362,6 @@ mod routing_binding_tests {
     const UNIX_TIME_SECONDS: u64 = 1_791_504_899;
     const MILLISECONDS_PER_SECOND: u64 = 1_000;
     const REVOKED_AT_MS: u64 = UNIX_TIME_SECONDS * MILLISECONDS_PER_SECOND;
-    const SESSION_AT_MS: u64 = UNIX_TIME_SECONDS * MILLISECONDS_PER_SECOND;
 
     /// The name a record of `role` keeps for its peer.
     fn peer_name(role: EndpointRole) -> crate::DisplayName {
@@ -4757,316 +4477,6 @@ mod routing_binding_tests {
         fn is_revoked(&self, _: Vec<u8>) -> Result<bool, RappVaultError> {
             Ok(false)
         }
-    }
-
-    #[test]
-    fn a_requester_destroys_an_expired_pairing_at_once() {
-        let pair = requester();
-        let vault = Arc::new(StoringVault {
-            bytes: Vec::new(),
-            revoked: Mutex::new(false),
-        });
-        assert_eq!(
-            pair.sweep(
-                Arc::clone(&vault) as Arc<dyn RappPairVault>,
-                CREATED_AT_MS + PAIRING_IDLE_EXPIRY_MS,
-                false,
-            )
-            .expect("sweep"),
-            RappSweepOutcome::Expired
-        );
-        assert!(*vault.revoked.lock().expect("lock"), "the key is destroyed");
-        assert!(pair.metadata().is_err(), "the record serves nothing");
-
-        let custodian = custodian(PAIR_BYTE);
-        let vault = ReplacingVault::shared();
-        assert_eq!(
-            custodian
-                .sweep(
-                    Arc::clone(&vault) as Arc<dyn RappPairVault>,
-                    CREATED_AT_MS + PAIRING_IDLE_EXPIRY_MS,
-                    false,
-                )
-                .expect("sweep"),
-            RappSweepOutcome::Expired
-        );
-        assert!(
-            custodian
-                .metadata()
-                .expect("a custodian keeps the key for the close")
-                .forgotten_at_ms
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn a_requester_keeps_a_forgotten_key_until_its_idle_expiry_would_pass() {
-        let pair = requester();
-        let vault = ReplacingVault::shared();
-        assert_eq!(
-            pair.sweep(
-                Arc::clone(&vault) as Arc<dyn RappPairVault>,
-                SESSION_AT_MS,
-                true
-            )
-            .expect("sweep"),
-            RappSweepOutcome::Recorded
-        );
-        pair.forget(vault as Arc<dyn RappPairVault>, REVOKED_AT_MS)
-            .expect("forget");
-        assert!(
-            !pair
-                .revocation_notice_expired(SESSION_AT_MS + PAIRING_IDLE_EXPIRY_MS - 1)
-                .expect("expiry")
-        );
-        assert!(
-            pair.revocation_notice_expired(SESSION_AT_MS + PAIRING_IDLE_EXPIRY_MS)
-                .expect("expiry")
-        );
-    }
-
-    #[test]
-    fn a_session_held_open_past_the_idle_limit_is_recorded_never_expired() {
-        let pair = requester();
-        let vault = ReplacingVault::shared();
-        let day_ms = PAIRING_IDLE_EXPIRY_MS / PAIRING_IDLE_EXPIRY_DAYS;
-        let mut now_ms = CREATED_AT_MS + PAIRING_IDLE_EXPIRY_MS * 2;
-        for _ in 0..PAIRING_IDLE_EXPIRY_DAYS * 2 {
-            assert_eq!(
-                pair.sweep(Arc::clone(&vault) as Arc<dyn RappPairVault>, now_ms, true)
-                    .expect("sweep"),
-                RappSweepOutcome::Recorded,
-                "a pairing in session is recorded however long it was idle before"
-            );
-            now_ms += day_ms;
-        }
-        let last_ms = now_ms - day_ms;
-        let metadata = pair.metadata().expect("metadata");
-        assert_eq!(metadata.forgotten_at_ms, None);
-        assert_eq!(metadata.last_session_at_ms, Some(last_ms));
-        assert_eq!(
-            pair.sweep(
-                Arc::clone(&vault) as Arc<dyn RappPairVault>,
-                last_ms + PAIRING_IDLE_EXPIRY_MS - 1,
-                false,
-            )
-            .expect("sweep"),
-            RappSweepOutcome::Kept
-        );
-        let expired_at_ms = last_ms + PAIRING_IDLE_EXPIRY_MS;
-        assert_eq!(
-            pair.sweep(
-                Arc::clone(&vault) as Arc<dyn RappPairVault>,
-                expired_at_ms,
-                false,
-            )
-            .expect("sweep"),
-            RappSweepOutcome::Expired
-        );
-        let reloaded = RappPairRecord::load_from_vault(
-            vec![PAIR_BYTE; PAIR_ID_SIZE],
-            vault as Arc<dyn RappPairVault>,
-        )
-        .expect("the stored record loads");
-        let stored = reloaded.metadata().expect("metadata");
-        assert_eq!(stored.forgotten_at_ms, Some(expired_at_ms));
-        assert_eq!(stored.last_session_at_ms, Some(last_ms));
-    }
-
-    #[test]
-    fn a_sweep_never_moves_the_recorded_session_back() {
-        let pair = requester();
-        let vault = ReplacingVault::shared();
-        pair.sweep(
-            Arc::clone(&vault) as Arc<dyn RappPairVault>,
-            SESSION_AT_MS,
-            true,
-        )
-        .expect("sweep");
-        pair.sweep(vault as Arc<dyn RappPairVault>, CREATED_AT_MS, true)
-            .expect("sweep with a clock set back");
-        assert_eq!(
-            pair.metadata().expect("metadata").last_session_at_ms,
-            Some(SESSION_AT_MS)
-        );
-    }
-
-    #[test]
-    fn a_sweep_whose_store_failed_is_repeated_whole() {
-        let expired_at_ms = CREATED_AT_MS + PAIRING_IDLE_EXPIRY_MS;
-        let pair = requester();
-        let vault = ReplacingVault::refusing(1);
-        assert!(matches!(
-            pair.sweep(
-                Arc::clone(&vault) as Arc<dyn RappPairVault>,
-                expired_at_ms,
-                false,
-            ),
-            Err(super::RappBindingError::LocalStateFailure)
-        ));
-        assert_eq!(
-            pair.metadata().expect("metadata").forgotten_at_ms,
-            None,
-            "a failed store leaves the record in memory as it was"
-        );
-        assert_eq!(
-            pair.sweep(
-                Arc::clone(&vault) as Arc<dyn RappPairVault>,
-                expired_at_ms,
-                false,
-            )
-            .expect("the retry stores"),
-            RappSweepOutcome::Expired
-        );
-        let reloaded = RappPairRecord::load_from_vault(
-            vec![PAIR_BYTE; PAIR_ID_SIZE],
-            vault as Arc<dyn RappPairVault>,
-        )
-        .expect("the stored record loads");
-        assert_eq!(
-            reloaded.metadata().expect("metadata").forgotten_at_ms,
-            Some(expired_at_ms)
-        );
-
-        let pair = requester();
-        let vault = ReplacingVault::refusing(1);
-        assert!(
-            pair.sweep(
-                Arc::clone(&vault) as Arc<dyn RappPairVault>,
-                SESSION_AT_MS,
-                true,
-            )
-            .is_err()
-        );
-        assert_eq!(pair.metadata().expect("metadata").last_session_at_ms, None);
-        assert_eq!(
-            pair.sweep(vault as Arc<dyn RappPairVault>, SESSION_AT_MS, true)
-                .expect("the retry stores"),
-            RappSweepOutcome::Recorded
-        );
-        assert_eq!(
-            pair.metadata().expect("metadata").last_session_at_ms,
-            Some(SESSION_AT_MS)
-        );
-    }
-
-    #[test]
-    fn a_forgotten_pairing_is_kept_by_the_custodian_sweep_and_dropped_by_the_requester() {
-        let pair = custodian(PAIR_BYTE);
-        let vault = ReplacingVault::shared();
-        pair.forget(Arc::clone(&vault) as Arc<dyn RappPairVault>, SESSION_AT_MS)
-            .expect("forget");
-        assert_eq!(
-            pair.sweep(vault as Arc<dyn RappPairVault>, u64::MAX, false)
-                .expect("sweep"),
-            RappSweepOutcome::Kept
-        );
-        assert_eq!(
-            pair.metadata().expect("metadata").forgotten_at_ms,
-            Some(SESSION_AT_MS)
-        );
-
-        let pair = requester();
-        let vault = ReplacingVault::shared();
-        assert_eq!(
-            pair.sweep(
-                Arc::clone(&vault) as Arc<dyn RappPairVault>,
-                SESSION_AT_MS,
-                true
-            )
-            .expect("sweep"),
-            RappSweepOutcome::Recorded
-        );
-        pair.forget(Arc::clone(&vault) as Arc<dyn RappPairVault>, SESSION_AT_MS)
-            .expect("forget");
-        assert_eq!(
-            pair.sweep(
-                Arc::clone(&vault) as Arc<dyn RappPairVault>,
-                SESSION_AT_MS + PAIRING_IDLE_EXPIRY_MS - 1,
-                false
-            )
-            .expect("sweep"),
-            RappSweepOutcome::Kept
-        );
-        assert!(
-            pair.metadata().is_ok(),
-            "the forgotten pairing waits in the backlog for its custodian"
-        );
-        pair.sweep(
-            vault as Arc<dyn RappPairVault>,
-            SESSION_AT_MS + PAIRING_IDLE_EXPIRY_MS,
-            false,
-        )
-        .expect("sweep");
-        assert!(
-            pair.metadata().is_err(),
-            "a custodian that never appears: the key goes 30 days after the last session"
-        );
-    }
-
-    #[test]
-    fn the_idle_expiry_accessor_is_the_engine_constant() {
-        assert_eq!(super::rapp_pairing_idle_expiry_ms(), PAIRING_IDLE_EXPIRY_MS);
-    }
-
-    #[test]
-    fn forgetting_a_confirmed_pairing_keeps_its_key_for_the_close() {
-        let pair = record(
-            REQUESTER_BYTE,
-            CUSTODIAN_BYTE,
-            PAIR_BYTE,
-            EndpointRole::Requester,
-        );
-        let vault = Arc::new(StoringVault {
-            bytes: Vec::new(),
-            revoked: Mutex::new(false),
-        });
-        assert_eq!(
-            pair.forget(Arc::clone(&vault) as Arc<dyn RappPairVault>, CREATED_AT_MS)
-                .expect("forget"),
-            super::RappForgetOutcome::NoticePending
-        );
-        assert!(!*vault.revoked.lock().expect("lock"));
-        assert_eq!(
-            pair.metadata().expect("metadata").forgotten_at_ms,
-            Some(CREATED_AT_MS)
-        );
-        assert!(
-            pair.discovery_hint(UNIX_TIME_SECONDS).is_ok(),
-            "a forgotten record is still announced so the close can travel"
-        );
-    }
-
-    #[test]
-    fn forgetting_an_unconfirmed_pairing_destroys_it_untold() {
-        let own_private = [REQUESTER_BYTE; X25519_KEY_SIZE];
-        let unconfirmed = PairRecord::new(
-            PairId::from_array([PAIR_BYTE; PAIR_ID_SIZE]),
-            EndpointRole::Requester,
-            own_private,
-            x25519_public_key(&own_private),
-            x25519_public_key(&[CUSTODIAN_BYTE; X25519_KEY_SIZE]),
-            GrantsHash::from_array([GRANTS_BYTE; crate::GRANTS_HASH_SIZE]),
-            vec![ProfileName::Authentication],
-            peer_name(EndpointRole::Requester),
-            CREATED_AT_MS,
-        )
-        .expect("record")
-        .awaiting_storage_confirmation();
-        let pair = Arc::new(RappPairRecord {
-            record: Mutex::new(Some(unconfirmed)),
-        });
-        let vault = Arc::new(StoringVault {
-            bytes: Vec::new(),
-            revoked: Mutex::new(false),
-        });
-        assert_eq!(
-            pair.forget(Arc::clone(&vault) as Arc<dyn RappPairVault>, CREATED_AT_MS)
-                .expect("forget"),
-            super::RappForgetOutcome::Destroyed
-        );
-        assert!(*vault.revoked.lock().expect("lock"));
-        assert!(pair.metadata().is_err());
     }
 
     #[test]
@@ -5244,10 +4654,9 @@ mod routing_binding_tests {
     /// The session phase of one stored pairing, both ends in memory.
     mod session_bridge {
         use super::{
-            CREATED_AT_MS, CUSTODIAN_BYTE, CUSTODIAN_NAME, OTHER_PAIR_BYTE, PAIR_BYTE,
-            PAIRING_IDLE_EXPIRY_DAYS, PAIRING_IDLE_EXPIRY_MS, REQUESTER_BYTE, REQUESTER_NAME,
-            RappPairRecord, RappPairVault, RappSweepOutcome, ReplacingVault, SESSION_AT_MS,
-            StoringVault, record_serving,
+            CREATED_AT_MS, CUSTODIAN_BYTE, CUSTODIAN_NAME, PAIR_BYTE, REQUESTER_BYTE,
+            REQUESTER_NAME, RappPairRecord, RappPairVault, ReplacingVault, StoringVault,
+            record_serving,
         };
         use crate::operation_bridge::{RappRequesterSessionEnd, rapp_requester_session_end};
 
@@ -5744,253 +5153,7 @@ mod routing_binding_tests {
         }
 
         #[test]
-        fn a_forgotten_custodian_record_sends_the_close_in_place_of_ready() {
-            let custodian_record = custodian_record();
-            custodian_record
-                .forget(vault(), CREATED_AT_MS)
-                .expect("forget");
-            let (requester, custodian) = authenticating(&requester_record(), &custodian_record);
-            assert!(matches!(
-                custodian.send_ready(nonce(), CUSTODIAN_NAME.to_owned()),
-                Err(RappBindingError::WrongPhase)
-            ));
-            let notice = custodian
-                .deliver_revocation_notice(CREATED_AT_MS)
-                .expect("the close is the first message");
-            let closed = requester
-                .receive_ready(notice, NOW_MS, REQUESTER_NAME.to_owned())
-                .expect("requester reads the close");
-            assert_echoed(&closed);
-            assert_eq!(closed.close_reason, Some(RappCloseReason::PairingRevoked));
-            assert_eq!(closed.session_end, Some(RappRequesterSessionEnd::Revoked));
-            let acknowledged = custodian
-                .receive_close_echo(frame(closed), NOW_MS)
-                .expect("the custodian reads the echo");
-            assert_eq!(acknowledged.kind, RappBridgeActionKind::CloseAcknowledged);
-            assert_eq!(
-                acknowledged.close_reason,
-                Some(RappCloseReason::PairingRevoked)
-            );
-            assert!(matches!(
-                requester.enter_established(),
-                Err(RappBindingError::WrongPhase)
-            ));
-        }
-
-        #[test]
-        fn a_forgotten_requester_record_sends_the_close_as_its_first_message() {
-            let requester_record = requester_record();
-            requester_record
-                .forget(vault(), CREATED_AT_MS)
-                .expect("forget");
-            let (requester, custodian) = authenticating(&requester_record, &custodian_record());
-            let ready = custodian
-                .send_ready(nonce(), CUSTODIAN_NAME.to_owned())
-                .expect("custodian sends ready");
-            custodian.enter_established().expect("custodian is healthy");
-            let custodian =
-                RappOperationBridge::begin_proxy(custodian, MAXIMUM_LIFETIME_MS, NOW_MS)
-                    .expect("custodian operations");
-            let notice = requester
-                .deliver_revocation_notice(CREATED_AT_MS)
-                .expect("the close is the first message");
-            let closed = custodian
-                .receive_frame(notice, NOW_MS)
-                .expect("custodian reads the close");
-            assert_echoed(&closed);
-            assert_eq!(closed.close_reason, Some(RappCloseReason::PairingRevoked));
-            assert_eq!(
-                requester
-                    .receive_close_echo(ready, NOW_MS)
-                    .expect("the ready is read")
-                    .kind,
-                RappBridgeActionKind::NoAction,
-                "the custodian's ready is ignored while the echo is awaited"
-            );
-            let acknowledged = requester
-                .receive_close_echo(frame(closed), NOW_MS)
-                .expect("the requester reads the echo");
-            assert_eq!(acknowledged.kind, RappBridgeActionKind::CloseAcknowledged);
-            assert_eq!(
-                acknowledged.close_reason,
-                Some(RappCloseReason::PairingRevoked)
-            );
-        }
-
-        /// Days the custodian stays out of reach after the requester's user
-        /// forgot the pairing (RAPP section 4.6 item 6).
-        const CUSTODIAN_AWAY_DAYS: u64 = 5;
-
-        fn day_ms() -> u64 {
-            PAIRING_IDLE_EXPIRY_MS / PAIRING_IDLE_EXPIRY_DAYS
-        }
-
-        fn storing_vault() -> Arc<StoringVault> {
-            Arc::new(StoringVault {
-                bytes: Vec::new(),
-                revoked: Mutex::new(false),
-            })
-        }
-
-        /// A requester record for `pair` that had its last session at
-        /// `SESSION_AT_MS` and that its user forgot a day later.
-        fn forgotten_requester(pair: u8, vault: &Arc<StoringVault>) -> Arc<RappPairRecord> {
-            let record = super::record(
-                REQUESTER_BYTE,
-                CUSTODIAN_BYTE,
-                pair,
-                EndpointRole::Requester,
-            );
-            assert_eq!(
-                record
-                    .sweep(
-                        Arc::clone(vault) as Arc<dyn RappPairVault>,
-                        SESSION_AT_MS,
-                        true
-                    )
-                    .expect("sweep"),
-                RappSweepOutcome::Recorded
-            );
-            assert_eq!(
-                record
-                    .forget(
-                        Arc::clone(vault) as Arc<dyn RappPairVault>,
-                        SESSION_AT_MS + day_ms()
-                    )
-                    .expect("forget"),
-                crate::bindings::RappForgetOutcome::NoticePending
-            );
-            record
-        }
-
-        /// The custodian appears for the forgotten pairing: one session
-        /// delivers the close as the requester's first message, the custodian
-        /// echoes it, and the requester reads the echo.
-        fn custodian_appears(
-            requester_record: &Arc<RappPairRecord>,
-            custodian_record: &Arc<RappPairRecord>,
-            appeared_ms: u64,
-        ) -> RappBridgeAction {
-            let (requester, custodian) = authenticating(requester_record, custodian_record);
-            let ready = custodian
-                .send_ready(nonce(), CUSTODIAN_NAME.to_owned())
-                .expect("custodian sends ready");
-            custodian.enter_established().expect("custodian is healthy");
-            let custodian =
-                RappOperationBridge::begin_proxy(custodian, MAXIMUM_LIFETIME_MS, NOW_MS)
-                    .expect("custodian operations");
-            let notice = requester
-                .deliver_revocation_notice(appeared_ms)
-                .expect("the close is the first message");
-            let closed = custodian
-                .receive_frame(notice, NOW_MS)
-                .expect("custodian reads the close");
-            assert_echoed(&closed);
-            assert_eq!(closed.close_reason, Some(RappCloseReason::PairingRevoked));
-            assert_eq!(
-                requester
-                    .receive_close_echo(ready, NOW_MS)
-                    .expect("the ready is read")
-                    .kind,
-                RappBridgeActionKind::NoAction,
-                "the custodian's ready is ignored while the echo is awaited"
-            );
-            requester
-                .receive_close_echo(frame(closed), NOW_MS)
-                .expect("the requester reads the echo")
-        }
-
-        /// The requester read the custodian's echo of its close: it destroys
-        /// the key and the record.
-        fn destroy_on_echo(
-            echo: &RappBridgeAction,
-            record: &Arc<RappPairRecord>,
-            vault: &Arc<StoringVault>,
-            now_ms: u64,
-        ) {
-            assert_eq!(echo.kind, RappBridgeActionKind::CloseAcknowledged);
-            assert_eq!(echo.close_reason, Some(RappCloseReason::PairingRevoked));
-            record
-                .revoke(Arc::clone(vault) as Arc<dyn RappPairVault>, now_ms)
-                .expect("revoke");
-            assert!(*vault.revoked.lock().expect("lock"));
-            assert!(record.metadata().is_err(), "the key and record are gone");
-        }
-
-        #[test]
-        fn a_forgotten_pairing_whose_custodian_appears_days_later_is_destroyed_on_the_echo() {
-            let vault = storing_vault();
-            let requester_record = forgotten_requester(PAIR_BYTE, &vault);
-            let appeared_ms = SESSION_AT_MS + (1 + CUSTODIAN_AWAY_DAYS) * day_ms();
-            assert!(
-                !requester_record
-                    .revocation_notice_expired(appeared_ms)
-                    .expect("expiry"),
-                "the forgotten pairing is still in the backlog"
-            );
-            let echo = custodian_appears(&requester_record, &custodian_record(), appeared_ms);
-            destroy_on_echo(&echo, &requester_record, &vault, appeared_ms);
-        }
-
-        #[test]
-        fn a_forgotten_pairing_whose_custodian_never_appears_goes_at_last_session_plus_30_days() {
-            let vault = storing_vault();
-            let requester_record = forgotten_requester(PAIR_BYTE, &vault);
-            let expiry_ms = SESSION_AT_MS + PAIRING_IDLE_EXPIRY_MS;
-            for now_ms in [SESSION_AT_MS + day_ms(), expiry_ms - 1] {
-                assert!(
-                    !requester_record
-                        .revocation_notice_expired(now_ms)
-                        .expect("expiry")
-                );
-                requester_record
-                    .sweep(Arc::clone(&vault) as Arc<dyn RappPairVault>, now_ms, false)
-                    .expect("sweep");
-                assert!(requester_record.metadata().is_ok());
-            }
-            assert!(
-                requester_record
-                    .revocation_notice_expired(expiry_ms)
-                    .expect("expiry")
-            );
-            requester_record
-                .sweep(
-                    Arc::clone(&vault) as Arc<dyn RappPairVault>,
-                    expiry_ms,
-                    false,
-                )
-                .expect("sweep");
-            assert!(*vault.revoked.lock().expect("lock"));
-            assert!(requester_record.metadata().is_err());
-        }
-
-        #[test]
-        fn a_forgotten_requester_record_serves_no_session() {
-            let vault = storing_vault();
-            let requester_record = forgotten_requester(PAIR_BYTE, &vault);
-            let (requester, custodian) = authenticating(&requester_record, &custodian_record());
-            let ready = custodian
-                .send_ready(nonce(), CUSTODIAN_NAME.to_owned())
-                .expect("custodian sends ready");
-            assert!(
-                matches!(
-                    requester.receive_ready(ready, NOW_MS, REQUESTER_NAME.to_owned()),
-                    Err(RappBindingError::WrongPhase)
-                ),
-                "a forgotten record sends no session.hello"
-            );
-            assert!(
-                matches!(
-                    requester.enter_established(),
-                    Err(RappBindingError::WrongPhase)
-                ),
-                "a forgotten record never establishes a session, so it offers no identity and starts no operation"
-            );
-        }
-
-        #[test]
-        fn a_forget_between_ready_and_established_establishes_nothing() {
-            let vault = storing_vault();
+        fn a_revoke_between_ready_and_established_establishes_nothing() {
             let requester_record = super::record(
                 REQUESTER_BYTE,
                 CUSTODIAN_BYTE,
@@ -6005,97 +5168,15 @@ mod routing_binding_tests {
                 .receive_ready(ready, NOW_MS, REQUESTER_NAME.to_owned())
                 .expect("the hello leaves while the record serves");
             requester_record
-                .forget(Arc::clone(&vault) as Arc<dyn RappPairVault>, SESSION_AT_MS)
-                .expect("forget");
+                .revoke(vault(), CREATED_AT_MS)
+                .expect("revoke");
             assert!(
                 matches!(
                     requester.enter_established(),
                     Err(RappBindingError::WrongPhase)
                 ),
-                "a record forgotten after its hello never establishes the session"
+                "a record revoked after its hello never establishes the session"
             );
-        }
-
-        #[test]
-        fn an_expired_backlog_entry_sends_no_close() {
-            let vault = storing_vault();
-            let requester_record = forgotten_requester(PAIR_BYTE, &vault);
-            let (requester, _custodian) = authenticating(&requester_record, &custodian_record());
-            let expiry_ms = SESSION_AT_MS + PAIRING_IDLE_EXPIRY_MS;
-            assert!(
-                matches!(
-                    requester.deliver_revocation_notice(expiry_ms),
-                    Err(RappBindingError::WrongPhase)
-                ),
-                "an expired key delivers nothing; the caller revokes the record untold"
-            );
-            assert!(
-                requester_record
-                    .revocation_notice_expired(expiry_ms)
-                    .expect("expiry")
-            );
-        }
-
-        #[test]
-        fn a_crossing_close_of_another_reason_is_not_the_revocation_echo() {
-            let vault = storing_vault();
-            let requester_record = forgotten_requester(PAIR_BYTE, &vault);
-            let (requester, custodian) = authenticating(&requester_record, &custodian_record());
-            let ready = custodian
-                .send_ready(nonce(), CUSTODIAN_NAME.to_owned())
-                .expect("custodian sends ready");
-            custodian.enter_established().expect("custodian is healthy");
-            let custodian =
-                RappOperationBridge::begin_proxy(custodian, MAXIMUM_LIFETIME_MS, NOW_MS)
-                    .expect("custodian operations");
-            let withdrawal = custodian
-                .close_with_reason(RappCloseReason::ServiceWithdrawn)
-                .expect("the custodian withdraws");
-            requester
-                .deliver_revocation_notice(SESSION_AT_MS + day_ms())
-                .expect("the close is the first message");
-            assert_eq!(
-                requester
-                    .receive_close_echo(ready, NOW_MS)
-                    .expect("the ready is read")
-                    .kind,
-                RappBridgeActionKind::NoAction
-            );
-            let crossed = requester
-                .receive_close_echo(frame(withdrawal), NOW_MS)
-                .expect("the crossing close is read");
-            assert_eq!(crossed.kind, RappBridgeActionKind::CloseAcknowledged);
-            assert_eq!(
-                crossed.close_reason,
-                Some(RappCloseReason::ServiceWithdrawn),
-                "only a pairing_revoked answer lets the requester destroy the record"
-            );
-            assert!(
-                requester_record.metadata().is_ok(),
-                "the record stays in the backlog"
-            );
-        }
-
-        #[test]
-        fn two_forgotten_pairings_pending_at_once_both_resolve() {
-            let first_vault = storing_vault();
-            let second_vault = storing_vault();
-            let first = forgotten_requester(PAIR_BYTE, &first_vault);
-            let second = forgotten_requester(OTHER_PAIR_BYTE, &second_vault);
-            let appeared_ms = SESSION_AT_MS + (1 + CUSTODIAN_AWAY_DAYS) * day_ms();
-            for record in [&first, &second] {
-                assert!(
-                    !record
-                        .revocation_notice_expired(appeared_ms)
-                        .expect("expiry")
-                );
-            }
-            let second_echo =
-                custodian_appears(&second, &super::custodian(OTHER_PAIR_BYTE), appeared_ms);
-            destroy_on_echo(&second_echo, &second, &second_vault, appeared_ms);
-            assert!(first.metadata().is_ok(), "the other one still waits");
-            let first_echo = custodian_appears(&first, &custodian_record(), appeared_ms);
-            destroy_on_echo(&first_echo, &first, &first_vault, appeared_ms);
         }
 
         /// The custodian admitted a document signature and awaits the
@@ -6151,14 +5232,14 @@ mod routing_binding_tests {
         }
 
         #[test]
-        fn an_approval_after_forget_closes_with_pairing_revoked() {
+        fn an_approval_after_revoke_closes_with_pairing_revoked() {
             let custodian_record = granted_custodian_record();
             let (requester, custodian) =
                 established_with(&granted_requester_record(), &custodian_record);
             awaiting_signature_approval(&requester, &custodian);
             custodian_record
-                .forget(vault(), CREATED_AT_MS)
-                .expect("forget");
+                .revoke(vault(), CREATED_AT_MS)
+                .expect("revoke");
             let action = custodian
                 .approve(operation_id(), NOW_MS)
                 .expect("the approval is answered");
@@ -6183,7 +5264,7 @@ mod routing_binding_tests {
         }
 
         #[test]
-        fn a_request_on_a_forgotten_pairing_is_answered_with_the_close() {
+        fn a_request_on_a_revoked_pairing_is_answered_with_the_close() {
             let custodian_record = granted_custodian_record();
             let (requester, custodian) =
                 established_with(&granted_requester_record(), &custodian_record);
@@ -6193,8 +5274,8 @@ mod routing_binding_tests {
                     .expect("requester asks"),
             );
             custodian_record
-                .forget(vault(), CREATED_AT_MS)
-                .expect("forget");
+                .revoke(vault(), CREATED_AT_MS)
+                .expect("revoke");
             let action = custodian
                 .receive_frame(request, NOW_MS)
                 .expect("the request is answered");
@@ -6203,38 +5284,7 @@ mod routing_binding_tests {
         }
 
         #[test]
-        fn a_requester_cannot_begin_an_operation_on_a_forgotten_pairing() {
-            let requester_record = granted_requester_record();
-            let (requester, custodian) =
-                established_with(&requester_record, &granted_custodian_record());
-            requester_record
-                .forget(vault(), CREATED_AT_MS)
-                .expect("forget");
-            let action = requester
-                .begin_inspect_card(operation_id(), NOW_MS, LIFETIME_MS)
-                .expect("the request is answered");
-            assert_eq!(action.kind, RappBridgeActionKind::SendFrame);
-            assert_eq!(action.operation_id, None);
-            assert_pairing_revoked_close(action, &custodian);
-        }
-
-        #[test]
-        fn a_revoked_record_counts_as_forgotten() {
-            let custodian_record = granted_custodian_record();
-            let (requester, custodian) =
-                established_with(&granted_requester_record(), &custodian_record);
-            awaiting_signature_approval(&requester, &custodian);
-            custodian_record
-                .revoke(vault(), CREATED_AT_MS)
-                .expect("revoke");
-            let action = custodian
-                .approve(operation_id(), NOW_MS)
-                .expect("the approval is answered");
-            assert_pairing_revoked_close(action, &requester);
-        }
-
-        #[test]
-        fn a_batch_signature_on_a_forgotten_pairing_is_not_recorded() {
+        fn a_batch_signature_on_a_revoked_pairing_is_not_recorded() {
             let custodian_record = granted_custodian_record();
             let (requester, custodian) =
                 established_with(&granted_requester_record(), &custodian_record);
@@ -6265,8 +5315,8 @@ mod routing_binding_tests {
                 RappBridgeActionKind::ExecuteCardCommand
             );
             custodian_record
-                .forget(vault(), CREATED_AT_MS)
-                .expect("forget");
+                .revoke(vault(), CREATED_AT_MS)
+                .expect("revoke");
             assert!(matches!(
                 custodian.record_batch_signature(
                     operation_id(),
@@ -6283,14 +5333,14 @@ mod routing_binding_tests {
         }
 
         #[test]
-        fn a_denial_after_forget_closes_with_pairing_revoked() {
+        fn a_denial_after_revoke_closes_with_pairing_revoked() {
             let custodian_record = granted_custodian_record();
             let (requester, custodian) =
                 established_with(&granted_requester_record(), &custodian_record);
             awaiting_signature_approval(&requester, &custodian);
             custodian_record
-                .forget(vault(), CREATED_AT_MS)
-                .expect("forget");
+                .revoke(vault(), CREATED_AT_MS)
+                .expect("revoke");
             let action = custodian
                 .deny(operation_id())
                 .expect("the denial is answered");
@@ -6300,7 +5350,7 @@ mod routing_binding_tests {
         }
 
         #[test]
-        fn finished_prerequisites_after_forget_close_with_pairing_revoked() {
+        fn finished_prerequisites_after_revoke_close_with_pairing_revoked() {
             let custodian_record = granted_custodian_record();
             let (requester, custodian) =
                 established_with(&granted_requester_record(), &custodian_record);
@@ -6317,8 +5367,8 @@ mod routing_binding_tests {
                 RappBridgeActionKind::InspectPrerequisites
             );
             custodian_record
-                .forget(vault(), CREATED_AT_MS)
-                .expect("forget");
+                .revoke(vault(), CREATED_AT_MS)
+                .expect("revoke");
             let action = custodian
                 .prerequisites_complete(operation_id(), NOW_MS)
                 .expect("the prerequisites are answered");
@@ -6328,7 +5378,7 @@ mod routing_binding_tests {
         }
 
         #[test]
-        fn a_requester_receiving_on_a_forgotten_pairing_closes_with_pairing_revoked() {
+        fn a_requester_receiving_on_a_revoked_pairing_closes_with_pairing_revoked() {
             let requester_record = granted_requester_record();
             let (requester, custodian) =
                 established_with(&requester_record, &granted_custodian_record());
@@ -6338,8 +5388,8 @@ mod routing_binding_tests {
                     .expect("custodian reports its card"),
             );
             requester_record
-                .forget(vault(), CREATED_AT_MS)
-                .expect("forget");
+                .revoke(vault(), CREATED_AT_MS)
+                .expect("revoke");
             let action = requester
                 .receive_frame(status, NOW_MS)
                 .expect("the frame is answered");
@@ -6359,6 +5409,7 @@ mod routing_binding_tests {
                 .begin_inspect_card(operation_id(), NOW_MS, LIFETIME_MS)
                 .expect("the request is answered");
             assert_eq!(action.kind, RappBridgeActionKind::SendFrame);
+            assert_eq!(action.operation_id, None);
             assert_pairing_revoked_close(action, &custodian);
         }
     }

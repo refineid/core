@@ -14,7 +14,7 @@
   tr(<connecting>, <auth>, [transport\ up]),
   tr(<auth>, <healthy>, [ready sent\ or verified]),
   tr(<connecting>, <closed>, [transport failed,\ withdrawn], label-side: right),
-  tr(<auth>, <closed>, [candidate failure,\ revoking close,\ pairing close], label-side: left),
+  tr(<auth>, <closed>, [candidate failure,\ peer close,\ pairing close], label-side: left),
   tr(<auth>, <closing>, [protocol\ violation], label-side: left, label-pos: 0.35),
   tr(<healthy>, <closing>, [any close reason,\ silence, transport\ or AEAD failure], label-side: left),
   tr(<closing>, <closed>, [complete or deadline]),

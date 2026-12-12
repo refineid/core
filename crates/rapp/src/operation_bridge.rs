@@ -587,8 +587,7 @@ pub struct RappBridgeAction {
     pub display_name: Option<String>,
     /// On a requester, how to treat a session that ended without the
     /// requester closing it (RAPP section 4.5 item 6), and `Revoked` on the
-    /// close the bridge sends by itself for a record found forgotten; then
-    /// revoke the record once the echo arrived or the wait ended. Absent on
+    /// close the bridge sends by itself for a revoked record. Absent on
     /// a custodian and on a close the platform asked for with
     /// `close_with_reason`, whose purpose the platform knows.
     pub session_end: Option<RappRequesterSessionEnd>,
@@ -839,9 +838,9 @@ enum OperationBridgeState {
 /// One established RAPP session with closed operation dispatch.
 ///
 /// Every call that serves the session, the liveness poll included, first
-/// consults the pairing: once the record is forgotten or revoked the call
-/// does nothing it was asked and returns the sealed `pairing_revoked` close
-/// to send instead (RAPP section 4.6 item 1).
+/// consults the pairing: once the record is revoked the call does nothing it
+/// was asked and returns the sealed `pairing_revoked` close to send instead
+/// (RAPP section 4.6).
 #[allow(
     missing_debug_implementations,
     reason = "state holds session keys and credential-bearing engines; no formatted view exists"
@@ -854,8 +853,8 @@ pub struct RappOperationBridge {
     /// its `session.hello` carries (RAPP section 4.3 item 4).
     vault: Arc<dyn RappPairVault>,
     maximum_lifetime_ms: u64,
-    /// The pairing the session belongs to; a forgotten or revoked one
-    /// serves nothing (RAPP section 4.6).
+    /// The pairing the session belongs to; a revoked one serves nothing
+    /// (RAPP section 4.6).
     pair: Arc<RappPairRecord>,
 }
 
@@ -1512,8 +1511,8 @@ impl RappOperationBridge {
     ///
     /// # Errors
     /// [`RappBindingError`] on invalid input, an operation that is not an
-    /// executing batch, or a forgotten or revoked pairing, whose
-    /// `pairing_revoked` close the next serving call returns.
+    /// executing batch, or a revoked pairing, whose `pairing_revoked` close
+    /// the next serving call returns.
     pub fn record_batch_signature(
         &self,
         operation_id: Vec<u8>,
@@ -1637,10 +1636,10 @@ impl RappOperationBridge {
     /// close went out, yields `SessionClosed` without a frame; one that
     /// waits for its echo yields `NoAction` and keeps waiting. An endpoint
     /// that withdraws, custodian or requester, closes every open session with
-    /// `ServiceWithdrawn` (RAPP section 4.5 items 3 and 8); a requester whose
-    /// holder turns remote use off closes its session with `PairingRevoked`
-    /// and revokes the record once the echo arrived or the wait ended
-    /// (section 4.6 item 6).
+    /// `ServiceWithdrawn` (RAPP section 4.5 items 3 and 8); an endpoint whose
+    /// holder forgets the pairing closes its open session with
+    /// `PairingRevoked` (best effort) and revokes the record immediately
+    /// (section 4.6).
     ///
     /// # Errors
     /// [`RappBindingError::LocalStateFailure`] on a poisoned local state.
@@ -1757,9 +1756,9 @@ impl RappOperationBridge {
     }
 
     /// Serve one call while the pairing stays active. Once the record is
-    /// forgotten or revoked the session serves nothing and closes with
-    /// `pairing_revoked` in place of the call (RAPP section 4.6 and its
-    /// item 1); the returned action carries that close.
+    /// revoked the session serves nothing and closes with `pairing_revoked`
+    /// in place of the call (RAPP section 4.6); the returned action carries
+    /// that close.
     fn serving(
         &self,
         serve: impl FnOnce() -> Result<RappBridgeAction, RappBindingError>,

@@ -3,8 +3,8 @@
 
 //! The pairing, session and operation machines of the RAPP state model
 //! (`Documentation/protocols/rapp-state-machine-v26.11.8.yaml`), and the runtime state
-//! an endpoint keeps. No failure revokes a pairing; a user does, idle expiry
-//! does, and the peer's revocation notice does.
+//! an endpoint keeps. No failure revokes a pairing; only a user or the peer's
+//! revocation notice does.
 
 /// Local projection of the distributed state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,10 +30,8 @@ pub struct Guards {
     pub transcript_matches: bool,
     /// Both pairing.confirm granted_profiles sets are equal.
     pub granted_sets_equal: bool,
-    /// Either the requester's remote use is on, no card is in a reader
-    /// attached to it, and an active pairing's view of the custodian is
-    /// connecting; or, whatever remote use and the local reader are, a
-    /// pairing its user forgot is within its one revocation attempt.
+    /// The requester's remote use is on, no card is in a reader attached to
+    /// it, and an active pairing's view of the custodian is connecting.
     pub initiation_permitted: bool,
     /// The routing tag matched an active stored pairing and its nonce is not in the replay memory.
     pub pairing_routed: bool,
@@ -65,8 +63,6 @@ pub enum PairingState {
     PairedDisconnected,
     /// The pairing is active and a session is healthy.
     PairedConnected,
-    /// The record is revoked; its key is kept only to deliver the pairing_revoked close.
-    Revoking,
     /// The record is revoked and its key destroyed.
     Revoked,
 }
@@ -172,30 +168,10 @@ pub enum PairingEvent {
     SessionClosed,
     /// The local user forgot the pairing; on a requester, by turning remote
     /// use off or by pairing another phone, which forgets the one pairing it
-    /// holds; with no session open it keeps the key for one bounded
-    /// revocation attempt (section 4.6 item 6).
+    /// holds. With a session open, sends a best-effort `pairing_revoked` close
+    /// and destroys the record and keys immediately; with no session open,
+    /// destroys the record and keys immediately.
     ForgetPairing,
-    /// The idle-expiry sweep, with a session to the pairing established or
-    /// with none and the pairing short of the idle limit (section 4.6 item
-    /// 5).
-    ExpiryCheck,
-    /// The idle-expiry sweep found no session established and the pairing
-    /// `pairing_idle_expiry_days` of wall-clock time past its latest
-    /// recorded session, or its creation (section 4.6 item 5).
-    IdleExpired,
-    /// The peer echoed the revocation close (section 7.1 item 7).
-    /// Accepted on both roles to destroy the pair keys.
-    RevocationNoticeEchoed,
-    /// On a custodian, the revocation close went out and the bounded
-    /// wait for the peer's echo ended without an echo. A requester may
-    /// not destroy pair keys on this event and stays in `Revoking` until
-    /// [`Self::RevocationNoticeEchoed`], [`Self::PeerRevocationNotice`],
-    /// or [`Self::NoticeWindowExpired`].
-    RevocationNoticeSent,
-    /// The revocation notice window passed: on a custodian
-    /// `revocation_notice_days` after the revocation, on a requester when
-    /// the pairing's idle expiry would have passed (section 4.6 item 3).
-    NoticeWindowExpired,
     /// A session.close with reason pairing_revoked arrived.
     PeerRevocationNotice,
     /// The requester closed the session with reason service_withdrawn: the
@@ -216,9 +192,6 @@ pub enum SessionEvent {
     TransportFailed,
     /// The Noise_KK handshake completed.
     HandshakeComplete,
-    /// The Noise_KK handshake completed for a pairing this endpoint is
-    /// revoking.
-    HandshakeCompleteWhileRevoking,
     /// The requester verified session.ready.
     ReadyVerified,
     /// Input before authentication was invalid.
@@ -369,17 +342,12 @@ pub enum Action {
     ClosePairingChannel,
     /// Revoke the stored record the peer never confirmed.
     RevokeUnconfirmedPairRecord,
-    /// Mark the record revoked; it serves nothing from now on and its key is kept only for the close.
-    MarkRecordRevoked,
-    /// Send session.close with reason pairing_revoked as the session's first or next message.
+    /// Send session.close with reason pairing_revoked on the open session.
     SendClosePairingRevoked,
     /// Raise close_requested_by_pairing for the live session.
     CloseSession,
-    /// Erase the pairing's static private key.
+    /// Erase the pairing's record and static private key.
     DestroyPairKeys,
-    /// Keep the wall-clock time in the record as the latest time the
-    /// pairing had an established session.
-    RecordLastSession,
     /// Stop offering the pairing's credentials to local consumers.
     WithdrawIdentity,
     /// Show that the paired peer is connected.
@@ -766,93 +734,42 @@ impl PairingState {
             },
             (Self::PairedDisconnected, E::SessionHealthy) => Transition {
                 state: Self::PairedConnected,
-                actions: &[A::RecordLastSession, A::ShowConnected],
+                actions: &[A::ShowConnected],
             },
             (Self::PairedConnected, E::SessionClosed) => Transition {
                 state: Self::PairedDisconnected,
-                actions: &[A::RecordLastSession, A::ShowPairedDisconnected],
+                actions: &[A::ShowPairedDisconnected],
             },
             (Self::PairedConnected, E::PeerWithdrawalNotice) => {
                 require_role(role, EndpointRole::Proxy)?;
                 Transition {
                     state: Self::PairedDisconnected,
-                    actions: &[A::RecordLastSession, A::ShowPeerWithdrawn],
+                    actions: &[A::ShowPeerWithdrawn],
                 }
             }
             (Self::PairedConnected, E::ForgetPairing) => {
                 require(guards.local_user_action)?;
-                match role {
-                    EndpointRole::Proxy => Transition {
-                        state: Self::Revoked,
-                        actions: &[
-                            A::MarkRecordRevoked,
-                            A::SendClosePairingRevoked,
-                            A::CloseSession,
-                            A::DestroyPairKeys,
-                            A::WithdrawIdentity,
-                            A::ShowForgotten,
-                        ],
-                    },
-                    EndpointRole::Requester => Transition {
-                        state: Self::Revoking,
-                        actions: &[
-                            A::MarkRecordRevoked,
-                            A::SendClosePairingRevoked,
-                            A::CloseSession,
-                            A::WithdrawIdentity,
-                            A::ShowForgotten,
-                        ],
-                    },
+                Transition {
+                    state: Self::Revoked,
+                    actions: &[
+                        A::SendClosePairingRevoked,
+                        A::CloseSession,
+                        A::DestroyPairKeys,
+                        A::WithdrawIdentity,
+                        A::ShowForgotten,
+                    ],
                 }
             }
             (Self::PairedDisconnected, E::ForgetPairing) => {
                 require(guards.local_user_action)?;
                 Transition {
-                    state: Self::Revoking,
-                    actions: &[A::MarkRecordRevoked, A::WithdrawIdentity, A::ShowForgotten],
+                    state: Self::Revoked,
+                    actions: &[A::DestroyPairKeys, A::WithdrawIdentity, A::ShowForgotten],
                 }
             }
-            (Self::PairedConnected, E::ExpiryCheck) => Transition {
-                state: Self::PairedConnected,
-                actions: &[A::RecordLastSession],
-            },
-            (Self::PairedDisconnected, E::ExpiryCheck) => Transition {
-                state: Self::PairedDisconnected,
-                actions: &[],
-            },
-            (Self::PairedDisconnected, E::IdleExpired) => match role {
-                EndpointRole::Proxy => Transition {
-                    state: Self::Revoking,
-                    actions: &[A::MarkRecordRevoked, A::WithdrawIdentity],
-                },
-                EndpointRole::Requester => Transition {
-                    state: Self::Revoked,
-                    actions: &[
-                        A::MarkRecordRevoked,
-                        A::DestroyPairKeys,
-                        A::WithdrawIdentity,
-                    ],
-                },
-            },
-            (Self::Revoking, E::RevocationNoticeEchoed) => Transition {
-                state: Self::Revoked,
-                actions: &[A::DestroyPairKeys],
-            },
-            (Self::Revoking, E::RevocationNoticeSent) => {
-                require_role(role, EndpointRole::Proxy)?;
-                Transition {
-                    state: Self::Revoked,
-                    actions: &[A::DestroyPairKeys],
-                }
-            }
-            (Self::Revoking, E::NoticeWindowExpired) => Transition {
-                state: Self::Revoked,
-                actions: &[A::DestroyPairKeys],
-            },
             (Self::PairedDisconnected, E::PeerRevocationNotice) => Transition {
                 state: Self::Revoked,
                 actions: &[
-                    A::MarkRecordRevoked,
                     A::CloseSession,
                     A::DestroyPairKeys,
                     A::WithdrawIdentity,
@@ -862,17 +779,6 @@ impl PairingState {
             (Self::PairedConnected, E::PeerRevocationNotice) => Transition {
                 state: Self::Revoked,
                 actions: &[
-                    A::MarkRecordRevoked,
-                    A::CloseSession,
-                    A::DestroyPairKeys,
-                    A::WithdrawIdentity,
-                    A::ShowPeerForgot,
-                ],
-            },
-            (Self::Revoking, E::PeerRevocationNotice) => Transition {
-                state: Self::Revoked,
-                actions: &[
-                    A::MarkRecordRevoked,
                     A::CloseSession,
                     A::DestroyPairKeys,
                     A::WithdrawIdentity,
@@ -960,10 +866,6 @@ impl SessionState {
                     state: Self::Authenticating,
                     actions: &[A::DeriveSessionIdentifiers],
                 },
-            },
-            (Self::Authenticating, E::HandshakeCompleteWhileRevoking) => Transition {
-                state: Self::Closing,
-                actions: &[A::DeriveSessionIdentifiers, A::SendClosePairingRevoked],
             },
             (Self::Authenticating, E::PeerCloseReceived) => {
                 require_role(role, EndpointRole::Requester)?;

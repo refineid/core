@@ -620,7 +620,7 @@ mod tests {
             .collect()
     }
 
-    fn pairing_record(forgotten: bool, profiles: Vec<ProfileName>) -> PairingRecord {
+    fn pairing_record(profiles: Vec<ProfileName>) -> PairingRecord {
         let pair_id = PairId::from_array(PAIR_ID);
         let peer_name = refineid_rapp::DisplayName::parse("custodian-1".to_owned())
             .expect("valid display name");
@@ -636,12 +636,7 @@ mod tests {
             TEST_CREATED_AT_MS,
         )
         .expect("valid pair record");
-        let record = PairingRecord::new(core, "Synthetic".to_owned()).expect("requester record");
-        if forgotten {
-            record.forgotten(TEST_CREATED_AT_MS)
-        } else {
-            record
-        }
+        PairingRecord::new(core, "Synthetic".to_owned()).expect("requester record")
     }
 
     #[cfg(debug_assertions)]
@@ -882,10 +877,10 @@ mod tests {
         );
         assert_eq!(choose_source(false, None), SigningSource::Reader);
 
-        let granted = pairing_record(
-            false,
-            vec![ProfileName::Authentication, ProfileName::DocumentSigning],
-        );
+        let granted = pairing_record(vec![
+            ProfileName::Authentication,
+            ProfileName::DocumentSigning,
+        ]);
         assert_eq!(granted.state(), PairingState::PairedDisconnected);
         assert!(signs_documents(&granted));
         assert_eq!(
@@ -897,18 +892,10 @@ mod tests {
             SigningSource::Reader
         );
 
-        let login_only = pairing_record(false, vec![ProfileName::Authentication]);
+        let login_only = pairing_record(vec![ProfileName::Authentication]);
         assert!(!signs_documents(&login_only));
         assert_eq!(
             choose_source_from_record(false, Some(&login_only)),
-            SigningSource::Reader
-        );
-
-        let revoking = pairing_record(true, vec![ProfileName::DocumentSigning]);
-        assert_eq!(revoking.state(), PairingState::Revoking);
-        assert!(!signs_documents(&revoking));
-        assert_eq!(
-            choose_source_from_record(false, Some(&revoking)),
             SigningSource::Reader
         );
     }
