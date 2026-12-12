@@ -74,6 +74,17 @@ const PIN_ATTRIBUTES_LEN: u8 = 4;
 /// unblocking PIN method; FINEID S1 v4.2 section 3.15.3 Table 19; EstEID
 /// 2025 `GED24035_015` section 7.13.3 Table 58).
 const PIN_ATTRIBUTES_TRIES_VALUE_OFFSET: usize = 0;
+/// Offset of the usage counter in `DF 21` (field 2, 1 byte).
+const PIN_ATTRIBUTES_USAGE_OFFSET: usize = 1;
+/// Offset of the unblocking counter in `DF 21` (field 3, 1 byte).
+const PIN_ATTRIBUTES_UNBLOCKING_OFFSET: usize = 2;
+/// `DF 21` usage-counter sentinel meaning no usage limit.
+const USAGE_COUNTER_NO_LIMIT: u8 = u8::MAX;
+/// `DF 21` unblocking-counter sentinel meaning unlimited unblocks (FINEID S1
+/// v4.2 section 3.15.3 Table 19).
+const UNBLOCKING_COUNTER_NO_LIMIT: u8 = 0xA5;
+/// Maximum finite unblocking-counter value in `DF 21`.
+const UNBLOCKING_COUNTER_FINITE_MAX: u8 = 0x0F;
 
 /// PIN policy tag (DF 3F, FINEID S1 v4.2 section 3.15.3 Table 19;
 /// GED24035_015 section 7.13).
@@ -532,6 +543,112 @@ pub fn read_puk_status_from_container<T: CardTransport + ?Sized>(
     transport: &mut T,
 ) -> Result<PinStatus, AuthError<T::Error>> {
     read_puk_status_from_container_with_scheme(transport, PinReferenceScheme::Citizen)
+}
+
+/// Remaining use allowance for a PIN from `DF 21` field 2 (FINEID S1 v4.2
+/// section 3.15.3 Table 19).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageCounter {
+    /// No finite usage limit (encoded as the FINEID no-limit sentinel).
+    NoLimit,
+    /// Remaining finite uses.
+    Limited(core::num::NonZeroU8),
+    /// Usage allowance exhausted (zero remaining uses).
+    Exhausted,
+}
+
+/// Remaining unblock allowance for a PIN from `DF 21` field 3 (FINEID S1
+/// v4.2 section 3.15.3 Table 19).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnblockingCounter {
+    /// Unlimited unblocks (encoded as the FINEID no-limit sentinel).
+    NoLimit,
+    /// Remaining finite unblocks (within the FINEID finite ceiling).
+    Limited(core::num::NonZeroU8),
+    /// Unblock allowance exhausted (zero remaining unblocks).
+    Exhausted,
+}
+
+/// Usage and unblocking policy counters extracted from `DF 21`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CredentialPolicyCounters {
+    /// Remaining use allowance (`DF 21` byte 2).
+    pub usage: UsageCounter,
+    /// Remaining unblock allowance (`DF 21` byte 3).
+    pub unblocking: UnblockingCounter,
+}
+
+/// Parse usage and unblocking allowances from a `GET DATA` PIN-container
+/// response body (`DF 21`).
+#[must_use]
+pub fn parse_policy_counters(body: &[u8], reference: u8) -> Option<CredentialPolicyCounters> {
+    let attrs = find_pin_container_tag(
+        body,
+        reference,
+        PIN_ATTRIBUTES_TAG,
+        usize::from(PIN_ATTRIBUTES_LEN),
+    )?;
+    let usage = match *attrs.get(PIN_ATTRIBUTES_USAGE_OFFSET)? {
+        0 => UsageCounter::Exhausted,
+        USAGE_COUNTER_NO_LIMIT => UsageCounter::NoLimit,
+        finite => UsageCounter::Limited(core::num::NonZeroU8::new(finite)?),
+    };
+    let unblocking = match *attrs.get(PIN_ATTRIBUTES_UNBLOCKING_OFFSET)? {
+        0 => UnblockingCounter::Exhausted,
+        UNBLOCKING_COUNTER_NO_LIMIT => UnblockingCounter::NoLimit,
+        finite if finite <= UNBLOCKING_COUNTER_FINITE_MAX => {
+            UnblockingCounter::Limited(core::num::NonZeroU8::new(finite)?)
+        }
+        _ => return None,
+    };
+    Some(CredentialPolicyCounters { usage, unblocking })
+}
+
+fn read_policy_counters_for_reference<T: CardTransport + ?Sized>(
+    transport: &mut T,
+    reference: u8,
+) -> Result<Option<CredentialPolicyCounters>, AuthError<T::Error>> {
+    let Some(apdu) = pin_container_query(reference) else {
+        return Ok(None);
+    };
+    let outcome = transport.transmit(&apdu).map_err(AuthError::Transport)?;
+    let response = outcome.into_response().map_err(AuthError::Outcome)?;
+    if !response.is_ok() {
+        return Ok(None);
+    }
+    Ok(parse_policy_counters(&response.body, reference))
+}
+
+/// Read the usage and unblocking policy counters for `slot` under `scheme`
+/// (`GET DATA` PIN container `DF 21`). Organizational cards expose no PIN
+/// container and return `Ok(None)` without transmitting.
+///
+/// # Errors
+/// Returns [`AuthError`] on transport failure or state transition.
+pub fn read_pin_policy_counters_with_scheme<T: CardTransport + ?Sized>(
+    transport: &mut T,
+    scheme: PinReferenceScheme,
+    slot: PinSlot,
+) -> Result<Option<CredentialPolicyCounters>, AuthError<T::Error>> {
+    if scheme == PinReferenceScheme::Organizational {
+        return Ok(None);
+    }
+    read_policy_counters_for_reference(transport, scheme.reference(slot))
+}
+
+/// Read the usage and unblocking policy counters for the PUK under `scheme`.
+/// Organizational cards expose no PIN container and return `Ok(None)`.
+///
+/// # Errors
+/// Returns [`AuthError`] on transport failure or state transition.
+pub fn read_puk_policy_counters_with_scheme<T: CardTransport + ?Sized>(
+    transport: &mut T,
+    scheme: PinReferenceScheme,
+) -> Result<Option<CredentialPolicyCounters>, AuthError<T::Error>> {
+    if scheme == PinReferenceScheme::Organizational {
+        return Ok(None);
+    }
+    read_policy_counters_for_reference(transport, scheme.puk_reference())
 }
 
 #[cfg(test)]

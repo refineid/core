@@ -320,10 +320,6 @@ const IPV4_ADDRESS_BYTES: usize = 4;
 const IPV4_OCTET_2: usize = 2;
 /// Byte index of the fourth octet of an IPv4 address.
 const IPV4_OCTET_3: usize = 3;
-/// `/proc/net/arp` flags value for an unresolved/incomplete neighbor entry.
-const ARP_FLAG_INCOMPLETE: &str = "0x0";
-/// Zero-padded `/proc/net/arp` flags value for an unresolved neighbor entry.
-const ARP_FLAG_INCOMPLETE_PADDED: &str = "0x00";
 
 fn parse_dns_name(buf: &[u8], mut offset: usize) -> Option<(String, usize)> {
     let mut labels = Vec::new();
@@ -524,81 +520,38 @@ fn parse_txt(rdata: &[u8]) -> Vec<(String, String)> {
     entries
 }
 
-/// Extracts IPv4 addresses of resolved neighbors from `/proc/net/arp` format.
-#[must_use]
-pub fn parse_arp_table(content: &str) -> Vec<Ipv4Addr> {
-    let mut neighbors = Vec::new();
-    for line in content.lines().skip(1) {
-        let mut fields = line.split_whitespace();
-        let Some(ip_str) = fields.next() else {
-            continue;
-        };
-        let Some(_hw_type) = fields.next() else {
-            continue;
-        };
-        let Some(flags_str) = fields.next() else {
-            continue;
-        };
-        let Some(hw_addr) = fields.next() else {
-            continue;
-        };
-
-        if flags_str == ARP_FLAG_INCOMPLETE
-            || flags_str == ARP_FLAG_INCOMPLETE_PADDED
-            || hw_addr == "00:00:00:00:00:00"
-        {
-            continue;
-        }
-
-        if let Ok(ip) = ip_str.parse::<Ipv4Addr>()
-            && !ip.is_loopback()
-            && !ip.is_multicast()
-            && !ip.is_broadcast()
-            && !ip.is_unspecified()
-            && !ip.is_link_local()
-            && !neighbors.contains(&ip)
-        {
-            neighbors.push(ip);
-        }
-    }
-    neighbors
-}
-
-/// Discovers active local IPv4 neighbors on the host's subnet.
-///
-/// Inspects the Linux kernel ARP table (`/proc/net/arp`). In virtualized
-/// environments (such as bridged VMs over Wi-Fi) or Wi-Fi networks with multicast
-/// suppression, multicast queries never leave the air interface, but direct unicast
-/// queries to active ARP neighbors reach the custodian directly.
-#[must_use]
-pub fn local_neighbors() -> Vec<Ipv4Addr> {
-    if let Ok(content) = std::fs::read_to_string("/proc/net/arp") {
-        return parse_arp_table(&content);
-    }
-    Vec::new()
-}
-
 /// Browses `_refineid-stream._tcp.local.` for `timeout` and returns every
 /// advertised custodian, with the TXT entries it published.
 ///
-/// The question goes to the mDNS group and, directly, to each of `remembered`
-/// as well as active local neighbors discovered from the host's ARP table.
-/// A wireless network delivers multicast to a phone unreliably (and bridged
-/// VMs on Wi-Fi drop multicast altogether); queries to known or active neighbor
-/// addresses are answered whenever the phone is reachable at all.
+/// The question goes to the mDNS multicast group and, directly, to each of
+/// `remembered` (previously paired custodian addresses). A wireless network
+/// can deliver multicast to a phone unreliably, so querying remembered peer
+/// addresses helps reconnect without scanning unrelated LAN neighbors.
 #[must_use]
 pub fn browse_stream_services(timeout: Duration, remembered: &[Ipv4Addr]) -> Vec<StreamService> {
-    let mut targets: Vec<Ipv4Addr> = remembered.to_vec();
-    for neighbor in local_neighbors() {
-        if !targets.contains(&neighbor) {
-            targets.push(neighbor);
-        }
-    }
-    let responders: Vec<SocketAddrV4> = targets
+    browse_stream_services_with_withdrawal(timeout, remembered, None)
+}
+
+/// As [`browse_stream_services`], stopping promptly when `withdrawal` is raised.
+#[must_use]
+pub fn browse_stream_services_until(
+    timeout: Duration,
+    remembered: &[Ipv4Addr],
+    withdrawal: &crate::engine::Withdrawal,
+) -> Vec<StreamService> {
+    browse_stream_services_with_withdrawal(timeout, remembered, Some(withdrawal))
+}
+
+fn browse_stream_services_with_withdrawal(
+    timeout: Duration,
+    remembered: &[Ipv4Addr],
+    withdrawal: Option<&crate::engine::Withdrawal>,
+) -> Vec<StreamService> {
+    let responders: Vec<SocketAddrV4> = remembered
         .iter()
         .map(|address| SocketAddrV4::new(*address, MDNS_PORT))
         .collect();
-    browse_responders(timeout, &responders)
+    browse_responders(timeout, &responders, withdrawal)
 }
 
 /// The sockets one browse asks on.
@@ -672,9 +625,16 @@ impl BrowseSockets {
 }
 
 /// [`browse_stream_services`], asking the mDNS group and `responders`.
-fn browse_responders(timeout: Duration, responders: &[SocketAddrV4]) -> Vec<StreamService> {
+fn browse_responders(
+    timeout: Duration,
+    responders: &[SocketAddrV4],
+    withdrawal: Option<&crate::engine::Withdrawal>,
+) -> Vec<StreamService> {
     use std::time::Instant;
 
+    if withdrawal.is_some_and(crate::engine::Withdrawal::raised) {
+        return Vec::new();
+    }
     let Some(sockets) = BrowseSockets::open() else {
         return Vec::new();
     };
@@ -686,6 +646,9 @@ fn browse_responders(timeout: Duration, responders: &[SocketAddrV4]) -> Vec<Stre
     let mut records = MdnsRecords::default();
     let mut buffer = [0u8; MDNS_RESPONSE_BYTES];
     while start.elapsed() < timeout {
+        if withdrawal.is_some_and(crate::engine::Withdrawal::raised) {
+            break;
+        }
         let Some((read, peer)) = sockets.receive(&mut buffer) else {
             continue;
         };
@@ -823,23 +786,6 @@ mod tests {
     const TEST_EPOCH_OFFSET_SECONDS: u64 = 7;
     const OUT_OF_WINDOW_EPOCHS: u64 = 3;
     const TEST_UNIX_SECONDS: u64 = 1_700_000_000;
-    const ARP_TABLE_SAMPLE: &str = "\
-IP address       HW type     Flags       HW address            Mask     Device
-192.0.2.10       0x1         0x2         02:00:00:00:00:01     *        eth0
-192.0.2.20       0x1         0x2         02:00:00:00:00:02     *        eth0
-192.0.2.30       0x1         0x2         02:00:00:00:00:03     *        eth0
-192.0.2.99       0x1         0x0         00:00:00:00:00:00     *        eth0
-127.0.0.1        0x1         0x2         02:00:00:00:00:00     *        lo
-224.0.0.251      0x1         0x2         01:00:5e:00:00:fb     *        eth0
-192.0.2.1        0x1         0x2         02:00:00:00:00:04     *        eth0
-192.0.2.1        0x1         0x2         02:00:00:00:00:04     *        eth0
-";
-    const EXPECTED_ARP_NEIGHBORS: &[Ipv4Addr] = &[
-        Ipv4Addr::new(192, 0, 2, 10),
-        Ipv4Addr::new(192, 0, 2, 20),
-        Ipv4Addr::new(192, 0, 2, 30),
-        Ipv4Addr::new(192, 0, 2, 1),
-    ];
 
     fn discovery_key(local: [u8; KEY_BYTES]) -> DiscoveryKey {
         DiscoveryKey::from_parts(PairId::from_array(PAIR_ID), &local, &PEER_PUBLIC)
@@ -927,6 +873,7 @@ IP address       HW type     Flags       HW address            Mask     Device
         let services = super::browse_responders(
             DIRECT_BROWSE_TIMEOUT,
             &[SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)],
+            None,
         );
         answering.join().expect("responder thread");
         // The multicast query reaches the real network too; the loopback
@@ -1273,11 +1220,5 @@ IP address       HW type     Flags       HW address            Mask     Device
         };
         assert!(!moved.withdraws(&key, now));
         assert!(!session_service(None).withdraws(&key, now));
-    }
-
-    #[test]
-    fn parse_arp_table_extracts_valid_neighbors_and_ignores_incomplete() {
-        let parsed = super::parse_arp_table(ARP_TABLE_SAMPLE);
-        assert_eq!(parsed, EXPECTED_ARP_NEIGHBORS.to_vec());
     }
 }

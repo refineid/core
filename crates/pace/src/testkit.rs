@@ -310,7 +310,8 @@ impl OrganizationalCard {
 
     /// Authenticate and decrypt one protected command, returning the
     /// plain command it carries.
-    fn unwrap_command(&mut self, wire: &[u8]) -> Result<Vec<u8>, String> {
+    /// Authenticate and recover the plain command from a protected APDU.
+    pub(crate) fn unwrap_command(&mut self, wire: &[u8]) -> Result<Vec<u8>, String> {
         let channel = self
             .channel
             .as_mut()
@@ -403,7 +404,7 @@ impl OrganizationalCard {
     }
 
     /// Protect one plain answer for the terminal.
-    fn wrap_response(&mut self, answer: &ResponseApdu) -> Result<ResponseApdu, String> {
+    pub(crate) fn wrap_response(&mut self, answer: &ResponseApdu) -> Result<ResponseApdu, String> {
         let channel = self
             .channel
             .as_mut()
@@ -431,6 +432,22 @@ impl OrganizationalCard {
         let tag = aes256_cmac_truncated(channel.k_mac.as_bytes(), &iso7816_4_pad(&mac_input));
         objects.extend(refineid_ber::tlv(TAG_MAC, tag.as_bytes()).map_err(|e| e.to_string())?);
         Ok(success(objects))
+    }
+
+    /// Rotate the emulated card's SM channel keys (for Chip Authentication tests).
+    #[cfg(test)]
+    pub(crate) fn rekey_channel(&mut self, shared_secret: &[u8]) {
+        self.channel = Some(Channel {
+            k_enc: kdf_aes256(shared_secret, KdfParam::Encryption),
+            k_mac: kdf_aes256(shared_secret, KdfParam::Mac),
+            ssc: Ssc::INITIAL,
+        });
+    }
+
+    /// Whether the PACE handshake has completed and SM is active.
+    #[cfg(test)]
+    pub(crate) fn has_channel(&self) -> bool {
+        self.channel.is_some() && self.exchanges > EXCHANGE_TOKENS
     }
 
     /// Recover, record and answer one protected command.

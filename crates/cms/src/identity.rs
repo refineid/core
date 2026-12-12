@@ -219,6 +219,16 @@ impl PartialEq<&str> for NativeName {
     }
 }
 
+/// Validate a single-line free-text identity field against emptiness,
+/// [`FREE_TEXT_MAX_BYTES`], and forbidden control/bidi/invisible code points.
+///
+/// # Errors
+/// Returns [`FreeTextError`] when empty, overlength, or carrying a forbidden
+/// code point.
+pub fn validate_free_text(s: &str) -> Result<(), FreeTextError> {
+    FreeText::parse(s).map(|_| ())
+}
+
 /// X.509 `commonName` attribute value (X.520 `cn`, OID `2.5.4.3`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CommonName(String);

@@ -68,9 +68,26 @@ pub static MODULE: Mutex<Option<ModuleState>> = Mutex::new(None);
 /// Per-device rejection memory survives PKCS#11 finalize/reinitialize
 /// for the lifetime of the hosting process. Keyed by
 /// [`SlotKind::cache_key`], so a local reader and a paired phone can
-/// never share an entry. Finalize clears positive secrets.
+/// never share an entry. Finalize clears positive secrets; fork clears
+/// every entry so a child process inherits no parent PIN state.
 static PROCESS_PIN_CACHES: Mutex<BTreeMap<String, Arc<Mutex<PinSafetyCache>>>> =
     Mutex::new(BTreeMap::new());
+
+/// Zeroize and drop every process-level PIN cache entry (used when
+/// detecting that the process has forked so a child never inherits a
+/// parent's cached PIN 1 secrets).
+pub(crate) fn clear_all_process_pin_caches() {
+    let mut map = PROCESS_PIN_CACHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for cache in map.values() {
+        cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear_positive();
+    }
+    map.clear();
+}
 
 /// One PKCS#11 slot, bound to a device.
 #[derive(Debug, Clone)]
@@ -299,6 +316,9 @@ pub struct ModuleState {
     card_events: BTreeMap<CkSlotId, u32>,
     /// The handle range the next raised token takes.
     next_token_generation: CkObjectHandle,
+    /// Process id that initialized this [`ModuleState`]; a mismatch after
+    /// `fork(2)` marks the inherited state invalid per PKCS#11 v2.40 s6.5.
+    owner_pid: u32,
 }
 
 impl ModuleState {
@@ -317,9 +337,22 @@ impl ModuleState {
             remote_logged_in: BTreeSet::new(),
             card_events: BTreeMap::new(),
             next_token_generation: FIRST_TOKEN_GENERATION,
+            owner_pid: std::process::id(),
         };
         state.refresh_slots(remote);
         state
+    }
+
+    /// Process id that created this [`ModuleState`].
+    #[must_use]
+    pub(crate) const fn owner_pid(&self) -> u32 {
+        self.owner_pid
+    }
+
+    /// Override the recorded owner PID to simulate a forked child in tests.
+    #[cfg(test)]
+    pub(crate) const fn set_owner_pid_for_test(&mut self, pid: u32) {
+        self.owner_pid = pid;
     }
 
     /// Raise a token: place its objects in the next handle range and
@@ -829,6 +862,7 @@ impl ModuleState {
             remote_logged_in: BTreeSet::new(),
             card_events: BTreeMap::new(),
             next_token_generation: FIRST_TOKEN_GENERATION,
+            owner_pid: std::process::id(),
         }
     }
 }

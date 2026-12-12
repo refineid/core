@@ -31,14 +31,15 @@ pub use pin::{
     ActivateOptions, ActivatePreflightOutcome, ActivateReport, ActivationCardContext,
     ActivationEvidence, ActivationInput, ActivationMode, ActivationTarget, BoundCardSession,
     CardPinError, ChangePinCredentials, ChangePinReport, PIN2_CHANGE_NOTICE, PinActivation,
-    PinManageSlot, PinManagementCardContext, QualifiedApplication, UnblockPinReport,
-    UnblockPinTarget, activate, change_pin, classify_card_for_activation, ensure_serial,
-    establish_card_session, judge_activation, pin2_requires_change, probe_activation_gate,
-    probe_change_gate, probe_unblock_gate, re_verify_session, unblock_pin,
+    PinManageSlot, PinManagementCardContext, QualifiedApplication, UnblockGateReport,
+    UnblockPinReport, UnblockPinTarget, activate, change_pin, classify_card_for_activation,
+    ensure_serial, establish_card_session, judge_activation, pin2_requires_change,
+    probe_activation_gate, probe_change_gate, probe_unblock_gate, probe_unblock_gate_for_slot,
+    re_verify_session, unblock_pin,
 };
 pub use reader_pick::{
-    CredentialIdentity, FineidReaderPick, identity_from_certificate, pick_contactless_reader,
-    pick_fineid_reader,
+    CredentialIdentity, FineidReaderPick, enumerate_contactless_readers, enumerate_fineid_readers,
+    identity_from_certificate, pick_contactless_reader, pick_fineid_reader,
 };
 pub use refineid_pcsc::ReaderFilter;
 pub use refineid_pkcs15::ChipSerial;

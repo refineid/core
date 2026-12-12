@@ -11,9 +11,8 @@
 //! lists verifies under them, each national list verifies under the
 //! certificates the list of the lists names for it, and every other
 //! trust anchor comes from those lists at runtime
-//! ([`crate::verification::TrustAnchors::from_trusted_lists`]) or,
-//! when a card is present, from the card itself (`EF.4334` root CA,
-//! `EF.4336` issuing CA). The shell fetches and caches the lists
+//! ([`crate::verification::TrustAnchors::from_trusted_lists`]).
+//! The shell fetches and caches the lists
 //! ([`crate::verification::trusted_list::TrustedLists::fetch`] over
 //! the crate's HTTP transport, or `read` on bytes it fetched itself,
 //! and `from_cache` on the records it stored); the verifier reads the

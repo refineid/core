@@ -24,25 +24,26 @@ use refineid_auth::{PasswordLengthRange, PinReferenceScheme, PinStatus};
 
 use crate::ck::{
     CK_EFFECTIVELY_INFINITE, CK_UNAVAILABLE_INFORMATION, CKF_DONT_BLOCK, CKF_EC_F_P,
-    CKF_EC_NAMEDCURVE, CKF_EC_UNCOMPRESS, CKF_LOGIN_REQUIRED, CKF_PROTECTED_AUTHENTICATION_PATH,
-    CKF_REMOVABLE_DEVICE, CKF_SERIAL_SESSION, CKF_SIGN, CKF_TOKEN_INITIALIZED, CKF_TOKEN_PRESENT,
-    CKF_USER_PIN_COUNT_LOW, CKF_USER_PIN_FINAL_TRY, CKF_USER_PIN_INITIALIZED, CKF_USER_PIN_LOCKED,
-    CKF_WRITE_PROTECTED, CKR_ARGUMENTS_BAD, CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID,
-    CKR_BUFFER_TOO_SMALL, CKR_CRYPTOKI_ALREADY_INITIALIZED, CKR_CRYPTOKI_NOT_INITIALIZED,
-    CKR_DEVICE_ERROR, CKR_DEVICE_REMOVED, CKR_FUNCTION_NOT_PARALLEL, CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR, CKR_KEY_FUNCTION_NOT_PERMITTED, CKR_KEY_HANDLE_INVALID,
-    CKR_KEY_INDIGESTIBLE, CKR_MECHANISM_INVALID, CKR_NO_EVENT, CKR_OBJECT_HANDLE_INVALID, CKR_OK,
-    CKR_OPERATION_ACTIVE, CKR_OPERATION_NOT_INITIALIZED, CKR_PIN_INVALID, CKR_PIN_LEN_RANGE,
-    CKR_RANDOM_SEED_NOT_SUPPORTED, CKR_SESSION_CLOSED, CKR_SESSION_HANDLE_INVALID,
-    CKR_SESSION_PARALLEL_NOT_SUPPORTED, CKR_SLOT_ID_INVALID, CKR_TOKEN_NOT_PRESENT,
-    CKR_TOKEN_WRITE_PROTECTED, CKR_USER_ALREADY_LOGGED_IN, CKR_USER_NOT_LOGGED_IN,
-    CKR_USER_TYPE_INVALID, CKU_USER, CkAttributePtr, CkAttributeType, CkBbool, CkBytePtr,
-    CkCInitializeArgs, CkFlags, CkFunctionList, CkFunctionListPtrPtr, CkInfo, CkInfoPtr,
-    CkMechanismInfo, CkMechanismInfoPtr, CkMechanismPtr, CkMechanismType, CkMechanismTypePtr,
-    CkNotify, CkObjectHandle, CkObjectHandlePtr, CkRv, CkSessionHandle, CkSessionHandlePtr,
-    CkSessionInfo, CkSessionInfoPtr, CkSlotId, CkSlotIdPtr, CkSlotInfo, CkSlotInfoPtr, CkTokenInfo,
-    CkTokenInfoPtr, CkUlong, CkUlongPtr, CkUserType, CkUtf8Char, CkUtf8CharPtr, CkVersion,
-    CkVoidPtr,
+    CKF_EC_NAMEDCURVE, CKF_EC_UNCOMPRESS, CKF_LIBRARY_CANT_CREATE_OS_THREADS, CKF_LOGIN_REQUIRED,
+    CKF_PROTECTED_AUTHENTICATION_PATH, CKF_REMOVABLE_DEVICE, CKF_SERIAL_SESSION, CKF_SIGN,
+    CKF_TOKEN_INITIALIZED, CKF_TOKEN_PRESENT, CKF_USER_PIN_COUNT_LOW, CKF_USER_PIN_FINAL_TRY,
+    CKF_USER_PIN_INITIALIZED, CKF_USER_PIN_LOCKED, CKF_WRITE_PROTECTED, CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID, CKR_BUFFER_TOO_SMALL,
+    CKR_CRYPTOKI_ALREADY_INITIALIZED, CKR_CRYPTOKI_NOT_INITIALIZED, CKR_DEVICE_ERROR,
+    CKR_DEVICE_REMOVED, CKR_FUNCTION_NOT_PARALLEL, CKR_FUNCTION_NOT_SUPPORTED, CKR_GENERAL_ERROR,
+    CKR_KEY_FUNCTION_NOT_PERMITTED, CKR_KEY_HANDLE_INVALID, CKR_KEY_INDIGESTIBLE,
+    CKR_MECHANISM_INVALID, CKR_NEED_TO_CREATE_THREADS, CKR_NO_EVENT, CKR_OBJECT_HANDLE_INVALID,
+    CKR_OK, CKR_OPERATION_ACTIVE, CKR_OPERATION_NOT_INITIALIZED, CKR_PIN_INVALID,
+    CKR_PIN_LEN_RANGE, CKR_RANDOM_SEED_NOT_SUPPORTED, CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID, CKR_SESSION_PARALLEL_NOT_SUPPORTED, CKR_SLOT_ID_INVALID,
+    CKR_TOKEN_NOT_PRESENT, CKR_TOKEN_WRITE_PROTECTED, CKR_USER_ALREADY_LOGGED_IN,
+    CKR_USER_NOT_LOGGED_IN, CKR_USER_TYPE_INVALID, CKU_USER, CkAttributePtr, CkAttributeType,
+    CkBbool, CkBytePtr, CkCInitializeArgs, CkFlags, CkFunctionList, CkFunctionListPtrPtr, CkInfo,
+    CkInfoPtr, CkMechanismInfo, CkMechanismInfoPtr, CkMechanismPtr, CkMechanismType,
+    CkMechanismTypePtr, CkNotify, CkObjectHandle, CkObjectHandlePtr, CkRv, CkSessionHandle,
+    CkSessionHandlePtr, CkSessionInfo, CkSessionInfoPtr, CkSlotId, CkSlotIdPtr, CkSlotInfo,
+    CkSlotInfoPtr, CkTokenInfo, CkTokenInfoPtr, CkUlong, CkUlongPtr, CkUserType, CkUtf8Char,
+    CkUtf8CharPtr, CkVersion, CkVoidPtr,
 };
 use crate::diag::diag;
 use crate::remote::Patience;
@@ -227,10 +228,26 @@ unsafe fn deliver_bytes(dst: CkBytePtr, dst_len: CkUlongPtr, src: &[u8]) -> CkRv
     CKR_OK
 }
 
-/// Acquire the module lock. Maps a poisoned mutex to
-/// [`CKR_GENERAL_ERROR`].
+/// Acquire the module lock, discarding any state inherited across `fork(2)`
+/// (OASIS PKCS#11 v2.40 s6.5). Maps a poisoned mutex to [`CKR_GENERAL_ERROR`].
 fn lock_module() -> Result<std::sync::MutexGuard<'static, Option<ModuleState>>, CkRv> {
-    MODULE.lock().map_err(|_poisoned| CKR_GENERAL_ERROR)
+    let mut guard = MODULE.lock().map_err(|_poisoned| CKR_GENERAL_ERROR)?;
+    let current_pid = std::process::id();
+    if guard
+        .as_ref()
+        .is_some_and(|module| module.owner_pid() != current_pid)
+    {
+        if let Some(module) = guard.as_ref() {
+            module.clear_all_positive_pins();
+        }
+        *guard = None;
+        crate::state::clear_all_process_pin_caches();
+        crate::remote::reset_wake_gate();
+        if let Some(source) = crate::remote::installed() {
+            source.reset_after_fork();
+        }
+    }
+    Ok(guard)
 }
 
 /// Before a call on `slot_id` that can tell the caller whether the
@@ -280,7 +297,10 @@ fn read_phone_for_session(session: CkSessionHandle) -> Result<(), CkRv> {
 ///
 /// Accepts a NULL argument or a [`CkCInitializeArgs`] with or without
 /// [`CKF_OS_LOCKING_OK`] (the module uses a Rust `Mutex`, so either
-/// is fine); rejects a non-NULL `pReserved`.
+/// is fine); rejects a non-NULL `pReserved` and returns
+/// [`CKR_NEED_TO_CREATE_THREADS`] when
+/// [`CKF_LIBRARY_CANT_CREATE_OS_THREADS`] is set while an installed remote
+/// token source requires OS threads.
 unsafe extern "C" fn c_initialize(init_args: CkVoidPtr) -> CkRv {
     if !init_args.is_null() {
         let args_ptr = init_args.cast::<CkCInitializeArgs>();
@@ -289,6 +309,12 @@ unsafe extern "C" fn c_initialize(init_args: CkVoidPtr) -> CkRv {
         let args = unsafe { args_ptr.read() };
         if !args.p_reserved.is_null() {
             return CKR_ARGUMENTS_BAD;
+        }
+        if (args.flags & CKF_LIBRARY_CANT_CREATE_OS_THREADS) != 0
+            && crate::remote::installed()
+                .is_some_and(crate::remote::RemoteTokenSource::requires_os_threads)
+        {
+            return CKR_NEED_TO_CREATE_THREADS;
         }
         // Both locking modes are accepted: this module serializes all
         // state through a Rust Mutex, so it is safe whether or not the
@@ -334,6 +360,7 @@ unsafe extern "C" fn c_finalize(reserved: CkVoidPtr) -> CkRv {
     }
     *guard = None;
     drop(guard);
+    crate::remote::reset_wake_gate();
     if let Some(source) = crate::remote::installed() {
         source.stop();
     }
@@ -2538,6 +2565,10 @@ mod tests {
         answer: Option<(core::time::Duration, crate::remote::RemoteOffer)>,
         /// The wait each reading was granted, in order.
         waits: Vec<core::time::Duration>,
+        /// Whether the test phone reports requiring OS threads.
+        requires_os_threads: bool,
+        /// Count of `reset_after_fork` notifications observed.
+        fork_resets: usize,
     }
 
     /// The test phone's script, shared by every module test in turn.
@@ -2610,6 +2641,23 @@ mod tests {
         }
 
         fn stop(&self) {}
+
+        fn requires_os_threads(&self) -> bool {
+            PHONE_SCRIPT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|script| script.requires_os_threads)
+        }
+
+        fn reset_after_fork(&self) {
+            let mut guard = PHONE_SCRIPT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(script) = guard.as_mut() {
+                script.fork_resets = script.fork_resets.saturating_add(1);
+            }
+        }
     }
 
     /// Install the test phone as the process's source, once.
@@ -3346,5 +3394,61 @@ mod tests {
             },
             CKR_PIN_LEN_RANGE
         );
+    }
+
+    #[test]
+    fn initialize_refuses_no_os_threads_when_remote_source_requires_them() {
+        use crate::ck::{
+            CKF_LIBRARY_CANT_CREATE_OS_THREADS, CKR_NEED_TO_CREATE_THREADS, CkCInitializeArgs,
+        };
+
+        let _turn = MODULE_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        install_test_phone();
+        script_phone(PhoneScript {
+            requires_os_threads: true,
+            ..PhoneScript::default()
+        });
+        *crate::state::MODULE.lock().expect("module lock") = None;
+
+        let mut args = CkCInitializeArgs {
+            create_mutex: core::ptr::null_mut(),
+            destroy_mutex: core::ptr::null_mut(),
+            lock_mutex: core::ptr::null_mut(),
+            unlock_mutex: core::ptr::null_mut(),
+            flags: CKF_LIBRARY_CANT_CREATE_OS_THREADS,
+            p_reserved: core::ptr::null_mut(),
+        };
+        let rv = unsafe { super::c_initialize((&raw mut args).cast()) };
+        assert_eq!(rv, CKR_NEED_TO_CREATE_THREADS);
+    }
+
+    #[test]
+    fn forked_child_resets_inherited_state_and_may_reinitialize() {
+        use crate::ck::{CK_FALSE, CKR_CRYPTOKI_NOT_INITIALIZED, CKR_OK};
+
+        let mut state = crate::state::ModuleState::from_parts_for_test(Vec::new(), 1);
+        let parent_pid = std::process::id().wrapping_add(1);
+        state.set_owner_pid_for_test(parent_pid);
+        let _guard = installed_module(state);
+
+        // Before C_Initialize in the forked child, calls observe
+        // CKR_CRYPTOKI_NOT_INITIALIZED and notify the remote source.
+        let mut count: CkUlong = 0;
+        let rv = unsafe { super::c_get_slot_list(CK_FALSE, core::ptr::null_mut(), &raw mut count) };
+        assert_eq!(rv, CKR_CRYPTOKI_NOT_INITIALIZED);
+        let resets = PHONE_SCRIPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map_or(0, |s| s.fork_resets);
+        assert_eq!(resets, 1);
+
+        // Calling C_Initialize in the child succeeds cleanly.
+        let rv = unsafe { super::c_initialize(core::ptr::null_mut()) };
+        assert_eq!(rv, CKR_OK);
+        let rv = unsafe { super::c_finalize(core::ptr::null_mut()) };
+        assert_eq!(rv, CKR_OK);
     }
 }

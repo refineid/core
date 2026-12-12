@@ -553,6 +553,10 @@ pub const CKR_FUNCTION_FAILED: CkRv = 0x0000_0006;
 pub const CKR_ARGUMENTS_BAD: CkRv = 0x0000_0007;
 /// `CKR_NO_EVENT`: no slot event pending (`C_WaitForSlotEvent`).
 pub const CKR_NO_EVENT: CkRv = 0x0000_0008;
+/// `CKR_NEED_TO_CREATE_THREADS`: `C_Initialize` was called with
+/// [`CKF_LIBRARY_CANT_CREATE_OS_THREADS`] but the module requires OS
+/// threads to operate (OASIS PKCS#11 v2.40 s5.4).
+pub const CKR_NEED_TO_CREATE_THREADS: CkRv = 0x0000_0009;
 /// `CKR_ATTRIBUTE_SENSITIVE`: attribute value is sensitive.
 pub const CKR_ATTRIBUTE_SENSITIVE: CkRv = 0x0000_0011;
 /// `CKR_ATTRIBUTE_TYPE_INVALID`: object lacks the attribute type.

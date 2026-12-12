@@ -3,6 +3,7 @@
 
 //! X.509 extension URL and metadata extractors.
 
+use crate::email::EmailAddress;
 use crate::identity::{CertSerial, CommonName, Peuin, SplitGivenNames, Surname};
 use crate::uri::Uri;
 use refineid_ber::{BerTlv, BerTlvAny, BerTlvIter, Sequence};
@@ -24,11 +25,15 @@ const OID_AD_CA_ISSUERS: Oid<'static> =
 
 /// `id-ce-cRLDistributionPoints` (RFC 5280 sec.4.2.1.13).
 const OID_CRL_DISTRIBUTION_POINTS: Oid<'static> = Oid::const_new(&[0x55, 0x1D, 0x1F]);
+/// `id-ce-subjectAltName` (RFC 5280 sec.4.2.1.6).
+const OID_SUBJECT_ALT_NAME: Oid<'static> = Oid::const_new(&[0x55, 0x1D, 0x11]);
 
 /// `[0] EXPLICIT` wrapper for `DistributionPointName`.
 const TAG_DP_DISTRIBUTION_POINT_NAME: u16 = 0xA0;
 /// `[0] IMPLICIT` choice `fullName` in `DistributionPointName`.
 const TAG_DP_FULL_NAME: u16 = 0xA0;
+/// `[1] IMPLICIT` `rfc822Name` in `GeneralName` (RFC 5280 sec.4.2.1.6).
+const TAG_GN_RFC822_NAME: u16 = 0x81;
 /// `[6] IMPLICIT` `uniformResourceIdentifier` in `GeneralName`.
 const TAG_GN_URI: u16 = 0x86;
 /// DER-encoded `BOOLEAN FALSE` content octet (X.690 sec.11.1).
@@ -357,6 +362,29 @@ impl NameExt for Name<'_> {
     }
 }
 
+/// Extract email addresses from a `subjectAltName` extension's `rfc822Name`
+/// entries (RFC 5280 sec.4.2.1.6).
+#[must_use]
+pub fn extract_subject_alt_emails(extensions: &[u8]) -> Vec<EmailAddress> {
+    let Some(extn_value) = find_extension(extensions, OID_SUBJECT_ALT_NAME) else {
+        return Vec::new();
+    };
+    let Ok(outer) = BerTlv::<Sequence>::parse(extn_value) else {
+        return Vec::new();
+    };
+    let mut emails = Vec::new();
+    for entry in BerTlvIter::new(outer.value()) {
+        let Ok(entry) = entry else { continue };
+        if entry.tag() == TAG_GN_RFC822_NAME
+            && let Ok(text) = core::str::from_utf8(entry.value())
+            && let Ok(email) = EmailAddress::new(text)
+        {
+            emails.push(email);
+        }
+    }
+    emails
+}
+
 /// Extension methods for [`Certificate`].
 pub trait CertificateExt {
     /// Certificate serial number.
@@ -370,6 +398,9 @@ pub trait CertificateExt {
 
     /// Extract `caIssuers` URLs from the Authority Information Access extension.
     fn ca_issuers_urls(&self) -> Vec<Uri>;
+
+    /// Extract email addresses from `subjectAltName` `rfc822Name` entries.
+    fn subject_alt_emails(&self) -> Vec<EmailAddress>;
 }
 
 impl CertificateExt for Certificate<'_> {
@@ -390,6 +421,11 @@ impl CertificateExt for Certificate<'_> {
         self.extensions
             .map_or_else(Vec::new, extract_ca_issuers_urls)
     }
+
+    fn subject_alt_emails(&self) -> Vec<EmailAddress> {
+        self.extensions
+            .map_or_else(Vec::new, extract_subject_alt_emails)
+    }
 }
 
 impl CertificateExt for &Certificate<'_> {
@@ -407,6 +443,10 @@ impl CertificateExt for &Certificate<'_> {
 
     fn ca_issuers_urls(&self) -> Vec<Uri> {
         (*self).ca_issuers_urls()
+    }
+
+    fn subject_alt_emails(&self) -> Vec<EmailAddress> {
+        (*self).subject_alt_emails()
     }
 }
 

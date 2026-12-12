@@ -199,6 +199,23 @@ impl<T: CardTransport, O> SmTransport<T, O> {
         }
     }
 
+    /// Rotate the channel's session keys from a freshly agreed shared secret
+    /// (Chip Authentication, BSI TR-03110-3 section 3.4) and reset the send
+    /// sequence counter to [`Ssc::INITIAL`]. The previous [`Aes256Key`]s are
+    /// dropped and zeroized in place.
+    pub(crate) fn rekey_from_shared_secret(&mut self, shared_secret: &[u8]) {
+        self.k_enc = crate::crypto::symmetric::kdf_aes256(
+            shared_secret,
+            crate::crypto::symmetric::KdfParam::Encryption,
+        );
+        self.k_mac = crate::crypto::symmetric::kdf_aes256(
+            shared_secret,
+            crate::crypto::symmetric::KdfParam::Mac,
+        );
+        self.ssc = Ssc::INITIAL;
+        self.poisoned = false;
+    }
+
     /// Drop the secure-messaging layer and return the raw transport.
     pub fn into_inner(self) -> T {
         self.inner

@@ -301,6 +301,17 @@ pub trait RemoteTokenSource: Send + Sync {
     /// Ends whatever the source keeps running; called from
     /// `C_Finalize`.
     fn stop(&self);
+
+    /// Whether this source requires spawning OS threads (checked by
+    /// `C_Initialize` when [`crate::ck::CKF_LIBRARY_CANT_CREATE_OS_THREADS`]
+    /// is set).
+    fn requires_os_threads(&self) -> bool {
+        false
+    }
+
+    /// Discards any parent-process thread handle or transient state after
+    /// `fork(2)` without joining threads that do not exist in the child.
+    fn reset_after_fork(&self) {}
 }
 
 /// The installed source, for the lifetime of the process.
@@ -436,7 +447,6 @@ impl WakeGate {
     }
 
     /// Forgets the last granted wait.
-    #[cfg(test)]
     pub(crate) fn reset(&self) {
         if let Ok(mut last) = self.last.lock() {
             *last = None;
@@ -456,11 +466,17 @@ pub(crate) fn read_installed(patience: Patience) -> RemoteReading {
     })
 }
 
+/// Forgets the process gate's last granted wait (called on finalize,
+/// post-fork reset, and between tests).
+pub(crate) fn reset_wake_gate() {
+    WAKE_GATE.reset();
+}
+
 /// Forgets the process gate's last granted wait, for tests that
 /// drive the entry points one after another.
 #[cfg(test)]
 pub(crate) fn reset_wake_gate_for_test() {
-    WAKE_GATE.reset();
+    reset_wake_gate();
 }
 
 #[cfg(test)]

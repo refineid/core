@@ -24,8 +24,10 @@ pub mod verify;
 
 pub use activation::{
     ActivationCode, ActivationReport, ActivationScheme, CardActivationNeeds,
-    CredentialHealthReport, PinChangeRecord, pin_awaits_activation, read_pin_change_record,
-    read_pin_change_record_with_scheme, read_puk_status_from_container,
+    CredentialHealthReport, CredentialPolicyCounters, PinChangeRecord, UnblockingCounter,
+    UsageCounter, parse_policy_counters, pin_awaits_activation, read_pin_change_record,
+    read_pin_change_record_with_scheme, read_pin_policy_counters_with_scheme,
+    read_puk_policy_counters_with_scheme, read_puk_status_from_container,
     read_puk_status_from_container_with_scheme,
 };
 pub use credentials::{

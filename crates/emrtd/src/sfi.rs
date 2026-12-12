@@ -9,7 +9,14 @@ const SFI_READ_P1_FLAG: u8 = 0x80;
 const RAW_SFI_COM: u8 = 0x1E;
 const RAW_SFI_DG1: u8 = 0x01;
 const RAW_SFI_DG2: u8 = 0x02;
+const RAW_SFI_DG3: u8 = 0x03;
 const RAW_SFI_DG7: u8 = 0x07;
+const RAW_SFI_DG11: u8 = 0x0B;
+const RAW_SFI_DG12: u8 = 0x0C;
+const RAW_SFI_DG13: u8 = 0x0D;
+const RAW_SFI_DG14: u8 = 0x0E;
+const RAW_SFI_DG15: u8 = 0x0F;
+const RAW_SFI_SOD: u8 = 0x1D;
 
 /// Short File Identifier (5-bit value, ISO 7816-4 section 7.2.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,8 +51,29 @@ pub const SFI_EF_DG1: Sfi = Sfi::new(RAW_SFI_DG1);
 /// EF.DG2: Biometric template for facial photograph.
 pub const SFI_EF_DG2: Sfi = Sfi::new(RAW_SFI_DG2);
 
+/// EF.DG3: Additional biometric fingerprints (EAC protected).
+pub const SFI_EF_DG3: Sfi = Sfi::new(RAW_SFI_DG3);
+
 /// EF.DG7: Displayed signature or usual mark.
 pub const SFI_EF_DG7: Sfi = Sfi::new(RAW_SFI_DG7);
+
+/// EF.DG11: Additional personal detail(s).
+pub const SFI_EF_DG11: Sfi = Sfi::new(RAW_SFI_DG11);
+
+/// EF.DG12: Additional document detail(s).
+pub const SFI_EF_DG12: Sfi = Sfi::new(RAW_SFI_DG12);
+
+/// EF.DG13: Optional detail(s).
+pub const SFI_EF_DG13: Sfi = Sfi::new(RAW_SFI_DG13);
+
+/// EF.DG14: Security options (Chip / Terminal Authentication, PACE).
+pub const SFI_EF_DG14: Sfi = Sfi::new(RAW_SFI_DG14);
+
+/// EF.DG15: Active Authentication public key info.
+pub const SFI_EF_DG15: Sfi = Sfi::new(RAW_SFI_DG15);
+
+/// EF.SOD: Document Security Object (`LDSSecurityObject`).
+pub const SFI_EF_SOD: Sfi = Sfi::new(RAW_SFI_SOD);
 
 #[cfg(test)]
 mod tests {

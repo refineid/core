@@ -473,6 +473,20 @@ pub fn certificate_issuing_ders(anchors: &TrustAnchors, now: DateTime) -> Vec<Ve
         .collect()
 }
 
+/// The DER of every anchor in `anchors` trusted for
+/// [`AnchorRole::TimeStamping`] at `now`: what a signing request's
+/// `timestamp_anchors` takes from the lists.
+#[must_use]
+pub fn timestamping_ders(anchors: &TrustAnchors, now: DateTime) -> Vec<Vec<u8>> {
+    anchors
+        .anchors()
+        .iter()
+        .filter(|anchor| anchor.role() == AnchorRole::TimeStamping)
+        .filter(|anchor| anchors.is_anchor(anchor.certificate().view(), anchor.role(), now))
+        .map(|anchor| anchor.certificate().as_der().to_vec())
+        .collect()
+}
+
 /// How long ago `then` was at `now`; nothing when `then` is later.
 fn age(then: DateTime, now: DateTime) -> Duration {
     now.unix_duration().saturating_sub(then.unix_duration())

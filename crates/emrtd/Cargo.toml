@@ -17,6 +17,12 @@ workspace = true
 [dependencies]
 refineid-apdu.workspace = true
 refineid-ber.workspace = true
+refineid-cms.workspace = true
+refineid-digest.workspace = true
+refineid-pace.workspace = true
+
+[dev-dependencies]
+refineid-cms = { workspace = true, features = ["testkit"] }
 
 # The loop bound `cargo kani` checks the proof harnesses in
 # src/proofs.rs under: two more than the longest input a harness walks

@@ -634,6 +634,9 @@ pub struct BoundCardSession {
     /// Qualified-signature application location discovered on an Estonian eID
     /// card (`Standard` for non-Estonian cards).
     pub qualified_application: QualifiedApplication,
+    /// Card-advertised PIN/PUK length constraints captured counter-safely
+    /// when opening the session, if readable.
+    pub lengths: Option<CardPinLengths>,
 }
 
 impl BoundCardSession {
@@ -655,6 +658,7 @@ impl BoundCardSession {
             bound_serial: self.bound_serial,
             model: self.model,
             qualified_application: self.qualified_application,
+            lengths: self.lengths,
         }
     }
 }
@@ -708,6 +712,12 @@ impl PinManagementCardContext {
     pub const fn qualified_application(&self) -> &QualifiedApplication {
         &self.session.qualified_application
     }
+
+    /// Card-advertised PIN/PUK length constraints captured at session open.
+    #[must_use]
+    pub const fn lengths(&self) -> Option<&CardPinLengths> {
+        self.session.lengths.as_ref()
+    }
 }
 
 /// Pre-activation card context for [`activate`] and [`probe_activation_gate`].
@@ -730,6 +740,8 @@ pub struct ActivationCardContext {
     pub model: Option<FineidCardModel>,
     /// Discovered Estonian qualified-signature application location.
     pub qualified_application: QualifiedApplication,
+    /// Card-advertised PIN/PUK length constraints captured at session open.
+    pub lengths: Option<CardPinLengths>,
 }
 
 impl ActivationCardContext {
@@ -824,6 +836,7 @@ pub fn establish_card_session<B: CardOpsBackend>(
     };
 
     let qualified_application = discover_qualified_application(&mut transport, numbering)?;
+    let lengths = transport.read_card_pin_lengths_with_scheme(numbering).ok();
 
     Ok(BoundCardSession {
         reader_id,
@@ -834,6 +847,7 @@ pub fn establish_card_session<B: CardOpsBackend>(
         validity_start,
         scheme,
         qualified_application,
+        lengths,
     })
 }
 
@@ -1084,6 +1098,15 @@ pub fn probe_change_gate<B: CardOpsBackend>(
     Ok(status)
 }
 
+/// Counter-safe pre-prompt summary returned by [`probe_unblock_gate_for_slot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnblockGateReport {
+    /// PUK status that cleared the retry floor.
+    pub puk_status: PinStatus,
+    /// Current counter-safe status of the target PIN slot, if readable.
+    pub target_status: Option<PinStatus>,
+}
+
 /// Runs the counter-safe pre-prompt gate for [`unblock_pin`] on a read-only
 /// session so callers can refuse a PUK at the retry floor before prompting for
 /// the PUK and replacement PIN.
@@ -1108,6 +1131,39 @@ pub fn probe_unblock_gate<B: CardOpsBackend>(
     check_retry_floor_with_scheme(FlooredCredential::Puk, status, ctx.numbering())
         .map_err(CardPinError::RetryFloor)?;
     Ok(status)
+}
+
+/// As [`probe_unblock_gate`], also reporting the target PIN slot's current
+/// counter-safe status in the same read session (for CLI informational notes
+/// when the target PIN is not currently locked).
+///
+/// # Errors
+/// As [`probe_unblock_gate`].
+pub fn probe_unblock_gate_for_slot<B: CardOpsBackend>(
+    backend: &B,
+    ctx: &PinManagementCardContext,
+    slot: PinManageSlot,
+) -> Result<UnblockGateReport, CardPinError> {
+    let mut transport = backend
+        .open_exclusive(ctx.reader_id(), ReaderAccessCap::Read)
+        .map_err(B::map_error)?;
+    transport
+        .select_pkcs15_application()
+        .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
+    re_verify_session(&mut transport, ctx.bound_serial())?;
+    let puk_status = transport
+        .probe_puk_status_with_scheme(ctx.numbering())
+        .unwrap_or(PinStatus::NoInfo);
+    check_retry_floor_with_scheme(FlooredCredential::Puk, puk_status, ctx.numbering())
+        .map_err(CardPinError::RetryFloor)?;
+    select_pin2_application_if_needed(&mut transport, ctx, slot.as_pin_slot())?;
+    let target_status = transport
+        .pin_status_with_scheme(ctx.numbering(), slot.as_pin_slot())
+        .ok();
+    Ok(UnblockGateReport {
+        puk_status,
+        target_status,
+    })
 }
 
 /// Rotates Basic PIN 1 or Signature PIN 2 inside a single transactional PIN

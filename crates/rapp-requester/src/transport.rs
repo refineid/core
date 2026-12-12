@@ -32,6 +32,12 @@ const FRAME_COMPLETION_LIMIT: Duration =
 /// Bytes in the frame length prefix of the byte-stream framing.
 const LENGTH_PREFIX_BYTES: usize = 2;
 
+/// Maximum socket read timeout slice when a [`crate::engine::Withdrawal`] is
+/// attached to [`TcpFrameTransport`], so a caller withdrawing from remote use
+/// (for instance `C_Finalize` stopping a worker thread) never sits in a
+/// multi-second blocking receive.
+const WITHDRAWAL_READ_SLICE: Duration = Duration::from_millis(200);
+
 /// Why a frame could not be moved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransportError {
@@ -204,6 +210,8 @@ impl refineid_rapp::FrameTransport for MemoryTransport {
 pub struct TcpFrameTransport {
     stream: TcpStream,
     candidate_id: String,
+    receive_deadline: Duration,
+    withdrawal: Option<crate::engine::Withdrawal>,
 }
 
 impl TcpFrameTransport {
@@ -223,7 +231,28 @@ impl TcpFrameTransport {
         Ok(Self {
             stream,
             candidate_id: candidate_id.to_owned(),
+            receive_deadline,
+            withdrawal: None,
         })
+    }
+
+    /// Attaches a [`crate::engine::Withdrawal`] so blocking receives poll in
+    /// bounded slices and return [`TransportError::TimedOut`] promptly once
+    /// raised.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the bounded socket read timeout cannot be applied.
+    pub fn set_withdrawal(
+        &mut self,
+        withdrawal: crate::engine::Withdrawal,
+    ) -> Result<(), TransportError> {
+        let slice = self.receive_deadline.min(WITHDRAWAL_READ_SLICE);
+        self.stream
+            .set_read_timeout(Some(slice))
+            .map_err(|_| TransportError::Failed)?;
+        self.withdrawal = Some(withdrawal);
+        Ok(())
     }
 }
 
@@ -241,27 +270,44 @@ impl FrameTransport for TcpFrameTransport {
     }
 
     fn receive_frame(&mut self) -> Result<Vec<u8>, TransportError> {
+        let started = std::time::Instant::now();
         let mut began = None;
         let mut prefix = [0u8; LENGTH_PREFIX_BYTES];
-        read_exact_classified(&mut self.stream, &mut prefix, &mut began)?;
+        read_exact_classified(
+            &mut self.stream,
+            &mut prefix,
+            &mut began,
+            started,
+            self.receive_deadline,
+            self.withdrawal.as_ref(),
+        )?;
         let length = usize::from(u16::from_be_bytes(prefix));
         if length == 0 {
             return Err(TransportError::Failed);
         }
         let mut frame = vec![0u8; length];
-        read_exact_classified(&mut self.stream, &mut frame, &mut began)?;
+        read_exact_classified(
+            &mut self.stream,
+            &mut frame,
+            &mut began,
+            started,
+            self.receive_deadline,
+            self.withdrawal.as_ref(),
+        )?;
         Ok(frame)
     }
 
     fn set_receive_deadline(&mut self, deadline: Duration) -> Result<Duration, TransportError> {
-        let replaced = self
-            .stream
-            .read_timeout()
-            .map_err(|_| TransportError::Failed)?
-            .unwrap_or(deadline);
+        let replaced = self.receive_deadline;
+        let socket_timeout = if self.withdrawal.is_some() {
+            deadline.min(WITHDRAWAL_READ_SLICE)
+        } else {
+            deadline
+        };
         self.stream
-            .set_read_timeout(Some(deadline))
+            .set_read_timeout(Some(socket_timeout))
             .map_err(|_| TransportError::Failed)?;
+        self.receive_deadline = deadline;
         Ok(replaced)
     }
 
@@ -314,9 +360,15 @@ fn read_exact_classified(
     stream: &mut TcpStream,
     buffer: &mut [u8],
     began: &mut Option<std::time::Instant>,
+    started: std::time::Instant,
+    receive_deadline: Duration,
+    withdrawal: Option<&crate::engine::Withdrawal>,
 ) -> Result<(), TransportError> {
     let mut filled = 0;
     while filled < buffer.len() {
+        if withdrawal.is_some_and(crate::engine::Withdrawal::raised) {
+            return Err(TransportError::TimedOut);
+        }
         match stream.read(&mut buffer[filled..]) {
             Ok(0) => {
                 return Err(if began.is_none() {
@@ -333,8 +385,14 @@ fn read_exact_classified(
                 if error.kind() == std::io::ErrorKind::WouldBlock
                     || error.kind() == std::io::ErrorKind::TimedOut =>
             {
+                if withdrawal.is_some_and(crate::engine::Withdrawal::raised) {
+                    return Err(TransportError::TimedOut);
+                }
                 match began {
-                    None => return Err(TransportError::TimedOut),
+                    None if withdrawal.is_none() || started.elapsed() >= receive_deadline => {
+                        return Err(TransportError::TimedOut);
+                    }
+                    None => {}
                     Some(start) if start.elapsed() >= FRAME_COMPLETION_LIMIT => {
                         return Err(TransportError::Failed);
                     }
@@ -431,5 +489,31 @@ mod tests {
             left.send_frame(&oversized),
             Err(TransportError::OversizedFrame)
         );
+    }
+
+    #[test]
+    fn withdrawal_interrupts_long_tcp_receive_promptly() {
+        const LONG_DEADLINE: Duration = Duration::from_secs(30);
+        const RAISE_DELAY: Duration = Duration::from_millis(60);
+        const MAX_WAKE_WAIT: Duration = Duration::from_secs(2);
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let _client =
+            TcpStream::connect(listener.local_addr().expect("local addr")).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        let mut transport = TcpFrameTransport::new(server, "t-3", LONG_DEADLINE).expect("server");
+        let withdrawal = crate::engine::Withdrawal::new();
+        transport
+            .set_withdrawal(withdrawal.clone())
+            .expect("attach withdrawal");
+
+        let trigger = std::thread::spawn(move || {
+            std::thread::sleep(RAISE_DELAY);
+            withdrawal.raise();
+        });
+        let started = std::time::Instant::now();
+        assert_eq!(transport.receive_frame(), Err(TransportError::TimedOut));
+        assert!(started.elapsed() < MAX_WAKE_WAIT);
+        trigger.join().expect("trigger thread");
     }
 }

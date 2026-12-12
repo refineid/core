@@ -181,6 +181,130 @@ where
     })
 }
 
+/// Enumerates every card-present contact reader carrying a FINEID or Estonian
+/// eID PKCS#15 application, paired with its best-effort [`CredentialIdentity`].
+///
+/// Non-PKCS#15 tokens (such as CCID security keys) are skipped. When `filter`
+/// is given, only matching reader names are returned.
+///
+/// # Errors
+/// Returns [`ReaderPickError`] when no readers, no cards, no FINEID/EstEID
+/// cards, or no readers matching `filter` are found.
+pub fn enumerate_fineid_readers<B: ReaderBackend>(
+    backend: &B,
+    filter: Option<&ReaderFilter>,
+) -> Result<Vec<FineidReaderPick>, ReaderPickError>
+where
+    B::Error: fmt::Display,
+{
+    let readers = backend
+        .enumerate()
+        .map_err(|_backend_err| ReaderPickError::NoReaders)?;
+    if readers.is_empty() {
+        return Err(ReaderPickError::NoReaders);
+    }
+    let present: Vec<ReaderInfo> = readers.into_iter().filter(|r| r.card_present).collect();
+    if present.is_empty() {
+        return Err(ReaderPickError::NoCardPresent);
+    }
+
+    let mut all_names: Vec<String> = Vec::with_capacity(present.len());
+    let mut probed: Vec<FineidReaderPick> = Vec::with_capacity(present.len());
+    for info in &present {
+        all_names.push(info.id.as_str().to_owned());
+        if let Some(identity) = probe_fineid_identity(backend, &info.id) {
+            probed.push(FineidReaderPick {
+                reader_id: info.id.clone(),
+                identity,
+            });
+        }
+    }
+    if probed.is_empty() {
+        return Err(ReaderPickError::NoFineidCard {
+            available: all_names,
+        });
+    }
+
+    let Some(f) = filter else {
+        return Ok(probed);
+    };
+    let needle = f.as_str();
+    let matched: Vec<FineidReaderPick> = probed
+        .iter()
+        .filter(|pick| pick.reader_id.as_str().contains(needle))
+        .cloned()
+        .collect();
+    if matched.is_empty() {
+        return Err(ReaderPickError::NoMatchingReader {
+            filter: needle.to_owned(),
+            available: probed
+                .into_iter()
+                .map(|pick| pick.reader_id.as_str().to_owned())
+                .collect(),
+        });
+    }
+    Ok(matched)
+}
+
+/// Enumerates every card-present contactless reader serving `EF.CardAccess`
+/// pre-PACE.
+///
+/// # Errors
+/// Returns [`ReaderPickError`] when no readers, no cards, no `EF.CardAccess`
+/// cards, or no readers matching `filter` are found.
+pub fn enumerate_contactless_readers<B: ReaderBackend>(
+    backend: &B,
+    filter: Option<&ReaderFilter>,
+) -> Result<Vec<ReaderId>, ReaderPickError>
+where
+    B::Error: fmt::Display,
+{
+    let readers = backend
+        .enumerate()
+        .map_err(|_backend_err| ReaderPickError::NoReaders)?;
+    if readers.is_empty() {
+        return Err(ReaderPickError::NoReaders);
+    }
+    let present: Vec<ReaderInfo> = readers.into_iter().filter(|r| r.card_present).collect();
+    if present.is_empty() {
+        return Err(ReaderPickError::NoCardPresent);
+    }
+
+    let mut all_names: Vec<String> = Vec::with_capacity(present.len());
+    let mut candidates: Vec<ReaderId> = Vec::with_capacity(present.len());
+    for info in &present {
+        all_names.push(info.id.as_str().to_owned());
+        if probe_card_access(backend, &info.id) {
+            candidates.push(info.id.clone());
+        }
+    }
+    if candidates.is_empty() {
+        return Err(ReaderPickError::NoFineidCard {
+            available: all_names,
+        });
+    }
+
+    let Some(f) = filter else {
+        return Ok(candidates);
+    };
+    let needle = f.as_str();
+    let matched: Vec<ReaderId> = candidates
+        .iter()
+        .filter(|id| id.as_str().contains(needle))
+        .cloned()
+        .collect();
+    if matched.is_empty() {
+        return Err(ReaderPickError::NoMatchingReader {
+            filter: needle.to_owned(),
+            available: candidates
+                .into_iter()
+                .map(|id| id.as_str().to_owned())
+                .collect(),
+        });
+    }
+    Ok(matched)
+}
+
 /// Probes one reader by opening a read session, reading `EF.TokenInfo`, and
 /// reading the authentication certificate on a best-effort basis.
 fn probe_fineid_identity<B: ReaderBackend>(

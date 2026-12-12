@@ -18,6 +18,7 @@ pub mod can;
 pub mod card_access;
 #[cfg(test)]
 mod channel_tests;
+pub mod chip_auth;
 pub mod commands;
 pub(crate) mod crypto;
 pub mod handshake;

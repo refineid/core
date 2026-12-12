@@ -105,6 +105,9 @@ impl SignatureAlgRef {
     /// SHA-384 (high nibble 5) with ECDSA (low nibble 4): the newer
     /// P-384 key's reference (FINEID S4-1 v4.2 section 4.2).
     pub const SHA384_ECDSA: Self = Self { byte: 0x54 };
+    /// SHA-512 (high nibble 6) with ECDSA (low nibble 4): the P-384 key
+    /// signing a SHA-512 digest, required by Web eID relying parties.
+    pub const SHA512_ECDSA: Self = Self { byte: 0x64 };
     /// SHA-256 (high nibble 4) with ECDSA (low nibble 4): the P-384 key
     /// signing a SHA-256 digest, required by some relying parties.
     pub const SHA256_ECDSA: Self = Self { byte: 0x44 };

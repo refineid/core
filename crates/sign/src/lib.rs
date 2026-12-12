@@ -1007,6 +1007,25 @@ impl<T: CardTransport> SigningKey<'_, T> {
         Ok(Signature::from_card_bytes(bytes)?)
     }
 
+    /// Sign a SHA-512 digest with a P-384 key, returning the raw ECDSA
+    /// `r || s` signature.
+    ///
+    /// # Errors
+    ///
+    /// Any stage failure, or a signature length other than
+    /// [`ECDSA_P384_SIG_BYTES`].
+    pub fn sign_prehashed_sha512_ecdsa(
+        self,
+        digest: [u8; SHA512_LEN],
+    ) -> Result<Signature<EcdsaP384>, SignError<T::Error>> {
+        let bytes = self.drive_chain(
+            SignatureAlgRef::SHA512_ECDSA,
+            ExternalHashValue::Sha512(digest),
+            expected_length_le(ECDSA_P384_SIG_BYTES),
+        )?;
+        Ok(Signature::from_card_bytes(bytes)?)
+    }
+
     /// Drive the resolved signing chain end to end and return the raw
     /// signature bytes: MSE:Set, then either PSO:HASH plus an empty
     /// PSO:CDS (citizen and EstEID 2025) or a single inline-digest
