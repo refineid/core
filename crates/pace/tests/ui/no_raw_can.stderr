@@ -1,4 +1,4 @@
-error[E0599]: no method named `as_bytes` found for struct `Can` in the current scope
+error[E0599]: no method named `as_bytes` found for struct `Can<K>` in the current scope
  --> tests/ui/no_raw_can.rs:6:17
   |
 6 |     let _ = can.as_bytes();

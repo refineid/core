@@ -23,13 +23,13 @@ pub use aod::{
 pub use chip_serial::{ChipSerial, PrintedSerial, derive_printed_serial, render_chip_serial};
 pub use directory::{
     ApplicationDirectory, ApplicationDirectoryEntry, ApplicationDirectoryRead, ApplicationLabel,
-    AuthenticationCredentialLookup, CertificateDirectory, CertificateDirectoryEntry,
-    CertificateDirectoryRead, CertificateRead, Credential, CredentialDirectory,
-    CredentialPairingError, DerCertificate, DirectoryLookup, DiscoveredAuthenticationProfile,
-    DiscoveredQualifiedSignatureProfile, EF_DIR_FID, EF_ODF_FID, ESTONIAN_EID_APPLICATION_LABEL,
-    EmptyApplicationLabel, FileContent, FileEnd, KeyReference, KeyUsageFlags, ObjectClass,
-    ObjectDirectory, ObjectDirectoryEntry, ObjectDirectoryLocation, ObjectDirectoryRead,
-    ObjectIdentifier, ObjectLabel, PathSlice, Pkcs15Path, PrivateKeyDirectory,
+    AuthenticationCredentialLookup, AuthenticationKeyReference, CertificateDirectory,
+    CertificateDirectoryEntry, CertificateDirectoryRead, CertificateRead, Credential,
+    CredentialDirectory, CredentialPairingError, DerCertificate, DirectoryLookup,
+    DiscoveredAuthenticationProfile, DiscoveredQualifiedSignatureProfile, EF_DIR_FID, EF_ODF_FID,
+    ESTONIAN_EID_APPLICATION_LABEL, EmptyApplicationLabel, FileContent, FileEnd, KeyReference,
+    KeyUsageFlags, ObjectClass, ObjectDirectory, ObjectDirectoryEntry, ObjectDirectoryLocation,
+    ObjectDirectoryRead, ObjectIdentifier, ObjectLabel, PathSlice, Pkcs15Path, PrivateKeyDirectory,
     PrivateKeyDirectoryEntry, PrivateKeyDirectoryRead, QualifiedKeyReference,
     QualifiedSignatureCredentialLookup,
 };

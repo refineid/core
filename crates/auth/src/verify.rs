@@ -161,6 +161,14 @@ pub enum AodPinParametersError {
         /// The `storedLength` published by the card.
         stored_length: u8,
     },
+    /// The EF.AOD `PasswordObject` carries the wrong credential role
+    /// (for example, an `unblockingPassword` PUK object handed to a PIN
+    /// parameter builder, or a PIN object handed to a PUK parameter
+    /// builder).
+    WrongRole {
+        /// The role required by the requested [`CardPinParameters`] type.
+        expected: CredentialRole,
+    },
 }
 
 impl fmt::Display for AodPinParametersError {
@@ -176,39 +184,103 @@ impl fmt::Display for AodPinParametersError {
                 f,
                 "EF.AOD storedLength {stored_length} is incompatible with accepted length bounds"
             ),
+            Self::WrongRole { expected } => write!(
+                f,
+                "EF.AOD password object role does not match expected {expected:?}"
+            ),
         }
     }
 }
 
 impl core::error::Error for AodPinParametersError {}
 
-/// Validated card-side wire parameters for one PIN or PUK object,
-/// derived from the card's parsed EF.AOD [`PasswordObject`].
+mod parameter_role_sealed {
+    pub trait Sealed {}
+}
+
+/// Sealed marker trait binding [`CardPinParameters`] to a single
+/// credential role at the type level so a PUK parameter object cannot be
+/// handed to a PIN verify/change function (or vice versa).
+pub trait PinParameterRole: parameter_role_sealed::Sealed + Copy + core::fmt::Debug {
+    /// The credential role represented by this marker.
+    const ROLE: CredentialRole;
+
+    /// Whether `object` is permitted for this role (`unblockingPassword`
+    /// separates PUK from PIN 1 / PIN 2).
+    #[must_use]
+    fn accepts(object: &PasswordObject) -> bool;
+}
+
+/// Type-level role marker for authentication PIN 1 parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CardPinParameters {
+pub struct Pin1Role;
+impl parameter_role_sealed::Sealed for Pin1Role {}
+impl PinParameterRole for Pin1Role {
+    const ROLE: CredentialRole = CredentialRole::Pin1;
+
+    fn accepts(object: &PasswordObject) -> bool {
+        !object.flags().unblocking_password()
+    }
+}
+
+/// Type-level role marker for qualified-signature PIN 2 parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pin2Role;
+impl parameter_role_sealed::Sealed for Pin2Role {}
+impl PinParameterRole for Pin2Role {
+    const ROLE: CredentialRole = CredentialRole::Pin2;
+
+    fn accepts(object: &PasswordObject) -> bool {
+        !object.flags().unblocking_password()
+    }
+}
+
+/// Type-level role marker for unblocking PUK parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PukRole;
+impl parameter_role_sealed::Sealed for PukRole {}
+impl PinParameterRole for PukRole {
+    const ROLE: CredentialRole = CredentialRole::Puk;
+
+    fn accepts(object: &PasswordObject) -> bool {
+        object.flags().unblocking_password()
+    }
+}
+
+/// Validated card-side wire parameters for one PIN or PUK object,
+/// derived from the card's parsed EF.AOD [`PasswordObject`] and bound at
+/// the type level to its [`PinParameterRole`] (`Pin1Role`, `Pin2Role`, or
+/// `PukRole`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardPinParameters<R: PinParameterRole = Pin1Role> {
     scheme: PinReferenceScheme,
     reference: u8,
     lengths: PasswordLengthRange,
     encoding: PinBlockEncoding,
+    _role: core::marker::PhantomData<R>,
 }
 
-impl CardPinParameters {
+impl<R: PinParameterRole> CardPinParameters<R> {
     /// Validate a parsed EF.AOD [`PasswordObject`] into wire-ready
-    /// credential parameters for `scheme`.
+    /// credential parameters for `scheme` and role `R`.
     ///
-    /// Fails closed if `needs-padding` is set without `padChar`, if
-    /// `needs-padding` is clear while `padChar` is present, or if a
-    /// padded `storedLength` is zero, shorter than `lengths.max()`, or
-    /// above [`MAX_PADDED_PIN_BLOCK_LENGTH`].
+    /// Fails closed if `object`'s `unblockingPassword` flag disagrees with
+    /// `R`, if `needs-padding` is set without `padChar`, if `needs-padding`
+    /// is clear while `padChar` is present, or if a padded `storedLength`
+    /// is zero, shorter than `lengths.max()`, or above
+    /// [`MAX_PADDED_PIN_BLOCK_LENGTH`].
     ///
     /// # Errors
     ///
-    /// [`AodPinParametersError`] on missing, conflicting, or
-    /// out-of-bounds padding attributes.
+    /// [`AodPinParametersError`] on role mismatch or missing, conflicting,
+    /// or out-of-bounds padding attributes.
     pub fn from_aod(
         scheme: PinReferenceScheme,
         object: &PasswordObject,
     ) -> Result<Self, AodPinParametersError> {
+        if !R::accepts(object) {
+            return Err(AodPinParametersError::WrongRole { expected: R::ROLE });
+        }
         let encoding = if object.flags().needs_padding() {
             let Some(pad) = PinPadByte::from_password_object(object) else {
                 return Err(AodPinParametersError::MissingPadChar);
@@ -237,6 +309,7 @@ impl CardPinParameters {
             reference: object.reference(),
             lengths: object.lengths(),
             encoding,
+            _role: core::marker::PhantomData,
         })
     }
 
@@ -438,6 +511,10 @@ pub enum AuthError<E> {
         /// The PIN slot that cannot be addressed in this context.
         slot: PinSlot,
     },
+    /// The caller supplied a new PIN during card activation for a slot that
+    /// is not awaiting activation; refused rather than silently skipping
+    /// the caller's PIN.
+    PinNotAwaitingActivation(PinSlot),
 }
 
 impl<E: core::fmt::Display> core::fmt::Display for AuthError<E> {
@@ -453,6 +530,9 @@ impl<E: core::fmt::Display> core::fmt::Display for AuthError<E> {
             }
             Self::UnsupportedSlot { scheme, slot } => {
                 write!(f, "auth: {slot:?} is not supported under {scheme:?}")
+            }
+            Self::PinNotAwaitingActivation(slot) => {
+                write!(f, "auth: {slot:?} is not awaiting activation")
             }
         }
     }
@@ -965,7 +1045,7 @@ pub trait PinOps: CardTransport {
     /// floor refuses the attempt, or transport / command failures.
     fn verify_pin1_with_parameters(
         &mut self,
-        parameters: &CardPinParameters,
+        parameters: &CardPinParameters<Pin1Role>,
         pin: Pin1,
     ) -> Result<VerifyOutcome, AuthError<Self::Error>>
     where
@@ -994,9 +1074,9 @@ pub trait PinOps: CardTransport {
     /// # Errors
     ///
     /// [`AuthError`] on a transport failure or state transition.
-    fn pin_status_for_parameters(
+    fn pin_status_for_parameters<R: PinParameterRole>(
         &mut self,
-        parameters: &CardPinParameters,
+        parameters: &CardPinParameters<R>,
     ) -> Result<PinStatus, AuthError<Self::Error>>
     where
         Self: Sized,
@@ -1699,8 +1779,8 @@ mod profile_pad_tests {
         use refineid_pkcs15::AuthenticationObjects;
 
         use super::{
-            AodPinParametersError, CardPinParameters, PinBlockEncoding, PinOps, VERIFY_INS,
-            VERIFY_P1, VerifyOutcome,
+            AodPinParametersError, CardPinParameters, Pin1Role, PinBlockEncoding, PinOps, PukRole,
+            VERIFY_INS, VERIFY_P1, VerifyOutcome,
         };
         use crate::credentials::{Pin1, UnvalidatedSecret};
 
@@ -1765,14 +1845,20 @@ mod profile_pad_tests {
         // needs-padding without padChar must fail closed.
         let missing_pad = build_aod(NEEDS_PADDING_FLAGS, CUSTOM_MIN, CUSTOM_STORED, None);
         assert_eq!(
-            CardPinParameters::from_aod(PinReferenceScheme::Estonian, &missing_pad.passwords()[0]),
+            CardPinParameters::<Pin1Role>::from_aod(
+                PinReferenceScheme::Estonian,
+                &missing_pad.passwords()[0]
+            ),
             Err(AodPinParametersError::MissingPadChar)
         );
 
         // needs-padding clear with padChar present must fail closed.
         let conflicting = build_aod(BARE_FLAGS, CUSTOM_MIN, CUSTOM_STORED, Some(CUSTOM_PAD));
         assert_eq!(
-            CardPinParameters::from_aod(PinReferenceScheme::Estonian, &conflicting.passwords()[0]),
+            CardPinParameters::<Pin1Role>::from_aod(
+                PinReferenceScheme::Estonian,
+                &conflicting.passwords()[0]
+            ),
             Err(AodPinParametersError::ConflictingPaddingFlags)
         );
 
@@ -1784,7 +1870,10 @@ mod profile_pad_tests {
             Some(CUSTOM_PAD),
         );
         assert_eq!(
-            CardPinParameters::from_aod(PinReferenceScheme::Estonian, &oversized.passwords()[0]),
+            CardPinParameters::<Pin1Role>::from_aod(
+                PinReferenceScheme::Estonian,
+                &oversized.passwords()[0]
+            ),
             Err(AodPinParametersError::InvalidStoredLength {
                 stored_length: OVERSIZED_STORED,
             })
@@ -1792,9 +1881,11 @@ mod profile_pad_tests {
 
         // Bare (unpadded) EF.AOD object produces Bare encoding.
         let bare = build_aod(BARE_FLAGS, CUSTOM_MIN, CUSTOM_STORED, None);
-        let bare_params =
-            CardPinParameters::from_aod(PinReferenceScheme::Organizational, &bare.passwords()[0])
-                .expect("bare AOD object builds parameters");
+        let bare_params = CardPinParameters::<Pin1Role>::from_aod(
+            PinReferenceScheme::Organizational,
+            &bare.passwords()[0],
+        )
+        .expect("bare AOD object builds parameters");
         assert_eq!(bare_params.encoding(), PinBlockEncoding::Bare);
 
         // Custom stored length (8) + custom padChar (FF) + custom reference (84).
@@ -1804,9 +1895,41 @@ mod profile_pad_tests {
             CUSTOM_STORED,
             Some(CUSTOM_PAD),
         );
-        let params =
-            CardPinParameters::from_aod(PinReferenceScheme::Estonian, &custom.passwords()[0])
-                .expect("valid padded AOD object builds parameters");
+        let params = CardPinParameters::<Pin1Role>::from_aod(
+            PinReferenceScheme::Estonian,
+            &custom.passwords()[0],
+        )
+        .expect("valid padded AOD object builds parameters");
+
+        // Role mismatch: a PUK object (unblockingPassword bit set)
+        // must fail Pin1Role and succeed PukRole; a PIN object must fail PukRole.
+        const UNBLOCKING_BARE_FLAGS: &[u8] = &[0x00, 0x02];
+        let puk_aod = build_aod(UNBLOCKING_BARE_FLAGS, CUSTOM_MIN, CUSTOM_STORED, None);
+        assert_eq!(
+            CardPinParameters::<Pin1Role>::from_aod(
+                PinReferenceScheme::Organizational,
+                &puk_aod.passwords()[0],
+            ),
+            Err(AodPinParametersError::WrongRole {
+                expected: crate::credentials::CredentialRole::Pin1,
+            })
+        );
+        assert!(
+            CardPinParameters::<PukRole>::from_aod(
+                PinReferenceScheme::Organizational,
+                &puk_aod.passwords()[0],
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            CardPinParameters::<PukRole>::from_aod(
+                PinReferenceScheme::Organizational,
+                &bare.passwords()[0],
+            ),
+            Err(AodPinParametersError::WrongRole {
+                expected: crate::credentials::CredentialRole::Puk,
+            })
+        );
 
         struct Recorder {
             plain: Option<Vec<u8>>,

@@ -46,9 +46,9 @@ use refineid_pcsc::{
 };
 use refineid_pkcs15::Pkcs15Ops as _;
 use refineid_pkcs15::{
-    CertSlot, DF_ESTONIAN_AWP_FID, DF_ESTONIAN_QSCD_FID, EF_ESTONIAN_2025_AUTH_CERT_FID,
-    EF_ESTONIAN_2025_SIGN_CERT_FID, KeyReference, PKCS15_AID, Pkcs15Error, QualifiedKeyReference,
-    UnvalidatedCertificate,
+    AuthenticationKeyReference, CertSlot, DF_ESTONIAN_AWP_FID, DF_ESTONIAN_QSCD_FID,
+    EF_ESTONIAN_2025_AUTH_CERT_FID, EF_ESTONIAN_2025_SIGN_CERT_FID, PKCS15_AID, Pkcs15Error,
+    QualifiedKeyReference, UnvalidatedCertificate,
 };
 use refineid_sign::{
     KeyRef, QualifiedUnlockError, SignError, SignOps as _, SignScheme, SigningKey,
@@ -349,7 +349,7 @@ fn resolve_pin_reference_scheme<T: CardTransport>(
 /// authentication reference can never reach a qualified unlock path.
 #[derive(Debug, Clone, Copy)]
 enum SlotKeyReference {
-    Auth(KeyReference),
+    Auth(AuthenticationKeyReference),
     Qualified(QualifiedKeyReference),
 }
 

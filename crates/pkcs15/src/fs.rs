@@ -354,6 +354,9 @@ where
             return Ok(());
         }
         last = response.status_word();
+        if stops_select_fallback(last) {
+            return Err(Pkcs15Error::Status(last));
+        }
     }
     Err(Pkcs15Error::Status(last))
 }
@@ -1189,7 +1192,7 @@ pub trait Pkcs15Ops: CardTransport {
         Ok(DiscoveredAuthenticationProfile::new(
             aid.clone(),
             auth_cert_path,
-            auth_key_reference,
+            crate::directory::AuthenticationKeyReference::of(auth_key_reference),
             aod_path,
             pin1_auth_id,
             pin1,

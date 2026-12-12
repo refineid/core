@@ -27,7 +27,9 @@ pub mod secure_messaging;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 
-pub use can::{CAN_DIGITS, Can, CanError, UnvalidatedCan};
+pub use can::{
+    CAN_DIGITS, Can, CanCardType, CanError, Organisation, Personal, UnknownCan, UnvalidatedCan,
+};
 pub use card_access::{
     CardAccess, CardAccessError, EF_CARD_ACCESS_FID, PaceDomain, PaceInfo, PaceMapping,
     UnvalidatedCardAccess, read_card_access,

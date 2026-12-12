@@ -1003,6 +1003,35 @@ impl QualifiedKeyReference {
     }
 }
 
+/// MSE:SET key reference proven by PKCS#15 directory discovery to belong
+/// to the card's unique authentication private key (`sign` set,
+/// `nonRepudiation` clear).
+///
+/// Constructible only inside this crate from a validated
+/// [`DiscoveredAuthenticationProfile`], preventing qualified-signature
+/// key references from bypassing the PIN 2 typestate via
+/// `authentication_key_with_reference`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthenticationKeyReference(KeyReference);
+
+impl AuthenticationKeyReference {
+    pub(crate) const fn of(reference: KeyReference) -> Self {
+        Self(reference)
+    }
+
+    /// The underlying PKCS#15 [`KeyReference`].
+    #[must_use]
+    pub const fn key_reference(self) -> KeyReference {
+        self.0
+    }
+
+    /// The key-reference wire byte.
+    #[must_use]
+    pub const fn as_u8(self) -> u8 {
+        self.0.as_u8()
+    }
+}
+
 /// Key-usage bits from `CommonKeyAttributes.usage` (PKCS#15 v1.1 section
 /// 6.1.9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1125,6 +1154,20 @@ impl PrivateKeyDirectoryEntry {
     #[must_use]
     pub const fn label(&self) -> Option<&ObjectLabel> {
         self.label.as_ref()
+    }
+
+    /// MSE:SET key reference when present and proven to be an
+    /// authentication key (`sign` set, `nonRepudiation` clear).
+    #[must_use]
+    pub const fn authentication_key_reference(&self) -> Option<AuthenticationKeyReference> {
+        if self.usage.is_authentication() {
+            match self.key_reference {
+                Some(reference) => Some(AuthenticationKeyReference::of(reference)),
+                None => None,
+            }
+        } else {
+            None
+        }
     }
 
     /// `CommonObjectAttributes.authId`, linking this private key to the
@@ -1361,47 +1404,29 @@ impl CredentialDirectory {
         certificates: &CertificateDirectory,
         keys: &PrivateKeyDirectory,
     ) -> Result<Self, CredentialPairingError> {
-        for (index, key) in keys.entries().iter().enumerate() {
-            if keys
-                .entries()
-                .iter()
-                .skip(index.saturating_add(1))
-                .any(|other| other.identifier() == key.identifier())
-            {
+        let mut key_by_id = std::collections::BTreeMap::new();
+        for key in keys.entries() {
+            if key_by_id.insert(key.identifier().as_bytes(), key).is_some() {
                 return Err(CredentialPairingError::DuplicateKey);
             }
         }
+        let mut seen_certs = std::collections::BTreeSet::new();
+        let mut seen_refs = std::collections::BTreeSet::new();
         let mut entries = Vec::with_capacity(certificates.entries().len());
-        for (index, certificate) in certificates.entries().iter().enumerate() {
-            if certificates
-                .entries()
-                .iter()
-                .skip(index.saturating_add(1))
-                .any(|other| other.identifier() == certificate.identifier())
-            {
+        for certificate in certificates.entries() {
+            if !seen_certs.insert(certificate.identifier().as_bytes()) {
                 return Err(CredentialPairingError::DuplicateCertificate);
             }
-            if let Some(key) = keys
-                .entries()
-                .iter()
-                .find(|key| key.identifier() == certificate.identifier())
-            {
+            if let Some(&key) = key_by_id.get(certificate.identifier().as_bytes()) {
+                if let Some(reference) = key.key_reference()
+                    && !seen_refs.insert(reference.as_u8())
+                {
+                    return Err(CredentialPairingError::DuplicateKeyReference);
+                }
                 entries.push(Credential {
                     certificate: certificate.clone(),
                     key: key.clone(),
                 });
-            }
-        }
-        for (index, credential) in entries.iter().enumerate() {
-            let Some(reference) = credential.key_reference() else {
-                continue;
-            };
-            if entries
-                .iter()
-                .skip(index.saturating_add(1))
-                .any(|other| other.key_reference() == Some(reference))
-            {
-                return Err(CredentialPairingError::DuplicateKeyReference);
             }
         }
         Ok(Self { entries })
@@ -1535,7 +1560,7 @@ impl DiscoveredQualifiedSignatureProfile {
 pub struct DiscoveredAuthenticationProfile {
     application_aid: Aid,
     auth_cert_path: Pkcs15Path,
-    auth_key_reference: KeyReference,
+    auth_key_reference: AuthenticationKeyReference,
     aod_path: Pkcs15Path,
     pin1_auth_id: ObjectIdentifier,
     pin1: PasswordObject,
@@ -1546,7 +1571,7 @@ impl DiscoveredAuthenticationProfile {
     pub(crate) const fn new(
         application_aid: Aid,
         auth_cert_path: Pkcs15Path,
-        auth_key_reference: KeyReference,
+        auth_key_reference: AuthenticationKeyReference,
         aod_path: Pkcs15Path,
         pin1_auth_id: ObjectIdentifier,
         pin1: PasswordObject,
@@ -1577,7 +1602,7 @@ impl DiscoveredAuthenticationProfile {
 
     /// MSE:SET key reference of the authentication private key.
     #[must_use]
-    pub const fn auth_key_reference(&self) -> KeyReference {
+    pub const fn auth_key_reference(&self) -> AuthenticationKeyReference {
         self.auth_key_reference
     }
 

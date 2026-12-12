@@ -157,7 +157,7 @@ pub trait PacePassword: sealed::Sealed {
 
 /// The seal and the crate-private view of a password.
 pub(crate) mod sealed {
-    use super::{Can, Pin1, Pin2, PinStatus, Puk};
+    use super::{Pin1, Pin2, PinStatus, Puk};
 
     /// Implemented only here, for the four PACE passwords.
     pub trait Sealed {
@@ -176,7 +176,7 @@ pub(crate) mod sealed {
     #[derive(Debug)]
     pub enum Password<'a> {
         /// The Card Access Number printed on a citizen card.
-        Can(&'a Can),
+        Can(&'a [u8; crate::can::CAN_DIGITS]),
         /// PIN 1 of an organizational card.
         Pin1(&'a Pin1),
         /// PIN 2 of an organizational card.
@@ -315,7 +315,7 @@ impl OpenedByPin2 {
     }
 }
 
-impl PacePassword for Can {
+impl<K> PacePassword for Can<K> {
     type OpenedBy = OpenedByCan;
 }
 
@@ -331,12 +331,12 @@ impl PacePassword for Puk {
     type OpenedBy = OpenedByPuk;
 }
 
-impl sealed::Sealed for Can {
+impl<K> sealed::Sealed for Can<K> {
     fn password(&self) -> Password<'_> {
-        Password::Can(self)
+        Password::Can(self.password_bytes())
     }
 
-    fn opened_by(&self, _counter: Option<PinStatus>) -> OpenedByCan {
+    fn opened_by(&self, _counter: Option<PinStatus>) -> <Can<K> as super::PacePassword>::OpenedBy {
         OpenedByCan(())
     }
 }
@@ -410,9 +410,7 @@ impl Password<'_> {
     /// or the PUK's key is derived inside the crate that owns it.
     fn key(&self) -> PasswordKey {
         match self {
-            Self::Can(can) => {
-                PasswordKey::Can(kdf_aes256(can.password_bytes(), KdfParam::Password))
-            }
+            Self::Can(bytes) => PasswordKey::Can(kdf_aes256(*bytes, KdfParam::Password)),
             Self::Pin1(pin) => PasswordKey::Credential(pin.pace_password_key()),
             Self::Pin2(pin) => PasswordKey::Credential(pin.pace_password_key()),
             Self::Puk(puk) => PasswordKey::Credential(puk.pace_password_key()),
@@ -1513,7 +1511,12 @@ mod tests {
         let suite = generic(PaceDomain::BrainpoolP384r1, &card_access);
         let mut card = HonestCard::<bp384::BrainpoolP384r1>::new(suite, PASSWORD_REF_CAN);
         let can = can();
-        let session = run(&mut card, &card_access, &Password::Can(&can)).expect("succeeds");
+        let session = run(
+            &mut card,
+            &card_access,
+            &Password::Can(can.password_bytes()),
+        )
+        .expect("succeeds");
         assert_eq!(card.exchanges, EXCHANGES_THROUGH_TOKENS);
         assert_eq!(session.ssc, Ssc::INITIAL);
         assert_eq!(
@@ -1734,7 +1737,7 @@ mod tests {
             let mut card = HonestCard::<p384::NistP384>::new(suite, password_ref);
             let (can, pin1, pin2) = (can(), pin1(), pin2());
             let password = match credential {
-                PasswordKind::Can => Password::Can(&can),
+                PasswordKind::Can => Password::Can(can.password_bytes()),
                 PasswordKind::Pin1 => Password::Pin1(&pin1),
                 PasswordKind::Pin2 => Password::Pin2(&pin2),
             };
@@ -1830,7 +1833,11 @@ mod tests {
         let mut card = HonestCard::<bp384::BrainpoolP384r1>::new(suite, PASSWORD_REF_CAN);
         card.mse_status = counter(TRIES_SUSPENDED);
         let can = can();
-        let result = run(&mut card, &card_access, &Password::Can(&can));
+        let result = run(
+            &mut card,
+            &card_access,
+            &Password::Can(can.password_bytes()),
+        );
         assert_eq!(card.exchanges, EXCHANGES_THROUGH_MSE);
         assert!(matches!(result, Err(PaceError::Status("MSE:Set AT", _))));
     }
@@ -1989,7 +1996,7 @@ mod tests {
         let can = can();
         let pin = pin1();
         assert_eq!(
-            Password::Can(&can).key().as_bytes(),
+            Password::Can(can.password_bytes()).key().as_bytes(),
             Password::Pin1(&pin).key().as_bytes()
         );
     }
@@ -2064,7 +2071,7 @@ mod tests {
         let result = run_pace_drawing(
             &mut peer,
             &access(citizen_card_access()),
-            &Password::Can(&can),
+            &Password::Can(can.password_bytes()),
             &mut super::rng::fill,
         )
         .map(|_session| ());
@@ -2231,9 +2238,13 @@ mod tests {
         let (state, shared_x) = mutual_auth_state();
         let mut transport = mutual_auth_transport(suite, &state, &shared_x, None);
         let can = can();
-        let session =
-            super::run_mutual_authentication(&mut transport, suite, &Password::Can(&can), state)
-                .expect("round succeeds");
+        let session = super::run_mutual_authentication(
+            &mut transport,
+            suite,
+            &Password::Can(can.password_bytes()),
+            state,
+        )
+        .expect("round succeeds");
         assert!(transport.called);
         assert_eq!(session.ssc, Ssc::INITIAL);
         assert_eq!(
@@ -2250,9 +2261,13 @@ mod tests {
         bad_token[0] = u8::MAX;
         let mut transport = mutual_auth_transport(suite, &state, &shared_x, Some(bad_token));
         let can = can();
-        let error =
-            super::run_mutual_authentication(&mut transport, suite, &Password::Can(&can), state)
-                .expect_err("a tampered token fails the check");
+        let error = super::run_mutual_authentication(
+            &mut transport,
+            suite,
+            &Password::Can(can.password_bytes()),
+            state,
+        )
+        .expect_err("a tampered token fails the check");
         assert!(matches!(error, PaceError::AuthMismatch));
     }
 
@@ -2266,9 +2281,13 @@ mod tests {
         let (state, shared_x) = mutual_auth_state();
         let mut transport = mutual_auth_transport(suite, &state, &shared_x, None);
         transport.response.body.push(TRAILING_OCTET);
-        let error =
-            super::run_mutual_authentication(&mut transport, suite, &Password::Can(&can), state)
-                .expect_err("trailing byte after outer DynamicAuthData must fail");
+        let error = super::run_mutual_authentication(
+            &mut transport,
+            suite,
+            &Password::Can(can.password_bytes()),
+            state,
+        )
+        .expect_err("trailing byte after outer DynamicAuthData must fail");
         assert!(matches!(
             error,
             PaceError::Ber(refineid_ber::BerError::TrailingBytes)
@@ -2282,9 +2301,13 @@ mod tests {
         inner_with_trailing.push(TRAILING_OCTET);
         transport.response.body =
             refineid_ber::tlv(TAG_DYNAMIC_AUTH, inner_with_trailing).expect("encodes");
-        let error =
-            super::run_mutual_authentication(&mut transport, suite, &Password::Can(&can), state)
-                .expect_err("trailing byte inside DynamicAuthData must fail");
+        let error = super::run_mutual_authentication(
+            &mut transport,
+            suite,
+            &Password::Can(can.password_bytes()),
+            state,
+        )
+        .expect_err("trailing byte inside DynamicAuthData must fail");
         assert!(matches!(
             error,
             PaceError::Ber(refineid_ber::BerError::TrailingBytes)

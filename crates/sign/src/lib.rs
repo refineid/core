@@ -50,7 +50,9 @@ use refineid_auth::{
     PinReferenceScheme, VerifyOutcome, check_retry_floor,
 };
 use refineid_pace::{OpenedByPin2, Pin2PresentationSpent, SmTransport};
-use refineid_pkcs15::{KeyReference, Pkcs15Error, Pkcs15Ops as _, QualifiedKeyReference};
+use refineid_pkcs15::{
+    AuthenticationKeyReference, KeyReference, Pkcs15Error, Pkcs15Ops as _, QualifiedKeyReference,
+};
 use zeroize::Zeroizing;
 
 use commands::{
@@ -589,16 +591,17 @@ pub trait SignOps: CardTransport {
     }
 
     /// The authentication key identified by a card's EF.PrKDF
-    /// [`KeyReference`], ready to sign one digest.
+    /// [`AuthenticationKeyReference`], ready to sign one digest.
     ///
     /// PIN 1 must already be verified in the card session. Taking the
-    /// typed [`KeyReference`] parsed from EF.PrKDF rather than a bare
-    /// byte lets MSE:SET follow re-keyed cards and future generations
-    /// without hardcoded key references.
+    /// role-typed [`AuthenticationKeyReference`] rather than a generic
+    /// [`KeyReference`] prevents qualified-signature key references from
+    /// bypassing the PIN 2 typestate while letting MSE:SET follow re-keyed
+    /// cards and future generations without hardcoded key references.
     fn authentication_key_with_reference(
         &mut self,
         scheme: SignScheme,
-        key_reference: KeyReference,
+        key_reference: AuthenticationKeyReference,
     ) -> SigningKey<'_, Self>
     where
         Self: Sized,
@@ -606,7 +609,7 @@ pub trait SignOps: CardTransport {
         SigningKey {
             transport: self,
             scheme,
-            key: KeyTarget::Directory(key_reference),
+            key: KeyTarget::Directory(key_reference.key_reference()),
         }
     }
 
@@ -1196,8 +1199,8 @@ mod tests {
         }
         .expect("PrKDF fixture must parse");
         let discovered = prkdf.entries()[0]
-            .key_reference()
-            .expect("PrKDF fixture carries key reference");
+            .authentication_key_reference()
+            .expect("PrKDF fixture carries authentication key reference");
         assert_eq!(discovered.as_u8(), REKEYED_AUTH_KEY_REF);
 
         let mut card = RecordingSignCard {

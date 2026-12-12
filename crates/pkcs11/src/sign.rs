@@ -26,7 +26,7 @@
 //! seam even though we do not ship a full-chain hardware mock.
 
 use refineid_apdu::CardTransport;
-use refineid_pkcs15::KeyReference;
+use refineid_pkcs15::AuthenticationKeyReference;
 use refineid_sign::{SignError, SignOps, SignScheme, Signature};
 
 use crate::ck::{
@@ -338,7 +338,7 @@ impl CardSignInput {
 pub(super) fn sign_with_card<T: CardTransport>(
     transport: &mut T,
     scheme: SignScheme,
-    key_reference: Option<KeyReference>,
+    key_reference: Option<AuthenticationKeyReference>,
     input: CardSignInput,
 ) -> Result<Vec<u8>, SignError<T::Error>> {
     let key = match key_reference {

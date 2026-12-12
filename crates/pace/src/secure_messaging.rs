@@ -622,6 +622,8 @@ impl<T: CardTransport> SmTransport<T, OpenedByPin2> {
 
 /// The channel only a PACE handshake with the PUK opens: the PIN resets
 /// of `refineid_auth::PukPaceChannelOps` run on it.
+impl<T: CardTransport> refineid_auth::pace_channel::sealed::Sealed for SmTransport<T, OpenedByPuk> {}
+
 impl<T: CardTransport> PukPaceChannel for SmTransport<T, OpenedByPuk> {
     fn puk_counter(&self) -> PinStatus {
         self.opened_by.counter()
@@ -640,6 +642,11 @@ impl<T: CardTransport> PukPaceChannel for SmTransport<T, OpenedByPuk> {
 /// presentation and the PIN 2 change of `refineid_auth::Pin2PaceChannelOps`
 /// run on it, floored on this record and never on a probe over secure
 /// messaging.
+impl<T: CardTransport> refineid_auth::pace_channel::sealed::Sealed
+    for SmTransport<T, OpenedByPin2>
+{
+}
+
 impl<T: CardTransport> Pin2PaceChannel for SmTransport<T, OpenedByPin2> {
     fn pin2_counter(&self) -> PinStatus {
         self.opened_by.counter()
@@ -660,6 +667,11 @@ impl<T: CardTransport> Pin2PaceChannel for SmTransport<T, OpenedByPin2> {
 
 /// The channel only a PACE handshake with PIN 1 opens: the PIN 1 change
 /// of `refineid_auth::Pin1PaceChannelOps` runs on it.
+impl<T: CardTransport> refineid_auth::pace_channel::sealed::Sealed
+    for SmTransport<T, OpenedByPin1>
+{
+}
+
 impl<T: CardTransport> Pin1PaceChannel for SmTransport<T, OpenedByPin1> {
     fn pin1_counter(&self) -> PinStatus {
         self.opened_by.counter()

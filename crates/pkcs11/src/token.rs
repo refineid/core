@@ -57,9 +57,8 @@ use refineid_doc_sign::verification::trusted_list::{
 };
 use refineid_pcsc::{PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId};
 use refineid_pkcs15::{
-    ApplicationLabel, CertSlot, ChipSerial, ESTONIAN_EID_APPLICATION_LABEL, KeyReference,
-    ObjectIdentifier, Pkcs15Error, Pkcs15Ops as _, Pkcs15Path, TokenInfo, derive_printed_serial,
-    render_chip_serial,
+    ApplicationLabel, CertSlot, ChipSerial, ESTONIAN_EID_APPLICATION_LABEL, ObjectIdentifier,
+    Pkcs15Error, Pkcs15Ops as _, Pkcs15Path, TokenInfo, derive_printed_serial, render_chip_serial,
 };
 
 use refineid_remote::{DigestHash, DisplayText, RemoteOperationError, SignatureRequest};
@@ -721,7 +720,7 @@ pub enum KeyGate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DirectoryAuthProfile {
     application_aid: Aid,
-    auth_key_reference: KeyReference,
+    auth_key_reference: refineid_pkcs15::AuthenticationKeyReference,
     aod_path: Pkcs15Path,
     pin1_auth_id: ObjectIdentifier,
     pin1: CardPinParameters,
@@ -730,7 +729,7 @@ pub(crate) struct DirectoryAuthProfile {
 impl DirectoryAuthProfile {
     pub(crate) const fn new(
         application_aid: Aid,
-        auth_key_reference: KeyReference,
+        auth_key_reference: refineid_pkcs15::AuthenticationKeyReference,
         aod_path: Pkcs15Path,
         pin1_auth_id: ObjectIdentifier,
         pin1: CardPinParameters,
@@ -751,7 +750,7 @@ impl DirectoryAuthProfile {
     }
 
     /// Authentication private-key reference from EF.PrKDF for MSE:Set.
-    pub(crate) const fn auth_key_reference(&self) -> KeyReference {
+    pub(crate) const fn auth_key_reference(&self) -> refineid_pkcs15::AuthenticationKeyReference {
         self.auth_key_reference
     }
 
@@ -2609,7 +2608,8 @@ where
             AuthError::Transport(_)
             | AuthError::Outcome(_)
             | AuthError::Command(_)
-            | AuthError::UnsupportedSlot { .. },
+            | AuthError::UnsupportedSlot { .. }
+            | AuthError::PinNotAwaitingActivation(_),
         ) => {
             clear_positive(pin_cache);
             return Err(CKR_DEVICE_ERROR);
@@ -2894,7 +2894,8 @@ fn run_card_change_pin1_with_profile<T: CardTransport>(
         AuthError::Transport(_)
         | AuthError::Outcome(_)
         | AuthError::Command(_)
-        | AuthError::UnsupportedSlot { .. } => CKR_DEVICE_ERROR,
+        | AuthError::UnsupportedSlot { .. }
+        | AuthError::PinNotAwaitingActivation(_) => CKR_DEVICE_ERROR,
     })?;
     match outcome {
         refineid_auth::ManageOutcome::Ok => Ok(()),
@@ -5540,7 +5541,9 @@ mod tests {
             panic!("synthetic EF.PrKDF parses");
         };
         let key_entry = &prkdf.entries()[0];
-        let parsed_key_ref = key_entry.key_reference().expect("key reference present");
+        let parsed_key_ref = key_entry
+            .authentication_key_reference()
+            .expect("authentication key reference present");
         let parsed_auth_id = key_entry.auth_id().expect("authId present").clone();
 
         let parsed_aod = refineid_pkcs15::AuthenticationObjects::parse(aod_bytes)

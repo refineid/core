@@ -167,7 +167,8 @@ impl CheckedOutPin1 {
                 | AuthError::RetryFloor(_)
                 | AuthError::PinLength(_)
                 | AuthError::Pin2ChangeRequired
-                | AuthError::UnsupportedSlot { .. },
+                | AuthError::UnsupportedSlot { .. }
+                | AuthError::PinNotAwaitingActivation(_),
             ) => {
                 return None;
             }

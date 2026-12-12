@@ -17,6 +17,7 @@
 //! handshake.
 
 use core::fmt;
+use core::marker::PhantomData;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// Number of ASCII digits in a FINEID Card Access Number.
@@ -47,15 +48,60 @@ impl fmt::Debug for UnvalidatedCan {
     }
 }
 
-/// A validated, opaque FINEID Card Access Number.
+/// Card type classification for CAN custody decisions (see
+/// `Documentation/security/can-custody.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanCardType {
+    /// Personal (citizen) card carrying a printed 6-digit CAN presence proof.
+    /// May be stored in device-only, non-synced OS secret storage.
+    Personal,
+    /// Organizational card whose PACE password is PIN 1 or PIN 2 (FINEID S1
+    /// v4.0, organizational cards, section 2.1). PIN-grade secret; must
+    /// never be persisted.
+    Organisation,
+}
+
+impl CanCardType {
+    /// Whether this card type permits storing its CAN in OS device-only
+    /// protected storage.
+    #[must_use]
+    pub const fn is_storable(self) -> bool {
+        matches!(self, Self::Personal)
+    }
+}
+
+/// Type-level marker for a CAN whose card type has not yet been proven.
+/// Defaults to non-storable custody until classified as [`Personal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownCan;
+
+/// Type-level marker for a CAN proven to belong to a personal (citizen) card.
+/// Storage APIs accept only `Can<Personal>` so storing an organizational or
+/// unclassified CAN is a compile-time error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Personal;
+
+/// Type-level marker for a CAN/PACE password in an organizational-card context.
+/// Never accepted by persistent storage APIs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Organisation;
+
+/// A validated, opaque FINEID Card Access Number, typed by card custody class
+/// (`UnknownCan` by default, [`Personal`], or [`Organisation`]).
 ///
 /// The type is deliberately non-clonable, non-copyable, zeroizing, and has no
-/// public raw-value accessor. A future PACE command constructor will consume
-/// it through a crate-private path.
-#[derive(ZeroizeOnDrop)]
-pub struct Can([u8; CAN_DIGITS]);
+/// public raw-value accessor. Storage APIs accept only `Can<Personal>`.
+pub struct Can<K = UnknownCan>([u8; CAN_DIGITS], PhantomData<fn() -> K>);
 
-impl fmt::Debug for Can {
+impl<K> Drop for Can<K> {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<K> ZeroizeOnDrop for Can<K> {}
+
+impl<K> fmt::Debug for Can<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Can([redacted])")
     }
@@ -72,8 +118,9 @@ pub enum CanError {
     NonDigit,
 }
 
-impl Can {
-    /// Consume unvalidated input and reconstruct it as a [`Can`].
+impl Can<UnknownCan> {
+    /// Consume unvalidated input and reconstruct it as an unclassified
+    /// [`Can`] (`Can<UnknownCan>`, non-storable until proven [`Personal`]).
     ///
     /// # Errors
     ///
@@ -92,7 +139,33 @@ impl Can {
 
         let mut reconstructed = [0_u8; CAN_DIGITS];
         reconstructed.copy_from_slice(bytes);
-        Ok(Self(reconstructed))
+        Ok(Self(reconstructed, PhantomData))
+    }
+
+    /// Promote this CAN to [`Can<Personal>`] after proving the card is a
+    /// personal (citizen) card; returns `None` for [`CanCardType::Organisation`]
+    /// so an organizational-card password can never enter persistent storage.
+    #[must_use]
+    pub fn classify_for_storage(self, card_type: CanCardType) -> Option<Can<Personal>> {
+        match card_type {
+            CanCardType::Personal => Some(self.into_marker()),
+            CanCardType::Organisation => None,
+        }
+    }
+
+    /// Mark this CAN as belonging to an organizational card (non-storable).
+    #[must_use]
+    pub fn classify_as_organisation(self) -> Can<Organisation> {
+        self.into_marker()
+    }
+}
+
+impl<K> Can<K> {
+    /// Move the secret bytes into a differently typed `Can<M>` while
+    /// zeroizing the source copy on drop.
+    fn into_marker<M>(self) -> Can<M> {
+        let copy = self.0;
+        Can(copy, PhantomData)
     }
 
     /// Number of validated CAN digits.
@@ -192,5 +265,23 @@ mod tests {
 
         let can = Can::reconstruct(input("123456")).expect("fixture is a valid CAN");
         assert_eq!(format!("{can:?}"), "Can([redacted])");
+    }
+
+    #[test]
+    fn organisation_can_cannot_be_classified_for_storage() {
+        use super::{CanCardType, Personal};
+
+        let org = Can::reconstruct(input("123456")).expect("valid");
+        assert!(
+            org.classify_for_storage(CanCardType::Organisation)
+                .is_none()
+        );
+
+        let personal = Can::reconstruct(input("123456")).expect("valid");
+        let storable: Can<Personal> = personal
+            .classify_for_storage(CanCardType::Personal)
+            .expect("personal card CAN is storable");
+        assert_eq!(storable.digit_count(), CAN_DIGITS);
+        assert_eq!(format!("{storable:?}"), "Can([redacted])");
     }
 }

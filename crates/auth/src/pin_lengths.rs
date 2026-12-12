@@ -1086,15 +1086,21 @@ mod tests {
         assert!(is_length_refusal(refused, CredentialRole::ActivationCode));
         assert_eq!(card.plain_commands + card.credential_commands, 0);
 
-        assert!(
-            card.activate_card(
-                &not_listed,
-                code(ActivationScheme::ActivationCodeIsPuk),
-                Some(pin1(PIN_MIN_LENGTH)),
-                Some(pin2(FINEID_PIN2_MIN_LENGTH)),
-            )
-            .is_ok()
+        let result = card.activate_card(
+            &not_listed,
+            code(ActivationScheme::ActivationCodeIsPuk),
+            Some(pin1(PIN_MIN_LENGTH)),
+            Some(pin2(FINEID_PIN2_MIN_LENGTH)),
         );
+        // Passed the length gate and probed the card, then refused because
+        // SimulatedCard's PIN 1 is already active rather than silently skipping it.
+        assert!(matches!(
+            result,
+            Err(AuthError::PinNotAwaitingActivation(
+                crate::verify::PinSlot::Pin1
+            ))
+        ));
+        assert!(card.plain_commands > 0);
     }
 
     /// A transport whose session fails.

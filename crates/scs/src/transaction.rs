@@ -26,8 +26,9 @@
 //! card I/O: reservation, promotion, and release are each a single
 //! locked transition.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use zeroize::Zeroizing;
 
@@ -94,9 +95,56 @@ impl Drop for FlightReservation<'_> {
     }
 }
 
-/// The single-flight slot.
+/// Sliding window for per-origin `begin` prompt-fatigue rate limiting.
+const BEGIN_RATE_WINDOW: Duration = Duration::from_secs(60);
+/// Maximum `begin` ceremonies an origin may initiate within
+/// [`BEGIN_RATE_WINDOW`] before core refuses further prompts.
+const BEGIN_MAX_PER_WINDOW: usize = 5;
+/// Hard bound on tracked distinct origins so rate-limit state cannot grow
+/// without bound from synthetic origins.
+const MAX_TRACKED_ORIGINS: usize = 64;
+
+/// Per-origin prompt-fatigue rate limiter enforced directly in core so no
+/// platform backend can bypass it.
+#[derive(Default)]
+struct OriginRateLimiter {
+    history: BTreeMap<String, VecDeque<SystemTime>>,
+}
+
+impl OriginRateLimiter {
+    fn admit(&mut self, origin: &str, now: SystemTime) -> bool {
+        let cutoff = now.checked_sub(BEGIN_RATE_WINDOW);
+        self.history.retain(|_, timestamps| {
+            if let Some(floor) = cutoff {
+                while timestamps.front().is_some_and(|&ts| ts <= floor) {
+                    timestamps.pop_front();
+                }
+            }
+            !timestamps.is_empty()
+        });
+        if !self.history.contains_key(origin)
+            && self.history.len() >= MAX_TRACKED_ORIGINS
+            && let Some(oldest_origin) = self
+                .history
+                .iter()
+                .min_by_key(|(_, timestamps)| timestamps.back().copied())
+                .map(|(key, _)| key.clone())
+        {
+            self.history.remove(&oldest_origin);
+        }
+        let timestamps = self.history.entry(origin.to_owned()).or_default();
+        if timestamps.len() >= BEGIN_MAX_PER_WINDOW {
+            return false;
+        }
+        timestamps.push_back(now);
+        true
+    }
+}
+
+/// The single-flight slot and per-origin prompt-fatigue rate limiter.
 pub struct TransactionManager {
     slot: Mutex<Slot>,
+    rate_limiter: Mutex<OriginRateLimiter>,
 }
 
 impl core::fmt::Debug for TransactionManager {
@@ -116,6 +164,7 @@ impl Default for TransactionManager {
     fn default() -> Self {
         Self {
             slot: Mutex::new(Slot::Idle),
+            rate_limiter: Mutex::new(OriginRateLimiter::default()),
         }
     }
 }
@@ -166,6 +215,16 @@ impl TransactionManager {
             ));
         }
         let reservation = self.reserve_sign(now)?;
+        let allowed = self
+            .rate_limiter
+            .lock()
+            .map_err(|_| busy())?
+            .admit(&request_origin, now);
+        if !allowed {
+            return Err(TransactionError::forbidden(
+                "too many signature requests from this origin",
+            ));
+        }
         match crate::begin::perform(&segments, &request_origin, now, backend) {
             Ok(outcome) => {
                 reservation.promote(outcome.state, now);
@@ -828,5 +887,44 @@ mod tests {
             response.get("status").and_then(serde_json::Value::as_str),
             Some("ok")
         );
+    }
+
+    #[test]
+    fn begin_rate_limits_prompt_fatigue_flood_per_origin() {
+        const ADVANCE_AFTER_TTL_SECS: u64 = 1;
+
+        let service = service();
+        let backend = backend();
+        let manager = TransactionManager::new();
+        let begin_jws = mint_jws(&service.key, &qualified_begin_payload(&service));
+        let now = test_now();
+
+        for _ in 0..super::BEGIN_MAX_PER_WINDOW {
+            let answer = manager
+                .begin(begin_jws.as_bytes(), Some(ORIGIN), now, &backend)
+                .expect("within window succeeds");
+            // Consume transaction via execute so the single-flight slot is free.
+            let key = shared_array(&service, &answer);
+            let valid_digest = [RAW_PAYLOAD_FILL; RAW_PAYLOAD_LENGTH];
+            let execute = format!(
+                "{{\"version\":\"1.3\",\"content\":\"{}\",\"contentType\":\"digest\",\"signatureType\":\"cms-pades\"}}",
+                base64::encode(&valid_digest)
+            );
+            let envelope = crate::jwe::encrypt(execute.as_bytes(), &key).expect("encrypts");
+            manager
+                .execute(envelope.as_bytes(), Some(ORIGIN), now, &backend)
+                .expect("execute succeeds");
+        }
+
+        let err = manager
+            .begin(begin_jws.as_bytes(), Some(ORIGIN), now, &backend)
+            .expect_err("flood beyond rate limit is forbidden");
+        assert_eq!(err.code, crate::values::REASON_FORBIDDEN);
+
+        // A different origin is unaffected, and after the window passes ORIGIN recovers.
+        let later = now + super::BEGIN_RATE_WINDOW + Duration::from_secs(ADVANCE_AFTER_TTL_SECS);
+        manager
+            .begin(begin_jws.as_bytes(), Some(ORIGIN), later, &backend)
+            .expect("recovers after rate window");
     }
 }

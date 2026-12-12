@@ -77,6 +77,17 @@ pub enum ChannelProof<C> {
     PresentAgain(C),
 }
 
+/// Internal sealing module for PACE channel traits.
+///
+/// Only `refineid-pace`'s verified `SmTransport` session types may
+/// implement [`PukPaceChannel`], [`Pin1PaceChannel`], and
+/// [`Pin2PaceChannel`] so custom transports cannot bypass retry-floor
+/// counter bookkeeping.
+#[doc(hidden)]
+pub mod sealed {
+    pub trait Sealed {}
+}
+
 /// A secure channel PACE opened with the PUK.
 ///
 /// Implemented by `refineid-pace` for the channel only a handshake with a
@@ -84,7 +95,7 @@ pub enum ChannelProof<C> {
 /// reported it on the channel; [`PukPaceChannel::lower_puk_counter`]
 /// only ever lowers it, so the one source of a counter the floor serves
 /// is the handshake's `MSE:Set AT` answer.
-pub trait PukPaceChannel: CardTransport {
+pub trait PukPaceChannel: CardTransport + sealed::Sealed {
     /// The PUK's counter as the card last reported it on this channel.
     fn puk_counter(&self) -> PinStatus;
 
@@ -102,7 +113,7 @@ pub trait PukPaceChannel: CardTransport {
 /// Implemented by `refineid-pace` for the channel only a handshake with a
 /// [`Pin1`] produces, with the same one-way counter record as
 /// [`PukPaceChannel`].
-pub trait Pin1PaceChannel: CardTransport {
+pub trait Pin1PaceChannel: CardTransport + sealed::Sealed {
     /// PIN 1's counter as the card last reported it on this channel.
     fn pin1_counter(&self) -> PinStatus;
 
@@ -123,7 +134,7 @@ pub trait Pin1PaceChannel: CardTransport {
 /// every VERIFY's answer on the channel ([`counter_after_verify`]). An
 /// accepted VERIFY leaves PIN 2 verified with its counter at the limit,
 /// so it is the one answer that raises the record.
-pub trait Pin2PaceChannel: CardTransport {
+pub trait Pin2PaceChannel: CardTransport + sealed::Sealed {
     /// PIN 2's counter as the card last reported it on this channel.
     fn pin2_counter(&self) -> PinStatus;
 
@@ -564,6 +575,8 @@ mod tests {
         }
     }
 
+    impl super::sealed::Sealed for SilentChannel {}
+
     impl PukPaceChannel for SilentChannel {
         fn puk_counter(&self) -> PinStatus {
             remaining(PRISTINE)
@@ -772,6 +785,8 @@ mod tests {
             }
         }
     }
+
+    impl super::sealed::Sealed for UnansweredChannel {}
 
     impl PukPaceChannel for UnansweredChannel {
         fn puk_counter(&self) -> PinStatus {

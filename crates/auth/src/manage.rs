@@ -434,7 +434,7 @@ pub trait PinManageOps: PinOps {
     /// transport / command assembly errors.
     fn change_pin1_with_parameters(
         &mut self,
-        parameters: &CardPinParameters,
+        parameters: &CardPinParameters<crate::verify::Pin1Role>,
         current: Pin1,
         new: Pin1,
     ) -> Result<ManageOutcome, AuthError<Self::Error>>
@@ -481,8 +481,8 @@ pub trait PinManageOps: PinOps {
     /// [`AuthError::RetryFloor`], or transport / command errors.
     fn unblock_pin1_with_parameters(
         &mut self,
-        pin_parameters: &CardPinParameters,
-        puk_parameters: &CardPinParameters,
+        pin_parameters: &CardPinParameters<crate::verify::Pin1Role>,
+        puk_parameters: &CardPinParameters<crate::verify::PukRole>,
         puk: Puk,
         new: Pin1,
     ) -> Result<ManageOutcome, AuthError<Self::Error>>
@@ -840,6 +840,12 @@ pub trait PinManageOps: PinOps {
         }
         let reading = read_activation(self, scheme, ref_scheme)?;
         let needs = reading.needs;
+        if new_pin1.is_some() && !needs.pin1 {
+            return Err(AuthError::PinNotAwaitingActivation(PinSlot::Pin1));
+        }
+        if new_pin2.is_some() && !needs.pin2 {
+            return Err(AuthError::PinNotAwaitingActivation(PinSlot::Pin2));
+        }
         match scheme {
             crate::activation::ActivationScheme::PresetActivationPin => {
                 let changes = [
