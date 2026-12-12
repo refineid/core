@@ -288,9 +288,19 @@ impl<T: CardTransport, O> SmTransport<T, O> {
         let mut mac_input = Vec::new();
         mac_input.extend_from_slice(self.ssc.as_bytes());
         mac_input.extend_from_slice(&iso7816_4_pad(&sm_header_bytes));
-        mac_input.extend_from_slice(&cryptogram);
-        mac_input.extend_from_slice(&protected_le);
-        let mac_input = iso7816_4_pad(&mac_input);
+        // BSI TR-03110-3 section F.3 / ISO/IEC 7816-4 section 10.2.3:
+        // pad the command header unconditionally, and pad the protected data
+        // objects (DO'87'/DO'85' and DO'97') only when at least one is present.
+        // A Case 1 command (such as an empty VERIFY status probe) has neither
+        // object; appending an extra padding block makes strict cards (Idemia
+        // Cosmo X) answer 6988.
+        let mac_input = if cryptogram.is_empty() && protected_le.is_empty() {
+            mac_input
+        } else {
+            mac_input.extend_from_slice(&cryptogram);
+            mac_input.extend_from_slice(&protected_le);
+            iso7816_4_pad(&mac_input)
+        };
         let tag = aes256_cmac_truncated(self.k_mac.as_bytes(), &mac_input);
         let mac_object = refineid_ber::tlv(TAG_MAC, tag.as_bytes())
             .map_err(|_too_long| SmError::CommandTooLong)?;
@@ -922,6 +932,31 @@ mod tests {
         let (header, _body) = terminal.wrap(SELECT_EF_APDU).expect("wrap succeeds");
         assert_eq!(header.class, ApduClass::SecureMessaging);
         assert_eq!(header.instruction, SELECT_INS);
+    }
+
+    #[test]
+    fn case_1_command_mac_omits_spurious_trailing_padding_block() {
+        // Regression test for #260 (BSI TR-03110-3 section F.3): a Case 1
+        // command carries neither DO'87' nor DO'97', so its MAC input is
+        // `SSC || pad(header)` with no extra trailing padding block.
+        let mut terminal = SmTransport::new(Null, session());
+        let (header, body) = terminal.wrap(CASE1_APDU).expect("case 1 wraps");
+        assert_eq!(header.class, ApduClass::SecureMessaging);
+
+        let mut ssc = Ssc::INITIAL;
+        ssc.increment();
+        let k_mac = [K_MAC_FILL; KEY_LEN];
+
+        let mut strict_input = Vec::new();
+        strict_input.extend_from_slice(ssc.as_bytes());
+        strict_input.extend_from_slice(&iso7816_4_pad(&header.to_bytes()));
+        let expected_tag = aes256_cmac_truncated(&k_mac, &strict_input);
+        let expected_body = refineid_ber::tlv(TAG_MAC, expected_tag.as_bytes()).expect("mac tlv");
+        assert_eq!(body, expected_body);
+
+        let double_padded = iso7816_4_pad(&strict_input);
+        let double_padded_tag = aes256_cmac_truncated(&k_mac, &double_padded);
+        assert!(expected_tag.as_bytes() != double_padded_tag.as_bytes());
     }
 
     #[test]
