@@ -242,7 +242,7 @@ def changed_paths(root: Path, base: str, head: str) -> list[str]:
         ["git", "diff", "--name-only", "--no-renames", "-z", base, head],
         cwd=root,
     )
-    return [p.decode("utf-8") for p in out.split(b"\0") if p]
+    return [p.decode("utf-8") for p in out.split(bytes([0])) if p]
 
 
 def emit_shell(scope: dict[str, object]) -> str:

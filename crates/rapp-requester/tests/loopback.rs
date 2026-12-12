@@ -75,6 +75,7 @@ const CPACE_SCALAR_ENTROPY_BYTES: usize = 64;
 const CUSTODIAN_ENTROPY: [u8; CPACE_SCALAR_ENTROPY_BYTES] =
     *b"synthetic custodian cpace scalar entropy: sixty-four bytes long.";
 /// The nonce of the scripted custodian's `session.ready`.
+// codeql[rust/hard-coded-cryptographic-value]: Deterministic integration-test nonce fixture.
 const READY_NONCE: [u8; SESSION_READY_NONCE_SIZE] = *b"synthetic session.ready nonce 32";
 /// The challenge of the scripted custodian's ping.
 const PING_CHALLENGE: [u8; LIVENESS_CHALLENGE_SIZE] = *b"synthetic liveness challenge 32b";

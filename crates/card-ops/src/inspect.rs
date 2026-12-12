@@ -602,6 +602,7 @@ mod tests {
     /// Minimum PUK digit length (`8` digits).
     const PUK_MIN: usize = 8;
     /// Synthetic CAN digits for PACE test.
+    // codeql[rust/hard-coded-cryptographic-value]: Synthetic unit-test CAN fixture.
     const TEST_CAN_STR: &str = "123456";
     /// Synthetic wrong CAN digits for PACE failure test.
     const WRONG_CAN_STR: &str = "654321";

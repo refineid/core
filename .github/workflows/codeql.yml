@@ -6,9 +6,21 @@ on:
   push:
     branches:
       - main
+    paths:
+      - '**.rs'
+      - '**.py'
+      - '**.java'
+      - '.github/workflows/**'
+      - '.github/codeql/**'
   pull_request:
     branches:
       - main
+    paths:
+      - '**.rs'
+      - '**.py'
+      - '**.java'
+      - '.github/workflows/**'
+      - '.github/codeql/**'
   schedule:
     - cron: '30 5 * * 1'
   workflow_dispatch:

@@ -242,6 +242,7 @@ mod tests {
     /// `id-CA-ECDH-AES-CBC-CMAC-256` (`0.4.0.127.0.7.2.2.3.2.4`).
     const OID_CA_ECDH_AES256: &[u8] = &[0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x03, 0x02, 0x04];
     const PROTOCOL_LABEL: &str = "id-CA-ECDH-AES-CBC-CMAC-256";
+    // codeql[rust/hard-coded-cryptographic-value]: Synthetic unit-test CAN fixture.
     const TEST_CAN: &str = "654321";
     const TEST_PICC_SCALAR_BYTE: u8 = 0x37;
     const DG1_PROBE_SFI: u8 = 0x01;

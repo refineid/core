@@ -769,6 +769,7 @@ mod tests {
     const INSTANCE: &str = "refineid-0b9e44d1";
     const LOCAL_PRIVATE: [u8; KEY_BYTES] = [0x11; KEY_BYTES];
     const OTHER_PRIVATE: [u8; KEY_BYTES] = [0x33; KEY_BYTES];
+    // codeql[rust/hard-coded-cryptographic-value]: Deterministic unit-test pair identifier fixture.
     const PAIR_ID: [u8; PAIR_ID_SIZE] = [0x22; PAIR_ID_SIZE];
     const PEER_PUBLIC: [u8; KEY_BYTES] = [0x44; KEY_BYTES];
     const ROUTING_NONCE_FILL: u8 = 0x5A;

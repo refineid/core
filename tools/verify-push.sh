@@ -143,7 +143,10 @@ else
     fi
 
     if [ "$RUN_DOCS" = "1" ]; then
-        run_lane "cargo doc" env RUSTDOCFLAGS="-D warnings" run_cargo_for_affected doc --no-deps
+        run_cargo_doc() {
+            RUSTDOCFLAGS="-D warnings" run_cargo_for_affected doc --no-deps
+        }
+        run_lane "cargo doc" run_cargo_doc
         if [ "$RUN_RAPP_BINDINGS" = "1" ]; then
             run_lane "cargo doc refineid-rapp (bindings)" env RUSTDOCFLAGS="-D warnings" cargo doc -p refineid-rapp --features bindings --no-deps
         fi
