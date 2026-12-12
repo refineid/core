@@ -35,8 +35,13 @@ pub fn decrypt(
     }
     let header_data = base64::decode_url(parts[0])
         .map_err(|_| TransactionError::bad_request("JWE must use alg=dir and enc=A256GCM"))?;
-    let header: serde_json::Value = serde_json::from_slice(&header_data)
-        .map_err(|_| TransactionError::bad_request("JWE must use alg=dir and enc=A256GCM"))?;
+    let header = crate::codec::parse_json_strict(&header_data)
+        .map_err(|()| TransactionError::bad_request("JWE must use alg=dir and enc=A256GCM"))?;
+    if header.get("crit").is_some() || header.get("zip").is_some() {
+        return Err(TransactionError::bad_request(
+            "JWE must use alg=dir and enc=A256GCM",
+        ));
+    }
     let direct = header.get("alg").and_then(serde_json::Value::as_str) == Some("dir")
         && header.get("enc").and_then(serde_json::Value::as_str) == Some("A256GCM");
     if !direct {
@@ -140,10 +145,22 @@ mod tests {
         assert!(decrypt(sealed.as_bytes(), &wrong).is_err());
     }
 
-    /// Malformed envelopes name their defect.
+    /// Malformed envelopes, duplicate JOSE header keys, and unsupported
+    /// `crit`/`zip` parameters are refused.
     #[test]
     fn malformed_envelopes_are_refused() {
         assert!(decrypt(b"a.b.c", &KEY).is_err());
         assert!(decrypt(b"e30.e30.e30.e30.e30", &KEY).is_err());
+        let iv = crate::base64::encode_url(&[0_u8; values::JWE_INITIALIZATION_VECTOR_LENGTH]);
+        let tag = crate::base64::encode_url(&[0_u8; values::JWE_TAG_LENGTH]);
+        for bad_header in [
+            r#"{"alg":"none","alg":"dir","enc":"A256GCM"}"#,
+            r#"{"alg":"dir","enc":"A256GCM","crit":["exp"]}"#,
+            r#"{"alg":"dir","enc":"A256GCM","zip":"DEF"}"#,
+        ] {
+            let encoded = crate::base64::encode_url(bad_header.as_bytes());
+            let token = format!("{encoded}..{iv}..{tag}");
+            assert!(decrypt(token.as_bytes(), &KEY).is_err(), "{bad_header}");
+        }
     }
 }

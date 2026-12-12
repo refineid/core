@@ -682,6 +682,7 @@ impl OcspHelpers {
         const MALFORMED: X509Error = X509Error::UnexpectedStructure("OCSP Extension");
         let mut reader = Self::sequence_reader(extensions, "OCSP Extensions")?;
         let mut nonce = None;
+        let mut seen_oids: Vec<&[u8]> = Vec::new();
         while !reader.is_finished() {
             let extension = reader.tlv_bytes().map_err(|_ignored| MALFORMED)?;
             let mut fields = Self::sequence_reader(extension, "OCSP Extension body")?;
@@ -689,8 +690,8 @@ impl OcspHelpers {
             if oid_tlv.first() != Some(&TAG_OID) {
                 return Err(MALFORMED);
             }
-            let is_nonce =
-                Self::value_of(oid_tlv, "OCSP Extension OID")? == OID_OCSP_NONCE.as_bytes();
+            let oid_bytes = Self::value_of(oid_tlv, "OCSP Extension OID")?;
+            let is_nonce = oid_bytes == OID_OCSP_NONCE.as_bytes();
             let mut value = fields.tlv_bytes().map_err(|_ignored| MALFORMED)?;
             let mut critical = false;
             if value.first() == Some(&TAG_BOOLEAN) {
@@ -704,6 +705,12 @@ impl OcspHelpers {
                 return Err(MALFORMED);
             }
             if !is_nonce {
+                if seen_oids.contains(&oid_bytes) {
+                    return Err(X509Error::UnexpectedStructure(
+                        "duplicate OCSP response extension",
+                    ));
+                }
+                seen_oids.push(oid_bytes);
                 if critical {
                     return Err(X509Error::UnexpectedStructure(
                         "unsupported critical OCSP response extension",
@@ -1410,38 +1417,57 @@ impl<'a> OcspResponse<'a> {
                 .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP responseBytes"))?;
             let rb_explicit = AnyRef::from_der(rb_explicit_der)
                 .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP responseBytes"))?;
-            if rb_explicit_der.first() == Some(&TAG_CONTEXT_0) {
-                let rb_seq = AnyRef::from_der(rb_explicit.value()).map_err(|_ignored| {
-                    X509Error::UnexpectedStructure("OCSP responseBytes not SEQUENCE")
-                })?;
-                let mut rb_reader = SliceReader::new(rb_seq.value()).map_err(|_ignored| {
-                    X509Error::UnexpectedStructure("OCSP responseBytes body")
-                })?;
-                let rtype =
-                    AnyRef::from_der(rb_reader.tlv_bytes().map_err(|_ignored| {
-                        X509Error::UnexpectedStructure("missing responseType")
-                    })?)
-                    .map_err(|_ignored| X509Error::UnexpectedStructure("missing responseType"))?;
-                // RFC 6960 defines only the basic-OCSP response type; any
-                // other leaves `basic = None` and the caller falls back on
-                // the top-level status.
-                if rtype.tag() == Tag::ObjectIdentifier
-                    && rtype.value() == known::BASIC_OCSP_RESPONSE.as_bytes()
-                {
-                    let resp_octet =
-                        AnyRef::from_der(rb_reader.tlv_bytes().map_err(|_ignored| {
-                            X509Error::UnexpectedStructure("missing response octet")
-                        })?)
-                        .map_err(|_ignored| {
-                            X509Error::UnexpectedStructure("missing response octet")
-                        })?;
-                    if resp_octet.tag() != Tag::OctetString {
-                        return Err(X509Error::UnexpectedStructure(
-                            "response field not OCTET STRING",
-                        ));
-                    }
-                    basic = Some(BasicOcspResponse::parse(resp_octet.value())?);
-                }
+            if rb_explicit_der.first() != Some(&TAG_CONTEXT_0) {
+                return Err(X509Error::UnexpectedStructure(
+                    "OCSP responseBytes not [0] EXPLICIT",
+                ));
+            }
+            let rb_seq = AnyRef::from_der(rb_explicit.value()).map_err(|_ignored| {
+                X509Error::UnexpectedStructure("OCSP responseBytes not SEQUENCE")
+            })?;
+            if rb_seq.tag() != Tag::Sequence {
+                return Err(X509Error::UnexpectedStructure(
+                    "OCSP responseBytes not SEQUENCE",
+                ));
+            }
+            let mut rb_reader = SliceReader::new(rb_seq.value())
+                .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP responseBytes body"))?;
+            let rtype = AnyRef::from_der(
+                rb_reader
+                    .tlv_bytes()
+                    .map_err(|_ignored| X509Error::UnexpectedStructure("missing responseType"))?,
+            )
+            .map_err(|_ignored| X509Error::UnexpectedStructure("missing responseType"))?;
+            if rtype.tag() != Tag::ObjectIdentifier {
+                return Err(X509Error::UnexpectedStructure(
+                    "responseType not OBJECT IDENTIFIER",
+                ));
+            }
+            let resp_octet =
+                AnyRef::from_der(rb_reader.tlv_bytes().map_err(|_ignored| {
+                    X509Error::UnexpectedStructure("missing response octet")
+                })?)
+                .map_err(|_ignored| X509Error::UnexpectedStructure("missing response octet"))?;
+            if resp_octet.tag() != Tag::OctetString {
+                return Err(X509Error::UnexpectedStructure(
+                    "response field not OCTET STRING",
+                ));
+            }
+            if !rb_reader.is_finished() {
+                return Err(X509Error::UnexpectedStructure(
+                    "trailing fields in OCSP ResponseBytes",
+                ));
+            }
+            // RFC 6960 defines only the basic-OCSP response type; any
+            // other leaves `basic = None` and the caller falls back on
+            // the top-level status.
+            if rtype.value() == known::BASIC_OCSP_RESPONSE.as_bytes() {
+                basic = Some(BasicOcspResponse::parse(resp_octet.value())?);
+            }
+            if !reader.is_finished() {
+                return Err(X509Error::UnexpectedStructure(
+                    "trailing fields in OCSPResponse",
+                ));
             }
         }
 
@@ -1508,18 +1534,28 @@ impl<'a> BasicOcspResponse<'a> {
                 .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP certs field"))?;
             let certs_explicit = AnyRef::from_der(certs_explicit_der)
                 .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP certs field"))?;
-            if certs_explicit_der.first() == Some(&TAG_CONTEXT_0) {
-                let certs_seq = AnyRef::from_der(certs_explicit.value()).map_err(|_ignored| {
-                    X509Error::UnexpectedStructure("OCSP certs not SEQUENCE")
-                })?;
-                let mut certs_reader = SliceReader::new(certs_seq.value())
-                    .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP certs body"))?;
-                while !certs_reader.is_finished() {
-                    let cert_der = certs_reader
-                        .tlv_bytes()
-                        .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP embedded cert"))?;
-                    embedded_cert_ders.push(cert_der);
-                }
+            if certs_explicit_der.first() != Some(&TAG_CONTEXT_0) {
+                return Err(X509Error::UnexpectedStructure(
+                    "OCSP certs field not [0] EXPLICIT",
+                ));
+            }
+            let certs_seq = AnyRef::from_der(certs_explicit.value())
+                .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP certs not SEQUENCE"))?;
+            if certs_seq.tag() != Tag::Sequence {
+                return Err(X509Error::UnexpectedStructure("OCSP certs not SEQUENCE"));
+            }
+            let mut certs_reader = SliceReader::new(certs_seq.value())
+                .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP certs body"))?;
+            while !certs_reader.is_finished() {
+                let cert_der = certs_reader
+                    .tlv_bytes()
+                    .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP embedded cert"))?;
+                embedded_cert_ders.push(cert_der);
+            }
+            if !reader.is_finished() {
+                return Err(X509Error::UnexpectedStructure(
+                    "trailing fields in BasicOCSPResponse",
+                ));
             }
         }
 
@@ -2497,6 +2533,130 @@ mod authorization_tests {
         assert!(
             super::OcspHelpers::parse_single_response(&build(&[next_update, critical_ext]))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn trailing_fields_and_duplicate_response_extensions_are_refused() {
+        use super::BasicOcspResponse;
+        use crate::testkit;
+        use refineid_cms::x509::X509Error;
+
+        // Duplicate non-nonce OCSP response extension is rejected.
+        let non_nonce_ext = testkit::extension(
+            crate::oids::CERTIFICATE_POLICIES,
+            false,
+            &testkit::tlv(testkit::SEQUENCE, []),
+        );
+        let dup_exts = testkit::tlv(
+            testkit::SEQUENCE,
+            [non_nonce_ext.as_slice(), non_nonce_ext.as_slice()].concat(),
+        );
+        assert!(super::OcspHelpers::nonce_from_extensions(&dup_exts).is_err());
+
+        // Trailing TLV inside a successful OCSPResponse SEQUENCE is rejected.
+        let status = testkit::tlv(testkit::ENUMERATED, [testkit::OCSP_SUCCESSFUL]);
+        let response_bytes = testkit::tlv(
+            super::TAG_CONTEXT_0,
+            testkit::tlv(
+                testkit::SEQUENCE,
+                [
+                    testkit::tlv(super::TAG_OID, crate::oids::CERTIFICATE_POLICIES.as_bytes()),
+                    testkit::tlv(testkit::OCTET_STRING, []),
+                ]
+                .concat(),
+            ),
+        );
+        let valid_resp = testkit::tlv(
+            testkit::SEQUENCE,
+            [status.as_slice(), response_bytes.as_slice()].concat(),
+        );
+        assert!(OcspResponse::parse(&valid_resp).is_ok());
+        let trailing_resp = testkit::tlv(
+            testkit::SEQUENCE,
+            [
+                status.as_slice(),
+                response_bytes.as_slice(),
+                testkit::tlv(testkit::NULL, []).as_slice(),
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            OcspResponse::parse(&trailing_resp).map(|_parsed| ()),
+            Err(X509Error::UnexpectedStructure(
+                "trailing fields in OCSPResponse"
+            ))
+        );
+
+        // Trailing TLV inside ResponseBytes SEQUENCE is rejected.
+        let trailing_rb = testkit::tlv(
+            testkit::SEQUENCE,
+            [
+                status.as_slice(),
+                testkit::tlv(
+                    super::TAG_CONTEXT_0,
+                    testkit::tlv(
+                        testkit::SEQUENCE,
+                        [
+                            testkit::tlv(
+                                super::TAG_OID,
+                                crate::oids::CERTIFICATE_POLICIES.as_bytes(),
+                            ),
+                            testkit::tlv(testkit::OCTET_STRING, []),
+                            testkit::tlv(testkit::NULL, []),
+                        ]
+                        .concat(),
+                    ),
+                )
+                .as_slice(),
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            OcspResponse::parse(&trailing_rb).map(|_parsed| ()),
+            Err(X509Error::UnexpectedStructure(
+                "trailing fields in OCSP ResponseBytes"
+            ))
+        );
+
+        // Trailing TLV inside BasicOCSPResponse SEQUENCE is rejected.
+        let resp_data = testkit::tlv(
+            testkit::SEQUENCE,
+            [
+                testkit::tlv(
+                    super::TAG_CONTEXT_2,
+                    testkit::tlv(testkit::OCTET_STRING, [0_u8; 20]),
+                ),
+                testkit::tlv(super::TAG_GENERALIZED_TIME, b"20260401000000Z"),
+                testkit::tlv(testkit::SEQUENCE, []),
+            ]
+            .concat(),
+        );
+        let sig_alg = testkit::tlv(
+            testkit::SEQUENCE,
+            testkit::tlv(
+                super::TAG_OID,
+                refineid_cms::oid::known::ECDSA_WITH_SHA256.as_bytes(),
+            ),
+        );
+        let sig = testkit::bit_string(&[1_u8]);
+        let certs = testkit::tlv(super::TAG_CONTEXT_0, testkit::tlv(testkit::SEQUENCE, []));
+        let trailing_basic = testkit::tlv(
+            testkit::SEQUENCE,
+            [
+                resp_data.as_slice(),
+                sig_alg.as_slice(),
+                sig.as_slice(),
+                certs.as_slice(),
+                testkit::tlv(testkit::NULL, []).as_slice(),
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            BasicOcspResponse::parse(&trailing_basic).map(|_parsed| ()),
+            Err(X509Error::UnexpectedStructure(
+                "trailing fields in BasicOCSPResponse"
+            ))
         );
     }
 }

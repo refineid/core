@@ -2259,6 +2259,9 @@ impl KeyUsage {
 pub fn extract_key_usage(extensions: &[u8]) -> Option<KeyUsage> {
     let extn_value = X509Helpers::find_extension(extensions, OID_KEY_USAGE)?;
     let bit_string = BerTlv::<BitString>::parse(extn_value).ok()?;
+    if bit_string.size() != extn_value.len() {
+        return None;
+    }
     // First byte = unused-bits count; we don't need it. `.get(1..)?`
     // is `None` exactly when the BIT STRING value is empty.
     let bytes = bit_string.value().get(1..)?;
@@ -2292,15 +2295,21 @@ pub fn extract_extended_key_usage(extensions: &[u8]) -> Vec<String> {
     let Ok(outer) = BerTlv::<Sequence>::parse(extn_value) else {
         return Vec::new();
     };
+    if outer.size() != extn_value.len() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for entry in BerTlvIter::new(outer.value()) {
-        let Ok(entry) = entry else { continue };
+        let Ok(entry) = entry else {
+            return Vec::new();
+        };
         if entry.tag() != <BerOid as BerTag>::TAG {
-            continue;
+            return Vec::new();
         }
-        if let Ok(oid) = Oid::new(entry.value()) {
-            out.push(X509Helpers::eku_label(oid));
-        }
+        let Ok(oid) = Oid::new(entry.value()) else {
+            return Vec::new();
+        };
+        out.push(X509Helpers::eku_label(oid));
     }
     out
 }
@@ -2355,15 +2364,17 @@ impl ExtendedKeyUsageOwned {
 pub fn extract_extended_key_usage_meta(extensions: &[u8]) -> Option<ExtendedKeyUsageOwned> {
     let meta = find_extension_with_meta(extensions, OID_EXT_KEY_USAGE)?;
     let outer = BerTlv::<Sequence>::parse(meta.value).ok()?;
+    if outer.size() != meta.value.len() {
+        return None;
+    }
     let mut oids: Vec<Vec<u8>> = Vec::new();
     for entry in BerTlvIter::new(outer.value()) {
-        let Ok(entry) = entry else { continue };
+        let entry = entry.ok()?;
         if entry.tag() != <BerOid as BerTag>::TAG {
-            continue;
+            return None;
         }
-        // Tag already checked to be the universal OBJECT
-        // IDENTIFIER tag; entry.value() is the OID content bytes.
-        oids.push(entry.value().to_vec());
+        let oid = Oid::new(entry.value()).ok()?;
+        oids.push(oid.as_bytes().to_vec());
     }
     Some(ExtendedKeyUsageOwned {
         oids,
@@ -2389,6 +2400,9 @@ pub struct KeyUsageMeta {
 pub fn extract_key_usage_meta(extensions: &[u8]) -> Option<KeyUsageMeta> {
     let meta = find_extension_with_meta(extensions, OID_KEY_USAGE)?;
     let bit_string = BerTlv::<BitString>::parse(meta.value).ok()?;
+    if bit_string.size() != meta.value.len() {
+        return None;
+    }
     // First byte = unused-bits count; we don't need it. `.get(1..)?`
     // is `None` exactly when the BIT STRING value is empty.
     let bytes = bit_string.value().get(1..)?;
@@ -2891,33 +2905,46 @@ pub fn extract_basic_constraints(extensions: &[u8]) -> BasicConstraints {
     let Ok(outer) = BerTlv::<Sequence>::parse(meta.value) else {
         return absent;
     };
-    let it = BerTlvIter::new(outer.value());
+    if outer.size() != meta.value.len() {
+        return absent;
+    }
     let mut ca = false;
+    let mut saw_ca = false;
     let mut path_len: Option<u32> = None;
-    for child in it {
-        let Ok(child) = child else { break };
+    for child in BerTlvIter::new(outer.value()) {
+        let Ok(child) = child else { return absent };
         match child.tag() {
-            <Boolean as BerTag>::TAG => {
-                // Promote through the typed `Boolean` marker (not just its
-                // TAG const) so the tag type is exercised as a value, the
-                // same idiom the other BER markers use across the crate.
-                // The tag already matched, so `expect` cannot fail here.
-                if let Ok(flag) = child.expect::<Boolean>() {
-                    ca = flag.value().first().is_some_and(|&b| b != 0);
+            <Boolean as BerTag>::TAG if !saw_ca && path_len.is_none() => {
+                saw_ca = true;
+                let Ok(flag) = child.expect::<Boolean>() else {
+                    return absent;
+                };
+                if flag.value().len() != 1 {
+                    return absent;
                 }
+                ca = flag.value()[0] != 0;
             }
-            <Integer as BerTag>::TAG => {
+            <Integer as BerTag>::TAG if path_len.is_none() => {
+                const DER_INTEGER_SIGN_BIT: u8 = 0x80;
+                let bytes = child.value();
+                if bytes.is_empty() || bytes[0] & DER_INTEGER_SIGN_BIT != 0 {
+                    return absent;
+                }
+                let trimmed = if bytes.len() > 1 && bytes[0] == 0 {
+                    &bytes[1..]
+                } else {
+                    bytes
+                };
+                if trimmed.len() > core::mem::size_of::<u32>() {
+                    return absent;
+                }
                 let mut acc: u32 = 0;
-                for &b in child.value() {
-                    // Path-length INTEGERs in BasicConstraints are
-                    // bounded by the cert format; 4 bytes (32 bits)
-                    // shifted in -- the wrapping form is the intent
-                    // for a u32-sized accumulator.
-                    acc = acc.wrapping_shl(u8::BITS) | u32::from(b);
+                for &b in trimmed {
+                    acc = (acc << u8::BITS) | u32::from(b);
                 }
                 path_len = Some(acc);
             }
-            _ => {}
+            _ => return absent,
         }
     }
     BasicConstraints {
@@ -4215,5 +4242,92 @@ mod tests {
         assert!(parse_hash_algorithm_identifier(&alg(known::SHA256, &null_tlv), "test").is_ok());
         assert!(parse_hash_algorithm_identifier(&alg(known::SHA256, &[]), "test").is_ok());
         assert!(parse_hash_algorithm_identifier(&alg(known::SHA256, &int_tlv), "test").is_err());
+    }
+
+    #[test]
+    fn extension_value_extractors_reject_trailing_and_malformed_fields() {
+        use crate::oid::known;
+        use crate::testkit;
+        use crate::x509::{
+            extract_basic_constraints, extract_extended_key_usage, extract_extended_key_usage_meta,
+            extract_key_usage, extract_key_usage_meta,
+        };
+
+        /// Trailing garbage byte appended after a valid inner DER TLV.
+        const TRAILING_BYTE: u8 = 0x00;
+        /// Five-byte positive pathLen integer (overflows `u32`).
+        const OVERFLOW_PATH_LEN: &[u8] = &[0x01, 0x00, 0x00, 0x00, 0x00];
+
+        // KeyUsage with trailing byte after BIT STRING is rejected.
+        let mut ku_val = testkit::tlv(
+            testkit::BIT_STRING,
+            [
+                testkit::KEY_USAGE_DIGITAL_SIGNATURE_UNUSED,
+                testkit::KEY_USAGE_DIGITAL_SIGNATURE,
+            ],
+        );
+        ku_val.push(TRAILING_BYTE);
+        let ku_ext = testkit::extension(known::KEY_USAGE, true, &ku_val);
+        assert!(extract_key_usage(&ku_ext).is_none());
+        assert!(extract_key_usage_meta(&ku_ext).is_none());
+
+        // ExtendedKeyUsage with trailing byte or non-OID entry fails closed.
+        let mut eku_trailing = testkit::tlv(
+            testkit::SEQUENCE,
+            testkit::tlv(
+                testkit::OBJECT_IDENTIFIER,
+                known::KP_TIME_STAMPING.as_bytes(),
+            ),
+        );
+        eku_trailing.push(TRAILING_BYTE);
+        let eku_trailing_ext = testkit::extension(known::EXT_KEY_USAGE, true, &eku_trailing);
+        assert!(extract_extended_key_usage(&eku_trailing_ext).is_empty());
+        assert!(extract_extended_key_usage_meta(&eku_trailing_ext).is_none());
+
+        let eku_non_oid = testkit::tlv(
+            testkit::SEQUENCE,
+            [
+                testkit::tlv(
+                    testkit::OBJECT_IDENTIFIER,
+                    known::KP_TIME_STAMPING.as_bytes(),
+                ),
+                testkit::tlv(testkit::NULL, []),
+            ]
+            .concat(),
+        );
+        let eku_non_oid_ext = testkit::extension(known::EXT_KEY_USAGE, true, &eku_non_oid);
+        assert!(extract_extended_key_usage(&eku_non_oid_ext).is_empty());
+        assert!(extract_extended_key_usage_meta(&eku_non_oid_ext).is_none());
+
+        // BasicConstraints rejects trailing bytes, duplicate cA, and overflowing pathLen.
+        let mut bc_trailing = testkit::tlv(
+            testkit::SEQUENCE,
+            testkit::tlv(testkit::BOOLEAN, [testkit::DER_TRUE]),
+        );
+        bc_trailing.push(TRAILING_BYTE);
+        let bc_trailing_ext = testkit::extension(known::BASIC_CONSTRAINTS, true, &bc_trailing);
+        assert!(!extract_basic_constraints(&bc_trailing_ext).present);
+
+        let bc_dup_ca = testkit::tlv(
+            testkit::SEQUENCE,
+            [
+                testkit::tlv(testkit::BOOLEAN, [testkit::DER_TRUE]),
+                testkit::tlv(testkit::BOOLEAN, [testkit::DER_TRUE]),
+            ]
+            .concat(),
+        );
+        let bc_dup_ca_ext = testkit::extension(known::BASIC_CONSTRAINTS, true, &bc_dup_ca);
+        assert!(!extract_basic_constraints(&bc_dup_ca_ext).present);
+
+        let bc_overflow = testkit::tlv(
+            testkit::SEQUENCE,
+            [
+                testkit::tlv(testkit::BOOLEAN, [testkit::DER_TRUE]),
+                testkit::tlv(testkit::INTEGER, OVERFLOW_PATH_LEN),
+            ]
+            .concat(),
+        );
+        let bc_overflow_ext = testkit::extension(known::BASIC_CONSTRAINTS, true, &bc_overflow);
+        assert!(!extract_basic_constraints(&bc_overflow_ext).present);
     }
 }

@@ -240,6 +240,99 @@ pub fn selector_refusal(
     }
 }
 
+/// Rejects duplicate keys in any JSON object before parsing with `serde_json`.
+///
+/// RFC 7515 sec.4 and RFC 7516 sec.4 forbid duplicate JOSE header names, and
+/// rejecting duplicates across every SCS JSON payload prevents first-wins /
+/// last-wins key smuggling (including via `\uXXXX` escapes).
+pub(crate) fn parse_json_strict(data: &[u8]) -> Result<serde_json::Value, ()> {
+    let text = core::str::from_utf8(data).map_err(|_| ())?;
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| ())?;
+    verify_no_duplicate_json_keys(text)?;
+    Ok(value)
+}
+
+fn verify_no_duplicate_json_keys(text: &str) -> Result<(), ()> {
+    enum Container {
+        Object {
+            keys: std::collections::BTreeSet<String>,
+            expect_key: bool,
+        },
+        Array,
+    }
+
+    let bytes = text.as_bytes();
+    let mut index = 0_usize;
+    let mut stack: Vec<Container> = Vec::new();
+
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match byte {
+            b' ' | b'\t' | b'\r' | b'\n' => {
+                index += 1;
+            }
+            b'{' => {
+                stack.push(Container::Object {
+                    keys: std::collections::BTreeSet::new(),
+                    expect_key: true,
+                });
+                index += 1;
+            }
+            b'[' => {
+                stack.push(Container::Array);
+                index += 1;
+            }
+            b'}' | b']' => {
+                let _ = stack.pop();
+                index += 1;
+            }
+            b',' => {
+                if let Some(Container::Object { expect_key, .. }) = stack.last_mut() {
+                    *expect_key = true;
+                }
+                index += 1;
+            }
+            b':' => {
+                if let Some(Container::Object { expect_key, .. }) = stack.last_mut() {
+                    *expect_key = false;
+                }
+                index += 1;
+            }
+            b'"' => {
+                let start = index;
+                index += 1;
+                let mut escaped = false;
+                while index < bytes.len() {
+                    let ch = bytes[index];
+                    index += 1;
+                    if escaped {
+                        escaped = false;
+                    } else if ch == b'\\' {
+                        escaped = true;
+                    } else if ch == b'"' {
+                        break;
+                    }
+                }
+                if let Some(Container::Object {
+                    keys,
+                    expect_key: true,
+                }) = stack.last_mut()
+                {
+                    let slice = text.get(start..index).ok_or(())?;
+                    let decoded: String = serde_json::from_str(slice).map_err(|_| ())?;
+                    if !keys.insert(decoded) {
+                        return Err(());
+                    }
+                }
+            }
+            _ => {
+                index += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Decode one base64url JSON segment through `decode`.
 pub fn decode_segment<T>(
     encoded: &str,
@@ -248,8 +341,8 @@ pub fn decode_segment<T>(
 ) -> Result<T, TransactionError> {
     let data = base64::decode_url(encoded)
         .map_err(|_| TransactionError::bad_request(format!("{label} is not base64url")))?;
-    let value: serde_json::Value = serde_json::from_slice(&data)
-        .map_err(|_| TransactionError::bad_request(format!("{label} is not valid JSON")))?;
+    let value = parse_json_strict(&data)
+        .map_err(|()| TransactionError::bad_request(format!("{label} is not valid JSON")))?;
     decode(&value).map_err(|()| TransactionError::bad_request(format!("{label} is not valid JSON")))
 }
 
@@ -442,5 +535,15 @@ mod tests {
         );
         // An empty chain hashes the empty leaf, like the reference.
         assert_eq!(key_identifier(&[]).len(), values::SHA1_HEX_LENGTH);
+    }
+
+    /// Duplicate JSON object keys (including unicode-escaped equivalents) are refused.
+    #[test]
+    fn parse_json_strict_rejects_duplicate_keys() {
+        let valid = super::parse_json_strict(br#"{"a":1,"nested":{"a":2}}"#);
+        assert!(valid.is_ok());
+        assert!(super::parse_json_strict(br#"{"a":1,"a":2}"#).is_err());
+        assert!(super::parse_json_strict(br#"{"a":1,"\u0061":2}"#).is_err());
+        assert!(super::parse_json_strict(br#"{"outer":{"k":1,"k":2}}"#).is_err());
     }
 }

@@ -327,13 +327,15 @@ impl DigestValue {
         what: &'static str,
     ) -> Result<Option<Self>, XadesReadError> {
         let text = parent
-            .child(NAMESPACE_DSIG, ELEMENT_DIGEST_VALUE)
+            .unique_child(NAMESPACE_DSIG, ELEMENT_DIGEST_VALUE)
+            .map_err(|_dup| XadesReadError::Malformed(what))?
             .ok_or(XadesReadError::Malformed(what))?
             .text();
         let value =
             base64::decode_wrapped(&text).map_err(|_ignored| XadesReadError::Malformed(what))?;
         let Some(method) = parent
-            .child(NAMESPACE_DSIG, ELEMENT_DIGEST_METHOD)
+            .unique_child(NAMESPACE_DSIG, ELEMENT_DIGEST_METHOD)
+            .map_err(|_dup| XadesReadError::Malformed(what))?
             .and_then(|method| method.attribute(ATTRIBUTE_ALGORITHM))
             .and_then(DigestMethod::from_uri)
         else {
@@ -747,24 +749,41 @@ impl XadesSignature {
         outer_certificates: &[Vec<u8>],
     ) -> Result<Self, XadesReadError> {
         let signed_info = signature
-            .child(NAMESPACE_DSIG, ELEMENT_SIGNED_INFO)
+            .unique_child(NAMESPACE_DSIG, ELEMENT_SIGNED_INFO)
+            .map_err(|_dup| XadesReadError::Malformed("duplicate SignedInfo"))?
             .ok_or(XadesReadError::Malformed("no SignedInfo"))?;
         let signature_value_element = signature
-            .child(NAMESPACE_DSIG, ELEMENT_SIGNATURE_VALUE)
+            .unique_child(NAMESPACE_DSIG, ELEMENT_SIGNATURE_VALUE)
+            .map_err(|_dup| XadesReadError::Malformed("duplicate SignatureValue"))?
             .ok_or(XadesReadError::Malformed("no SignatureValue"))?;
         let signature_value = base64::decode_wrapped(&signature_value_element.text())
             .map_err(|_ignored| XadesReadError::Malformed("SignatureValue is not base64"))?;
 
-        let qualifying = signature
+        let mut qualifying_matches = signature
             .children_named(NAMESPACE_DSIG, ELEMENT_OBJECT)
-            .find_map(|object| object.child(NAMESPACE_XADES, ELEMENT_QUALIFYING_PROPERTIES));
-        let signed_properties = qualifying
-            .and_then(|properties| properties.child(NAMESPACE_XADES, ELEMENT_SIGNED_PROPERTIES));
-        let unsigned = qualifying
-            .and_then(|properties| properties.child(NAMESPACE_XADES, ELEMENT_UNSIGNED_PROPERTIES))
-            .and_then(|properties| {
-                properties.child(NAMESPACE_XADES, ELEMENT_UNSIGNED_SIGNATURE_PROPERTIES)
+            .flat_map(|object| {
+                object.children_named(NAMESPACE_XADES, ELEMENT_QUALIFYING_PROPERTIES)
             });
+        let qualifying = qualifying_matches.next();
+        if qualifying_matches.next().is_some() {
+            return Err(XadesReadError::Malformed("duplicate QualifyingProperties"));
+        }
+        let signed_properties = qualifying
+            .map(|properties| properties.unique_child(NAMESPACE_XADES, ELEMENT_SIGNED_PROPERTIES))
+            .transpose()
+            .map_err(|_dup| XadesReadError::Malformed("duplicate SignedProperties"))?
+            .flatten();
+        let unsigned = qualifying
+            .map(|properties| properties.unique_child(NAMESPACE_XADES, ELEMENT_UNSIGNED_PROPERTIES))
+            .transpose()
+            .map_err(|_dup| XadesReadError::Malformed("duplicate UnsignedProperties"))?
+            .flatten()
+            .map(|properties| {
+                properties.unique_child(NAMESPACE_XADES, ELEMENT_UNSIGNED_SIGNATURE_PROPERTIES)
+            })
+            .transpose()
+            .map_err(|_dup| XadesReadError::Malformed("duplicate UnsignedSignatureProperties"))?
+            .flatten();
 
         let mut material = ValidationMaterial::default();
         let mut signature_timestamps = Vec::new();
@@ -780,9 +799,13 @@ impl XadesSignature {
                 read_archive_timestamps(signature, signed_info, signature_value_element, unsigned)?;
         }
 
-        let signed_signature_properties = signed_properties.and_then(|properties| {
-            properties.child(NAMESPACE_XADES, ELEMENT_SIGNED_SIGNATURE_PROPERTIES)
-        });
+        let signed_signature_properties = signed_properties
+            .map(|properties| {
+                properties.unique_child(NAMESPACE_XADES, ELEMENT_SIGNED_SIGNATURE_PROPERTIES)
+            })
+            .transpose()
+            .map_err(|_dup| XadesReadError::Malformed("duplicate SignedSignatureProperties"))?
+            .flatten();
         let signing_time = signed_signature_properties.and_then(single_signing_time);
         let binding = match signed_signature_properties.and_then(|properties| {
             properties
@@ -795,7 +818,8 @@ impl XadesSignature {
         };
 
         let key_info_certificates: Vec<Vec<u8>> = signature
-            .child(NAMESPACE_DSIG, ELEMENT_KEY_INFO)
+            .unique_child(NAMESPACE_DSIG, ELEMENT_KEY_INFO)
+            .map_err(|_dup| XadesReadError::Malformed("duplicate KeyInfo"))?
             .into_iter()
             .flat_map(|key_info| key_info.children_named(NAMESPACE_DSIG, ELEMENT_X509_DATA))
             .flat_map(|data| data.children_named(NAMESPACE_DSIG, ELEMENT_X509_CERTIFICATE))
@@ -817,7 +841,8 @@ impl XadesSignature {
         embedded_certificates.extend(material.certificates.iter().cloned());
 
         let canonicalization = signed_info
-            .child(NAMESPACE_DSIG, ELEMENT_CANONICALIZATION_METHOD)
+            .unique_child(NAMESPACE_DSIG, ELEMENT_CANONICALIZATION_METHOD)
+            .map_err(|_dup| XadesReadError::Malformed("duplicate CanonicalizationMethod"))?
             .ok_or(XadesReadError::Malformed("no CanonicalizationMethod"))?;
         if canonicalization.attribute(ATTRIBUTE_ALGORITHM).is_none() {
             return Err(XadesReadError::Malformed(
@@ -825,7 +850,8 @@ impl XadesSignature {
             ));
         }
         let signature_method = signed_info
-            .child(NAMESPACE_DSIG, ELEMENT_SIGNATURE_METHOD)
+            .unique_child(NAMESPACE_DSIG, ELEMENT_SIGNATURE_METHOD)
+            .map_err(|_dup| XadesReadError::Malformed("duplicate SignatureMethod"))?
             .and_then(|method| method.attribute(ATTRIBUTE_ALGORITHM))
             .and_then(signature_method);
         let signed_info_bytes = match canonicalization_method(canonicalization) {
@@ -2459,5 +2485,44 @@ mod tests {
                 "{uri}"
             );
         }
+    }
+
+    #[test]
+    fn duplicate_singleton_dsig_and_xades_elements_are_refused() {
+        let (key, certificate) = ecdsa_signer();
+        let document = signed_document(&key, &certificate, |_value| Vec::new());
+
+        // Duplicate <ds:SignedInfo> (with distinct Reference Ids so XML Id
+        // uniqueness passes) is rejected instead of taking first-wins.
+        let signed_info = element(&document, "<ds:SignedInfo", "</ds:SignedInfo>").to_owned();
+        let second_signed_info = signed_info.replace("Id=\"", "Id=\"dup-");
+        let dup_signed_info = document.replacen(
+            &signed_info,
+            &format!("{signed_info}{second_signed_info}"),
+            1,
+        );
+        assert_ne!(dup_signed_info, document);
+        let container_si = container(&objects(), &dup_signed_info);
+        let sigs_si = signatures(&container_si).expect("XML container parses");
+        let [sig_si] = exactly(&sigs_si, "one signature");
+        assert_eq!(
+            sig_si.as_ref().map(|_sig| ()),
+            Err(&XadesReadError::Malformed("duplicate SignedInfo"))
+        );
+
+        // Duplicate <ds:DigestValue> inside a <ds:Reference> is rejected.
+        let digest_value = element(&document, "<ds:DigestValue", "</ds:DigestValue>").to_owned();
+        let dup_digest =
+            document.replacen(&digest_value, &format!("{digest_value}{digest_value}"), 1);
+        assert_ne!(dup_digest, document);
+        let container_dv = container(&objects(), &dup_digest);
+        let sigs_dv = signatures(&container_dv).expect("XML container parses");
+        let [sig_dv] = exactly(&sigs_dv, "one signature");
+        assert_eq!(
+            sig_dv.as_ref().map(|_sig| ()),
+            Err(&XadesReadError::Malformed(
+                "Reference without a readable DigestValue"
+            ))
+        );
     }
 }

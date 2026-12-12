@@ -277,8 +277,8 @@ impl TransactionManager {
             keep: false,
         };
         let payload_bytes = jwe::decrypt(compact_jwe, &state.key)?;
-        let value: serde_json::Value = serde_json::from_slice(&payload_bytes)
-            .map_err(|_| TransactionError::bad_request("execute payload is not valid JSON"))?;
+        let value = codec::parse_json_strict(&payload_bytes)
+            .map_err(|()| TransactionError::bad_request("execute payload is not valid JSON"))?;
         let payload = ExecuteDocument::decode(&value)
             .map_err(|()| TransactionError::bad_request("execute payload is not valid JSON"))?;
         crate::execution::respond(&payload, &state, backend, now)

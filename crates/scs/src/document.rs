@@ -524,8 +524,12 @@ pub struct JoseHeaderDocument {
 }
 
 impl JoseHeaderDocument {
-    /// Decode the protected header.
+    /// Decode the protected header, rejecting unsupported critical or
+    /// unencoded-payload extensions (RFC 7515 sec.4.1.11, RFC 7797).
     pub fn decode(value: &Value) -> Result<Self, ()> {
+        if value.get("crit").is_some() || value.get("b64").is_some() {
+            return Err(());
+        }
         Ok(Self {
             alg: get_str(value, "alg")?.to_owned(),
         })

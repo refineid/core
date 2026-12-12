@@ -421,6 +421,18 @@ impl XmlDocument {
     }
 }
 
+/// More than one direct child element matched a singleton lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DuplicateChild;
+
+impl core::fmt::Display for DuplicateChild {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("duplicate child element")
+    }
+}
+
+impl core::error::Error for DuplicateChild {}
+
 /// One element of a parsed document.
 #[derive(Debug, Clone, Copy)]
 pub struct ElementRef<'a> {
@@ -507,6 +519,24 @@ impl<'a> ElementRef<'a> {
     #[must_use]
     pub fn child(&self, namespace: &'a str, local: &'a str) -> Option<Self> {
         self.children_named(namespace, local).next()
+    }
+
+    /// The sole child element with this namespace and local name, or
+    /// [`DuplicateChild`] when more than one matching direct child is present.
+    ///
+    /// # Errors
+    /// Returns [`DuplicateChild`] if two or more direct children match.
+    pub fn unique_child(
+        &self,
+        namespace: &'a str,
+        local: &'a str,
+    ) -> Result<Option<Self>, DuplicateChild> {
+        let mut matches = self.children_named(namespace, local);
+        let first = matches.next();
+        if matches.next().is_some() {
+            return Err(DuplicateChild);
+        }
+        Ok(first)
     }
 
     /// The element and every element inside it, in document order.

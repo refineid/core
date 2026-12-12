@@ -477,6 +477,9 @@ fn keep_graver(kept: &mut Option<MaterialError>, found: MaterialError) {
     }
 }
 
+/// Hard cap on backtracking nodes explored while building one anchored chain.
+const MAX_PATH_EXPLORATION_STEPS: usize = 64;
+
 /// Per-path cycle and depth guard.
 #[derive(Debug, Default)]
 struct WalkGuard {
@@ -498,9 +501,15 @@ impl WalkGuard {
         self.visited.push(certificate_der.to_vec());
         Ok(())
     }
+
+    fn leave(&mut self) {
+        let _ = self.visited.pop();
+    }
 }
 
-/// Walk one path to one of its own anchors.
+/// Walk one path to one of its own anchors, backtracking across alternative
+/// valid issuers (e.g. cross-signed intermediates) before failing, then
+/// collecting revocation evidence for every link on the anchored path.
 ///
 /// A revoked answer goes into `revoked` ([`keep_graver`]) and the walk
 /// goes on; any other failure ends it.
@@ -512,58 +521,44 @@ fn walk<P: EvidenceProvider>(
     revoked: &mut Option<MaterialError>,
 ) -> Result<(), MaterialError> {
     let anchors = start.anchor.anchor_ders();
-    if anchors.is_empty() {
-        return Err(MaterialError::NoTrustAnchor);
+    let path = verify_chain_with(
+        start.leaf_der,
+        start.reference_time,
+        anchors,
+        provider,
+        collection,
+    )?;
+
+    if start.include_leaf
+        && let Some(leaf_der) = path.first()
+    {
+        push_certificate(&mut collection.material, leaf_der);
     }
-    let mut current_der = start.leaf_der.to_vec();
-    let mut guard = WalkGuard::default();
+
     let mut subordinate_ca_count = 0_u32;
-
-    if start.include_leaf {
-        push_certificate(&mut collection.material, &current_der);
-    }
-
-    loop {
-        let current = OwnedCert::from_der(&current_der)
+    for pair in path.windows(2) {
+        let [current_der, issuer_der] = pair else {
+            continue;
+        };
+        let current = OwnedCert::from_der(current_der)
             .map_err(|e| MaterialError::Certificate(format!("path certificate parse: {e}")))?;
         let current_view = current.view();
-        validate_certificate_time(&current_view, start.reference_time)?;
-        guard.enter(&current_der)?;
-
-        if is_approved_anchor(&current_der, anchors) {
-            if start.include_anchor {
-                push_certificate(&mut collection.material, &current_der);
-            }
-            return Ok(());
-        }
-
         let current_extensions = validate_non_anchor_extensions(&current_view)?;
         if current_extensions.basic_constraints.ca
             && current_view.issuer.as_der() != current_view.subject.as_der()
         {
             subordinate_ca_count = subordinate_ca_count.saturating_add(1);
         }
-
-        let issuer_der = find_issuer(
-            &current_view,
-            start.reference_time,
-            subordinate_ca_count,
-            anchors,
-            &collection.candidates,
-            provider,
-        )?;
-        let issuer = OwnedCert::from_der(&issuer_der)
+        let issuer = OwnedCert::from_der(issuer_der)
             .map_err(|e| MaterialError::InvalidIssuer(format!("parse: {e}")))?;
         let issuer_view = issuer.view();
-        // `find_issuer` verifies this already. Repeat at the trust
-        // transition so later refactors cannot accidentally return an
-        // unchecked local or fetched candidate.
+        let issuer_is_anchor = is_approved_anchor(issuer_der, anchors);
         validate_direct_issuer_for_path(
             &current_view,
             &issuer_view,
             start.reference_time,
             subordinate_ca_count,
-            is_approved_anchor(&issuer_der, anchors),
+            issuer_is_anchor,
         )?;
 
         match provider.status(
@@ -577,19 +572,155 @@ fn walk<P: EvidenceProvider>(
             Err(other) => return Err(other),
         }
 
-        let issuer_is_anchor = is_approved_anchor(&issuer_der, anchors);
-        push_candidate(collection, &issuer_der);
         if !issuer_is_anchor || start.include_anchor {
-            push_certificate(&mut collection.material, &issuer_der);
+            push_certificate(&mut collection.material, issuer_der);
         }
-        current_der = issuer_der;
     }
+    if path.len() == 1
+        && start.include_anchor
+        && let Some(anchor_der) = path.first()
+    {
+        push_certificate(&mut collection.material, anchor_der);
+    }
+    Ok(())
 }
 
 /// Construct and authenticate a path without collecting revocation
-/// evidence. This is deliberately separate from [`walk`]: reaching an
-/// approved timestamp identity establishes level-T trust, while freezing
-/// current status for every link is the additional LT operation.
+/// evidence, backtracking across alternative valid issuers when an
+/// intermediate dead-ends. This is deliberately separate from [`walk`]:
+/// reaching an approved timestamp identity establishes level-T trust,
+/// while freezing current status for every link is the additional LT
+/// operation.
+struct PathSearch<'a, P: EvidenceProvider> {
+    reference_time: DateTime,
+    anchors: &'a [&'a [u8]],
+    provider: &'a P,
+    collection: &'a mut Collection,
+    guard: WalkGuard,
+    path: Vec<Vec<u8>>,
+    budget: usize,
+}
+
+impl<P: EvidenceProvider> PathSearch<'_, P> {
+    fn explore(
+        &mut self,
+        current_der: &[u8],
+        subordinate_ca_count: u32,
+    ) -> Result<(), MaterialError> {
+        if self.budget == 0 {
+            return Err(MaterialError::ChainTooDeep);
+        }
+        self.budget -= 1;
+
+        let current = OwnedCert::from_der(current_der)
+            .map_err(|e| MaterialError::Certificate(format!("path certificate parse: {e}")))?;
+        let current_view = current.view();
+        validate_certificate_time(&current_view, self.reference_time)?;
+        self.guard.enter(current_der)?;
+        self.path.push(current_der.to_vec());
+
+        if is_approved_anchor(current_der, self.anchors) {
+            return Ok(());
+        }
+
+        let step_result = (|| -> Result<(), MaterialError> {
+            let current_extensions = validate_non_anchor_extensions(&current_view)?;
+            let next_subordinate_ca_count = if current_extensions.basic_constraints.ca
+                && current_view.issuer.as_der() != current_view.subject.as_der()
+            {
+                subordinate_ca_count.saturating_add(1)
+            } else {
+                subordinate_ca_count
+            };
+
+            let mut tried_local: Vec<Vec<u8>> = Vec::new();
+            let mut first_error: Option<MaterialError> = None;
+
+            // Try exact anchors first, then previously discovered candidates,
+            // backtracking if an intermediate branch cannot reach an anchor.
+            let local_issuers = find_local_issuers(
+                &current_view,
+                self.reference_time,
+                next_subordinate_ca_count,
+                self.anchors,
+                &self.collection.candidates,
+            );
+            for issuer_der in local_issuers {
+                tried_local.push(issuer_der.clone());
+                match self.explore(&issuer_der, next_subordinate_ca_count) {
+                    Ok(()) => {
+                        push_candidate(self.collection, &issuer_der);
+                        return Ok(());
+                    }
+                    Err(err) => {
+                        if first_error.is_none() {
+                            first_error = Some(err);
+                        }
+                    }
+                }
+            }
+
+            let urls = bounded_certificate_addresses(current_view.ca_issuers_urls());
+            if urls.is_empty() {
+                return Err(first_error.unwrap_or_else(|| {
+                    MaterialError::NoIssuer(
+                        "certificate has no CA Issuers address and is not an approved anchor"
+                            .to_owned(),
+                    )
+                }));
+            }
+
+            let mut failures = Vec::new();
+            for url in urls {
+                let candidate_der = match self.provider.fetch_issuer(&url) {
+                    Ok(der) => der,
+                    Err(why) => {
+                        failures.push(format!("{url}: {why}"));
+                        continue;
+                    }
+                };
+                if tried_local.iter().any(|seen| seen == &candidate_der) {
+                    continue;
+                }
+                let candidate = match OwnedCert::from_der(&candidate_der) {
+                    Ok(cert) => cert,
+                    Err(why) => {
+                        failures.push(format!("{url}: parse: {why}"));
+                        continue;
+                    }
+                };
+                if let Err(why) = validate_direct_issuer_for_path(
+                    &current_view,
+                    &candidate.view(),
+                    self.reference_time,
+                    next_subordinate_ca_count,
+                    is_approved_anchor(&candidate_der, self.anchors),
+                ) {
+                    failures.push(format!("{url}: {why}"));
+                    continue;
+                }
+                push_candidate(self.collection, &candidate_der);
+                tried_local.push(candidate_der.clone());
+                match self.explore(&candidate_der, next_subordinate_ca_count) {
+                    Ok(()) => return Ok(()),
+                    Err(err) => {
+                        if first_error.is_none() {
+                            first_error = Some(err);
+                        }
+                    }
+                }
+            }
+            Err(first_error.unwrap_or_else(|| MaterialError::NoIssuer(failures.join("; "))))
+        })();
+
+        if step_result.is_err() {
+            let _ = self.path.pop();
+            self.guard.leave();
+        }
+        step_result
+    }
+}
+
 fn verify_chain_with<P: EvidenceProvider>(
     leaf_der: &[u8],
     reference_time: DateTime,
@@ -600,64 +731,37 @@ fn verify_chain_with<P: EvidenceProvider>(
     if approved_anchor_ders.is_empty() {
         return Err(MaterialError::NoTrustAnchor);
     }
-    let mut current_der = leaf_der.to_vec();
-    let mut guard = WalkGuard::default();
-    let mut path = Vec::new();
-    let mut subordinate_ca_count = 0_u32;
-    loop {
-        let current = OwnedCert::from_der(&current_der)
-            .map_err(|e| MaterialError::Certificate(format!("path certificate parse: {e}")))?;
-        let current_view = current.view();
-        validate_certificate_time(&current_view, reference_time)?;
-        guard.enter(&current_der)?;
-        path.push(current_der.clone());
-        if is_approved_anchor(&current_der, approved_anchor_ders) {
-            return Ok(path);
-        }
-        let current_extensions = validate_non_anchor_extensions(&current_view)?;
-        if current_extensions.basic_constraints.ca
-            && current_view.issuer.as_der() != current_view.subject.as_der()
-        {
-            subordinate_ca_count = subordinate_ca_count.saturating_add(1);
-        }
-        let issuer_der = find_issuer(
-            &current_view,
-            reference_time,
-            subordinate_ca_count,
-            approved_anchor_ders,
-            &collection.candidates,
-            provider,
-        )?;
-        let issuer = OwnedCert::from_der(&issuer_der)
-            .map_err(|e| MaterialError::InvalidIssuer(format!("parse: {e}")))?;
-        validate_direct_issuer_for_path(
-            &current_view,
-            &issuer.view(),
-            reference_time,
-            subordinate_ca_count,
-            is_approved_anchor(&issuer_der, approved_anchor_ders),
-        )?;
-        push_candidate(collection, &issuer_der);
-        current_der = issuer_der;
-    }
+    let mut search = PathSearch {
+        reference_time,
+        anchors: approved_anchor_ders,
+        provider,
+        collection,
+        guard: WalkGuard::default(),
+        path: Vec::new(),
+        budget: MAX_PATH_EXPLORATION_STEPS,
+    };
+    search.explore(leaf_der, 0)?;
+    Ok(search.path)
 }
 
-/// Find one directly valid issuer in the anchors, material already
-/// discovered by another path, or the subject's AIA locations.
-fn find_issuer<P: EvidenceProvider>(
+/// Collect all directly valid local issuers (exact anchors first, then
+/// candidates already discovered by other paths), deduplicated in order.
+fn find_local_issuers(
     subject: &Certificate<'_>,
     reference_time: DateTime,
     subordinate_ca_count: u32,
     anchors: &[&[u8]],
     candidates: &[Vec<u8>],
-    provider: &P,
-) -> Result<Vec<u8>, MaterialError> {
+) -> Vec<Vec<u8>> {
+    let mut matches: Vec<Vec<u8>> = Vec::new();
     for candidate_der in anchors
         .iter()
         .copied()
         .chain(candidates.iter().map(Vec::as_slice))
     {
-        if candidate_der == subject.raw_der {
+        if candidate_der == subject.raw_der
+            || matches.iter().any(|seen| seen.as_slice() == candidate_der)
+        {
             continue;
         }
         let Ok(candidate) = OwnedCert::from_der(candidate_der) else {
@@ -672,45 +776,10 @@ fn find_issuer<P: EvidenceProvider>(
         )
         .is_ok()
         {
-            return Ok(candidate_der.to_vec());
+            matches.push(candidate_der.to_vec());
         }
     }
-
-    let urls = bounded_certificate_addresses(subject.ca_issuers_urls());
-    if urls.is_empty() {
-        return Err(MaterialError::NoIssuer(
-            "certificate has no CA Issuers address and is not an approved anchor".to_owned(),
-        ));
-    }
-
-    let mut failures = Vec::new();
-    for url in urls {
-        let candidate_der = match provider.fetch_issuer(&url) {
-            Ok(der) => der,
-            Err(why) => {
-                failures.push(format!("{url}: {why}"));
-                continue;
-            }
-        };
-        let candidate = match OwnedCert::from_der(&candidate_der) {
-            Ok(cert) => cert,
-            Err(why) => {
-                failures.push(format!("{url}: parse: {why}"));
-                continue;
-            }
-        };
-        match validate_direct_issuer_for_path(
-            subject,
-            &candidate.view(),
-            reference_time,
-            subordinate_ca_count,
-            is_approved_anchor(&candidate_der, anchors),
-        ) {
-            Ok(()) => return Ok(candidate_der),
-            Err(why) => failures.push(format!("{url}: {why}")),
-        }
-    }
-    Err(MaterialError::NoIssuer(failures.join("; ")))
+    matches
 }
 
 /// Verify one link while keeping explicit trust anchors outside the
@@ -2183,8 +2252,106 @@ mod tests {
         )?;
         check(
             &provider.statuses.get(),
-            &1,
-            "embedded candidate was used as a verified issuer",
+            &0,
+            "unanchored dead-end branch does not perform wasted revocation checks",
+        )
+    }
+
+    #[test]
+    fn chain_builder_backtracks_past_unanchored_duplicate_issuer() -> TestResult {
+        use crate::testkit::{
+            CertificateSpec, FIXTURE_LAST_DAY, KEY_USAGE_DIGITAL_SIGNATURE,
+            KEY_USAGE_DIGITAL_SIGNATURE_UNUSED, TestCurve, TestKey, ca_extensions, certificate,
+            day, key_usage,
+        };
+
+        const ROOT_SERIAL: u8 = 0x01;
+        const DEAD_CA_SERIAL: u8 = 0x02;
+        const GOOD_CA_SERIAL: u8 = 0x03;
+        const LEAF_SERIAL: u8 = 0x04;
+        const VALID_FROM_DAY: u8 = 1;
+        const CHECK_DAY: u8 = 15;
+
+        // Cross-signed intermediate: two distinct certificates share the same
+        // subject DN and key. Place the unanchored branch ahead of the
+        // anchored one; backtracking must abandon the dead end and complete
+        // the path through the approved anchor.
+        let root_good_key = TestKey::derive(TestCurve::P256, b"backtrack-root-good");
+        let root_dead_key = TestKey::derive(TestCurve::P256, b"backtrack-root-dead");
+        let ca_key = TestKey::derive(TestCurve::P256, b"backtrack-intermediate");
+        let leaf_key = TestKey::derive(TestCurve::P256, b"backtrack-leaf");
+
+        let not_before = day(VALID_FROM_DAY);
+        let not_after = day(FIXTURE_LAST_DAY);
+        let check_time = day(CHECK_DAY);
+
+        let root_good = certificate(
+            &CertificateSpec {
+                serial: ROOT_SERIAL,
+                subject: "Backtrack Good Root",
+                issuer: "Backtrack Good Root",
+                not_before,
+                not_after,
+                extensions: ca_extensions(),
+            },
+            &root_good_key,
+            &root_good_key,
+        );
+        let ca_dead = certificate(
+            &CertificateSpec {
+                serial: DEAD_CA_SERIAL,
+                subject: "Backtrack Shared CA",
+                issuer: "Backtrack Unapproved Root",
+                not_before,
+                not_after,
+                extensions: ca_extensions(),
+            },
+            &ca_key,
+            &root_dead_key,
+        );
+        let ca_good = certificate(
+            &CertificateSpec {
+                serial: GOOD_CA_SERIAL,
+                subject: "Backtrack Shared CA",
+                issuer: "Backtrack Good Root",
+                not_before,
+                not_after,
+                extensions: ca_extensions(),
+            },
+            &ca_key,
+            &root_good_key,
+        );
+        let leaf = certificate(
+            &CertificateSpec {
+                serial: LEAF_SERIAL,
+                subject: "Backtrack Leaf",
+                issuer: "Backtrack Shared CA",
+                not_before,
+                not_after,
+                extensions: vec![key_usage(
+                    KEY_USAGE_DIGITAL_SIGNATURE_UNUSED,
+                    KEY_USAGE_DIGITAL_SIGNATURE,
+                )],
+            },
+            &leaf_key,
+            &ca_key,
+        );
+
+        let provider = GoodEvidence::default();
+        let approved = [root_good.as_slice()];
+        let mut chain = start(&leaf, &approved, false)?;
+        chain.reference_time = check_time;
+        let candidates = [ca_dead.as_slice(), ca_good.as_slice()];
+        let material = collect_chains_seeded_with(&[chain], &candidates, check_time, &provider)?;
+        check(
+            &provider.statuses.get(),
+            &2,
+            "anchored path collects revocation status for leaf and intermediate",
+        )?;
+        check(
+            &material.certificates,
+            &vec![ca_good],
+            "only the anchored intermediate is retained in validation material",
         )
     }
 

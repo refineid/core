@@ -19,6 +19,9 @@ const HEAD_SEPARATOR_LENGTH: usize = 4;
 /// The head/body separator.
 const HEAD_SEPARATOR: &[u8; HEAD_SEPARATOR_LENGTH] = b"\r\n\r\n";
 
+/// The head/body separator as UTF-8.
+const HEAD_SEPARATOR_STR: &str = "\r\n\r\n";
+
 /// The line separator inside the head.
 const LINE_SEPARATOR: &str = "\r\n";
 
@@ -31,8 +34,30 @@ const DELETE_CHARACTER: u8 = 0x7F;
 /// Horizontal tab, the one control a field value may carry.
 const HORIZONTAL_TAB: u8 = 0x09;
 
-/// A request line names at least a method and a target.
-const REQUEST_LINE_MINIMUM_PARTS: usize = 2;
+/// Whether `name` is a valid HTTP field-name token (RFC 9110 sec.5.6.2).
+fn is_valid_field_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
 
 /// One parsed SCS request head.
 ///
@@ -58,13 +83,15 @@ pub struct Request {
 impl Request {
     /// Parse one head block (the bytes before the blank line).
     ///
-    /// Returns `None` when the block is not UTF-8, has no request
-    /// line, smuggles bare line breaks or controls, declares its
-    /// length twice, or specifies a non-loopback Host; unknown
-    /// headers are ignored.
+    /// Returns `None` when the block is not UTF-8, has a malformed request
+    /// line or header line, smuggles bare line breaks or controls, carries
+    /// `Transfer-Encoding`, declares `Host`/`Origin`/`Content-Type`/
+    /// `Content-Length` twice, or specifies a non-loopback `Host`; unknown
+    /// well-formed headers are ignored.
     #[must_use]
     pub fn parse(head: &[u8]) -> Option<Self> {
         let text = core::str::from_utf8(head).ok()?;
+        let text = text.strip_suffix(HEAD_SEPARATOR_STR).unwrap_or(text);
         let lines: Vec<&str> = text.split(LINE_SEPARATOR).collect();
         if lines
             .iter()
@@ -74,16 +101,16 @@ impl Request {
         }
         let mut lines = lines.into_iter();
         let request_line = lines.next()?;
-        let parts: Vec<&str> = request_line
-            .split(' ')
-            .filter(|part| !part.is_empty())
-            .collect();
-        if parts.len() < REQUEST_LINE_MINIMUM_PARTS {
+        let parts: Vec<&str> = request_line.split(' ').collect();
+        let &[method, target, version] = parts.as_slice() else {
             return None;
-        }
-        let method = parts[0];
-        let target = parts[1];
-        if has_control(method, false) || has_control(target, false) {
+        };
+        if method.is_empty()
+            || target.is_empty()
+            || !version.starts_with("HTTP/1.")
+            || !is_valid_field_name(method)
+            || has_control(target, false)
+        {
             return None;
         }
         let path = target.split('?').next().unwrap_or(target).to_owned();
@@ -93,15 +120,19 @@ impl Request {
         let mut body_length = 0_usize;
         let mut saw_length = false;
         for line in lines {
-            let Some((name, value)) = line.split_once(':') else {
-                continue;
-            };
-            let name = name.trim();
-            let value = value.trim();
-            if has_control(name, false) || has_control(value, true) {
+            let (name, value) = line.split_once(':')?;
+            // RFC 9112 sec.5.1 forbids whitespace before the colon and requires
+            // a non-empty token field-name.
+            if !is_valid_field_name(name) {
                 return None;
             }
-            if name.eq_ignore_ascii_case("Host") {
+            let value = value.trim();
+            if has_control(value, true) {
+                return None;
+            }
+            if name.eq_ignore_ascii_case("Transfer-Encoding") {
+                return None;
+            } else if name.eq_ignore_ascii_case("Host") {
                 if host.is_some() || !is_allowed_host(value) {
                     return None;
                 }
@@ -124,7 +155,7 @@ impl Request {
                 // the body assembly. A second declaration refuses
                 // the head outright: conflicting lengths are how
                 // smuggled bodies hide.
-                if saw_length || !value.chars().all(|c| c.is_ascii_digit()) {
+                if saw_length || value.is_empty() || !value.chars().all(|c| c.is_ascii_digit()) {
                     return None;
                 }
                 saw_length = true;
@@ -422,6 +453,12 @@ mod tests {
             "POST /sign HTTP/1.1\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n",
             "POST /sign HTTP/1.1\r\nOrigin: https://a.example\r\nOrigin: https://b.example\r\n\r\n",
             "POST /sign HTTP/1.1\r\nContent-Type: application/json\r\nContent-Type: application/jwt\r\n\r\n",
+            "POST /sign HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n",
+            "POST /sign HTTP/1.1\r\nMalformedHeaderWithoutColon\r\n\r\n",
+            "POST /sign HTTP/1.1\r\nHost : localhost:53952\r\n\r\n",
+            "POST /sign HTTP/1.1\r\n: empty-name\r\n\r\n",
+            "POST /sign HTTP/1.1 extra\r\n\r\n",
+            "POST /sign\r\n\r\n",
         ] {
             assert_eq!(Request::parse(head.as_bytes()), None, "{head:?}");
         }

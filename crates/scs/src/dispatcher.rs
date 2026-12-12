@@ -126,9 +126,9 @@ fn sign(
             Some(origin),
         );
     }
-    let value: serde_json::Value = match serde_json::from_slice(body) {
+    let value = match crate::codec::parse_json_strict(body) {
         Ok(value) => value,
-        Err(_) => {
+        Err(()) => {
             return sign_error(
                 values::REASON_BAD_REQUEST,
                 "Bad request: invalid JSON",

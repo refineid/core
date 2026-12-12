@@ -468,6 +468,11 @@ impl<'a> Crl<'a> {
             return Err(X509Error::UnexpectedStructure("CRL signature not BIT STRING").into());
         }
         let signature_bits = SignatureOctets::parse(sig_bits.value(), "CRL signature BIT STRING")?;
+        if !reader.is_finished() {
+            return Err(
+                X509Error::UnexpectedStructure("trailing fields in CertificateList").into(),
+            );
+        }
 
         let parsed = parse_tbs_cert_list(tbs_der, der, signature_alg_oid, signature_bits)?;
         // RFC 5280 sec.5.1.1.2: signatureAlgorithm MUST contain the same
@@ -661,8 +666,13 @@ impl TrailingField {
 fn check_crl_extensions(extensions: &[u8]) -> Result<(), CrlError> {
     let extensions = Extensions::from_der(extensions)
         .map_err(|_ignored| X509Error::UnexpectedStructure("crlExtensions"))?;
+    let mut seen_oids: Vec<&[u8]> = Vec::new();
     for extension in &extensions {
         let oid = extension.extn_id.as_bytes();
+        if seen_oids.contains(&oid) {
+            return Err(X509Error::UnexpectedStructure("duplicate CRL extension").into());
+        }
+        seen_oids.push(oid);
         if oid == crate::oids::DELTA_CRL_INDICATOR.as_bytes() {
             return Err(CrlError::Delta);
         }
@@ -678,8 +688,9 @@ fn check_crl_extensions(extensions: &[u8]) -> Result<(), CrlError> {
 
 /// Decode every `revokedCertificates` entry, refusing the CRL when one
 /// does not decode, carries extensions in a v1 CRL (`is_v2` false,
-/// RFC 5280 sec.5.1.2.6), or carries a critical extension other than
-/// `reasonCode` (sec.5.3). `body` is the SEQUENCE OF's value.
+/// RFC 5280 sec.5.1.2.6), carries duplicate entry extensions, or carries
+/// a critical extension other than `reasonCode` (sec.5.3). `body` is
+/// the SEQUENCE OF's value.
 fn check_revoked_entries(body: &[u8], is_v2: bool) -> Result<(), CrlError> {
     let mut reader = SliceReader::new(body)
         .map_err(|_ignored| X509Error::UnexpectedStructure("revokedCertificates"))?;
@@ -693,13 +704,20 @@ fn check_revoked_entries(body: &[u8], is_v2: bool) -> Result<(), CrlError> {
         if !is_v2 && revoked.crl_entry_extensions.is_some() {
             return Err(X509Error::UnexpectedStructure("crlEntryExtensions in a v1 CRL").into());
         }
-        if revoked
-            .crl_entry_extensions
-            .iter()
-            .flatten()
-            .any(|extension| extension.critical && extension.extn_id != OID_CRL_REASONS)
-        {
-            return Err(CrlError::UnsupportedCriticalEntryExtension);
+        if let Some(entry_extensions) = &revoked.crl_entry_extensions {
+            let mut seen_entry_oids: Vec<&[u8]> = Vec::new();
+            for extension in entry_extensions {
+                let oid = extension.extn_id.as_bytes();
+                if seen_entry_oids.contains(&oid) {
+                    return Err(
+                        X509Error::UnexpectedStructure("duplicate CRL entry extension").into(),
+                    );
+                }
+                seen_entry_oids.push(oid);
+                if extension.critical && extension.extn_id != OID_CRL_REASONS {
+                    return Err(CrlError::UnsupportedCriticalEntryExtension);
+                }
+            }
         }
     }
     Ok(())
@@ -1523,6 +1541,94 @@ mod issuer_binding_tests {
             OwnedCrl::from_der(&der).map(|_list| ()),
             Err(CrlError::Malformed(X509Error::UnexpectedStructure(
                 "CRL signatureAlgorithm differs from tbsCertList.signature"
+            )))
+        );
+    }
+
+    #[test]
+    fn trailing_fields_and_duplicate_extensions_are_refused() {
+        /// Serial number of the synthetic revoked certificate.
+        const REVOKED_SERIAL: u8 = 0x05;
+
+        let key = TestKey::derive(TestCurve::P256, b"crl strictness");
+        let tbs = testkit::tbs_cert_list(
+            CA,
+            &key,
+            testkit::day(THIS_UPDATE),
+            Some(testkit::day(NEXT_UPDATE)),
+            &[],
+            testkit::day(THIS_UPDATE),
+        );
+
+        // Trailing TLV inside CertificateList SEQUENCE is rejected.
+        let mut outer = tbs;
+        outer.extend_from_slice(&key.algorithm_identifier());
+        outer.extend_from_slice(&testkit::bit_string(&[1_u8]));
+        outer.extend_from_slice(&testkit::tlv(testkit::NULL, []));
+        let trailing_der = testkit::tlv(testkit::SEQUENCE, outer);
+        assert_eq!(
+            OwnedCrl::from_der(&trailing_der).map(|_list| ()),
+            Err(CrlError::Malformed(X509Error::UnexpectedStructure(
+                "trailing fields in CertificateList"
+            )))
+        );
+
+        // Duplicate CRL extension OID is rejected.
+        let crl_num = testkit::extension(
+            crate::oids::CRL_NUMBER,
+            false,
+            &testkit::positive_integer(&[testkit::TOKEN_SERIAL]),
+        );
+        let mut dup_crl_ext_tbs = testkit::tlv(testkit::INTEGER, [testkit::CRL_VERSION_2]);
+        dup_crl_ext_tbs.extend_from_slice(&key.algorithm_identifier());
+        dup_crl_ext_tbs.extend_from_slice(&testkit::name(CA));
+        dup_crl_ext_tbs.extend_from_slice(&testkit::utc_time(testkit::day(THIS_UPDATE)));
+        dup_crl_ext_tbs.extend_from_slice(&testkit::utc_time(testkit::day(NEXT_UPDATE)));
+        dup_crl_ext_tbs.extend_from_slice(&testkit::tlv(
+            testkit::CONTEXT_0,
+            testkit::tlv(
+                testkit::SEQUENCE,
+                [crl_num.as_slice(), crl_num.as_slice()].concat(),
+            ),
+        ));
+        let dup_crl_ext_der =
+            testkit::signed(&testkit::tlv(testkit::SEQUENCE, dup_crl_ext_tbs), &key);
+        assert_eq!(
+            OwnedCrl::from_der(&dup_crl_ext_der).map(|_list| ()),
+            Err(CrlError::Malformed(X509Error::UnexpectedStructure(
+                "duplicate CRL extension"
+            )))
+        );
+
+        // Duplicate CRL entry extension OID is rejected.
+        let reason_ext = testkit::extension(
+            refineid_cms::oid::known::CRL_REASON,
+            false,
+            &testkit::tlv(
+                testkit::ENUMERATED,
+                [super::CrlReason::KeyCompromise.code()],
+            ),
+        );
+        let mut entry = testkit::positive_integer(&[REVOKED_SERIAL]);
+        entry.extend_from_slice(&testkit::utc_time(testkit::day(THIS_UPDATE)));
+        entry.extend_from_slice(&testkit::tlv(
+            testkit::SEQUENCE,
+            [reason_ext.as_slice(), reason_ext.as_slice()].concat(),
+        ));
+        let mut dup_entry_tbs = testkit::tlv(testkit::INTEGER, [testkit::CRL_VERSION_2]);
+        dup_entry_tbs.extend_from_slice(&key.algorithm_identifier());
+        dup_entry_tbs.extend_from_slice(&testkit::name(CA));
+        dup_entry_tbs.extend_from_slice(&testkit::utc_time(testkit::day(THIS_UPDATE)));
+        dup_entry_tbs.extend_from_slice(&testkit::utc_time(testkit::day(NEXT_UPDATE)));
+        dup_entry_tbs.extend_from_slice(&testkit::tlv(
+            testkit::SEQUENCE,
+            testkit::tlv(testkit::SEQUENCE, entry),
+        ));
+        let dup_entry_der = testkit::signed(&testkit::tlv(testkit::SEQUENCE, dup_entry_tbs), &key);
+        assert_eq!(
+            OwnedCrl::from_der(&dup_entry_der).map(|_list| ()),
+            Err(CrlError::Malformed(X509Error::UnexpectedStructure(
+                "duplicate CRL entry extension"
             )))
         );
     }
