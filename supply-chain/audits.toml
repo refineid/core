@@ -1,6 +1,24 @@
 
 # cargo-vet audits file
 
+[[audits.crypto-bigint]]
+who = "Petri Koistinen"
+criteria = "safe-to-deploy"
+delta = "0.7.10 -> 0.7.12"
+notes = "Pure safe Rust changes: constant-time hardening for modulus 1 in BoxedMontyParams::new (ct_eq + conditional_set_zero) and leading-zero clamping, Thumb-1 constant-time carrying_add/overflowing_add, ConstMontyForm::{select, swap_if}, BoxedMontyForm squaring optimizations, bits -> bit_width rename with deprecated alias, and BoxedUint parsing of 0. No unsafe code added."
+
+[[audits.sha2]]
+who = "Petri Koistinen"
+criteria = "safe-to-deploy"
+delta = "0.11.1 -> 0.11.3"
+notes = "Backend refactors and fixes: removes raw-pointer casts (cast_ms/cast_rs) in x86_avx2 in favor of _mm_extract_epi64/32 guarded by compile-time and runtime avx2+bmi1+bmi2 feature checks; fixes big-endian aarch64 NEON block loads, backend cfg precedence, and 32-bit RISC-V zknh unrolling; refactors soft and riscv_zknh backends. No new dependencies."
+
+[[audits.walkdir]]
+who = "Petri Koistinen"
+criteria = "safe-to-deploy"
+delta = "2.5.0 -> 2.5.1"
+notes = "Seeds stack_path with canonicalized ancestors above the walk root when follow_links is enabled so symlinks targeting an ancestor of root are caught as loops, plus regression tests and usize::MAX cleanup. No unsafe code or new dependencies."
+
 [[audits.winnow]]
 who = "Petri Koistinen"
 criteria = "safe-to-deploy"
@@ -12,6 +30,12 @@ who = "Petri Koistinen"
 criteria = "safe-to-deploy"
 delta = "1.9.0 -> 1.9.1"
 notes = "Zeroizing no longer derives Debug (the wrapped secret is not printed); Vec zeroing wipes the spare capacity before clear so elements are wiped once; the internal optimization_barrier calls after volatile writes are removed; the fallback barrier reads the byte as MaybeUninit. The project's fixed arrays and byte vectors still end in the same volatile writes."
+
+[[audits.zeroize]]
+who = "Petri Koistinen"
+criteria = "safe-to-deploy"
+delta = "1.9.1 -> 1.9.2"
+notes = "Adds src/bulk.rs and zeroize_bytes: on targets with stable asm! (x86/x86_64/aarch64/arm/arm64ec/riscv/loongarch64/s390x) zeroes slices via slice::fill or ptr::write_bytes followed by optimization_barrier (readonly/nostack asm!), and on other targets uses 16-byte chunked ptr::write_volatile (MaybeUninit<u8> for padding/uninit). Fallback optimization_barrier uses core::hint::black_box. Safety invariants verified; no new runtime dependencies."
 
 [[trusted.socket2]]
 criteria = "safe-to-deploy"

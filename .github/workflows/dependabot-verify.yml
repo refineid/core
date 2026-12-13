@@ -62,10 +62,10 @@ jobs:
           path: ~/.cache/refineid/dss-gate
           key: dss-gate-${{ hashFiles('tools/dss-gate/dss.lock') }}
 
-      - name: Install cargo-audit
+      - name: Install cargo-audit and cargo-vet
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
-          tool: cargo-audit@0.22.2
+          tool: cargo-audit@0.22.2,cargo-vet@0.10.3
 
       - name: Verify Dependabot pull request on ${{ github.sha }}
         shell: bash
@@ -90,6 +90,7 @@ jobs:
           sh tools/dss-gate.sh
           cargo doc --workspace --no-deps --locked
           cargo audit -D warnings
+          cargo vet --locked
           git diff --exit-code
 
   verify-actions:
