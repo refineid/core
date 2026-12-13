@@ -68,7 +68,8 @@ pub fn decrypt(
     }
     let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|_| TransactionError::internal_error("open transaction envelope"))?;
-    let nonce = Nonce::from_slice(&initialization_vector);
+    let nonce = Nonce::try_from(initialization_vector.as_slice())
+        .map_err(|_| TransactionError::bad_request("JWE IV must be 96 bits of base64url"))?;
     let mut combined = ciphertext;
     combined.extend_from_slice(&tag);
     let payload = aes_gcm::aead::Payload {
@@ -76,7 +77,7 @@ pub fn decrypt(
         aad: parts[0].as_bytes(),
     };
     cipher
-        .decrypt(nonce, payload)
+        .decrypt(&nonce, payload)
         .map_err(|_| TransactionError::forbidden("JWE authentication failed"))
 }
 
@@ -94,8 +95,9 @@ pub fn encrypt(
         msg: plaintext,
         aad: PROTECTED_HEADER.as_bytes(),
     };
+    let nonce = Nonce::from(initialization_vector);
     let sealed = cipher
-        .encrypt(Nonce::from_slice(&initialization_vector), payload)
+        .encrypt(&nonce, payload)
         .map_err(|_| TransactionError::internal_error("encrypt transaction response"))?;
     let split = sealed
         .len()
