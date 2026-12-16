@@ -1,12 +1,1 @@
-{
-  "crates/auth/src/pace_channel.rs": 518,
-  "crates/card-ops/src/inspect.rs": 565,
-  "crates/cms/src/ecdsa.rs": 545,
-  "crates/cms/src/oid.rs": 543,
-  "crates/doc-sign/src/asic.rs": 543,
-  "crates/doc-sign/src/http.rs": 534,
-  "crates/pace/src/testkit.rs": 509,
-  "crates/rapp/src/bindings/routing.rs": 559,
-  "crates/rapp/src/ble_sar.rs": 521,
-  "crates/scs/src/document.rs": 563
-}
+{}
