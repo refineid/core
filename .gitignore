@@ -23,3 +23,7 @@ target
 WHATSUP.md
 
 .DS_Store
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]
