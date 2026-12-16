@@ -24,9 +24,9 @@ fn contention_preserves_existing_slot_presence() {
 fn rejected_pin_survives_logout_and_session_close() {
     let mut state = state_with_slots(&["Reader A"]);
     let handle = state.open_session(1, CKF_SERIAL_SESSION);
-    let digits = *b"1234";
-    let stored = PinBytes::try_from(digits).expect("valid PIN1");
-    let pin = PinBytes::try_from(digits).expect("valid PIN1");
+    const REJECTED_PIN1_DIGITS: [u8; PinBytes::MIN_LENGTH] = *b"1234";
+    let stored = PinBytes::try_from(REJECTED_PIN1_DIGITS).expect("valid PIN1");
+    let pin = PinBytes::try_from(REJECTED_PIN1_DIGITS).expect("valid PIN1");
     let serial = refineid_pkcs15::ChipSerial::new("CARD-A".to_owned());
     let cache = state.pin_cache(1).expect("cache created");
     {
@@ -101,7 +101,8 @@ fn logout_destroys_a_pin1_out_on_a_checkout() {
 #[test]
 fn rejected_pin_survives_module_state_recreation() {
     let reader = "Process Lifetime Negative Cache Reader";
-    let pin = PinBytes::try_from(*b"2468").expect("valid PIN1");
+    const PROCESS_CACHED_REJECTED_PIN1_DIGITS: [u8; PinBytes::MIN_LENGTH] = *b"2468";
+    let pin = PinBytes::try_from(PROCESS_CACHED_REJECTED_PIN1_DIGITS).expect("valid PIN1");
     let serial = refineid_pkcs15::ChipSerial::new("CARD-PROCESS".to_owned());
     {
         let mut state = state_with_slots(&[reader]);

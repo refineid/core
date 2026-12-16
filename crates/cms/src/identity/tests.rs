@@ -11,6 +11,8 @@ const SAMPLE_GIVEN: &str = "VILMA SOFIA";
 const SAMPLE_FIRST: &str = "VILMA";
 const SAMPLE_SECOND: &str = "SOFIA";
 const SAMPLE_PEUIN: &str = "12345678X";
+const SAMPLE_DIGIT_CHECKSUM_PEUIN: &str = "123456789";
+const SHORT_PEUIN: &str = "1234567";
 const SAMPLE_ORG: &str = "Testiorganisaatio Oy";
 const SHORT_PEUIN_LEN: usize = 7;
 const NON_DIGIT_OFFSET: usize = 2;
@@ -69,10 +71,10 @@ fn peuin_validates_shape_and_characters() {
     let alpha = Peuin::new("12345678X").expect("eight digits plus alpha checksum parses");
     assert_eq!(alpha.as_str(), "12345678X");
     assert_eq!(alpha, "12345678X");
-    let digit = Peuin::new("123456789").expect("digit checksum parses");
-    assert_eq!(format!("{digit}"), "123456789");
+    let digit = Peuin::new(SAMPLE_DIGIT_CHECKSUM_PEUIN).expect("digit checksum parses");
+    assert_eq!(format!("{digit}"), SAMPLE_DIGIT_CHECKSUM_PEUIN);
     assert!(matches!(
-        Peuin::new("1234567"),
+        Peuin::new(SHORT_PEUIN),
         Err(PeuinError::WrongLength {
             got: SHORT_PEUIN_LEN
         })

@@ -125,10 +125,13 @@ fn recording_the_same_value_twice_is_deduped() {
 
 #[test]
 fn rejected_pin_cache_bounds_growth_with_oldest_first_eviction() {
+    /// Initial rejected PIN recorded before filling the cache to capacity.
+    const OLDEST_EVICTED_PIN_DIGITS: &[u8] = b"0000";
+
     let mut cache = cache();
     let card = serial(CARD_A_SERIAL);
     let cap = PinSafetyCache::MAX_REJECTED_FINGERPRINTS_PER_SLOT;
-    let first_pin = pin1_with_digits(b"0000".to_vec());
+    let first_pin = pin1_with_digits(OLDEST_EVICTED_PIN_DIGITS.to_vec());
     cache.record_rejected_pin1(&card, &first_pin);
 
     for index in 1..=cap {

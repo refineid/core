@@ -59,7 +59,7 @@ fn mutual_authentication_round_trips_against_a_peer() {
     let session = super::super::run_mutual_authentication(
         &mut transport,
         suite,
-        &Password::Can(can.password_bytes()),
+        &Password::Can(can.secret()),
         state,
     )
     .expect("round succeeds");
@@ -82,7 +82,7 @@ fn mutual_authentication_rejects_a_tampered_token() {
     let error = super::super::run_mutual_authentication(
         &mut transport,
         suite,
-        &Password::Can(can.password_bytes()),
+        &Password::Can(can.secret()),
         state,
     )
     .expect_err("a tampered token fails the check");
@@ -102,7 +102,7 @@ fn mutual_authentication_rejects_trailing_bytes_on_outer_and_inner_tlv() {
     let error = super::super::run_mutual_authentication(
         &mut transport,
         suite,
-        &Password::Can(can.password_bytes()),
+        &Password::Can(can.secret()),
         state,
     )
     .expect_err("trailing byte after outer DynamicAuthData must fail");
@@ -122,7 +122,7 @@ fn mutual_authentication_rejects_trailing_bytes_on_outer_and_inner_tlv() {
     let error = super::super::run_mutual_authentication(
         &mut transport,
         suite,
-        &Password::Can(can.password_bytes()),
+        &Password::Can(can.secret()),
         state,
     )
     .expect_err("trailing byte inside DynamicAuthData must fail");

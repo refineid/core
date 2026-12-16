@@ -655,12 +655,12 @@ fn pso_decipher_response_debug_redacted() {
     let result = OperationResult::TransferBlock(vec![SYNTHETIC_ERROR_CODE; REDACTED_PAYLOAD_LEN]);
     let debug_str = format!("{result:?}");
     assert!(debug_str.contains("[redacted]"));
-    assert!(!debug_str.contains("42"));
+    assert!(!debug_str.contains(&format!("{SYNTHETIC_ERROR_CODE:x}")));
 
     let io = IoCompletion::BulkIn(vec![SYNTHETIC_ERROR_CODE; REDACTED_PAYLOAD_LEN]);
     let io_debug = format!("{io:?}");
     assert!(io_debug.contains("[redacted]"));
-    assert!(!io_debug.contains("42"));
+    assert!(!io_debug.contains(&format!("{SYNTHETIC_ERROR_CODE:x}")));
 }
 
 #[test]
@@ -762,7 +762,7 @@ fn secure_pin_operation_and_debug_redaction() {
     let op = Operation::secure(pin_template);
     let op_debug = format!("{op:?}");
     assert!(op_debug.contains("[redacted]"));
-    assert!(!op_debug.contains("32"));
+    assert!(!op_debug.contains(&format!("{PIN_VERIFY_INS}")));
 
     let t = start(&mut e, op);
     let (seq, bulk_out) = t

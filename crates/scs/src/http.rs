@@ -318,7 +318,12 @@ fn cors_headers(origin: Option<&str>) -> Vec<(String, String)> {
         "Access-Control-Allow-Headers".to_owned(),
         "Accept, Content-Type".to_owned(),
     ));
-    headers.push(("Access-Control-Max-Age".to_owned(), "3600".to_owned()));
+    /// CORS preflight cache lifetime advertised in `Access-Control-Max-Age` (one hour, in seconds).
+    const CORS_PREFLIGHT_MAX_AGE_SECONDS: &str = "3600";
+    headers.push((
+        "Access-Control-Max-Age".to_owned(),
+        CORS_PREFLIGHT_MAX_AGE_SECONDS.to_owned(),
+    ));
     headers.push(("Vary".to_owned(), "Origin".to_owned()));
     headers
 }

@@ -64,12 +64,14 @@ fn older_shape_derives_the_printed_window() {
 fn unrecognised_shapes_derive_nothing() {
     /// A non-ASCII code point exercising the ASCII guard.
     const NON_ASCII_CODEPOINT: u32 = 0x00E4;
+    /// Numeric chip serial too short for either known generation shape.
+    const SHORT_NUMERIC_SERIAL: &str = "12345";
     let non_ascii_char = char::from_u32(NON_ASCII_CODEPOINT).expect("valid code point");
     let mut non_ascii = String::new();
     non_ascii.push(non_ascii_char);
     non_ascii.push_str("A12345678");
 
-    for text in ["", "12345", "abc", non_ascii.as_str()] {
+    for text in ["", SHORT_NUMERIC_SERIAL, "abc", non_ascii.as_str()] {
         let full = ChipSerial::new(text.to_owned());
         assert!(
             derive_printed_serial(&full).is_none(),

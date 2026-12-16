@@ -410,7 +410,7 @@ pub(super) fn run_reflecting(reflect: Reflect) -> (usize, Result<(), PaceError<S
     let result = run_pace_drawing(
         &mut peer,
         &access(citizen_card_access()),
-        &Password::Can(can.password_bytes()),
+        &Password::Can(can.secret()),
         &mut super::super::rng::fill,
     )
     .map(|_session| ());

@@ -86,18 +86,53 @@ pub struct Personal;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Organisation;
 
+/// Crate-private wrapper keeping [`CanSecret`] unnameable outside `refineid-pace`
+/// while satisfying visibility bounds inside [`crate::handshake::sealed`].
+pub(crate) mod secret {
+    use super::CAN_DIGITS;
+    use crate::crypto::symmetric::{Aes256Key, KdfParam, kdf_aes256};
+    use core::fmt;
+    use zeroize::{Zeroize, ZeroizeOnDrop};
+
+    /// Validated, zeroizing, debug-redacted CAN digit storage owned exclusively
+    /// by [`super::Can`].
+    ///
+    /// Private field visibility guarantees a [`CanSecret`] can only be
+    /// constructed inside [`super::Can::reconstruct`], and no raw
+    /// `&[u8; CAN_DIGITS]` slice ever crosses out of [`crate::can`].
+    pub struct CanSecret(pub(super) [u8; CAN_DIGITS]);
+
+    impl Drop for CanSecret {
+        fn drop(&mut self) {
+            self.0.zeroize();
+        }
+    }
+
+    impl ZeroizeOnDrop for CanSecret {}
+
+    impl fmt::Debug for CanSecret {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("CanSecret([redacted])")
+        }
+    }
+
+    impl CanSecret {
+        /// Derive the PACE nonce key `K_pi` directly inside the owning module so
+        /// the raw CAN digits never leave [`crate::can`].
+        pub(crate) fn pace_password_key(&self) -> Aes256Key {
+            kdf_aes256(&self.0, KdfParam::Password)
+        }
+    }
+}
+
+pub(crate) use secret::CanSecret;
+
 /// A validated, opaque FINEID Card Access Number, typed by card custody class
 /// (`UnknownCan` by default, [`Personal`], or [`Organisation`]).
 ///
 /// The type is deliberately non-clonable, non-copyable, zeroizing, and has no
 /// public raw-value accessor. Storage APIs accept only `Can<Personal>`.
-pub struct Can<K = UnknownCan>([u8; CAN_DIGITS], PhantomData<fn() -> K>);
-
-impl<K> Drop for Can<K> {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
+pub struct Can<K = UnknownCan>(CanSecret, PhantomData<fn() -> K>);
 
 impl<K> ZeroizeOnDrop for Can<K> {}
 
@@ -137,9 +172,9 @@ impl Can<UnknownCan> {
             return Err(CanError::NonDigit);
         }
 
-        let mut reconstructed = [0_u8; CAN_DIGITS];
-        reconstructed.copy_from_slice(bytes);
-        Ok(Self(reconstructed, PhantomData))
+        let reconstructed: [u8; CAN_DIGITS] =
+            bytes.try_into().map_err(|_| CanError::WrongLength)?;
+        Ok(Self(CanSecret(reconstructed), PhantomData))
     }
 
     /// Promote this CAN to [`Can<Personal>`] after proving the card is a
@@ -164,8 +199,8 @@ impl<K> Can<K> {
     /// Move the secret bytes into a differently typed `Can<M>` while
     /// zeroizing the source copy on drop.
     fn into_marker<M>(self) -> Can<M> {
-        let copy = self.0;
-        Can(copy, PhantomData)
+        let copy = self.0.0;
+        Can(CanSecret(copy), PhantomData)
     }
 
     /// Number of validated CAN digits.
@@ -174,12 +209,11 @@ impl<K> Can<K> {
         CAN_DIGITS
     }
 
-    /// Borrow the validated digits for the PACE key-derivation step.
+    /// Borrow the validated, redacted CAN secret for the PACE handshake.
     ///
-    /// This is the crate-private path the handshake consumes the CAN
-    /// through: the value never leaves this crate as raw bytes, and no
-    /// public `as_bytes` accessor exists.
-    pub(crate) const fn password_bytes(&self) -> &[u8; CAN_DIGITS] {
+    /// No raw byte slice leaves this module; the handshake derives `K_pi`
+    /// through [`CanSecret::pace_password_key`].
+    pub(crate) const fn secret(&self) -> &CanSecret {
         &self.0
     }
 }

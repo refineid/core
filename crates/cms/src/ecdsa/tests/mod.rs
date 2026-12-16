@@ -106,8 +106,7 @@ const P384_CAVP_QX: [u8; P384_FIELD_LEN] = Hex::decode_const(concat!(
 const P384_CAVP_QY: [u8; P384_FIELD_LEN] = Hex::decode_const(concat!(
     "8015d9b72d7d57244ea8ef9ac0c62189",
     "6708a59367f9dfb9f54ca84b3f1c9db1",
-    "288b231c3ae0d4fe7344fd",
-    "2533264720",
+    "288b231c3ae0d4fe7344fd2533264720",
 ));
 
 /// P-384 CAVP / RFC 6979 test vector signature R.

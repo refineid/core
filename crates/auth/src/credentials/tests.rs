@@ -11,6 +11,12 @@ const PIN2_TOO_SHORT_LENGTH: usize = PIN_MIN_LENGTH - 1;
 const TOO_LONG_LENGTH: usize = PIN_MAX_LENGTH + 1;
 const PUK_TOO_SHORT_LENGTH: usize = PUK_MIN_LENGTH - 1;
 const PUK_TOO_LONG_LENGTH: usize = PUK_MAX_LENGTH + 1;
+/// Valid minimum-length PIN 1 digit fixture.
+const VALID_PIN1_DIGITS: &[u8] = b"1234";
+/// Valid FINEID-length PIN 2 digit fixture.
+const VALID_PIN2_DIGITS: &[u8] = b"123456";
+/// PIN digit fixture shorter than the minimum accepted length.
+const SHORT_PIN_DIGITS: &[u8] = b"12";
 
 fn input(bytes: &[u8]) -> UnvalidatedSecret {
     UnvalidatedSecret::from_owned_bytes(bytes.to_vec())
@@ -29,13 +35,13 @@ fn non_ascii_digits(length: usize) -> UnvalidatedSecret {
 
 #[test]
 fn role_types_reconstruct_valid_input() {
-    let pin1 = Pin1::reconstruct(input(b"1234")).expect("valid PIN1 fixture");
-    let pin2 = Pin2::reconstruct(input(b"123456")).expect("valid PIN2 fixture");
+    let pin1 = Pin1::reconstruct(input(VALID_PIN1_DIGITS)).expect("valid PIN1 fixture");
+    let pin2 = Pin2::reconstruct(input(VALID_PIN2_DIGITS)).expect("valid PIN2 fixture");
 
     assert_eq!(pin1.digit_count(), PIN_MIN_LENGTH);
-    assert_eq!(pin1.0.secret_bytes(), b"1234");
+    assert_eq!(pin1.0.secret_bytes(), VALID_PIN1_DIGITS);
     assert_eq!(pin2.digit_count(), FINEID_PIN2_MIN_LENGTH);
-    assert_eq!(pin2.0.secret_bytes(), b"123456");
+    assert_eq!(pin2.0.secret_bytes(), VALID_PIN2_DIGITS);
 }
 
 #[test]
@@ -166,16 +172,17 @@ fn errors_never_retain_the_rejected_byte() {
 
 #[test]
 fn debug_is_always_redacted() {
-    let raw = input(b"1234");
+    let raw = input(VALID_PIN1_DIGITS);
     assert_eq!(format!("{raw:?}"), "UnvalidatedSecret([redacted])");
 
-    let pin1 = Pin1::reconstruct(input(b"1234")).expect("valid PIN1 fixture");
+    let pin1 = Pin1::reconstruct(input(VALID_PIN1_DIGITS)).expect("valid PIN1 fixture");
     assert_eq!(format!("{pin1:?}"), "Pin1([redacted])");
 
-    let pin2 = Pin2::reconstruct(input(b"123456")).expect("valid PIN2 fixture");
+    let pin2 = Pin2::reconstruct(input(VALID_PIN2_DIGITS)).expect("valid PIN2 fixture");
     assert_eq!(format!("{pin2:?}"), "Pin2([redacted])");
 
-    let wrong_len = Pin1::reconstruct(input(b"12")).expect_err("fixture is below minimum length");
+    let wrong_len =
+        Pin1::reconstruct(input(SHORT_PIN_DIGITS)).expect_err("fixture is below minimum length");
     let expected_wrong_len = format!(
         "WrongLength {{ role: Pin1, expected_min: {PIN_MIN_LENGTH}, expected_max: {PIN_MAX_LENGTH} }}"
     );
@@ -191,7 +198,8 @@ fn display_is_always_shape_only() {
     let empty = Pin1::reconstruct(input(b"")).expect_err("fixture is empty");
     assert_eq!(empty.to_string(), "PIN1 cannot be empty");
 
-    let wrong_len = Pin1::reconstruct(input(b"12")).expect_err("fixture is below minimum length");
+    let wrong_len =
+        Pin1::reconstruct(input(SHORT_PIN_DIGITS)).expect_err("fixture is below minimum length");
     let expected_wrong_len = format!("PIN1 must contain {PIN_MIN_LENGTH}-{PIN_MAX_LENGTH} digits");
     assert_eq!(wrong_len.to_string(), expected_wrong_len);
 
@@ -202,7 +210,7 @@ fn display_is_always_shape_only() {
 
 #[test]
 fn unvalidated_storage_is_zeroizable() {
-    let mut raw = input(b"1234");
+    let mut raw = input(VALID_PIN1_DIGITS);
     raw.zeroize();
     assert!(raw.bytes.iter().all(|byte| *byte == 0));
 }

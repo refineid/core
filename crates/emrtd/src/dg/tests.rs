@@ -6,12 +6,15 @@ use refineid_cms::identity::{FirstName, SecondName, Surname};
 use super::{
     Dg11FullName, EmrtdConsistencyInputs, ParsedMrz, TypedMrzError, verify_emrtd_consistency,
 };
-use crate::iso8601::DateOfBirth;
+use crate::iso8601::{DateOfBirth, YYYYMMDD_LEN};
 
 const SAMPLE_TD1: &str = "\
 IDFIN1234567897<<<<<<<<<<<<<<<\
 8507147<3102282FIN<<<<<<<<<<<8\
 MAEKI<<MATTI<JOHANNES<<<<<<<<<";
+
+/// Holder date of birth matching `SAMPLE_TD1`, in DG11 `YYYYMMDD` wire format.
+const SAMPLE_DG11_DOB_WIRE: [u8; YYYYMMDD_LEN] = *b"19850714";
 
 #[test]
 fn td1_mrz_rejects_bad_check_digits() {
@@ -63,7 +66,7 @@ fn td1_mrz_and_consistency_check_match_finnish_transliteration() {
     let cert_first = FirstName::new("Matti".to_owned()).expect("first");
     let cert_second = SecondName::new("Johannes".to_owned()).expect("second");
     let dg11_name = Dg11FullName::new("Mäki<<Matti<Johannes".to_owned()).expect("dg11 name");
-    let dg11_dob = DateOfBirth::from_yyyymmdd(*b"19850714").expect("dob");
+    let dg11_dob = DateOfBirth::from_yyyymmdd(SAMPLE_DG11_DOB_WIRE).expect("dob");
 
     let verdict = verify_emrtd_consistency(EmrtdConsistencyInputs {
         cert_surname: Some(&cert_sn),

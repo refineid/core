@@ -55,6 +55,11 @@ use helpers::{
     test_auth_cert,
 };
 
+/// Synthetic chip serial for the mock citizen card.
+const CITIZEN_CARD_SERIAL: &[u8] = b"1122334455";
+/// Synthetic chip serial for the mock organizational card.
+const ORGANIZATIONAL_CARD_SERIAL: &[u8] = b"9988776655";
+
 #[derive(Clone)]
 struct CardState {
     atr: Vec<u8>,
@@ -76,17 +81,17 @@ impl CardState {
     fn citizen(year: u16, month: u8) -> Self {
         Self {
             atr: FINEID_CITIZEN_ATR.to_vec(),
-            serial: b"1122334455".to_vec(),
+            serial: CITIZEN_CARD_SERIAL.to_vec(),
             numbering: PinReferenceScheme::Citizen,
             auth_cert: test_auth_cert(year, month),
             pin1_status: StatusWord::PinIncorrect {
-                retries: PinRetries::from_nibble(FIVE_RETRIES).expect("5"),
+                retries: PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble"),
             },
             pin2_status: StatusWord::PinIncorrect {
-                retries: PinRetries::from_nibble(FIVE_RETRIES).expect("5"),
+                retries: PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble"),
             },
             puk_status: StatusWord::PinIncorrect {
-                retries: PinRetries::from_nibble(FIVE_RETRIES).expect("5"),
+                retries: PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble"),
             },
             pin1_changed: Some(true),
             pin2_changed: Some(true),
@@ -100,13 +105,13 @@ impl CardState {
     fn organizational() -> Self {
         Self {
             atr: GENERIC_T0_ATR.to_vec(),
-            serial: b"9988776655".to_vec(),
+            serial: ORGANIZATIONAL_CARD_SERIAL.to_vec(),
             numbering: PinReferenceScheme::Organizational,
             auth_cert: test_auth_cert(PRE_CUTOVER_YEAR, PRE_CUTOVER_MONTH),
             pin1_status: StatusWord::AuthenticationBlocked,
             pin2_status: StatusWord::AuthenticationBlocked,
             puk_status: StatusWord::PinIncorrect {
-                retries: PinRetries::from_nibble(FIVE_RETRIES).expect("5"),
+                retries: PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble"),
             },
             pin1_changed: None,
             pin2_changed: None,

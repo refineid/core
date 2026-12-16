@@ -209,13 +209,13 @@ fn citizen_block_pads_and_organizational_block_stays_typed_length() {
     let mut citizen = [PinPadByte::FINEID.octet(); CREDENTIAL_BODY_MAX];
     let citizen_total = write_credential_blocks(
         PinReferenceScheme::Citizen,
-        &[b"1234"],
+        &[WIRE_DIGITS],
         PinPadByte::FINEID,
         &mut citizen,
     )
     .expect("valid citizen block");
     assert_eq!(citizen_total, PIN_STORED_LENGTH);
-    assert_eq!(&citizen[..PIN_FIXTURE_LEN], b"1234");
+    assert_eq!(&citizen[..PIN_FIXTURE_LEN], WIRE_DIGITS);
     assert!(
         citizen[PIN_FIXTURE_LEN..PIN_STORED_LENGTH]
             .iter()
@@ -225,30 +225,33 @@ fn citizen_block_pads_and_organizational_block_stays_typed_length() {
     let mut organizational = [PinPadByte::FINEID.octet(); CREDENTIAL_BODY_MAX];
     let org_total = write_credential_blocks(
         PinReferenceScheme::Organizational,
-        &[b"1234"],
+        &[WIRE_DIGITS],
         PinPadByte::FINEID,
         &mut organizational,
     )
     .expect("valid organizational block");
     assert_eq!(org_total, PIN_FIXTURE_LEN);
-    assert_eq!(&organizational[..PIN_FIXTURE_LEN], b"1234");
+    assert_eq!(&organizational[..PIN_FIXTURE_LEN], WIRE_DIGITS);
 }
 
 #[test]
 fn a_two_block_citizen_body_pads_each_block_to_the_stored_length() {
+    /// Second credential block fixture for the two-block padding test.
+    const SECOND_BLOCK_DIGITS: &[u8] = b"567890";
+
     let mut body = [PinPadByte::FINEID.octet(); CREDENTIAL_BODY_MAX];
     let total = write_credential_blocks(
         PinReferenceScheme::Citizen,
-        &[b"1234", b"567890"],
+        &[WIRE_DIGITS, SECOND_BLOCK_DIGITS],
         PinPadByte::FINEID,
         &mut body,
     )
     .expect("valid two-block body");
     assert_eq!(total, CREDENTIAL_BODY_SCRATCH);
-    assert_eq!(&body[..PIN_FIXTURE_LEN], b"1234");
+    assert_eq!(&body[..PIN_FIXTURE_LEN], WIRE_DIGITS);
     assert_eq!(
-        &body[PIN_STORED_LENGTH..PIN_STORED_LENGTH + b"567890".len()],
-        b"567890"
+        &body[PIN_STORED_LENGTH..PIN_STORED_LENGTH + SECOND_BLOCK_DIGITS.len()],
+        SECOND_BLOCK_DIGITS
     );
 }
 

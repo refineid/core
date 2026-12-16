@@ -397,7 +397,8 @@ fn a_local_reader_naming_itself_a_pairing_does_not_skip_login() {
     let pin_cache = std::sync::Arc::new(std::sync::Mutex::new(
         super::super::PinSafetyCache::new().expect("pin safety cache"),
     ));
-    let pin = crate::pin::PinBytes::try_from(*b"1234").expect("valid PIN1");
+    const SAMPLE_LOCAL_PIN1_DIGITS: [u8; crate::pin::PinBytes::MIN_LENGTH] = *b"1234";
+    let pin = crate::pin::PinBytes::try_from(SAMPLE_LOCAL_PIN1_DIGITS).expect("valid PIN1");
     let res = super::super::card_login(&impersonating_local_kind(), &pin_cache, pin);
     assert_eq!(res, Err(crate::ck::CKR_DEVICE_ERROR));
 }

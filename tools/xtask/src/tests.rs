@@ -101,45 +101,60 @@ fn catches_nested_patterns_masks_arrays_and_macro_tokens() {
 
 #[test]
 fn delayed_executable_bodies_do_not_inherit_a_constant_name() {
-    assert_eq!(literals("static CALLBACK: fn() -> u8 = || 128;"), ["128"]);
+    const EXPECTED: &str = "128";
+    assert_eq!(
+        literals("static CALLBACK: fn() -> u8 = || 128;"),
+        [EXPECTED]
+    );
     assert_eq!(
         literals("const WRAPPER: () = { fn delayed() -> u8 { 128 } };"),
-        ["128"]
+        [EXPECTED]
     );
     assert_eq!(
         literals("const FUTURE: () = async { let _ = 128; };"),
-        ["128"]
+        [EXPECTED]
     );
 }
 
 #[test]
 fn opaque_macro_tokens_never_inherit_a_constant_name() {
+    const EXPECTED: &str = "128";
     let delayed = concat!(
         "macro_rules! pass { ($e:expr) => { $e } } ",
         "static CALLBACK: fn() -> u8 = pass!(|| 128);"
     );
-    assert_eq!(literals(delayed), ["128"]);
-    assert_eq!(literals("const CODE: u8 = identity!(128);"), ["128"]);
+    assert_eq!(literals(delayed), [EXPECTED]);
+    assert_eq!(literals("const CODE: u8 = identity!(128);"), [EXPECTED]);
 }
 
 #[test]
 fn enum_fields_and_attributes_are_not_named_values() {
-    assert_eq!(literals("enum Example { Value([u8; 128]) }"), ["128"]);
+    const EXPECTED: &str = "128";
+    assert_eq!(literals("enum Example { Value([u8; 128]) }"), [EXPECTED]);
     assert_eq!(
         literals("#[some_attr(code = 128)] const CODE: usize = 2;"),
-        ["128"]
+        [EXPECTED]
     );
 }
 
 #[test]
 fn decimal_laundering_is_rejected() {
-    assert_eq!(literals("fn f() { let _ = 128; }"), ["128"]);
+    const EXPECTED: &str = "128";
+    assert_eq!(literals("fn f() { let _ = 128; }"), [EXPECTED]);
     assert_eq!(literals("fn f() { let _ = 128.0 as u8; }"), ["128.0"]);
+    assert_eq!(
+        literals(r#"fn f() { let _ = "123456"; let _ = b"1234"; }"#),
+        [r#""123456""#, r#"b"1234""#]
+    );
+    assert!(
+        literals(r#"const CAN: &str = "123456"; fn f() { let _ = "0"; let _ = b"1"; }"#).is_empty()
+    );
 }
 
 #[test]
 fn anonymous_constants_are_not_named_definitions() {
-    assert_eq!(literals("const _: u8 = 128;"), ["128"]);
+    const EXPECTED: &str = "128";
+    assert_eq!(literals("const _: u8 = 128;"), [EXPECTED]);
     assert!(literals("const NAMED_VALUE: u8 = 128;").is_empty());
 }
 
@@ -312,7 +327,7 @@ fn non_rust_text_has_a_strict_zero_radix_policy() {
         "x7f\njson \\",
         "u0080\noctal \\",
         "200\nshort octal \\",
-        "7"
+        "7\n"
     );
     assert_eq!(
         non_rust_issues(source),

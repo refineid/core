@@ -394,10 +394,12 @@ fn remote_token_attaches_only_eu_trusted_ca_and_grants_delegator_trust() {
         CKA_NSS_TRUST_CLIENT_AUTH, CKA_NSS_TRUST_CODE_SIGNING, CKA_NSS_TRUST_EMAIL_PROTECTION,
         CKA_NSS_TRUST_SERVER_AUTH, CKT_NSS_MUST_VERIFY_TRUST, CKT_NSS_TRUSTED_DELEGATOR,
     };
+    /// Synthetic 16-byte remote pairing identifier encoded as 32 hex characters.
+    const SAMPLE_REMOTE_PAIR_ID_HEX: &str = "42424242424242424242424242424242";
     let leaf_der = read_test_cert(INTERMEDIATE_G4E_CERT);
     let root_der = read_test_cert(ROOT_G3_ECC_CERT);
-    let pair_id = crate::slot_kind::RemoteSlotId::parse("42424242424242424242424242424242")
-        .expect("valid pair id");
+    let pair_id =
+        crate::slot_kind::RemoteSlotId::parse(SAMPLE_REMOTE_PAIR_ID_HEX).expect("valid pair id");
     let session_cert = crate::remote::SessionCertificate::new(leaf_der);
     let root = OwnedCert::from_der(&root_der).expect("valid root");
 

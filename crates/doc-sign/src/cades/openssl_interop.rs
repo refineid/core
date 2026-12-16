@@ -9,6 +9,9 @@ use super::{
     signed_attributes, signed_data,
 };
 
+/// RSA modulus bit length passed to `openssl genrsa` for throwaway interop keys.
+const INTEROP_RSA_KEY_BITS: &str = "3072";
+
 const INTEROP_YEAR: u16 = 2026;
 const INTEROP_MONTH: u8 = 8;
 const INTEROP_DAY: u8 = 3;
@@ -47,7 +50,10 @@ fn openssl_verifies_an_attached_signature() {
 
     // A throwaway signer. The card is simulated by asking OpenSSL
     // to raw-sign the same digest the card would be given.
-    run("openssl", &["genrsa", "-out", &path("key.pem"), "3072"]);
+    run(
+        "openssl",
+        &["genrsa", "-out", &path("key.pem"), INTEROP_RSA_KEY_BITS],
+    );
     run(
         "openssl",
         &[
@@ -156,7 +162,10 @@ fn openssl_verifies_a_detached_signature() {
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
 
-    run("openssl", &["genrsa", "-out", &path("key.pem"), "3072"]);
+    run(
+        "openssl",
+        &["genrsa", "-out", &path("key.pem"), INTEROP_RSA_KEY_BITS],
+    );
     run(
         "openssl",
         &[

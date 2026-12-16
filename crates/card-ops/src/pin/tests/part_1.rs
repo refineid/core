@@ -17,10 +17,29 @@ use super::{
     probe_unblock_gate, unblock_pin,
 };
 
+/// Seven-digit preset activation PIN fixture for post-cutover citizen cards.
+const PRESET_ACTIVATION_CODE_DIGITS: &[u8] = b"1234567";
+/// Eight-digit PUK fixture for pre-cutover activation and unblock flows.
+const PUK_CODE_DIGITS: &[u8] = b"12345678";
+/// Initial citizen PIN 1 fixture.
+const INITIAL_PIN1_DIGITS: &[u8] = b"1234";
+/// Replacement citizen PIN 1 fixture.
+const UPDATED_PIN1_DIGITS: &[u8] = b"5678";
+/// Replacement PIN 1 fixture for organizational unblock tests.
+const ORG_UNBLOCK_PIN1_DIGITS: &[u8] = b"123456";
+/// Initial FINEID PIN 2 fixture.
+const INITIAL_PIN2_DIGITS: &[u8] = b"123456";
+/// Replacement FINEID PIN 2 fixture.
+const UPDATED_PIN2_DIGITS: &[u8] = b"654321";
+/// Five-digit EstEID PIN 2 fixture.
+const ESTONIAN_PIN2_DIGITS: &[u8] = b"12345";
+/// Alternate chip serial injected to simulate a mid-session card swap.
+const SWAPPED_CARD_SERIAL: &[u8] = b"9999999999";
+
 #[test]
 fn activation_input_enforces_zeroize_on_drop_and_redacts_debug() {
     require_zeroize_on_drop::<ActivationInput>();
-    let input = ActivationInput::new(b"1234567".to_vec()).expect("valid digits");
+    let input = ActivationInput::new(PRESET_ACTIVATION_CODE_DIGITS.to_vec()).expect("valid digits");
     assert_eq!(format!("{input:?}"), "ActivationInput([redacted])");
     assert!(ActivationInput::new(Vec::new()).is_err());
     assert!(ActivationInput::new(b"12a4".to_vec()).is_err());
@@ -38,8 +57,8 @@ fn citizen_change_pin_runs_inside_pin_sequence_and_detects_card_swap() {
         &backend,
         ctx.clone(),
         ChangePinCredentials::Pin1 {
-            current: pin1(b"1234"),
-            new: pin1(b"5678"),
+            current: pin1(INITIAL_PIN1_DIGITS),
+            new: pin1(UPDATED_PIN1_DIGITS),
         },
     )
     .expect("change succeeds");
@@ -51,13 +70,13 @@ fn citizen_change_pin_runs_inside_pin_sequence_and_detects_card_swap() {
     );
 
     // Now simulate a card swap before the transaction begins.
-    backend.state.borrow_mut().swap_serial_on_tx = Some(b"9999999999".to_vec());
+    backend.state.borrow_mut().swap_serial_on_tx = Some(SWAPPED_CARD_SERIAL.to_vec());
     let err = change_pin(
         &backend,
         ctx,
         ChangePinCredentials::Pin1 {
-            current: pin1(b"5678"),
-            new: pin1(b"1234"),
+            current: pin1(UPDATED_PIN1_DIGITS),
+            new: pin1(INITIAL_PIN1_DIGITS),
         },
     )
     .expect_err("card swap must revoke session");
@@ -96,8 +115,8 @@ fn change_pin_refuses_unactivated_slot_and_retry_floor() {
         &backend,
         ctx,
         ChangePinCredentials::Pin1 {
-            current: pin1(b"1234"),
-            new: pin1(b"5678"),
+            current: pin1(INITIAL_PIN1_DIGITS),
+            new: pin1(UPDATED_PIN1_DIGITS),
         },
     )
     .expect_err("retry floor refuses last try");
@@ -118,8 +137,8 @@ fn organizational_unblock_succeeds_on_locked_pin_without_pin_changed_flag() {
     let report = unblock_pin(
         &backend,
         ctx,
-        puk(b"12345678"),
-        UnblockPinTarget::Pin1(pin1(b"123456")),
+        puk(PUK_CODE_DIGITS),
+        UnblockPinTarget::Pin1(pin1(ORG_UNBLOCK_PIN1_DIGITS)),
     )
     .expect("org unblock succeeds");
     assert_eq!(report.outcome, ManageOutcome::Ok);
@@ -145,9 +164,10 @@ fn preset_activation_refuses_atomically_when_pin2_is_at_retry_floor() {
         &backend,
         ctx,
         ActivateOptions {
-            activation_code: ActivationInput::new(b"1234567".to_vec()).expect("7 digits"),
-            new_pin1: Some(pin1(b"1234")),
-            new_pin2: Some(pin2(b"123456")),
+            activation_code: ActivationInput::new(PRESET_ACTIVATION_CODE_DIGITS.to_vec())
+                .expect("7 digits"),
+            new_pin1: Some(pin1(INITIAL_PIN1_DIGITS)),
+            new_pin2: Some(pin2(INITIAL_PIN2_DIGITS)),
             allow_reactivate: false,
             mode: ActivationMode::AllAwaiting,
         },
@@ -179,8 +199,9 @@ fn preset_activation_single_slot_and_full_activation_work_cleanly() {
         &backend,
         ctx,
         ActivateOptions {
-            activation_code: ActivationInput::new(b"1234567".to_vec()).expect("7 digits"),
-            new_pin1: Some(pin1(b"1234")),
+            activation_code: ActivationInput::new(PRESET_ACTIVATION_CODE_DIGITS.to_vec())
+                .expect("7 digits"),
+            new_pin1: Some(pin1(INITIAL_PIN1_DIGITS)),
             new_pin2: None,
             allow_reactivate: false,
             mode: ActivationMode::SelectedSlots,
@@ -217,9 +238,10 @@ fn pre_cutover_citizen_uses_puk_activation_and_rejects_seven_digit_code() {
         &backend,
         ctx.clone(),
         ActivateOptions {
-            activation_code: ActivationInput::new(b"1234567".to_vec()).expect("7 digits"),
-            new_pin1: Some(pin1(b"1234")),
-            new_pin2: Some(pin2(b"123456")),
+            activation_code: ActivationInput::new(PRESET_ACTIVATION_CODE_DIGITS.to_vec())
+                .expect("7 digits"),
+            new_pin1: Some(pin1(INITIAL_PIN1_DIGITS)),
+            new_pin2: Some(pin2(INITIAL_PIN2_DIGITS)),
             allow_reactivate: false,
             mode: ActivationMode::AllAwaiting,
         },
@@ -238,9 +260,9 @@ fn pre_cutover_citizen_uses_puk_activation_and_rejects_seven_digit_code() {
         &backend,
         ctx,
         ActivateOptions {
-            activation_code: ActivationInput::new(b"12345678".to_vec()).expect("8 digits"),
-            new_pin1: Some(pin1(b"1234")),
-            new_pin2: Some(pin2(b"123456")),
+            activation_code: ActivationInput::new(PUK_CODE_DIGITS.to_vec()).expect("8 digits"),
+            new_pin1: Some(pin1(INITIAL_PIN1_DIGITS)),
+            new_pin2: Some(pin2(INITIAL_PIN2_DIGITS)),
             allow_reactivate: false,
             mode: ActivationMode::AllAwaiting,
         },
@@ -272,7 +294,8 @@ fn serial_matching_and_estonian_pin2_change_rules_hold() {
         ActivationEvidence::Unactivated
     );
 
-    let ready = PinStatus::Remaining(PinRetries::from_nibble(THREE_RETRIES).expect("3"));
+    let ready =
+        PinStatus::Remaining(PinRetries::from_nibble(THREE_RETRIES).expect("fits a nibble"));
     let zero = PinStatus::Remaining(PinRetries::from_nibble(ZERO_RETRIES).expect("0"));
     assert!(pin2_requires_change(
         PinReferenceScheme::Estonian,
@@ -335,8 +358,8 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
         &wrong_serial,
         None,
         ChangePinCredentials::Pin2 {
-            current: pin2(b"123456"),
-            new: pin2(b"654321"),
+            current: pin2(INITIAL_PIN2_DIGITS),
+            new: pin2(UPDATED_PIN2_DIGITS),
         },
     )
     .expect_err("wrong displayed serial must fail");
@@ -349,8 +372,8 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
         &snapshot.serial,
         None,
         ChangePinCredentials::Pin2 {
-            current: pin2(b"123456"),
-            new: pin2(b"654321"),
+            current: pin2(INITIAL_PIN2_DIGITS),
+            new: pin2(UPDATED_PIN2_DIGITS),
         },
     )
     .expect("matching displayed serial succeeds");
@@ -363,13 +386,13 @@ fn estonian_card_refuses_factory_activation_fail_closed() {
     let mut st = CardState::organizational();
     st.numbering = PinReferenceScheme::Estonian;
     st.pin1_status = StatusWord::PinIncorrect {
-        retries: PinRetries::from_nibble(THREE_RETRIES).expect("3"),
+        retries: PinRetries::from_nibble(THREE_RETRIES).expect("fits a nibble"),
     };
     st.pin2_status = StatusWord::PinIncorrect {
-        retries: PinRetries::from_nibble(THREE_RETRIES).expect("3"),
+        retries: PinRetries::from_nibble(THREE_RETRIES).expect("fits a nibble"),
     };
     st.puk_status = StatusWord::PinIncorrect {
-        retries: PinRetries::from_nibble(THREE_RETRIES).expect("3"),
+        retries: PinRetries::from_nibble(THREE_RETRIES).expect("fits a nibble"),
     };
     let backend = OwnedMockBackend::new(st);
 
@@ -392,9 +415,9 @@ fn estonian_card_refuses_factory_activation_fail_closed() {
         &backend,
         ctx,
         ActivateOptions {
-            activation_code: ActivationInput::new(b"12345678".to_vec()).expect("8 digits"),
-            new_pin1: Some(pin1(b"1234")),
-            new_pin2: Some(pin2(b"12345")),
+            activation_code: ActivationInput::new(PUK_CODE_DIGITS.to_vec()).expect("8 digits"),
+            new_pin1: Some(pin1(INITIAL_PIN1_DIGITS)),
+            new_pin2: Some(pin2(ESTONIAN_PIN2_DIGITS)),
             allow_reactivate: true,
             mode: ActivationMode::AllAwaiting,
         },

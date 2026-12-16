@@ -13,6 +13,9 @@ use crate::cades::{
     signed_data,
 };
 
+/// RSA modulus bit length passed to `openssl genrsa` for throwaway interop keys.
+const INTEROP_RSA_KEY_BITS: &str = "3072";
+
 /// Runs a command, returning stdout, failing loudly otherwise.
 fn run(program: &str, args: &[&str]) -> Vec<u8> {
     let output = Command::new(program)
@@ -34,7 +37,10 @@ fn pdfsig_accepts_a_signed_document() {
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
 
-    run("openssl", &["genrsa", "-out", &path("key.pem"), "3072"]);
+    run(
+        "openssl",
+        &["genrsa", "-out", &path("key.pem"), INTEROP_RSA_KEY_BITS],
+    );
     run(
         "openssl",
         &[

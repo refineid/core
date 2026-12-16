@@ -3,12 +3,19 @@
 
 use super::PersonalCode;
 
+/// Synthetic 11-digit Estonian personal identification code.
+const SAMPLE_ESTONIAN_CODE: &str = "39901010000";
+/// Numeric serial number shorter than any supported holder code shape.
+const TOO_SHORT_NUMERIC_SERIAL: &str = "1234567";
+/// Numeric serial number longer than any supported holder code shape.
+const TOO_LONG_NUMERIC_SERIAL: &str = "123456789012";
+
 #[test]
 fn the_code_is_the_last_segment_of_the_common_name() {
     for (common_name, expected) in [
-        ("TESTI,MATTI TAPIO,39901010000", "39901010000"),
-        ("TESTI,MATTI TAPIO,39901010000 ", "39901010000"),
-        ("TESTI,MATTI TAPIO,39901010000,", "39901010000"),
+        ("TESTI,MATTI TAPIO,39901010000", SAMPLE_ESTONIAN_CODE),
+        ("TESTI,MATTI TAPIO,39901010000 ", SAMPLE_ESTONIAN_CODE),
+        ("TESTI,MATTI TAPIO,39901010000,", SAMPLE_ESTONIAN_CODE),
         ("TESTI MATTI TAPIO 12345678X", "12345678X"),
         ("TESTI MATTI TAPIO 12345678X ", "12345678X"),
     ] {
@@ -23,8 +30,8 @@ fn the_code_is_the_last_segment_of_the_common_name() {
 #[test]
 fn the_serial_number_carries_the_code_and_the_estonian_prefix_is_stripped() {
     for (value, expected) in [
-        ("PNOEE-39901010000", "39901010000"),
-        (" PNOEE-39901010000 ", "39901010000"),
+        ("PNOEE-39901010000", SAMPLE_ESTONIAN_CODE),
+        (" PNOEE-39901010000 ", SAMPLE_ESTONIAN_CODE),
         ("12345678X", "12345678X"),
         (" 12345678X ", "12345678X"),
     ] {
@@ -43,9 +50,9 @@ fn a_serial_number_without_a_holder_code_shape_is_refused() {
         "PNOEE-39901010000X",
         "PNOEE-12345678X",
         "PNOEE- 39901010000",
-        "1234567",
+        TOO_SHORT_NUMERIC_SERIAL,
         "12345678!",
-        "123456789012",
+        TOO_LONG_NUMERIC_SERIAL,
         "",
     ] {
         assert!(

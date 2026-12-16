@@ -606,8 +606,11 @@ impl<'path> MagicNumberVisitor<'path> {
         }
     }
 
-    fn inspect_encoded_literal(&mut self, span: Span, spelling: String) {
-        if self.named_value_depth == 0 && contains_numeric_spelling(&spelling) {
+    fn inspect_encoded_literal(&mut self, span: Span, spelling: String, decoded: Option<&[u8]>) {
+        if self.named_value_depth == 0
+            && (contains_numeric_spelling(&spelling)
+                || decoded.is_some_and(is_anonymous_decimal_bytes))
+        {
             self.record(span, ViolationKind::AnonymousLiteral(spelling));
         }
     }
@@ -617,19 +620,34 @@ impl<'path> MagicNumberVisitor<'path> {
             Lit::Int(integer) => self.inspect_integer(&integer),
             Lit::Float(float) => self.inspect_float(&float),
             Lit::Byte(byte) => {
-                self.inspect_encoded_literal(byte.span(), byte.token().to_string());
+                self.inspect_encoded_literal(byte.span(), byte.token().to_string(), None);
             }
             Lit::ByteStr(bytes) => {
-                self.inspect_encoded_literal(bytes.span(), bytes.token().to_string());
+                let decoded = bytes.value();
+                self.inspect_encoded_literal(
+                    bytes.span(),
+                    bytes.token().to_string(),
+                    Some(&decoded),
+                );
             }
             Lit::CStr(text) => {
-                self.inspect_encoded_literal(text.span(), text.token().to_string());
+                let decoded = text.value();
+                self.inspect_encoded_literal(
+                    text.span(),
+                    text.token().to_string(),
+                    Some(decoded.as_bytes()),
+                );
             }
             Lit::Char(character) => {
-                self.inspect_encoded_literal(character.span(), character.token().to_string());
+                self.inspect_encoded_literal(character.span(), character.token().to_string(), None);
             }
             Lit::Str(text) => {
-                self.inspect_encoded_literal(text.span(), text.token().to_string());
+                let decoded = text.value();
+                self.inspect_encoded_literal(
+                    text.span(),
+                    text.token().to_string(),
+                    Some(decoded.as_bytes()),
+                );
             }
             Lit::Bool(_) | Lit::Verbatim(_) => {}
             _ => {}
@@ -906,23 +924,34 @@ impl<'ast> Visit<'ast> for MagicNumberVisitor<'_> {
     }
 
     fn visit_lit_byte(&mut self, node: &'ast LitByte) {
-        self.inspect_encoded_literal(node.span(), node.token().to_string());
+        self.inspect_encoded_literal(node.span(), node.token().to_string(), None);
     }
 
     fn visit_lit_byte_str(&mut self, node: &'ast LitByteStr) {
-        self.inspect_encoded_literal(node.span(), node.token().to_string());
+        let decoded = node.value();
+        self.inspect_encoded_literal(node.span(), node.token().to_string(), Some(&decoded));
     }
 
     fn visit_lit_cstr(&mut self, node: &'ast LitCStr) {
-        self.inspect_encoded_literal(node.span(), node.token().to_string());
+        let decoded = node.value();
+        self.inspect_encoded_literal(
+            node.span(),
+            node.token().to_string(),
+            Some(decoded.as_bytes()),
+        );
     }
 
     fn visit_lit_char(&mut self, node: &'ast LitChar) {
-        self.inspect_encoded_literal(node.span(), node.token().to_string());
+        self.inspect_encoded_literal(node.span(), node.token().to_string(), None);
     }
 
     fn visit_lit_str(&mut self, node: &'ast LitStr) {
-        self.inspect_encoded_literal(node.span(), node.token().to_string());
+        let decoded = node.value();
+        self.inspect_encoded_literal(
+            node.span(),
+            node.token().to_string(),
+            Some(decoded.as_bytes()),
+        );
     }
 
     fn visit_macro(&mut self, node: &'ast Macro) {
@@ -1082,6 +1111,14 @@ fn contains_numeric_spelling(spelling: &str) -> bool {
         at += 1;
     }
     false
+}
+
+/// Whether a decoded string or byte-string literal consists solely of ASCII
+/// digits representing a non-tier-zero numeric constant (e.g. `"123456"`,
+/// `b"1234"`, `"000000"`). Tier-zero single digits `"0"` and `"1"` stay
+/// available, matching [`is_tier_zero_literal`].
+fn is_anonymous_decimal_bytes(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit) && !matches!(bytes, b"0" | b"1")
 }
 
 fn is_tier_zero_literal(literal: &LitInt) -> bool {

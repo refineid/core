@@ -5,6 +5,8 @@ use super::{CredentialInputError, PinEntryError, PinRole, PinSource, PromptedPin
 
 /// A synthetic PIN in the shape every PIN role accepts.
 const SYNTHETIC_PIN: &[u8] = b"123456";
+/// A synthetic PIN shorter than the minimum length accepted by any PIN role.
+const TOO_SHORT_PIN: &[u8] = b"12";
 
 /// A boxed PIN prompt.
 type Prompt = Box<dyn FnMut(PinRole) -> Result<Vec<u8>, PinEntryError>>;
@@ -80,7 +82,7 @@ fn a_failed_or_invalid_prompt_is_not_remembered() {
         attempts += 1;
         match attempts {
             1 => Err(PinEntryError::Cancelled),
-            INVALID_PIN_ATTEMPT => Ok(b"12".to_vec()),
+            INVALID_PIN_ATTEMPT => Ok(TOO_SHORT_PIN.to_vec()),
             _ => Ok(SYNTHETIC_PIN.to_vec()),
         }
     });

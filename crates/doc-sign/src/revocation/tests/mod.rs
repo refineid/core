@@ -99,6 +99,21 @@ const NOW_DAY: u8 = 23;
 const BEFORE_THIS_UPDATE_DAY: u8 = 19;
 const NOON_HOUR: u8 = 12;
 
+/// Certificate validity start (`notBefore`, UTCTime: 2026-01-01 00:00:00Z).
+const CERT_NOT_BEFORE_UTC: &str = "260101000000";
+/// Certificate validity end (`notAfter`, UTCTime: 2031-01-01 00:00:00Z).
+const CERT_NOT_AFTER_UTC: &str = "310101000000";
+/// Fixture CRL `thisUpdate` (UTCTime: 2026-05-20 12:00:00Z).
+const CRL_THIS_UPDATE_UTC: &str = "260520120000";
+/// Fixture CRL entry `revocationDate` (UTCTime: 2026-03-01 00:00:00Z).
+const CRL_REVOCATION_DATE_UTC: &str = "260301000000";
+/// Fixture CRL `nextUpdate` inside the validity window (UTCTime: 2026-06-20 12:00:00Z).
+const CRL_FRESH_NEXT_UPDATE_UTC: &str = "260620120000";
+/// Fixture OCSP `thisUpdate` and `producedAt` (GeneralizedTime: 2026-05-20 12:00:00Z).
+const OCSP_THIS_UPDATE_GEN: &str = "20260520120000";
+/// Fixture OCSP `nextUpdate` inside the validity window (GeneralizedTime: 2026-06-22 12:00:00Z).
+const OCSP_FRESH_NEXT_UPDATE_GEN: &str = "20260622120000";
+
 fn push_len(out: &mut Vec<u8>, n: usize) {
     match u8::try_from(n) {
         Ok(short) if short < DER_SHORT_FORM_CEILING => out.push(short),
@@ -175,8 +190,8 @@ fn build_cert(serial: &[u8], issuer: &[u8]) -> Vec<u8> {
     });
     let validity = {
         let mut body = Vec::new();
-        body.extend_from_slice(&utc_time("260101000000"));
-        body.extend_from_slice(&utc_time("310101000000"));
+        body.extend_from_slice(&utc_time(CERT_NOT_BEFORE_UTC));
+        body.extend_from_slice(&utc_time(CERT_NOT_AFTER_UTC));
         wrap(TAG_SEQUENCE, &body)
     };
     let mut tbs_body = Vec::new();
@@ -196,7 +211,7 @@ fn build_cert(serial: &[u8], issuer: &[u8]) -> Vec<u8> {
 }
 
 fn build_crl(revoked_serial: Option<&[u8]>, issuer: &[u8], next_update: Option<&str>) -> Vec<u8> {
-    let this_update = utc_time("260520120000");
+    let this_update = utc_time(CRL_THIS_UPDATE_UTC);
 
     let mut tbs_body = Vec::new();
     tbs_body.extend_from_slice(CRL_V2_VERSION_TLV);
@@ -209,7 +224,7 @@ fn build_crl(revoked_serial: Option<&[u8]>, issuer: &[u8], next_update: Option<&
     if let Some(serial) = revoked_serial {
         let mut entry_body = Vec::new();
         entry_body.extend_from_slice(&wrap(TAG_INTEGER, serial));
-        entry_body.extend_from_slice(&utc_time("260301000000"));
+        entry_body.extend_from_slice(&utc_time(CRL_REVOCATION_DATE_UTC));
         let entry = wrap(TAG_SEQUENCE, &entry_body);
         let revoked_seq = wrap(TAG_SEQUENCE, &entry);
         tbs_body.extend_from_slice(&revoked_seq);
@@ -257,7 +272,7 @@ fn build_ocsp_response(
     let mut cert_status = vec![status_tag];
     push_len(&mut cert_status, status_value.len());
     cert_status.extend_from_slice(status_value);
-    let this_update = gen_time("20260520120000");
+    let this_update = gen_time(OCSP_THIS_UPDATE_GEN);
     let mut sr_body = Vec::new();
     sr_body.extend_from_slice(&cert_id);
     sr_body.extend_from_slice(&cert_status);
@@ -273,7 +288,7 @@ fn build_ocsp_response(
         let key_octet = wrap(TAG_OCTET_STRING, RESPONDER_KEY_HASH);
         wrap(TAG_CONTEXT_2_EXPLICIT, &key_octet)
     };
-    let produced_at = gen_time("20260520120000");
+    let produced_at = gen_time(OCSP_THIS_UPDATE_GEN);
     let responses_seq = wrap(TAG_SEQUENCE, &single);
     let mut tbs_body = Vec::new();
     tbs_body.extend_from_slice(&responder_id_by_key);
@@ -310,7 +325,7 @@ fn now() -> DateTime {
 fn unlisted_cert_and_crl() -> (Vec<u8>, Vec<u8>) {
     (
         build_cert(SERIAL_ONE, &issuer_name()),
-        build_crl(None, &issuer_name(), Some("260620120000")),
+        build_crl(None, &issuer_name(), Some(CRL_FRESH_NEXT_UPDATE_UTC)),
     )
 }
 
@@ -323,7 +338,7 @@ fn good_cert_and_response() -> (Vec<u8>, Vec<u8>) {
             SERIAL_0123,
             OCSP_STATUS_GOOD_TAG,
             &[],
-            Some("20260622120000"),
+            Some(OCSP_FRESH_NEXT_UPDATE_GEN),
             0,
         ),
     )

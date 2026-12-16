@@ -26,6 +26,7 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     const CUSTOM_STORED: u8 = 8;
     const CUSTOM_MAX: u8 = 8;
     const CUSTOM_PAD: u8 = 0xFF;
+    const CUSTOM_PIN1_DIGITS: &[u8] = b"54321";
     const SIGNATURE_FILL: u8 = 0x5A;
     const CUSTOM_AUTH_ID: u8 = 0x11;
     const DER_TAG_AID: u8 = 0x4F;
@@ -304,8 +305,8 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     ];
     let mut login_card = ScriptedLoginCard::new(login_steps, Some(Ok(StatusWord::Success)));
     let pin_cache = std::sync::Arc::new(std::sync::Mutex::new(login_cache()));
-    let pin_digits = *b"54321";
-    let pin = crate::pin::PinBytes::try_from(pin_digits).expect("5-digit PIN fits 5..=8");
+    let pin =
+        crate::pin::PinBytes::new(CUSTOM_PIN1_DIGITS.to_vec()).expect("5-digit PIN fits 5..=8");
     super::super::run_card_login_with_profile(
         &mut login_card,
         || Ok(LOGIN_READER_EVENTS),

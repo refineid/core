@@ -27,12 +27,7 @@ fn can_on_the_citizen_card_access_runs_over_brainpool_p384() {
     let suite = generic(PaceDomain::BrainpoolP384r1, &card_access);
     let mut card = HonestCard::<bp384::BrainpoolP384r1>::new(suite, PASSWORD_REF_CAN);
     let can = can();
-    let session = run(
-        &mut card,
-        &card_access,
-        &Password::Can(can.password_bytes()),
-    )
-    .expect("succeeds");
+    let session = run(&mut card, &card_access, &Password::Can(can.secret())).expect("succeeds");
     assert_eq!(card.exchanges, EXCHANGES_THROUGH_TOKENS);
     assert_eq!(session.ssc, Ssc::INITIAL);
     assert_eq!(
@@ -158,7 +153,7 @@ fn the_mse_wire_names_mechanism_password_and_domain() {
         let mut card = HonestCard::<p384::NistP384>::new(suite, password_ref);
         let (can, pin1, pin2) = (can(), pin1(), pin2());
         let password = match credential {
-            PasswordKind::Can => Password::Can(can.password_bytes()),
+            PasswordKind::Can => Password::Can(can.secret()),
             PasswordKind::Pin1 => Password::Pin1(&pin1),
             PasswordKind::Pin2 => Password::Pin2(&pin2),
         };
@@ -237,11 +232,7 @@ fn a_counter_answer_to_a_can_is_a_status_failure() {
     let mut card = HonestCard::<bp384::BrainpoolP384r1>::new(suite, PASSWORD_REF_CAN);
     card.mse_status = counter(TRIES_SUSPENDED);
     let can = can();
-    let result = run(
-        &mut card,
-        &card_access,
-        &Password::Can(can.password_bytes()),
-    );
+    let result = run(&mut card, &card_access, &Password::Can(can.secret()));
     assert_eq!(card.exchanges, EXCHANGES_THROUGH_MSE);
     assert!(matches!(result, Err(PaceError::Status("MSE:Set AT", _))));
 }
@@ -380,7 +371,7 @@ fn a_pin_and_a_can_with_the_same_digits_derive_the_same_nonce_key() {
     let can = can();
     let pin = pin1();
     assert_eq!(
-        Password::Can(can.password_bytes()).key().as_bytes(),
+        Password::Can(can.secret()).key().as_bytes(),
         Password::Pin1(&pin).key().as_bytes()
     );
 }

@@ -38,6 +38,12 @@ const ORG_UNBLOCK_COMMAND_COUNT: usize = 2;
 const ACTIVATION_COMMAND_COUNT: usize = 2;
 /// A valid PUK fixture, eight digits.
 const PUK_DIGITS: &[u8] = b"12345678";
+/// Current PIN 1 fixture for change-PIN tests.
+const CURRENT_PIN1_DIGITS: &[u8] = b"1234";
+/// New PIN 1 fixture for change, unblock, and activation tests.
+const NEW_PIN1_DIGITS: &[u8] = b"5678";
+/// New PIN 2 fixture for unblock and activation tests.
+const NEW_PIN2_DIGITS: &[u8] = b"567890";
 
 fn counter(count: u8) -> StatusWord {
     StatusWord::PinIncorrect {
@@ -130,7 +136,7 @@ fn change_pin1_resolves_the_citizen_numbering_then_updates() {
     };
     let lengths = transport.read_card_pin_lengths().expect("lengths read");
     let outcome = transport
-        .change_pin1(&lengths, pin1(b"1234"), pin1(b"5678"))
+        .change_pin1(&lengths, pin1(CURRENT_PIN1_DIGITS), pin1(NEW_PIN1_DIGITS))
         .expect("scripted change succeeds");
     assert_eq!(outcome, ManageOutcome::Ok);
     assert_eq!(transport.commands.len(), 1);
@@ -155,7 +161,7 @@ fn unblock_pin1_resolves_organizational_then_sends_the_two_command_flow() {
     };
     let lengths = transport.read_card_pin_lengths().expect("lengths read");
     let outcome = transport
-        .unblock_pin1(&lengths, puk(PUK_DIGITS), pin1(b"5678"))
+        .unblock_pin1(&lengths, puk(PUK_DIGITS), pin1(NEW_PIN1_DIGITS))
         .expect("scripted unblock succeeds");
     assert_eq!(outcome, ManageOutcome::Ok);
     assert_eq!(transport.commands.len(), ORG_UNBLOCK_COMMAND_COUNT);
@@ -184,7 +190,7 @@ fn unblock_refuses_a_puk_below_the_floor_whatever_the_pin_counter() {
         commands: vec![],
     };
     let lengths = transport.read_card_pin_lengths().expect("lengths read");
-    let refused = transport.unblock_pin1(&lengths, puk(PUK_DIGITS), pin1(b"5678"));
+    let refused = transport.unblock_pin1(&lengths, puk(PUK_DIGITS), pin1(NEW_PIN1_DIGITS));
     assert!(matches!(
         refused,
         Err(AuthError::RetryFloor(RetryFloorRefusal::TriesBelowFloor {
@@ -207,7 +213,7 @@ fn unblock_serves_a_blocked_pin_while_the_puk_counter_is_at_the_floor() {
     };
     let lengths = transport.read_card_pin_lengths().expect("lengths read");
     let outcome = transport
-        .unblock_pin2(&lengths, puk(PUK_DIGITS), pin2(b"567890"))
+        .unblock_pin2(&lengths, puk(PUK_DIGITS), pin2(NEW_PIN2_DIGITS))
         .expect("the PUK counter is at the floor");
     assert_eq!(outcome, ManageOutcome::Ok);
     assert_eq!(transport.commands.len(), 1);
@@ -228,8 +234,8 @@ fn activation_with_the_code_as_puk_follows_the_puk_floor() {
         let result = transport.activate_card(
             &lengths,
             activation_code(PUK_DIGITS),
-            Some(pin1(b"5678")),
-            Some(pin2(b"567890")),
+            Some(pin1(NEW_PIN1_DIGITS)),
+            Some(pin2(NEW_PIN2_DIGITS)),
         );
         (result, transport.commands.len())
     };
@@ -347,8 +353,8 @@ fn organization_card_activation_resets_each_pin_under_the_organizational_numberi
         .activate_card(
             &lengths,
             activation_code(PUK_DIGITS),
-            Some(pin1(b"5678")),
-            Some(pin2(b"567890")),
+            Some(pin1(NEW_PIN1_DIGITS)),
+            Some(pin2(NEW_PIN2_DIGITS)),
         )
         .expect("the PUK counter is pristine");
     assert_eq!(report.scheme, ActivationScheme::ActivationCodeIsPuk);

@@ -302,6 +302,7 @@ fn discovery_records_match_across_the_pairing() {
 
 #[test]
 fn a_withdrawn_record_announces_at_most_eight_of_many_pairings() {
+    const EVICTED_HINT_BYTE_HEX: &str = "00";
     let candidates = (0..=crate::WITHDRAWN_RECORD_ENTRIES)
         .map(|index| RappAnnouncementCandidate {
             hint: vec![u8::try_from(index).expect("small"); crate::WITHDRAWAL_HINT_SIZE],
@@ -311,7 +312,7 @@ fn a_withdrawn_record_announces_at_most_eight_of_many_pairings() {
     let txt = rapp_withdrawn_record(candidates).expect("record");
     let list = &txt.last().expect("hint list").value;
     assert_eq!(list.split(',').count(), crate::WITHDRAWN_RECORD_ENTRIES);
-    assert!(!list.contains(&"00".repeat(crate::WITHDRAWAL_HINT_SIZE)));
+    assert!(!list.contains(&EVICTED_HINT_BYTE_HEX.repeat(crate::WITHDRAWAL_HINT_SIZE)));
 }
 
 /// The session phase of one stored pairing, both ends in memory.
@@ -345,8 +346,7 @@ mod session_bridge {
     const SHA256_DIGEST_SIZE: usize = 32;
     const OPERATION_ID_SIZE: usize = 16;
     const SESSION_READY_NONCE_SIZE: usize = 32;
-    /// Opaque certificate bytes; the custodian relays what the card
-    /// holds.
+    /// Opaque certificate bytes; the custodian relays what the card holds.
     const CERTIFICATE_BYTE: u8 = 0x30;
     const CERTIFICATE_SIZE: usize = 64;
     const DOCUMENT_NAME: &str = "contract.pdf";

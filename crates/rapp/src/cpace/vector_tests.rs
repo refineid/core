@@ -11,6 +11,8 @@ use crate::OFFER_ID_SIZE;
 use curve25519_dalek::{RistrettoPoint, Scalar, ristretto::CompressedRistretto, traits::Identity};
 use sha2::{Digest, Sha512};
 
+const APPENDIX_A_PREPEND_INPUT: &[u8] = b"1234";
+const APPENDIX_A_LV_CAT_INPUTS: &[&[u8]] = &[APPENDIX_A_PREPEND_INPUT, b"5", b"", b"678"];
 const EXPECTED_EMPTY_PREPEND_LEN: &[u8] = &[0x00];
 const EXPECTED_FOUR_BYTE_PREPEND_LEN: &[u8] = &[0x04, 0x31, 0x32, 0x33, 0x34];
 const EXPECTED_LV_CAT_BYTES: &[u8] = &[
@@ -70,10 +72,13 @@ fn cpace_draft_appendix_a_utility_functions() {
     // Appendix A.1.2: prepend_len(b"") -> 00
     assert_eq!(prepend_len(b""), EXPECTED_EMPTY_PREPEND_LEN);
     // prepend_len(b"1234") -> 0431323334
-    assert_eq!(prepend_len(b"1234"), EXPECTED_FOUR_BYTE_PREPEND_LEN);
+    assert_eq!(
+        prepend_len(APPENDIX_A_PREPEND_INPUT),
+        EXPECTED_FOUR_BYTE_PREPEND_LEN
+    );
 
     // Appendix A.1.4: lv_cat(b"1234", b"5", b"", b"678") -> 043132333401350003363738
-    let cat = lv_cat(&[b"1234", b"5", b"", b"678"]);
+    let cat = lv_cat(APPENDIX_A_LV_CAT_INPUTS);
     assert_eq!(cat, EXPECTED_LV_CAT_BYTES);
 }
 

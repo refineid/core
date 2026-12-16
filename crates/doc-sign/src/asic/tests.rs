@@ -19,12 +19,14 @@ fn sample() -> Vec<DataObject> {
     }]
 }
 
-/// Standard IEEE 802.3 CRC-32 check value for `"123456789"`.
+/// Standard IEEE 802.3 CRC-32 check input (ASCII digits one through nine).
+const CRC32_CHECK_INPUT: &[u8] = b"123456789";
+/// Standard IEEE 802.3 CRC-32 check value for [`CRC32_CHECK_INPUT`].
 const CRC32_CHECK_VALUE: u32 = 0xCBF4_3926;
 
 #[test]
 fn crc32_matches_the_known_check_value() {
-    assert_eq!(crc32(b"123456789"), CRC32_CHECK_VALUE);
+    assert_eq!(crc32(CRC32_CHECK_INPUT), CRC32_CHECK_VALUE);
     assert_eq!(crc32(b""), 0);
 }
 

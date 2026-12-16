@@ -64,6 +64,8 @@ const CERT_DAY: u8 = 1;
 const FIVE_RETRIES: u8 = 5;
 /// Initial card events.
 const INITIAL_EVENTS: u32 = 0;
+/// Synthetic chip serial for the contactless inspection test.
+const TEST_CHIP_SERIAL: &str = "1122334455";
 
 fn ok_apdu(body: Vec<u8>) -> ResponseApdu {
     let [sw1, sw2] = StatusWord::Success.as_u16().to_be_bytes();
@@ -272,9 +274,9 @@ fn lengths_that_do_not_read_take_the_scheme_bounds() {
 #[test]
 fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
     let cert = test_auth_cert();
-    let token_info = encode_token_info(b"1122334455");
+    let token_info = encode_token_info(TEST_CHIP_SERIAL.as_bytes());
     let five = StatusWord::PinIncorrect {
-        retries: PinRetries::from_nibble(FIVE_RETRIES).expect("5"),
+        retries: PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble"),
     };
     // Scripted protected responses in exact call order of `inspect_contactless`:
     // 1. select PKCS#15
@@ -321,17 +323,20 @@ fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
     assert_eq!(snapshot.reader, "NFC Reader 0");
     assert_eq!(snapshot.numbering, PinReferenceScheme::Citizen);
     assert_eq!(snapshot.scheme, Some(ActivationScheme::PresetActivationPin));
-    assert_eq!(snapshot.serial, ChipSerial::new("1122334455".to_owned()));
+    assert_eq!(
+        snapshot.serial,
+        ChipSerial::new(TEST_CHIP_SERIAL.to_owned())
+    );
     assert_eq!(
         snapshot.pin1,
         Some(PinStatus::Remaining(
-            PinRetries::from_nibble(FIVE_RETRIES).expect("5")
+            PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble")
         ))
     );
     assert_eq!(
         snapshot.pin2,
         Some(PinStatus::Remaining(
-            PinRetries::from_nibble(FIVE_RETRIES).expect("5")
+            PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble")
         ))
     );
     assert_eq!(*resets.borrow(), 1);

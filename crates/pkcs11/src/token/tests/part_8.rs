@@ -188,6 +188,8 @@ fn directory_change_pin1_honors_live_aod_parameters_and_fails_closed_on_drift() 
     const CUSTOM_STORED: u8 = 8;
     const CUSTOM_MAX: u8 = 8;
     const CUSTOM_PAD: u8 = 0xFF;
+    const CURRENT_PIN1_DIGITS: &[u8] = b"54321";
+    const REPLACEMENT_PIN1_DIGITS: &[u8] = b"67890";
     const TWO_PIN_BLOCKS: u8 = 2;
     const APDU_P2_INDEX: usize = 3;
     const APDU_LC_INDEX: usize = 4;
@@ -234,8 +236,8 @@ fn directory_change_pin1_honors_live_aod_parameters_and_fails_closed_on_drift() 
         ),
     ];
     let mut card = ScriptedLoginCard::new(steps, Some(Ok(StatusWord::Success)));
-    let current = crate::pin::PinBytes::try_from(*b"54321").expect("current PIN1");
-    let next = crate::pin::PinBytes::try_from(*b"67890").expect("new PIN1");
+    let current = crate::pin::PinBytes::new(CURRENT_PIN1_DIGITS.to_vec()).expect("current PIN1");
+    let next = crate::pin::PinBytes::new(REPLACEMENT_PIN1_DIGITS.to_vec()).expect("new PIN1");
     super::super::run_card_change_pin1_with_profile(&mut card, current, next, &profile)
         .expect("directory PIN1 change succeeds");
     card.assert_drained();
