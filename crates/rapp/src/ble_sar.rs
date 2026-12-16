@@ -9,6 +9,7 @@
 //! receives. Neither touches a radio.
 
 use core::fmt;
+use core::num::NonZeroU16;
 
 use zeroize::Zeroize;
 
@@ -30,6 +31,10 @@ pub const BLE_SAR_REASSEMBLY_TIMEOUT_MS: u64 = 5_000;
 const ATTRIBUTE_VALUE_LIMIT: usize = 512;
 /// Bytes the ATT PDU header takes from the MTU.
 const ATT_HEADER_SIZE: usize = 3;
+/// Largest payload any single BLE SAR fragment can carry.
+const BLE_SAR_MAXIMUM_PAYLOAD: usize = ATTRIBUTE_VALUE_LIMIT - BLE_SAR_HEADER_SIZE;
+/// Required value of the reserved header byte.
+const RESERVED_BYTE_ZERO: u8 = 0;
 
 const OFFSET_TOTAL: usize = 0;
 const OFFSET_SEQUENCE: usize = 2;
@@ -101,6 +106,186 @@ impl fmt::Display for BleSarError {
 
 impl core::error::Error for BleSarError {}
 
+/// Validated fragment payload capacity in `BLE_SAR_MINIMUM_NON_FINAL_PAYLOAD..=BLE_SAR_MAXIMUM_PAYLOAD`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PayloadCapacity(usize);
+
+impl PayloadCapacity {
+    fn from_att_mtu(
+        negotiated_att_mtu: usize,
+        platform_value_limit: Option<usize>,
+    ) -> Result<Self, BleSarError> {
+        if negotiated_att_mtu < BLE_MINIMUM_ATT_MTU {
+            return Err(BleSarError::AttMtuTooSmall);
+        }
+        let mut value_limit = (negotiated_att_mtu - ATT_HEADER_SIZE).min(ATTRIBUTE_VALUE_LIMIT);
+        if let Some(limit) = platform_value_limit {
+            value_limit = value_limit.min(limit);
+        }
+        let capacity = value_limit
+            .checked_sub(BLE_SAR_HEADER_SIZE)
+            .ok_or(BleSarError::InvalidCapacity)?;
+        Self::try_from_bytes(capacity)
+    }
+
+    const fn try_from_bytes(bytes: usize) -> Result<Self, BleSarError> {
+        if bytes < BLE_SAR_MINIMUM_NON_FINAL_PAYLOAD || bytes > BLE_SAR_MAXIMUM_PAYLOAD {
+            return Err(BleSarError::InvalidCapacity);
+        }
+        Ok(Self(bytes))
+    }
+
+    const fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// Validated non-zero 16-bit SAR message length (`1..=BLE_SAR_MAXIMUM_MESSAGE`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct MessageLength(NonZeroU16);
+
+impl MessageLength {
+    fn try_from_len(len: usize) -> Result<Self, BleSarError> {
+        let raw = u16::try_from(len).map_err(|_| BleSarError::InvalidMessageLength)?;
+        NonZeroU16::new(raw)
+            .map(Self)
+            .ok_or(BleSarError::InvalidMessageLength)
+    }
+
+    fn from_wire(raw: u16) -> Result<Self, BleSarError> {
+        NonZeroU16::new(raw)
+            .map(Self)
+            .ok_or(BleSarError::ZeroTotalLength)
+    }
+
+    const fn as_usize(self) -> usize {
+        self.0.get() as usize
+    }
+
+    const fn to_be_bytes(self) -> [u8; 2] {
+        self.0.get().to_be_bytes()
+    }
+}
+
+/// Validated fragment sequence number (`0..BLE_SAR_SEQUENCE_LIMIT`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct FragmentSequence(u16);
+
+impl FragmentSequence {
+    const INITIAL: Self = Self(0);
+
+    fn try_from_index(index: usize) -> Result<Self, BleSarError> {
+        if index >= BLE_SAR_SEQUENCE_LIMIT {
+            return Err(BleSarError::SequenceOutOfBounds);
+        }
+        let raw = u16::try_from(index).map_err(|_| BleSarError::SequenceOutOfBounds)?;
+        Ok(Self(raw))
+    }
+
+    const fn is_initial(self) -> bool {
+        self.0 == Self::INITIAL.0
+    }
+
+    fn next(self) -> Result<Self, BleSarError> {
+        Self::try_from_index(usize::from(self.0) + 1)
+    }
+
+    const fn to_be_bytes(self) -> [u8; 2] {
+        self.0.to_be_bytes()
+    }
+}
+
+/// Validated fragment role encoded in the SAR flags byte.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FragmentFlags {
+    First,
+    Cont,
+    Last,
+    Single,
+}
+
+impl FragmentFlags {
+    const fn parse(byte: u8) -> Result<Self, BleSarError> {
+        match byte {
+            FLAG_FIRST => Ok(Self::First),
+            FLAG_CONT => Ok(Self::Cont),
+            FLAG_LAST => Ok(Self::Last),
+            FLAG_SINGLE => Ok(Self::Single),
+            _ if byte & !FLAGS_DEFINED == 0 => Err(BleSarError::IllegalFlags),
+            _ => Err(BleSarError::ReservedBitsSet),
+        }
+    }
+
+    const fn to_wire(self) -> u8 {
+        match self {
+            Self::First => FLAG_FIRST,
+            Self::Cont => FLAG_CONT,
+            Self::Last => FLAG_LAST,
+            Self::Single => FLAG_SINGLE,
+        }
+    }
+}
+
+/// Decoded 6-byte BLE SAR fragment header.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FragmentHeader {
+    total: MessageLength,
+    sequence: FragmentSequence,
+    flags: FragmentFlags,
+}
+
+impl FragmentHeader {
+    fn encode(self, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(BLE_SAR_HEADER_SIZE + payload.len());
+        bytes.extend_from_slice(&self.total.to_be_bytes());
+        bytes.extend_from_slice(&self.sequence.to_be_bytes());
+        bytes.push(self.flags.to_wire());
+        bytes.push(RESERVED_BYTE_ZERO);
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+}
+
+/// Validated incoming BLE SAR fragment split into header and non-empty payload.
+struct ParsedFragment<'a> {
+    header: FragmentHeader,
+    payload: &'a [u8],
+}
+
+impl<'a> ParsedFragment<'a> {
+    fn parse(fragment: &'a [u8], capacity: usize) -> Result<Self, BleSarError> {
+        if fragment.len() < BLE_SAR_HEADER_SIZE {
+            return Err(BleSarError::HeaderTruncated);
+        }
+        if fragment[OFFSET_RESERVED] != RESERVED_BYTE_ZERO {
+            return Err(BleSarError::ReservedBitsSet);
+        }
+        let flags = FragmentFlags::parse(fragment[OFFSET_FLAGS])?;
+        let payload = &fragment[BLE_SAR_HEADER_SIZE..];
+        if payload.is_empty() {
+            return Err(BleSarError::EmptyFragment);
+        }
+        if payload.len() > capacity {
+            return Err(BleSarError::FragmentOverCapacity);
+        }
+        let sequence =
+            FragmentSequence::try_from_index(usize::from(read_u16_be(fragment, OFFSET_SEQUENCE)))?;
+        let total = MessageLength::from_wire(read_u16_be(fragment, OFFSET_TOTAL))?;
+        Ok(Self {
+            header: FragmentHeader {
+                total,
+                sequence,
+                flags,
+            },
+            payload,
+        })
+    }
+}
+
+fn read_u16_be(fragment: &[u8], offset: usize) -> u16 {
+    u16::from_be_bytes([fragment[offset], fragment[offset + 1]])
+}
+
 /// The uniform fragment payload capacity,
 /// `min(negotiated_att_mtu - 3, 512) - 6`, also bounded by any smaller value
 /// limit the platform reports.
@@ -113,20 +298,8 @@ pub fn payload_capacity(
     negotiated_att_mtu: usize,
     platform_value_limit: Option<usize>,
 ) -> Result<usize, BleSarError> {
-    if negotiated_att_mtu < BLE_MINIMUM_ATT_MTU {
-        return Err(BleSarError::AttMtuTooSmall);
-    }
-    let mut value_limit = (negotiated_att_mtu - ATT_HEADER_SIZE).min(ATTRIBUTE_VALUE_LIMIT);
-    if let Some(limit) = platform_value_limit {
-        value_limit = value_limit.min(limit);
-    }
-    let capacity = value_limit
-        .checked_sub(BLE_SAR_HEADER_SIZE)
-        .ok_or(BleSarError::InvalidCapacity)?;
-    if capacity < BLE_SAR_MINIMUM_NON_FINAL_PAYLOAD {
-        return Err(BleSarError::InvalidCapacity);
-    }
-    Ok(capacity)
+    PayloadCapacity::from_att_mtu(negotiated_att_mtu, platform_value_limit)
+        .map(PayloadCapacity::get)
 }
 
 /// Split one message into the fragments that carry it, in order.
@@ -139,55 +312,33 @@ pub fn payload_capacity(
 /// range, and [`BleSarError::InvalidMessageLength`] for an empty message or
 /// one longer than 65,535 bytes.
 pub fn segment(message: &[u8], capacity: usize) -> Result<Vec<Vec<u8>>, BleSarError> {
-    if !(BLE_SAR_MINIMUM_NON_FINAL_PAYLOAD..=ATTRIBUTE_VALUE_LIMIT - BLE_SAR_HEADER_SIZE)
-        .contains(&capacity)
-    {
-        return Err(BleSarError::InvalidCapacity);
+    let capacity = PayloadCapacity::try_from_bytes(capacity)?;
+    let total = MessageLength::try_from_len(message.len())?;
+    if message.len() <= capacity.get() {
+        let header = FragmentHeader {
+            total,
+            sequence: FragmentSequence::INITIAL,
+            flags: FragmentFlags::Single,
+        };
+        return Ok(vec![header.encode(message)]);
     }
-    if message.is_empty() || message.len() > BLE_SAR_MAXIMUM_MESSAGE {
-        return Err(BleSarError::InvalidMessageLength);
+    let chunks: Vec<&[u8]> = message.chunks(capacity.get()).collect();
+    let last_index = chunks.len() - 1;
+    let mut fragments = Vec::with_capacity(chunks.len());
+    for (index, payload) in chunks.into_iter().enumerate() {
+        let flags = match index {
+            0 => FragmentFlags::First,
+            i if i == last_index => FragmentFlags::Last,
+            _ => FragmentFlags::Cont,
+        };
+        let header = FragmentHeader {
+            total,
+            sequence: FragmentSequence::try_from_index(index)?,
+            flags,
+        };
+        fragments.push(header.encode(payload));
     }
-    if message.len() <= capacity {
-        return Ok(vec![fragment(message.len(), 0, FLAG_SINGLE, message)]);
-    }
-    let chunks: Vec<&[u8]> = message.chunks(capacity).collect();
-    let last = chunks.len() - 1;
-    Ok(chunks
-        .iter()
-        .enumerate()
-        .map(|(sequence, payload)| {
-            let flags = match sequence {
-                0 => FLAG_FIRST,
-                index if index == last => FLAG_LAST,
-                _ => FLAG_CONT,
-            };
-            fragment(message.len(), sequence, flags, payload)
-        })
-        .collect())
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "segment bounds the total by 65,535 and the sequence by the chunk count of such a total"
-)]
-fn fragment(total: usize, sequence: usize, flags: u8, payload: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(BLE_SAR_HEADER_SIZE + payload.len());
-    bytes.extend_from_slice(&(total as u16).to_be_bytes());
-    bytes.extend_from_slice(&(sequence as u16).to_be_bytes());
-    bytes.push(flags);
-    bytes.push(0);
-    bytes.extend_from_slice(payload);
-    bytes
-}
-
-fn field(fragment: &[u8], offset: usize) -> usize {
-    usize::from(u16::from_be_bytes([fragment[offset], fragment[offset + 1]]))
-}
-
-struct Header {
-    total: usize,
-    sequence: usize,
-    flags: u8,
+    Ok(fragments)
 }
 
 /// The normative SAR receive state machine for one connection and one
@@ -198,8 +349,8 @@ struct Header {
 /// drops the connection. The clock is the caller's monotonic milliseconds.
 #[derive(Default)]
 pub struct BleSarReassembler {
-    expected_sequence: usize,
-    expected_total: usize,
+    expected_sequence: FragmentSequence,
+    expected_total: Option<MessageLength>,
     buffer: Vec<u8>,
     deadline: Option<u64>,
 }
@@ -230,7 +381,7 @@ impl BleSarReassembler {
     /// Whether no frame is being reassembled.
     #[must_use]
     pub const fn is_idle(&self) -> bool {
-        self.expected_sequence == 0 && self.buffer.is_empty()
+        self.expected_total.is_none() && self.buffer.is_empty()
     }
 
     /// Consume one fragment.
@@ -273,46 +424,9 @@ impl BleSarReassembler {
     pub fn reset(&mut self) {
         self.buffer.zeroize();
         self.buffer.clear();
-        self.expected_sequence = 0;
-        self.expected_total = 0;
+        self.expected_sequence = FragmentSequence::INITIAL;
+        self.expected_total = None;
         self.deadline = None;
-    }
-
-    fn header(fragment: &[u8], capacity: usize) -> Result<Header, BleSarError> {
-        if fragment.len() < BLE_SAR_HEADER_SIZE {
-            return Err(BleSarError::HeaderTruncated);
-        }
-        let flags = fragment[OFFSET_FLAGS];
-        if fragment[OFFSET_RESERVED] != 0 {
-            return Err(BleSarError::ReservedBitsSet);
-        }
-        if ![FLAG_FIRST, FLAG_CONT, FLAG_LAST, FLAG_SINGLE].contains(&flags) {
-            return Err(if flags & !FLAGS_DEFINED == 0 {
-                BleSarError::IllegalFlags
-            } else {
-                BleSarError::ReservedBitsSet
-            });
-        }
-        let payload_len = fragment.len() - BLE_SAR_HEADER_SIZE;
-        if payload_len == 0 {
-            return Err(BleSarError::EmptyFragment);
-        }
-        if payload_len > capacity {
-            return Err(BleSarError::FragmentOverCapacity);
-        }
-        let sequence = field(fragment, OFFSET_SEQUENCE);
-        if sequence >= BLE_SAR_SEQUENCE_LIMIT {
-            return Err(BleSarError::SequenceOutOfBounds);
-        }
-        let total = field(fragment, OFFSET_TOTAL);
-        if total == 0 {
-            return Err(BleSarError::ZeroTotalLength);
-        }
-        Ok(Header {
-            total,
-            sequence,
-            flags,
-        })
     }
 
     fn accept(
@@ -322,71 +436,79 @@ impl BleSarReassembler {
         now_ms: u64,
     ) -> Result<Option<Vec<u8>>, BleSarError> {
         self.check_timer(now_ms)?;
-        let header = Self::header(fragment, capacity)?;
-        let payload = &fragment[BLE_SAR_HEADER_SIZE..];
+        let parsed = ParsedFragment::parse(fragment, capacity)?;
         if self.is_idle() {
-            self.begin(&header, payload, now_ms)
+            self.begin(&parsed, now_ms)
         } else {
-            self.continue_frame(&header, payload)
+            self.continue_frame(&parsed)
         }
     }
 
     fn begin(
         &mut self,
-        header: &Header,
-        payload: &[u8],
+        parsed: &ParsedFragment<'_>,
         now_ms: u64,
     ) -> Result<Option<Vec<u8>>, BleSarError> {
-        if !(header.flags == FLAG_FIRST || header.flags == FLAG_SINGLE) || header.sequence != 0 {
+        if !parsed.header.sequence.is_initial() {
             return Err(BleSarError::UnexpectedInitialFragment);
         }
-        if header.flags == FLAG_SINGLE {
-            if header.total != payload.len() {
-                return Err(BleSarError::SingleLengthMismatch);
+        match parsed.header.flags {
+            FragmentFlags::Single => {
+                if parsed.header.total.as_usize() != parsed.payload.len() {
+                    return Err(BleSarError::SingleLengthMismatch);
+                }
+                Ok(Some(parsed.payload.to_vec()))
             }
-            return Ok(Some(payload.to_vec()));
+            FragmentFlags::First => {
+                if parsed.payload.len() < BLE_SAR_MINIMUM_NON_FINAL_PAYLOAD {
+                    return Err(BleSarError::FirstFragmentTooShort);
+                }
+                if parsed.payload.len() >= parsed.header.total.as_usize() {
+                    return Err(BleSarError::FirstFragmentNotShorterThanTotal);
+                }
+                self.expected_total = Some(parsed.header.total);
+                self.buffer.reserve(parsed.header.total.as_usize());
+                self.buffer.extend_from_slice(parsed.payload);
+                self.expected_sequence = FragmentSequence::INITIAL.next()?;
+                self.deadline = Some(now_ms.saturating_add(BLE_SAR_REASSEMBLY_TIMEOUT_MS));
+                Ok(None)
+            }
+            FragmentFlags::Cont | FragmentFlags::Last => {
+                Err(BleSarError::UnexpectedInitialFragment)
+            }
         }
-        if payload.len() < BLE_SAR_MINIMUM_NON_FINAL_PAYLOAD {
-            return Err(BleSarError::FirstFragmentTooShort);
-        }
-        if payload.len() >= header.total {
-            return Err(BleSarError::FirstFragmentNotShorterThanTotal);
-        }
-        self.expected_total = header.total;
-        self.buffer.reserve(header.total);
-        self.buffer.extend_from_slice(payload);
-        self.expected_sequence = 1;
-        self.deadline = Some(now_ms.saturating_add(BLE_SAR_REASSEMBLY_TIMEOUT_MS));
-        Ok(None)
     }
 
     fn continue_frame(
         &mut self,
-        header: &Header,
-        payload: &[u8],
+        parsed: &ParsedFragment<'_>,
     ) -> Result<Option<Vec<u8>>, BleSarError> {
-        let is_last = header.flags == FLAG_LAST;
-        if !is_last && header.flags != FLAG_CONT {
-            return Err(BleSarError::IllegalTransition);
-        }
-        if header.total != self.expected_total {
+        let is_last = match parsed.header.flags {
+            FragmentFlags::Last => true,
+            FragmentFlags::Cont => false,
+            FragmentFlags::First | FragmentFlags::Single => {
+                return Err(BleSarError::IllegalTransition);
+            }
+        };
+        let expected_total = self.expected_total.ok_or(BleSarError::IllegalTransition)?;
+        if parsed.header.total != expected_total {
             return Err(BleSarError::TotalLengthChanged);
         }
-        if header.sequence != self.expected_sequence {
+        if parsed.header.sequence != self.expected_sequence {
             return Err(BleSarError::SequenceMismatch);
         }
-        if !is_last && payload.len() < BLE_SAR_MINIMUM_NON_FINAL_PAYLOAD {
+        if !is_last && parsed.payload.len() < BLE_SAR_MINIMUM_NON_FINAL_PAYLOAD {
             return Err(BleSarError::NonFinalFragmentTooShort);
         }
-        if self.buffer.len() + payload.len() > self.expected_total {
+        if self.buffer.len() + parsed.payload.len() > expected_total.as_usize() {
             return Err(BleSarError::Overflow);
         }
-        self.buffer.extend_from_slice(payload);
+        self.buffer.extend_from_slice(parsed.payload);
         if !is_last {
-            self.expected_sequence += 1;
+            self.expected_sequence = self.expected_sequence.next()?;
             return Ok(None);
         }
-        if self.buffer.len() != self.expected_total {
+        if self.buffer.len() != expected_total.as_usize() {
             return Err(BleSarError::IncompleteAtLast);
         }
         let message = self.buffer.clone();
@@ -397,17 +519,28 @@ impl BleSarReassembler {
 
 #[cfg(test)]
 mod tests {
-    use super::{BleSarError, BleSarReassembler, payload_capacity, segment};
+    use super::{
+        BLE_MINIMUM_ATT_MTU, BleSarError, BleSarReassembler, FragmentFlags, FragmentHeader,
+        FragmentSequence, MessageLength, payload_capacity, segment,
+    };
+
+    const BLE_5_MAXIMUM_ATT_MTU: usize = 517;
+    const MULTI_FRAGMENT_MESSAGE_LEN: u16 = 1_500;
+    const INITIAL_CLOCK_MS: u64 = 0;
+    const SAMPLE_SINGLE_BYTE_LEN: usize = 1;
+    const SAMPLE_PAYLOAD_BYTE: u8 = 0x09;
 
     #[test]
     fn segmenting_then_reassembling_returns_the_message() {
-        let capacity = payload_capacity(517, None).expect("capacity");
-        let message: Vec<u8> = (0..1_500_u16).map(|value| value.to_le_bytes()[0]).collect();
+        let capacity = payload_capacity(BLE_5_MAXIMUM_ATT_MTU, None).expect("capacity");
+        let message: Vec<u8> = (0..MULTI_FRAGMENT_MESSAGE_LEN)
+            .map(|value| value.to_le_bytes()[0])
+            .collect();
         let mut reassembler = BleSarReassembler::new();
         let mut delivered = None;
         for fragment in segment(&message, capacity).expect("segment") {
             delivered = reassembler
-                .receive(&fragment, capacity, 0)
+                .receive(&fragment, capacity, INITIAL_CLOCK_MS)
                 .expect("fragment accepted");
         }
         assert_eq!(delivered, Some(message));
@@ -416,9 +549,16 @@ mod tests {
 
     #[test]
     fn a_refused_fragment_leaves_the_machine_idle() {
+        let capacity = payload_capacity(BLE_MINIMUM_ATT_MTU, None).expect("capacity");
+        let unexpected_cont = FragmentHeader {
+            total: MessageLength::try_from_len(SAMPLE_SINGLE_BYTE_LEN).expect("non-zero length"),
+            sequence: FragmentSequence::INITIAL,
+            flags: FragmentFlags::Cont,
+        }
+        .encode(&[SAMPLE_PAYLOAD_BYTE]);
         let mut reassembler = BleSarReassembler::new();
         assert_eq!(
-            reassembler.receive(&[0, 1, 0, 0, 2, 0, 9], 503, 0),
+            reassembler.receive(&unexpected_cont, capacity, INITIAL_CLOCK_MS),
             Err(BleSarError::UnexpectedInitialFragment)
         );
         assert!(reassembler.is_idle());
