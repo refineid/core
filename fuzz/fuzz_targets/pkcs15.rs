@@ -8,7 +8,7 @@
 #![no_main]
 
 use refineid_pkcs15::{
-    AuthenticationObjects, TokenInfo, derive_printed_serial, render_token_serial,
+    AuthenticationObjects, TokenInfo, derive_printed_serial, render_chip_serial,
 };
 
 libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
@@ -19,7 +19,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
             token_info.label(),
         );
         if let Some(serial) = token_info.serial_number_hex() {
-            let rendered = render_token_serial(serial.clone());
+            let rendered = render_chip_serial(serial.clone());
             let _ = derive_printed_serial(serial);
             let _ = derive_printed_serial(&rendered);
         }
