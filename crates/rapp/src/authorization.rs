@@ -405,7 +405,12 @@ impl core::error::Error for AuthorizationError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::OperationId;
+    use crate::{OPERATION_ID_SIZE, OperationId};
+
+    const TEST_OPERATION_ID_FILL: u8 = 0x42;
+    const TEST_OPERATION_ID_BYTES: [u8; OPERATION_ID_SIZE] =
+        [TEST_OPERATION_ID_FILL; OPERATION_ID_SIZE];
+    const NON_TEXT_EVENT_WIRE_VALUE: u64 = 123;
 
     const EVENTS: [(ProgressEvent, &str); 5] = [
         (ProgressEvent::Queued, "queued"),
@@ -435,7 +440,7 @@ mod tests {
     fn operation_progress_message_round_trip() {
         for (event, _) in EVENTS {
             let message = OperationProgressMessage {
-                operation_id: OperationId::from_array([0x42; 16]),
+                operation_id: OperationId::from_array(TEST_OPERATION_ID_BYTES),
                 event,
             };
             assert_eq!(
@@ -448,7 +453,7 @@ mod tests {
     #[test]
     fn operation_progress_message_adversarial_decoding() {
         let message = OperationProgressMessage {
-            operation_id: OperationId::from_array([0x42; 16]),
+            operation_id: OperationId::from_array(TEST_OPERATION_ID_BYTES),
             event: ProgressEvent::WaitingForCard,
         };
 
@@ -460,7 +465,10 @@ mod tests {
         );
 
         let mut body = message.to_wire_body();
-        body.insert("event".into(), WireValue::Unsigned(123));
+        body.insert(
+            "event".into(),
+            WireValue::Unsigned(NON_TEXT_EVENT_WIRE_VALUE),
+        );
         assert_eq!(
             OperationProgressMessage::from_wire_body(body),
             Err(CardOperationError::InvalidField("event"))

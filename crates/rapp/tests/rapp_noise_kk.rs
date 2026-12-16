@@ -385,21 +385,20 @@ fn test_snow_supports_kk_sha512() {
 
 #[test]
 fn test_generate_standard_noise_kk_vector() {
-    use curve25519_dalek::montgomery::MontgomeryPoint;
-    use refineid_rapp::noise::{NoiseSymmetricState, x25519_public_key};
+    use refineid_rapp::noise::{CipherKey, NoiseSymmetricState, ProtocolName, X25519PrivateKey};
 
     // Test fixed keys:
-    let init_s_priv = [0x11_u8; 32];
-    let init_s_pub = x25519_public_key(&init_s_priv);
+    let init_s_priv = X25519PrivateKey::from_bytes([0x11_u8; 32]);
+    let init_s_pub = init_s_priv.public_key();
 
-    let resp_s_priv = [0x22_u8; 32];
-    let resp_s_pub = x25519_public_key(&resp_s_priv);
+    let resp_s_priv = X25519PrivateKey::from_bytes([0x22_u8; 32]);
+    let resp_s_pub = resp_s_priv.public_key();
 
-    let init_e_priv = [0x33_u8; 32];
-    let init_e_pub = x25519_public_key(&init_e_priv);
+    let init_e_priv = X25519PrivateKey::from_bytes([0x33_u8; 32]);
+    let init_e_pub = init_e_priv.public_key();
 
-    let resp_e_priv = [0x44_u8; 32];
-    let resp_e_pub = x25519_public_key(&resp_e_priv);
+    let resp_e_priv = X25519PrivateKey::from_bytes([0x44_u8; 32]);
+    let resp_e_pub = resp_e_priv.public_key();
 
     let pair_id = hex::decode("8ab9b8bcde5c6eec845d9b1ca0d3a7be").expect("valid pair_id hex");
     let grants_hash = [0x77_u8; 32];
@@ -417,7 +416,7 @@ fn test_generate_standard_noise_kk_vector() {
         refineid_rapp::encode_deterministic_cbor(&prologue_val).expect("encode prologue");
 
     // 1. Initialize symmetric state
-    let protocol_name = b"Noise_KK_25519_ChaChaPoly_SHA512";
+    let protocol_name = ProtocolName::new("Noise_KK_25519_ChaChaPoly_SHA512");
     let mut init_state = NoiseSymmetricState::new(protocol_name);
     let mut resp_state = NoiseSymmetricState::new(protocol_name);
 
@@ -429,37 +428,37 @@ fn test_generate_standard_noise_kk_vector() {
 
     // Pre-message static keys
     // -> s
-    init_state.mix_hash(&init_s_pub);
-    resp_state.mix_hash(&init_s_pub);
+    init_state.mix_public_key(&init_s_pub);
+    resp_state.mix_public_key(&init_s_pub);
     // <- s
-    init_state.mix_hash(&resp_s_pub);
-    resp_state.mix_hash(&resp_s_pub);
+    init_state.mix_public_key(&resp_s_pub);
+    resp_state.mix_public_key(&resp_s_pub);
 
     assert_eq!(init_state.handshake_hash(), resp_state.handshake_hash());
 
     // Message 1: -> e, es, ss
     // e:
-    init_state.mix_hash(&init_e_pub);
+    init_state.mix_public_key(&init_e_pub);
     // es: DH(init_e_priv, resp_s_pub)
-    let es_dh = MontgomeryPoint(resp_s_pub).mul_clamped(init_e_priv).0;
+    let es_dh = init_e_priv.diffie_hellman(&resp_s_pub).expect("es dh");
     init_state.mix_key(&es_dh);
     // ss: DH(init_s_priv, resp_s_pub)
-    let ss_dh = MontgomeryPoint(resp_s_pub).mul_clamped(init_s_priv).0;
+    let ss_dh = init_s_priv.diffie_hellman(&resp_s_pub).expect("ss dh");
     init_state.mix_key(&ss_dh);
     // encrypt payload ("")
     let msg1_payload = init_state.encrypt_and_hash(&[]).expect("msg1 encrypt");
     assert_eq!(msg1_payload.len(), 16);
     let mut msg1_wire = Vec::new();
-    msg1_wire.extend_from_slice(&init_e_pub);
+    msg1_wire.extend_from_slice(init_e_pub.as_bytes());
     msg1_wire.extend_from_slice(&msg1_payload);
     assert_eq!(msg1_wire.len(), 48);
 
     // Responder reads Message 1
-    resp_state.mix_hash(&init_e_pub);
-    let resp_es_dh = MontgomeryPoint(init_e_pub).mul_clamped(resp_s_priv).0;
+    resp_state.mix_public_key(&init_e_pub);
+    let resp_es_dh = resp_s_priv.diffie_hellman(&init_e_pub).expect("resp es dh");
     assert_eq!(es_dh, resp_es_dh);
     resp_state.mix_key(&resp_es_dh);
-    let resp_ss_dh = MontgomeryPoint(init_s_pub).mul_clamped(resp_s_priv).0;
+    let resp_ss_dh = resp_s_priv.diffie_hellman(&init_s_pub).expect("resp ss dh");
     assert_eq!(ss_dh, resp_ss_dh);
     resp_state.mix_key(&resp_ss_dh);
     let decrypted_p1 = resp_state
@@ -470,27 +469,27 @@ fn test_generate_standard_noise_kk_vector() {
 
     // Message 2: <- e, ee, se
     // e:
-    resp_state.mix_hash(&resp_e_pub);
+    resp_state.mix_public_key(&resp_e_pub);
     // ee: DH(resp_e_priv, init_e_pub)
-    let ee_dh = MontgomeryPoint(init_e_pub).mul_clamped(resp_e_priv).0;
+    let ee_dh = resp_e_priv.diffie_hellman(&init_e_pub).expect("ee dh");
     resp_state.mix_key(&ee_dh);
     // se: DH(resp_e_priv, init_s_pub)
-    let se_dh = MontgomeryPoint(init_s_pub).mul_clamped(resp_e_priv).0;
+    let se_dh = resp_e_priv.diffie_hellman(&init_s_pub).expect("se dh");
     resp_state.mix_key(&se_dh);
     // encrypt payload ("")
     let msg2_payload = resp_state.encrypt_and_hash(&[]).expect("msg2 encrypt");
     assert_eq!(msg2_payload.len(), 16);
     let mut msg2_wire = Vec::new();
-    msg2_wire.extend_from_slice(&resp_e_pub);
+    msg2_wire.extend_from_slice(resp_e_pub.as_bytes());
     msg2_wire.extend_from_slice(&msg2_payload);
     assert_eq!(msg2_wire.len(), 48);
 
     // Initiator reads Message 2
-    init_state.mix_hash(&resp_e_pub);
-    let init_ee_dh = MontgomeryPoint(resp_e_pub).mul_clamped(init_e_priv).0;
+    init_state.mix_public_key(&resp_e_pub);
+    let init_ee_dh = init_e_priv.diffie_hellman(&resp_e_pub).expect("init ee dh");
     assert_eq!(ee_dh, init_ee_dh);
     init_state.mix_key(&init_ee_dh);
-    let init_se_dh = MontgomeryPoint(resp_e_pub).mul_clamped(init_s_priv).0;
+    let init_se_dh = init_s_priv.diffie_hellman(&resp_e_pub).expect("init se dh");
     assert_eq!(se_dh, init_se_dh);
     init_state.mix_key(&init_se_dh);
     let decrypted_p2 = init_state
@@ -505,7 +504,7 @@ fn test_generate_standard_noise_kk_vector() {
     assert_eq!(init_c1, resp_c1);
     assert_eq!(init_c2, resp_c2);
 
-    let final_h = init_state.handshake_hash();
+    let final_h = init_state.handshake_hash().to_bytes();
     let session_id = refineid_rapp::derive_session_id(&final_h);
 
     assert_eq!(
@@ -520,14 +519,18 @@ fn test_generate_standard_noise_kk_vector() {
         hex::encode(final_h),
         "63c75b0a9e2c85eeff82cc2ce87ab0cd0c9f38b4a17b8939daad28d33b8c3db4607b76f930b3c13da18dbd72dd6ed2b6ffc7fd400dcb37f096b8a001165d8ea8"
     );
-    assert_eq!(
-        hex::encode(init_c1),
-        "271245e9b5ffc357a6d442e04a376531bd3a0f81d69d7b97eaa132cc81d209ab"
-    );
-    assert_eq!(
-        hex::encode(init_c2),
-        "f3364ea960fcb3b95518b6029e2fbac8d1f259e630fa53beb63cf647e672ca40"
-    );
+    let expected_c1: [u8; 32] =
+        hex::decode("271245e9b5ffc357a6d442e04a376531bd3a0f81d69d7b97eaa132cc81d209ab")
+            .expect("valid c1 hex")
+            .try_into()
+            .expect("32-byte c1");
+    let expected_c2: [u8; 32] =
+        hex::decode("f3364ea960fcb3b95518b6029e2fbac8d1f259e630fa53beb63cf647e672ca40")
+            .expect("valid c2 hex")
+            .try_into()
+            .expect("32-byte c2");
+    assert_eq!(init_c1, CipherKey::from_bytes(expected_c1));
+    assert_eq!(init_c2, CipherKey::from_bytes(expected_c2));
     assert_eq!(
         hex::encode(session_id.as_bytes()),
         "6c409ec46516280c062baede297595ce"

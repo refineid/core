@@ -22,28 +22,369 @@ use crate::{CryptoError, HandshakeRole, MANDATORY_SESSION_SUITE, NOISE_TAG_SIZE,
 /// the tag over the empty payload.
 pub const KK_HANDSHAKE_MESSAGE_SIZE: usize = X25519_KEY_SIZE + NOISE_TAG_SIZE;
 
+/// Symmetric cipher key length in bytes (ChaCha20-Poly1305).
+pub const NOISE_KEY_SIZE: usize = 32;
+
+/// Hash and chaining-key length in bytes (SHA-512).
+pub const NOISE_HASH_SIZE: usize = 64;
+
+/// AEAD nonce length in bytes (ChaCha20-Poly1305).
+const NOISE_NONCE_SIZE: usize = 12;
+
 /// Nonce zero-prefix length in bytes for ChaCha20Poly1305 in Noise.
 const NONCE_ZERO_PREFIX_LEN: usize = 4;
 
-/// Symmetric cipher key length in bytes (ChaCha20-Poly1305).
-const NOISE_KEY_SIZE: usize = 32;
+/// HKDF-SHA512 domain counter byte for the first derived block.
+const HKDF_COUNTER_ONE: [u8; 1] = [1];
 
-/// Hash and chaining-key length in bytes (SHA-512).
-const NOISE_HASH_SIZE: usize = 64;
+/// HKDF-SHA512 domain counter byte for the second derived block.
+const HKDF_COUNTER_TWO: [u8; 1] = [2];
 
-/// Single cipher state holding a 32-byte key and 64-bit sequence counter.
-#[derive(Default)]
-pub struct NoiseCipherState {
-    key: Option<[u8; 32]>,
-    nonce: u64,
+/// Number of handshake messages in `Noise_KK`.
+const KK_HANDSHAKE_MESSAGE_COUNT: usize = 2;
+
+/// Secret X25519 private scalar, zeroized on drop.
+pub struct X25519PrivateKey([u8; X25519_KEY_SIZE]);
+
+impl Drop for X25519PrivateKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
 }
 
-impl Drop for NoiseCipherState {
+impl core::fmt::Debug for X25519PrivateKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("X25519PrivateKey([REDACTED])")
+    }
+}
+
+impl X25519PrivateKey {
+    /// Wrap raw private scalar bytes as a typed X25519 private key.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; X25519_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+
+    /// Sample a fresh ephemeral X25519 private key from the OS RNG.
+    ///
+    /// # Errors
+    /// Returns [`CryptoError::Configuration`] if the OS RNG fails.
+    pub fn generate() -> Result<Self, CryptoError> {
+        let mut bytes = [0_u8; X25519_KEY_SIZE];
+        getrandom::fill(&mut bytes).map_err(|_| CryptoError::Configuration)?;
+        Ok(Self(bytes))
+    }
+
+    /// Derive the corresponding clamped X25519 public key.
+    #[must_use]
+    pub fn public_key(&self) -> X25519PublicKey {
+        X25519PublicKey(MontgomeryPoint::mul_base_clamped(self.0).0)
+    }
+
+    /// Compute constant-time X25519 Diffie-Hellman agreement, rejecting the
+    /// low-order identity point.
+    ///
+    /// # Errors
+    /// Returns [`CryptoError::Configuration`] if the agreement yields the identity point.
+    pub fn diffie_hellman(&self, peer: &X25519PublicKey) -> Result<DhSharedSecret, CryptoError> {
+        let shared = MontgomeryPoint(peer.0).mul_clamped(self.0);
+        if shared == MontgomeryPoint::identity() {
+            return Err(CryptoError::Configuration);
+        }
+        Ok(DhSharedSecret(shared.0))
+    }
+}
+
+/// Public X25519 Montgomery point.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct X25519PublicKey([u8; X25519_KEY_SIZE]);
+
+impl core::fmt::Debug for X25519PublicKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("X25519PublicKey").field(&self.0).finish()
+    }
+}
+
+impl X25519PublicKey {
+    /// Wrap raw public key bytes as a typed X25519 public key.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; X25519_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+
+    /// Borrow the underlying 32-byte public point.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; X25519_KEY_SIZE] {
+        &self.0
+    }
+
+    /// Extract the underlying 32-byte public point.
+    #[must_use]
+    pub const fn to_bytes(self) -> [u8; X25519_KEY_SIZE] {
+        self.0
+    }
+}
+
+/// Validated non-identity X25519 Diffie-Hellman shared secret, zeroized on drop.
+pub struct DhSharedSecret([u8; X25519_KEY_SIZE]);
+
+impl Drop for DhSharedSecret {
     fn drop(&mut self) {
-        if let Some(mut k) = self.key.take() {
-            k.zeroize();
+        self.0.zeroize();
+    }
+}
+
+impl core::fmt::Debug for DhSharedSecret {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("DhSharedSecret([REDACTED])")
+    }
+}
+
+impl PartialEq for DhSharedSecret {
+    fn eq(&self, other: &Self) -> bool {
+        constant_time_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for DhSharedSecret {}
+
+impl DhSharedSecret {
+    /// Borrow the shared secret bytes for key derivation.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; X25519_KEY_SIZE] {
+        &self.0
+    }
+}
+
+/// Secret 32-byte ChaCha20-Poly1305 cipher key, zeroized on drop.
+pub struct CipherKey([u8; NOISE_KEY_SIZE]);
+
+impl Drop for CipherKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl core::fmt::Debug for CipherKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("CipherKey([REDACTED])")
+    }
+}
+
+impl PartialEq for CipherKey {
+    fn eq(&self, other: &Self) -> bool {
+        constant_time_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CipherKey {}
+
+impl CipherKey {
+    /// Wrap raw 32-byte key material as a typed cipher key.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; NOISE_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+
+    fn as_bytes(&self) -> &[u8; NOISE_KEY_SIZE] {
+        &self.0
+    }
+}
+
+/// Secret 64-byte Noise chaining key (`ck`), zeroized on drop.
+struct ChainingKey([u8; NOISE_HASH_SIZE]);
+
+impl Drop for ChainingKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl ChainingKey {
+    fn from_protocol_name(name: ProtocolName<'_>) -> Self {
+        Self(name.initial_hash_bytes())
+    }
+
+    /// HKDF-SHA512 two-output derivation: `(ck', k) = HKDF(ck, ikm, 2)`.
+    fn derive_2(&self, ikm: Option<&DhSharedSecret>) -> (Self, CipherKey) {
+        let mut temp_mac = crate::cpace::hmac_sha512(&self.0);
+        if let Some(secret) = ikm {
+            temp_mac.update(secret.as_bytes());
+        }
+        let temp_key: Zeroizing<[u8; NOISE_HASH_SIZE]> =
+            Zeroizing::new(temp_mac.finalize().into_bytes().into());
+
+        let mut mac1 = crate::cpace::hmac_sha512(temp_key.as_slice());
+        mac1.update(&HKDF_COUNTER_ONE);
+        let output1: Zeroizing<[u8; NOISE_HASH_SIZE]> =
+            Zeroizing::new(mac1.finalize().into_bytes().into());
+
+        let mut mac2 = crate::cpace::hmac_sha512(temp_key.as_slice());
+        mac2.update(output1.as_slice());
+        mac2.update(&HKDF_COUNTER_TWO);
+        let output2: Zeroizing<[u8; NOISE_HASH_SIZE]> =
+            Zeroizing::new(mac2.finalize().into_bytes().into());
+
+        let key: [u8; NOISE_KEY_SIZE] = core::array::from_fn(|i| output2[i]);
+        (Self(*output1), CipherKey(key))
+    }
+
+    /// Split chaining key into two transport cipher keys: `(c1, c2) = HKDF(ck, zerolen, 2)`.
+    fn split(&self) -> (CipherKey, CipherKey) {
+        let (out1, c2) = self.derive_2(None);
+        let c1: [u8; NOISE_KEY_SIZE] = core::array::from_fn(|i| out1.0[i]);
+        (CipherKey(c1), c2)
+    }
+}
+
+/// 64-byte Noise transcript hash (`h`), zeroized on drop.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HandshakeHash([u8; NOISE_HASH_SIZE]);
+
+impl Drop for HandshakeHash {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl core::fmt::Debug for HandshakeHash {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("HandshakeHash").field(&self.0).finish()
+    }
+}
+
+impl HandshakeHash {
+    fn from_protocol_name(name: ProtocolName<'_>) -> Self {
+        Self(name.initial_hash_bytes())
+    }
+
+    fn mix(&mut self, data: &[u8]) {
+        let mut hasher = Sha512::new();
+        hasher.update(self.0);
+        hasher.update(data);
+        self.0.copy_from_slice(&hasher.finalize());
+    }
+
+    /// Borrow the 64-byte transcript hash.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; NOISE_HASH_SIZE] {
+        &self.0
+    }
+
+    /// Copy out the 64-byte transcript hash.
+    #[must_use]
+    pub const fn to_bytes(&self) -> [u8; NOISE_HASH_SIZE] {
+        self.0
+    }
+}
+
+/// Noise protocol name string used to initialize symmetric state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProtocolName<'a>(&'a str);
+
+impl<'a> ProtocolName<'a> {
+    /// Wrap a Noise protocol name string.
+    #[must_use]
+    pub const fn new(name: &'a str) -> Self {
+        Self(name)
+    }
+
+    fn initial_hash_bytes(self) -> [u8; NOISE_HASH_SIZE] {
+        let bytes = self.0.as_bytes();
+        if bytes.len() <= NOISE_HASH_SIZE {
+            // Noise spec zero-pads protocol names up to the hash length.
+            core::array::from_fn(|i| bytes.get(i).copied().unwrap_or(0))
+        } else {
+            Sha512::digest(bytes).into()
         }
     }
+}
+
+/// Associated authenticated data passed to AEAD operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssociatedData<'a>(&'a [u8]);
+
+impl<'a> AssociatedData<'a> {
+    /// Empty associated data (used in Noise transport mode).
+    pub const EMPTY: Self = Self(&[]);
+
+    /// Use a Noise transcript hash as associated authenticated data.
+    #[must_use]
+    pub const fn from_handshake_hash(hash: &'a HandshakeHash) -> Self {
+        Self(hash.as_bytes().as_slice())
+    }
+
+    const fn as_bytes(self) -> &'a [u8] {
+        self.0
+    }
+}
+
+/// 64-bit Noise nonce counter enforcing the rev 34 §5.1 reservation of `u64::MAX`.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct NoiseNonce(u64);
+
+impl NoiseNonce {
+    const ZERO: Self = Self(0);
+
+    /// Encode the current counter as a 12-byte Noise AEAD nonce, rejecting
+    /// the reserved `u64::MAX` value before any encryption or decryption.
+    fn to_aead_nonce(self) -> Result<[u8; NOISE_NONCE_SIZE], CryptoError> {
+        if self.0 == u64::MAX {
+            return Err(CryptoError::NoiseHandshake);
+        }
+        let le = self.0.to_le_bytes();
+        Ok(core::array::from_fn(|i| {
+            if i < NONCE_ZERO_PREFIX_LEN {
+                0
+            } else {
+                le[i - NONCE_ZERO_PREFIX_LEN]
+            }
+        }))
+    }
+
+    /// Advance the nonce counter after a successful AEAD operation.
+    fn increment(&mut self) -> Result<(), CryptoError> {
+        self.0 = self.0.checked_add(1).ok_or(CryptoError::NoiseHandshake)?;
+        Ok(())
+    }
+}
+
+/// Validated `Noise_KK` wire handshake message (`e || encrypted_payload`).
+struct HandshakeMessage<'a> {
+    ephemeral: X25519PublicKey,
+    encrypted_payload: &'a [u8],
+}
+
+impl<'a> HandshakeMessage<'a> {
+    fn parse(bytes: &'a [u8]) -> Result<Self, CryptoError> {
+        if bytes.len() < KK_HANDSHAKE_MESSAGE_SIZE {
+            return Err(CryptoError::NoiseHandshake);
+        }
+        let (ephemeral_bytes, encrypted_payload) = bytes.split_at(X25519_KEY_SIZE);
+        let ephemeral: [u8; X25519_KEY_SIZE] = ephemeral_bytes
+            .try_into()
+            .map_err(|_| CryptoError::NoiseHandshake)?;
+        Ok(Self {
+            ephemeral: X25519PublicKey::from_bytes(ephemeral),
+            encrypted_payload,
+        })
+    }
+}
+
+/// Constant-time equality over equal-length secret byte slices.
+fn constant_time_eq<const N: usize>(a: &[u8; N], b: &[u8; N]) -> bool {
+    let mut diff = 0_u8;
+    for i in 0..N {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+/// Single cipher state holding an optional [`CipherKey`] and 64-bit nonce counter.
+#[derive(Default)]
+pub struct NoiseCipherState {
+    key: Option<CipherKey>,
+    nonce: NoiseNonce,
 }
 
 impl NoiseCipherState {
@@ -52,14 +393,14 @@ impl NoiseCipherState {
     pub const fn new() -> Self {
         Self {
             key: None,
-            nonce: 0,
+            nonce: NoiseNonce::ZERO,
         }
     }
 
     /// Initialize the cipher state with key material and reset the nonce counter.
-    pub fn initialize_key(&mut self, key: [u8; 32]) {
+    pub fn initialize_key(&mut self, key: CipherKey) {
         self.key = Some(key);
-        self.nonce = 0;
+        self.nonce = NoiseNonce::ZERO;
     }
 
     /// Whether a cipher key has been initialized.
@@ -72,33 +413,26 @@ impl NoiseCipherState {
     ///
     /// # Errors
     /// Returns [`CryptoError::NoiseHandshake`] on encryption failure or counter overflow.
-    pub fn encrypt(&mut self, ad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let Some(key) = self.key else {
+    pub fn encrypt(
+        &mut self,
+        ad: AssociatedData<'_>,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
+        let Some(ref key) = self.key else {
             return Ok(plaintext.to_vec());
         };
-        // Noise Protocol Framework rev 34 section 5.1: nonce 2^64 - 1 is
-        // reserved and MUST NOT be used. Checking before encrypting also
-        // guarantees a failed retry can never reuse a nonce under this key.
-        if self.nonce == u64::MAX {
-            return Err(CryptoError::NoiseHandshake);
-        }
-        // codeql[rust/hard-coded-cryptographic-value]: Noise spec fixes the 4-byte zero prefix before the 64-bit LE counter.
-        let mut nonce_bytes = [0_u8; 12];
-        nonce_bytes[NONCE_ZERO_PREFIX_LEN..].copy_from_slice(&self.nonce.to_le_bytes());
-        let cipher = ChaCha20Poly1305::new((&key).into());
+        let nonce_bytes = self.nonce.to_aead_nonce()?;
+        let cipher = ChaCha20Poly1305::new(key.as_bytes().into());
         let ciphertext = cipher
             .encrypt(
                 (&nonce_bytes).into(),
                 Payload {
                     msg: plaintext,
-                    aad: ad,
+                    aad: ad.as_bytes(),
                 },
             )
             .map_err(|_| CryptoError::NoiseHandshake)?;
-        self.nonce = self
-            .nonce
-            .checked_add(1)
-            .ok_or(CryptoError::NoiseHandshake)?;
+        self.nonce.increment()?;
         Ok(ciphertext)
     }
 
@@ -106,107 +440,71 @@ impl NoiseCipherState {
     ///
     /// # Errors
     /// Returns [`CryptoError::NoiseHandshake`] on decryption failure or counter overflow.
-    pub fn decrypt(&mut self, ad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let Some(key) = self.key else {
+    pub fn decrypt(
+        &mut self,
+        ad: AssociatedData<'_>,
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
+        let Some(ref key) = self.key else {
             return Ok(ciphertext.to_vec());
         };
-        if self.nonce == u64::MAX {
-            return Err(CryptoError::NoiseHandshake);
-        }
         if ciphertext.len() < NOISE_TAG_SIZE {
             return Err(CryptoError::NoiseHandshake);
         }
-        // codeql[rust/hard-coded-cryptographic-value]: Noise spec fixes the 4-byte zero prefix before the 64-bit LE counter.
-        let mut nonce_bytes = [0_u8; 12];
-        nonce_bytes[NONCE_ZERO_PREFIX_LEN..].copy_from_slice(&self.nonce.to_le_bytes());
-        let cipher = ChaCha20Poly1305::new((&key).into());
+        let nonce_bytes = self.nonce.to_aead_nonce()?;
+        let cipher = ChaCha20Poly1305::new(key.as_bytes().into());
         let plaintext = cipher
             .decrypt(
                 (&nonce_bytes).into(),
                 Payload {
                     msg: ciphertext,
-                    aad: ad,
+                    aad: ad.as_bytes(),
                 },
             )
             .map_err(|_| CryptoError::NoiseHandshake)?;
-        self.nonce = self
-            .nonce
-            .checked_add(1)
-            .ok_or(CryptoError::NoiseHandshake)?;
+        self.nonce.increment()?;
         Ok(plaintext)
     }
 }
 
 /// Noise symmetric state tracking chaining key, transcript hash, and cipher.
 pub struct NoiseSymmetricState {
-    chaining_key: [u8; 64],
-    handshake_hash: [u8; 64],
+    chaining_key: ChainingKey,
+    handshake_hash: HandshakeHash,
     cipher: NoiseCipherState,
 }
 
-impl Drop for NoiseSymmetricState {
-    fn drop(&mut self) {
-        self.chaining_key.zeroize();
-        self.handshake_hash.zeroize();
-    }
-}
-
 impl NoiseSymmetricState {
-    /// Initialize symmetric state with protocol name.
+    /// Initialize symmetric state with a Noise protocol name.
     #[must_use]
-    pub fn new(protocol_name: &[u8]) -> Self {
-        let h = if protocol_name.len() <= 64 {
-            // codeql[rust/hard-coded-cryptographic-value]: Noise spec zero-pads protocol names up to the hash length.
-            let mut buf = [0_u8; 64];
-            buf[..protocol_name.len()].copy_from_slice(protocol_name);
-            buf
-        } else {
-            Sha512::digest(protocol_name).into()
-        };
+    pub fn new(protocol_name: ProtocolName<'_>) -> Self {
         Self {
-            chaining_key: h,
-            handshake_hash: h,
+            chaining_key: ChainingKey::from_protocol_name(protocol_name),
+            handshake_hash: HandshakeHash::from_protocol_name(protocol_name),
             cipher: NoiseCipherState::new(),
         }
     }
 
     /// Transcript handshake hash.
     #[must_use]
-    pub const fn handshake_hash(&self) -> [u8; 64] {
-        self.handshake_hash
+    pub const fn handshake_hash(&self) -> &HandshakeHash {
+        &self.handshake_hash
     }
 
-    /// Mix data into transcript hash: `h = HASH(h || data)`.
+    /// Mix raw bytes (such as prologue or ciphertext) into transcript hash: `h = HASH(h || data)`.
     pub fn mix_hash(&mut self, data: &[u8]) {
-        let mut hasher = Sha512::new();
-        hasher.update(self.handshake_hash);
-        hasher.update(data);
-        self.handshake_hash.copy_from_slice(&hasher.finalize());
+        self.handshake_hash.mix(data);
     }
 
-    /// Key derivation helper using HMAC-SHA512 chaining.
-    fn derive_2(ck: &[u8; 64], input_key_material: &[u8]) -> ([u8; 64], [u8; 32]) {
-        let mut temp_mac = crate::cpace::hmac_sha512(ck);
-        temp_mac.update(input_key_material);
-        let temp_key = temp_mac.finalize().into_bytes();
-
-        let mut mac1 = crate::cpace::hmac_sha512(&temp_key);
-        mac1.update(&[1]);
-        let output1 = mac1.finalize().into_bytes();
-
-        let mut mac2 = crate::cpace::hmac_sha512(&temp_key);
-        mac2.update(&output1);
-        mac2.update(&[2]);
-        let output2 = mac2.finalize().into_bytes();
-
-        let out1: [u8; NOISE_HASH_SIZE] = output1.into();
-        let out2: [u8; NOISE_KEY_SIZE] = core::array::from_fn(|i| output2[i]);
-        (out1, out2)
+    /// Mix an X25519 public key into the transcript hash.
+    pub fn mix_public_key(&mut self, key: &X25519PublicKey) {
+        self.handshake_hash.mix(key.as_bytes());
     }
 
-    /// Mix key material into chaining key and rekey cipher: `(ck, k) = HKDF(ck, material, 2)`.
-    pub fn mix_key(&mut self, material: &[u8]) {
-        let (next_ck, k) = Self::derive_2(&self.chaining_key, material);
+    /// Mix a validated Diffie-Hellman shared secret into the chaining key and
+    /// rekey the cipher: `(ck, k) = HKDF(ck, secret, 2)`.
+    pub fn mix_key(&mut self, secret: &DhSharedSecret) {
+        let (next_ck, k) = self.chaining_key.derive_2(Some(secret));
         self.chaining_key = next_ck;
         self.cipher.initialize_key(k);
     }
@@ -216,7 +514,8 @@ impl NoiseSymmetricState {
     /// # Errors
     /// Returns [`CryptoError::NoiseHandshake`] on encryption failure.
     pub fn encrypt_and_hash(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let ciphertext = self.cipher.encrypt(&self.handshake_hash, plaintext)?;
+        let ad = AssociatedData::from_handshake_hash(&self.handshake_hash);
+        let ciphertext = self.cipher.encrypt(ad, plaintext)?;
         self.mix_hash(&ciphertext);
         Ok(ciphertext)
     }
@@ -226,42 +525,25 @@ impl NoiseSymmetricState {
     /// # Errors
     /// Returns [`CryptoError::NoiseHandshake`] on decryption failure.
     pub fn decrypt_and_hash(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let plaintext = self.cipher.decrypt(&self.handshake_hash, ciphertext)?;
+        let ad = AssociatedData::from_handshake_hash(&self.handshake_hash);
+        let plaintext = self.cipher.decrypt(ad, ciphertext)?;
         self.mix_hash(ciphertext);
         Ok(plaintext)
     }
 
     /// Split chaining key into two transport cipher keys: `(c1, c2) = HKDF(ck, zerolen, 2)`.
     #[must_use]
-    pub fn split(&self) -> ([u8; NOISE_KEY_SIZE], [u8; NOISE_KEY_SIZE]) {
-        let (out1, c2) = Self::derive_2(&self.chaining_key, &[]);
-        let out1 = Zeroizing::new(out1);
-        let c1: [u8; NOISE_KEY_SIZE] = core::array::from_fn(|i| out1[i]);
-        (c1, c2)
+    pub fn split(&self) -> (CipherKey, CipherKey) {
+        self.chaining_key.split()
     }
-}
-
-/// Samples an ephemeral private key from the operating system's randomness.
-fn fresh_ephemeral_private() -> Result<[u8; X25519_KEY_SIZE], CryptoError> {
-    let mut key = [0_u8; X25519_KEY_SIZE];
-    getrandom::fill(&mut key).map_err(|_| CryptoError::Configuration)?;
-    Ok(key)
 }
 
 /// Compute public X25519 point from private scalar with standard clamping.
 #[must_use]
-pub fn x25519_public_key(private_key: &[u8; 32]) -> [u8; 32] {
-    MontgomeryPoint::mul_base_clamped(*private_key).0
-}
-
-/// Compute constant-time X25519 Diffie-Hellman agreement, rejecting identity points.
-fn dh(private_key: &[u8; 32], public_key: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
-    let point = MontgomeryPoint(*public_key);
-    let shared = point.mul_clamped(*private_key);
-    if shared == MontgomeryPoint::identity() {
-        return Err(CryptoError::Configuration);
-    }
-    Ok(Zeroizing::new(shared.0))
+pub fn x25519_public_key(private_key: &[u8; X25519_KEY_SIZE]) -> [u8; X25519_KEY_SIZE] {
+    X25519PrivateKey::from_bytes(*private_key)
+        .public_key()
+        .to_bytes()
 }
 
 /// Two-way transport cipher state for post-handshake message encryption.
@@ -303,7 +585,7 @@ impl NoiseTransport {
         if message.len() < required {
             return Err(CryptoError::NoiseHandshake);
         }
-        let ciphertext = self.send.encrypt(&[], payload)?;
+        let ciphertext = self.send.encrypt(AssociatedData::EMPTY, payload)?;
         debug_assert_eq!(ciphertext.len(), required);
         message[..ciphertext.len()].copy_from_slice(&ciphertext);
         Ok(ciphertext.len())
@@ -329,7 +611,7 @@ impl NoiseTransport {
         if message.len() < required {
             return Err(CryptoError::NoiseHandshake);
         }
-        let plaintext = Zeroizing::new(self.receive.decrypt(&[], payload)?);
+        let plaintext = Zeroizing::new(self.receive.decrypt(AssociatedData::EMPTY, payload)?);
         debug_assert_eq!(plaintext.len(), required);
         message[..plaintext.len()].copy_from_slice(&plaintext);
         Ok(plaintext.len())
@@ -340,27 +622,14 @@ impl NoiseTransport {
 pub struct KkHandshakeState {
     role: HandshakeRole,
     symmetric: NoiseSymmetricState,
-    local_static_priv: [u8; X25519_KEY_SIZE],
-    remote_static_pub: [u8; X25519_KEY_SIZE],
-    local_ephemeral_priv: Option<[u8; X25519_KEY_SIZE]>,
-    remote_ephemeral_pub: Option<[u8; X25519_KEY_SIZE]>,
+    local_static_priv: X25519PrivateKey,
+    remote_static_pub: X25519PublicKey,
+    local_ephemeral_priv: Option<X25519PrivateKey>,
+    remote_ephemeral_pub: Option<X25519PublicKey>,
     #[cfg(feature = "test-vectors")]
-    fixed_ephemeral_priv: Option<[u8; X25519_KEY_SIZE]>,
+    fixed_ephemeral_priv: Option<X25519PrivateKey>,
     message_index: usize,
     finished: bool,
-}
-
-impl Drop for KkHandshakeState {
-    fn drop(&mut self) {
-        self.local_static_priv.zeroize();
-        if let Some(mut ephemeral) = self.local_ephemeral_priv.take() {
-            ephemeral.zeroize();
-        }
-        #[cfg(feature = "test-vectors")]
-        if let Some(mut fixed) = self.fixed_ephemeral_priv.take() {
-            fixed.zeroize();
-        }
-    }
 }
 
 impl KkHandshakeState {
@@ -375,27 +644,29 @@ impl KkHandshakeState {
         remote_static_pub: &[u8; X25519_KEY_SIZE],
         prologue: &[u8],
     ) -> Result<Self, CryptoError> {
-        let mut symmetric = NoiseSymmetricState::new(MANDATORY_SESSION_SUITE.as_bytes());
+        let local_static_priv = X25519PrivateKey::from_bytes(*local_static_priv);
+        let remote_static_pub = X25519PublicKey::from_bytes(*remote_static_pub);
+        let mut symmetric = NoiseSymmetricState::new(ProtocolName::new(MANDATORY_SESSION_SUITE));
         symmetric.mix_hash(prologue);
 
-        let local_static_pub = x25519_public_key(local_static_priv);
+        let local_static_pub = local_static_priv.public_key();
         // Pre-messages: -> s, <- s
         match role {
             HandshakeRole::Initiator => {
-                symmetric.mix_hash(&local_static_pub);
-                symmetric.mix_hash(remote_static_pub);
+                symmetric.mix_public_key(&local_static_pub);
+                symmetric.mix_public_key(&remote_static_pub);
             }
             HandshakeRole::Responder => {
-                symmetric.mix_hash(remote_static_pub);
-                symmetric.mix_hash(&local_static_pub);
+                symmetric.mix_public_key(&remote_static_pub);
+                symmetric.mix_public_key(&local_static_pub);
             }
         }
 
         Ok(Self {
             role,
             symmetric,
-            local_static_priv: *local_static_priv,
-            remote_static_pub: *remote_static_pub,
+            local_static_priv,
+            remote_static_pub,
             local_ephemeral_priv: None,
             remote_ephemeral_pub: None,
             #[cfg(feature = "test-vectors")]
@@ -408,19 +679,19 @@ impl KkHandshakeState {
     /// Fix the ephemeral private key for known-answer vectors.
     #[cfg(feature = "test-vectors")]
     pub fn set_fixed_ephemeral_for_testing(&mut self, fixed: [u8; X25519_KEY_SIZE]) {
-        self.fixed_ephemeral_priv = Some(fixed);
+        self.fixed_ephemeral_priv = Some(X25519PrivateKey::from_bytes(fixed));
     }
 
     /// Transcript handshake hash.
     #[must_use]
-    pub const fn handshake_hash(&self) -> [u8; 64] {
-        self.symmetric.handshake_hash()
+    pub const fn handshake_hash(&self) -> [u8; NOISE_HASH_SIZE] {
+        self.symmetric.handshake_hash().to_bytes()
     }
 
     /// Remote static public key.
     #[must_use]
     pub const fn remote_static(&self) -> [u8; X25519_KEY_SIZE] {
-        self.remote_static_pub
+        self.remote_static_pub.to_bytes()
     }
 
     /// Whether the two-message handshake has completed.
@@ -463,12 +734,13 @@ impl KkHandshakeState {
         message: &[u8],
         payload_out: &mut [u8],
     ) -> Result<usize, CryptoError> {
-        if self.finished || message.len() < KK_HANDSHAKE_MESSAGE_SIZE {
+        if self.finished {
             return Err(CryptoError::NoiseHandshake);
         }
+        let parsed = HandshakeMessage::parse(message)?;
         let payload = match (self.role, self.message_index) {
-            (HandshakeRole::Responder, 0) => self.read_responder_message_1(message)?,
-            (HandshakeRole::Initiator, 1) => self.read_initiator_message_2(message)?,
+            (HandshakeRole::Responder, 0) => self.read_responder_message_1(&parsed)?,
+            (HandshakeRole::Initiator, 1) => self.read_initiator_message_2(&parsed)?,
             _ => return Err(CryptoError::NoiseHandshake),
         };
         if payload_out.len() < payload.len() {
@@ -481,72 +753,75 @@ impl KkHandshakeState {
 
     fn advance(&mut self) {
         self.message_index += 1;
-        if self.message_index == 2 {
+        if self.message_index == KK_HANDSHAKE_MESSAGE_COUNT {
             self.finished = true;
-            if let Some(mut ephemeral) = self.local_ephemeral_priv.take() {
-                ephemeral.zeroize();
-            }
+            // Dropping the Option<X25519PrivateKey> zeroizes the ephemeral scalar.
+            let _ = self.local_ephemeral_priv.take();
         }
     }
 
     /// Draws the ephemeral key, writes `e` and mixes it.
-    fn write_ephemeral(
-        &mut self,
-        buffer: &mut Vec<u8>,
-    ) -> Result<[u8; X25519_KEY_SIZE], CryptoError> {
+    fn write_ephemeral(&mut self, buffer: &mut Vec<u8>) -> Result<(), CryptoError> {
         let ephemeral_priv = self.next_ephemeral_private()?;
-        let ephemeral_pub = x25519_public_key(&ephemeral_priv);
+        let ephemeral_pub = ephemeral_priv.public_key();
         self.local_ephemeral_priv = Some(ephemeral_priv);
-        buffer.extend_from_slice(&ephemeral_pub);
-        self.symmetric.mix_hash(&ephemeral_pub);
-        Ok(ephemeral_priv)
+        buffer.extend_from_slice(ephemeral_pub.as_bytes());
+        self.symmetric.mix_public_key(&ephemeral_pub);
+        Ok(())
     }
 
     /// The pinned ephemeral private key when one is set, a fresh one otherwise.
     #[cfg(feature = "test-vectors")]
-    fn next_ephemeral_private(&self) -> Result<[u8; X25519_KEY_SIZE], CryptoError> {
-        match self.fixed_ephemeral_priv {
+    fn next_ephemeral_private(&mut self) -> Result<X25519PrivateKey, CryptoError> {
+        match self.fixed_ephemeral_priv.take() {
             Some(fixed) => Ok(fixed),
-            None => fresh_ephemeral_private(),
+            None => X25519PrivateKey::generate(),
         }
     }
 
     /// A fresh ephemeral private key for every handshake.
     #[cfg(not(feature = "test-vectors"))]
-    fn next_ephemeral_private(&self) -> Result<[u8; X25519_KEY_SIZE], CryptoError> {
-        fresh_ephemeral_private()
+    fn next_ephemeral_private(&mut self) -> Result<X25519PrivateKey, CryptoError> {
+        X25519PrivateKey::generate()
     }
 
-    /// Reads `e` and mixes it.
-    fn read_ephemeral(&mut self, message: &[u8]) -> Result<[u8; X25519_KEY_SIZE], CryptoError> {
-        let ephemeral_pub: [u8; X25519_KEY_SIZE] = message[..X25519_KEY_SIZE]
-            .try_into()
-            .map_err(|_| CryptoError::NoiseHandshake)?;
-        self.remote_ephemeral_pub = Some(ephemeral_pub);
-        self.symmetric.mix_hash(&ephemeral_pub);
-        Ok(ephemeral_pub)
+    /// Records the peer's ephemeral public key `e` and mixes it into the transcript.
+    fn accept_remote_ephemeral(&mut self, ephemeral: X25519PublicKey) {
+        self.remote_ephemeral_pub = Some(ephemeral);
+        self.symmetric.mix_public_key(&ephemeral);
     }
 
     /// Message 1: `e, es, ss`
     fn write_initiator_message_1(&mut self, payload: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let mut buffer = Vec::with_capacity(KK_HANDSHAKE_MESSAGE_SIZE + payload.len());
-        let ephemeral_priv = Zeroizing::new(self.write_ephemeral(&mut buffer)?);
-        self.symmetric
-            .mix_key(dh(&ephemeral_priv, &self.remote_static_pub)?.as_slice());
-        self.symmetric
-            .mix_key(dh(&self.local_static_priv, &self.remote_static_pub)?.as_slice());
+        self.write_ephemeral(&mut buffer)?;
+        let ephemeral_priv = self
+            .local_ephemeral_priv
+            .as_ref()
+            .ok_or(CryptoError::NoiseHandshake)?;
+        let es = ephemeral_priv.diffie_hellman(&self.remote_static_pub)?;
+        let ss = self
+            .local_static_priv
+            .diffie_hellman(&self.remote_static_pub)?;
+        self.symmetric.mix_key(&es);
+        self.symmetric.mix_key(&ss);
         buffer.extend_from_slice(&self.symmetric.encrypt_and_hash(payload)?);
         Ok(buffer)
     }
 
     /// Read Message 1: `e, es, ss`
-    fn read_responder_message_1(&mut self, message: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let ephemeral_pub = self.read_ephemeral(message)?;
-        self.symmetric
-            .mix_key(dh(&self.local_static_priv, &ephemeral_pub)?.as_slice());
-        self.symmetric
-            .mix_key(dh(&self.local_static_priv, &self.remote_static_pub)?.as_slice());
-        self.symmetric.decrypt_and_hash(&message[X25519_KEY_SIZE..])
+    fn read_responder_message_1(
+        &mut self,
+        message: &HandshakeMessage<'_>,
+    ) -> Result<Vec<u8>, CryptoError> {
+        self.accept_remote_ephemeral(message.ephemeral);
+        let es = self.local_static_priv.diffie_hellman(&message.ephemeral)?;
+        let ss = self
+            .local_static_priv
+            .diffie_hellman(&self.remote_static_pub)?;
+        self.symmetric.mix_key(&es);
+        self.symmetric.mix_key(&ss);
+        self.symmetric.decrypt_and_hash(message.encrypted_payload)
     }
 
     /// Message 2: `e, ee, se`
@@ -555,27 +830,34 @@ impl KkHandshakeState {
             .remote_ephemeral_pub
             .ok_or(CryptoError::NoiseHandshake)?;
         let mut buffer = Vec::with_capacity(KK_HANDSHAKE_MESSAGE_SIZE + payload.len());
-        let ephemeral_priv = Zeroizing::new(self.write_ephemeral(&mut buffer)?);
-        self.symmetric
-            .mix_key(dh(&ephemeral_priv, &remote_ephemeral)?.as_slice());
-        self.symmetric
-            .mix_key(dh(&ephemeral_priv, &self.remote_static_pub)?.as_slice());
+        self.write_ephemeral(&mut buffer)?;
+        let ephemeral_priv = self
+            .local_ephemeral_priv
+            .as_ref()
+            .ok_or(CryptoError::NoiseHandshake)?;
+        let ee = ephemeral_priv.diffie_hellman(&remote_ephemeral)?;
+        let se = ephemeral_priv.diffie_hellman(&self.remote_static_pub)?;
+        self.symmetric.mix_key(&ee);
+        self.symmetric.mix_key(&se);
         buffer.extend_from_slice(&self.symmetric.encrypt_and_hash(payload)?);
         Ok(buffer)
     }
 
     /// Read Message 2: `e, ee, se`
-    fn read_initiator_message_2(&mut self, message: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let local_ephemeral = Zeroizing::new(
-            self.local_ephemeral_priv
-                .ok_or(CryptoError::NoiseHandshake)?,
-        );
-        let ephemeral_pub = self.read_ephemeral(message)?;
-        self.symmetric
-            .mix_key(dh(&local_ephemeral, &ephemeral_pub)?.as_slice());
-        self.symmetric
-            .mix_key(dh(&self.local_static_priv, &ephemeral_pub)?.as_slice());
-        self.symmetric.decrypt_and_hash(&message[X25519_KEY_SIZE..])
+    fn read_initiator_message_2(
+        &mut self,
+        message: &HandshakeMessage<'_>,
+    ) -> Result<Vec<u8>, CryptoError> {
+        let local_ephemeral = self
+            .local_ephemeral_priv
+            .as_ref()
+            .ok_or(CryptoError::NoiseHandshake)?;
+        let ee = local_ephemeral.diffie_hellman(&message.ephemeral)?;
+        let se = self.local_static_priv.diffie_hellman(&message.ephemeral)?;
+        self.accept_remote_ephemeral(message.ephemeral);
+        self.symmetric.mix_key(&ee);
+        self.symmetric.mix_key(&se);
+        self.symmetric.decrypt_and_hash(message.encrypted_payload)
     }
 
     /// Enter transport mode once the handshake has completed.
@@ -607,9 +889,9 @@ impl KkHandshakeState {
 mod tests {
     use super::*;
 
-    const TEST_KEY_A: [u8; 32] = [0x5A; 32];
-    const TEST_KEY_TX: [u8; 32] = [0x33; 32];
-    const TEST_KEY_RX: [u8; 32] = [0x44; 32];
+    const TEST_KEY_A_BYTES: [u8; NOISE_KEY_SIZE] = [0x5A; NOISE_KEY_SIZE];
+    const TEST_KEY_TX_BYTES: [u8; NOISE_KEY_SIZE] = [0x33; NOISE_KEY_SIZE];
+    const TEST_KEY_RX_BYTES: [u8; NOISE_KEY_SIZE] = [0x44; NOISE_KEY_SIZE];
     const SAMPLE_CIPHERTEXT_LEN: usize = NOISE_TAG_SIZE + 5;
     const SHORT_CIPHER_BUF_LEN: usize = 4;
     const SHORT_PLAIN_BUF_LEN: usize = 3;
@@ -618,18 +900,18 @@ mod tests {
     #[test]
     fn cipher_state_refuses_reserved_max_nonce_without_encrypting() {
         let mut state = NoiseCipherState::new();
-        state.initialize_key(TEST_KEY_A);
-        state.nonce = u64::MAX;
+        state.initialize_key(CipherKey::from_bytes(TEST_KEY_A_BYTES));
+        state.nonce = NoiseNonce(u64::MAX);
         assert!(matches!(
-            state.encrypt(&[], b"hello"),
+            state.encrypt(AssociatedData::EMPTY, b"hello"),
             Err(CryptoError::NoiseHandshake)
         ));
-        assert_eq!(state.nonce, u64::MAX);
+        assert_eq!(state.nonce, NoiseNonce(u64::MAX));
         assert!(matches!(
-            state.decrypt(&[], &[0_u8; SAMPLE_CIPHERTEXT_LEN]),
+            state.decrypt(AssociatedData::EMPTY, &[0_u8; SAMPLE_CIPHERTEXT_LEN]),
             Err(CryptoError::NoiseHandshake)
         ));
-        assert_eq!(state.nonce, u64::MAX);
+        assert_eq!(state.nonce, NoiseNonce(u64::MAX));
     }
 
     #[test]
@@ -638,10 +920,10 @@ mod tests {
         let mut recv_a = NoiseCipherState::new();
         let mut send_b = NoiseCipherState::new();
         let mut recv_b = NoiseCipherState::new();
-        send_a.initialize_key(TEST_KEY_TX);
-        recv_b.initialize_key(TEST_KEY_TX);
-        send_b.initialize_key(TEST_KEY_RX);
-        recv_a.initialize_key(TEST_KEY_RX);
+        send_a.initialize_key(CipherKey::from_bytes(TEST_KEY_TX_BYTES));
+        recv_b.initialize_key(CipherKey::from_bytes(TEST_KEY_TX_BYTES));
+        send_b.initialize_key(CipherKey::from_bytes(TEST_KEY_RX_BYTES));
+        recv_a.initialize_key(CipherKey::from_bytes(TEST_KEY_RX_BYTES));
 
         let mut tx = NoiseTransport::new(send_a, recv_a);
         let mut rx = NoiseTransport::new(send_b, recv_b);
