@@ -80,7 +80,9 @@ pub use objects::{KeyGate, TokenObjects};
 )]
 pub use remote::RemoteKey;
 
-pub(crate) use card_session::{CARD_LANES, CardSessionProfile, clear_card_lanes};
+#[cfg(unix)]
+pub(crate) use card_session::CARD_LANES;
+pub(crate) use card_session::{CardSessionProfile, clear_card_lanes};
 
 #[expect(
     clippy::redundant_pub_crate,

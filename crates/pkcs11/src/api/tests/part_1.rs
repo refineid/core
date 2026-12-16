@@ -142,8 +142,9 @@ fn the_token_flags_follow_the_key_gate() {
         None,
         None,
     );
+    let phone_flags = phone.flags;
     assert_eq!(
-        phone.flags,
+        phone_flags,
         CKF_USER_PIN_INITIALIZED
             | CKF_TOKEN_INITIALIZED
             | CKF_WRITE_PROTECTED
@@ -176,8 +177,10 @@ fn the_token_flags_follow_the_key_gate() {
         padded_field(super::super::TOKEN_MODEL_ESTONIAN)
     );
     assert_eq!(estonian.flags & CKF_USER_PIN_COUNT_LOW, 0);
-    assert_eq!(estonian.ul_min_pin_len, CkUlong::from(CUSTOM_PIN_MIN_LEN));
-    assert_eq!(estonian.ul_max_pin_len, CkUlong::from(CUSTOM_PIN_MAX_LEN));
+    let estonian_min_pin_len = estonian.ul_min_pin_len;
+    let estonian_max_pin_len = estonian.ul_max_pin_len;
+    assert_eq!(estonian_min_pin_len, CkUlong::from(CUSTOM_PIN_MIN_LEN));
+    assert_eq!(estonian_max_pin_len, CkUlong::from(CUSTOM_PIN_MAX_LEN));
 }
 
 /// A phone-served token signs in a public session and in a user

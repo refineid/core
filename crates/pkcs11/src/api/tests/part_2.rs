@@ -108,7 +108,8 @@ fn the_profile_object_is_found_without_login() {
         unsafe { super::super::c_get_session_info(session, &mut info) },
         CKR_OK
     );
-    assert_eq!(info.state, CKS_RO_PUBLIC_SESSION);
+    let session_state = info.state;
+    assert_eq!(session_state, CKS_RO_PUBLIC_SESSION);
 
     let find = |template: &mut [CkAttribute]| {
         assert_eq!(
@@ -151,7 +152,8 @@ fn the_profile_object_is_found_without_login() {
             unsafe { super::super::c_get_attribute_value(session, profile, &mut read, 1) },
             CKR_OK
         );
-        assert_eq!(read.ul_value_len, ulong_of(len));
+        let value_len = read.ul_value_len;
+        assert_eq!(value_len, ulong_of(len));
     };
 
     // NSS's template: a token object of class CKO_PROFILE.

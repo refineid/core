@@ -245,14 +245,11 @@ fn no_follow_flag() -> std::io::Result<i32> {
 /// Return whether an exclusive staging-file open error indicates a path
 /// collision (existing file or symlink) that should retry with a fresh name.
 fn is_retryable_temp_open_error(error: &std::io::Error) -> bool {
-    if error.kind() == std::io::ErrorKind::AlreadyExists {
-        return true;
-    }
     #[cfg(unix)]
     if error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) {
         return true;
     }
-    false
+    error.kind() == std::io::ErrorKind::AlreadyExists
 }
 
 /// Write `bytes` to `path` atomically, owner-only on Unix.
