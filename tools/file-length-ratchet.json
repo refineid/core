@@ -1,6 +1,5 @@
 {
   "crates/apdu/src/command.rs": 612,
-  "crates/atr/src/lib.rs": 1401,
   "crates/auth/src/activation.rs": 655,
   "crates/auth/src/manage.rs": 978,
   "crates/auth/src/pace_channel.rs": 518,
@@ -20,13 +19,10 @@
   "crates/doc-sign/src/crl.rs": 812,
   "crates/doc-sign/src/document.rs": 697,
   "crates/doc-sign/src/http.rs": 534,
-  "crates/doc-sign/src/ocsp.rs": 1582,
-  "crates/doc-sign/src/pades/index.rs": 1456,
   "crates/doc-sign/src/pades/spot.rs": 919,
   "crates/doc-sign/src/pades/stamp.rs": 731,
   "crates/doc-sign/src/pades/xref_stream.rs": 661,
   "crates/doc-sign/src/remote.rs": 727,
-  "crates/doc-sign/src/service/reader.rs": 1422,
   "crates/doc-sign/src/testkit.rs": 714,
   "crates/doc-sign/src/verification/asic.rs": 1316,
   "crates/doc-sign/src/verification/cades.rs": 700,
@@ -34,7 +30,6 @@
   "crates/doc-sign/src/verification/trust.rs": 1346,
   "crates/doc-sign/src/verification/trusted_list/cache.rs": 862,
   "crates/doc-sign/src/verification/trusted_list/tests.rs": 1238,
-  "crates/doc-sign/src/verification/xades.rs": 1494,
   "crates/doc-sign/src/xades.rs": 820,
   "crates/emrtd/src/dg.rs": 1394,
   "crates/emrtd/src/iso8601.rs": 610,
@@ -45,11 +40,7 @@
   "crates/pkcs11/src/ck.rs": 933,
   "crates/pkcs11/src/state.rs": 1126,
   "crates/pkcs15/src/aod.rs": 572,
-  "crates/pkcs15/src/fs.rs": 1610,
-  "crates/pkcs15/tests/card_reads.rs": 1618,
-  "crates/rapp-requester/src/engine.rs": 1605,
   "crates/rapp-requester/src/stream.rs": 836,
-  "crates/rapp/src/bindings/pairing.rs": 1432,
   "crates/rapp/src/bindings/routing.rs": 559,
   "crates/rapp/src/bindings/routing_tests.rs": 1106,
   "crates/rapp/src/bindings/session.rs": 610,
@@ -67,6 +58,5 @@
   "crates/rapp/tests/rapp_state_model.rs": 782,
   "crates/remote/src/lib.rs": 590,
   "crates/scs/src/document.rs": 563,
-  "crates/sign/src/lib.rs": 1091,
-  "crates/sign/tests/sign_flow.rs": 1440
+  "crates/sign/src/lib.rs": 1091
 }
