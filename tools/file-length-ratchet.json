@@ -1,22 +1,12 @@
 {
-  "crates/apdu/src/command.rs": 612,
-  "crates/auth/src/activation.rs": 655,
   "crates/auth/src/pace_channel.rs": 518,
-  "crates/ber/src/lib.rs": 609,
   "crates/card-ops/src/inspect.rs": 565,
   "crates/cms/src/ecdsa.rs": 545,
   "crates/cms/src/oid.rs": 543,
   "crates/doc-sign/src/asic.rs": 543,
   "crates/doc-sign/src/http.rs": 534,
-  "crates/emrtd/src/iso8601.rs": 610,
   "crates/pace/src/testkit.rs": 509,
-  "crates/pkcs15/src/aod.rs": 572,
   "crates/rapp/src/bindings/routing.rs": 559,
-  "crates/rapp/src/bindings/session.rs": 610,
   "crates/rapp/src/ble_sar.rs": 521,
-  "crates/rapp/src/offer.rs": 656,
-  "crates/rapp/src/pairing.rs": 572,
-  "crates/rapp/src/result.rs": 568,
-  "crates/remote/src/lib.rs": 590,
   "crates/scs/src/document.rs": 563
 }

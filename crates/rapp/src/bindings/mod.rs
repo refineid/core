@@ -15,16 +15,13 @@ use zeroize::Zeroizing;
 use super::{
     BinaryFrame, BootstrapAnswer, CPACE_ATTEMPT_WINDOW_MS, CPACE_RANDOM_SIZE, CandidateError,
     CpaceAttemptSlot, CpaceKc2Initiator, CpaceKc2Responder, CpaceKc2ResponderWaiting, DisplayName,
-    DisplayText, EncodedPairRecord, EndpointRole, EstablishedEndpoint, ExplicitUserIntent,
-    NextCandidate, NextEndpoint, OfferId, PAIRING_BUSY_RETRY_AFTER_MAX_MS,
-    POST_PAKE_CONFIRMATION_MS, POST_PAKE_HANDSHAKE_MS, PairId, PairKeyMaterial, PairRecord,
-    PairingBusy, PairingCandidates, PairingCode, PairingConfirmation, PairingError,
-    PairingHandshake, PairingOffer, PairingOfferDeadline, PairingSecret, PairingStorage,
-    PreAuthenticationRateLimit, ProfileName, ReadyOutcome, RoutingPreamble, STREAM_PROFILE,
-    SessionAuthentication, SessionHandshake, SessionId, TransportProfile, encode_kc2_step1_frame,
-    generate_pair_key_material,
-    operation_bridge::{EndedOperation, RappBridgeAction, RappBridgeActionKind},
-    phase_deadline_ms, standard_pairing_context_v2,
+    DisplayText, EncodedPairRecord, EndpointRole, NextCandidate, NextEndpoint, OfferId,
+    PAIRING_BUSY_RETRY_AFTER_MAX_MS, POST_PAKE_CONFIRMATION_MS, POST_PAKE_HANDSHAKE_MS, PairId,
+    PairKeyMaterial, PairRecord, PairingBusy, PairingCandidates, PairingCode, PairingConfirmation,
+    PairingError, PairingHandshake, PairingOffer, PairingOfferDeadline, PairingSecret,
+    PairingStorage, PreAuthenticationRateLimit, ProfileName, RoutingPreamble, TransportProfile,
+    encode_kc2_step1_frame, generate_pair_key_material, phase_deadline_ms,
+    standard_pairing_context_v2,
 };
 
 /// Endpoint role fixed by the protocol rather than transport direction.
