@@ -21,24 +21,22 @@ use refineid_ccid::descriptor::{
     MAX_BUSY_SLOTS_OFFSET, MAXIMUM_MESSAGE_LENGTH_OFFSET, MINIMUM_SHORT_APDU_MESSAGE_LENGTH,
     PIN_SUPPORT_OFFSET, PIN_SUPPORT_VERIFY, SHORT_APDU_EXCHANGE, USB_INTERFACE_DESCRIPTOR_TYPE,
 };
-use refineid_ccid::engine::{W_LEVEL_BEGIN, W_LEVEL_END, W_LEVEL_NONE};
 use refineid_ccid::{
-    Action, CardProtocol, CcidCardTransport, CcidEngine, CcidError, CcidIoError, InputEvent,
-    IoCompletion, MonotonicTime, Operation, OperationId, OperationResult, Transition,
-    UsbHostTransport,
+    Action, CardProtocol, CcidCardTransport, CcidEngine, CcidError, CcidIoError, ChainLevel,
+    ConnectionGen, DurationMs, InputEvent, IoCompletion, MonotonicTime, Operation, OperationId,
+    OperationResult, SlotIndex, Transition, UsbHostTransport, UsbInterface,
 };
 use std::collections::VecDeque;
-use zeroize::Zeroizing;
 
 const ZERO: u8 = 0;
 const ONE: u8 = 1;
 const TWO: u8 = 2;
 const DWORD_SIZE: usize = 4;
-const OP_A: OperationId = OperationId(1);
-const OP_B: OperationId = OperationId(2);
-const GENERATION: u64 = 1;
-const NOW: MonotonicTime = MonotonicTime(100);
-const LATER: MonotonicTime = MonotonicTime(101);
+const OP_A: OperationId = OperationId::FIRST;
+const OP_B: OperationId = OP_A.next();
+const STEP_TICK: DurationMs = DurationMs::from_millis(1);
+const NOW: MonotonicTime = MonotonicTime::ZERO;
+const LATER: MonotonicTime = NOW.saturating_add(STEP_TICK);
 const SW_OK: u8 = 0x90;
 const SYNTHETIC_INS: u8 = 0xEE;
 const TEST_LE: u8 = 8;
@@ -107,7 +105,12 @@ fn descriptor_with_pin_support(
 }
 
 fn engine(level: CcidExchangeLevel) -> CcidEngine {
-    let mut e = CcidEngine::new(ZERO, ZERO, GENERATION, &descriptor(level));
+    let mut e = CcidEngine::new(
+        UsbInterface::new(ZERO),
+        SlotIndex::PRIMARY,
+        ConnectionGen::INITIAL,
+        &descriptor(level),
+    );
     e.set_activated(true);
     e
 }
@@ -246,7 +249,7 @@ fn header() -> CommandHeader {
 #[test]
 fn cancel_other_operation_preserves_pending_operation() {
     let mut e = engine(CcidExchangeLevel::ShortApdu);
-    start(&mut e, Operation::PowerOn { voltage: ZERO });
+    start(&mut e, Operation::power_on_auto());
     e.step(LATER, InputEvent::Cancel(OP_B));
     let t = e.step(
         LATER,
@@ -356,14 +359,7 @@ fn short_write_cannot_complete_successfully() {
 #[test]
 fn ccid_chain_begin_is_not_a_complete_apdu() {
     let mut e = engine(CcidExchangeLevel::ShortAndExtendedApdu);
-    start(
-        &mut e,
-        Operation::TransferBlock {
-            b_wi: ZERO,
-            w_level_parameter: W_LEVEL_NONE,
-            data: Zeroizing::new(b"synthetic".to_vec()),
-        },
-    );
+    start(&mut e, Operation::transfer(b"synthetic".to_vec()));
     let f = frame(
         RDR_TO_PC_DATA_BLOCK,
         ZERO,
@@ -378,15 +374,8 @@ fn ccid_chain_begin_is_not_a_complete_apdu() {
 #[test]
 fn oversized_block_is_not_sent_to_reader() {
     let mut e = engine(CcidExchangeLevel::ShortApdu);
-    let data = Zeroizing::new(vec![ZERO; e.max_payload_length() + BYTE_STEP]);
-    let t = start(
-        &mut e,
-        Operation::TransferBlock {
-            b_wi: ZERO,
-            w_level_parameter: W_LEVEL_NONE,
-            data,
-        },
-    );
+    let data = vec![ZERO; e.max_payload_length() + BYTE_STEP];
+    let t = start(&mut e, Operation::transfer(data));
     assert!(
         !t.actions
             .iter()
@@ -640,14 +629,7 @@ fn malformed_response_requires_recovery() {
 #[test]
 fn invalid_chain_transition_requires_recovery() {
     let mut e = engine(CcidExchangeLevel::ShortApdu);
-    let _ = start(
-        &mut e,
-        Operation::TransferBlock {
-            b_wi: ZERO,
-            w_level_parameter: W_LEVEL_NONE,
-            data: Zeroizing::new(vec![]),
-        },
-    );
+    let _ = start(&mut e, Operation::transfer(vec![]));
     let transition = e.step(
         NOW,
         InputEvent::IoCompleted(IoCompletion::BulkIn(frame(
@@ -706,11 +688,7 @@ fn connect_rejects_out_of_range_slot() {
 fn outgoing_extended_apdu_chaining_via_wlevelparameter() {
     let mut e = engine(CcidExchangeLevel::ShortAndExtendedApdu);
     let large_payload = vec![SYNTHETIC_INS; EXTENDED_PAYLOAD_LEN];
-    let op = Operation::TransferBlock {
-        b_wi: ZERO,
-        w_level_parameter: W_LEVEL_NONE,
-        data: Zeroizing::new(large_payload),
-    };
+    let op = Operation::transfer(large_payload);
     let t1 = start(&mut e, op);
     let (seq1, first_out) = t1
         .actions
@@ -725,7 +703,7 @@ fn outgoing_extended_apdu_chaining_via_wlevelparameter() {
         .and_then(|slice| slice.try_into().ok())
         .expect("wLevelParameter slice");
     let w_level = u16::from_le_bytes(level_bytes);
-    assert_eq!(w_level, W_LEVEL_BEGIN);
+    assert_eq!(w_level, ChainLevel::Begin.wire_u16());
 
     let t2 = e.step(
         NOW,
@@ -758,7 +736,7 @@ fn outgoing_extended_apdu_chaining_via_wlevelparameter() {
         .and_then(|slice| slice.try_into().ok())
         .expect("wLevelParameter slice");
     let w_level2 = u16::from_le_bytes(level_bytes2);
-    assert_eq!(w_level2, W_LEVEL_END);
+    assert_eq!(w_level2, ChainLevel::End.wire_u16());
 
     let _ = e.step(
         NOW,
@@ -781,11 +759,7 @@ fn outgoing_extended_apdu_chaining_via_wlevelparameter() {
 fn secure_pin_operation_and_debug_redaction() {
     let mut e = engine(CcidExchangeLevel::ShortApdu);
     let pin_template = vec![ZERO, PIN_VERIFY_INS, ZERO, ONE, ZERO];
-    let op = Operation::Secure {
-        b_wi: ZERO,
-        w_level_parameter: W_LEVEL_NONE,
-        data: Zeroizing::new(pin_template),
-    };
+    let op = Operation::secure(pin_template);
     let op_debug = format!("{op:?}");
     assert!(op_debug.contains("[redacted]"));
     assert!(!op_debug.contains("32"));
@@ -839,7 +813,12 @@ fn secure_direct_succeeds_with_pin_support() {
     let mut h = Host::default();
     h.replies.push_back(Ok(data_frame(ZERO, &[SW_OK, ZERO])));
     let desc = descriptor_with_pin_support(CcidExchangeLevel::ShortApdu, PIN_SUPPORT_VERIFY);
-    let mut e = CcidEngine::new(ZERO, ZERO, GENERATION, &desc);
+    let mut e = CcidEngine::new(
+        UsbInterface::new(ZERO),
+        SlotIndex::PRIMARY,
+        ConnectionGen::INITIAL,
+        &desc,
+    );
     e.set_activated(true);
     let atr = refineid_atr::Atr::new([TS_DIRECT, ZERO]).expect("valid test atr");
     let mut t =
@@ -856,12 +835,8 @@ fn secure_direct_succeeds_with_pin_support() {
 #[test]
 fn oversized_secure_operation_rejected() {
     let mut e = engine(CcidExchangeLevel::ShortApdu);
-    let oversized_data = Zeroizing::new(vec![ZERO; e.max_payload_length() + BYTE_STEP]);
-    let op = Operation::Secure {
-        b_wi: ZERO,
-        w_level_parameter: W_LEVEL_NONE,
-        data: oversized_data,
-    };
+    let oversized_data = vec![ZERO; e.max_payload_length() + BYTE_STEP];
+    let op = Operation::secure(oversized_data);
     let t = start(&mut e, op);
     assert!(t.actions.iter().any(|a| matches!(
         a,

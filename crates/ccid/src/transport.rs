@@ -19,15 +19,15 @@ use refineid_apdu::{
     ApduClass, CardTransport, CommandApdu, CredentialCommand, ResponseApdu, TransportOutcome,
 };
 use refineid_atr::Atr;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
-use crate::codec::{AUTOMATIC_VOLTAGE_SELECTION, DEFAULT_T0_FIDI, DEFAULT_T0_WAITING_INTEGER};
+use crate::codec::{DEFAULT_T0_FIDI, DEFAULT_T0_WAITING_INTEGER};
 use crate::descriptor::{
     AUTOMATIC_PARAMETER_NEGOTIATION, AUTOMATIC_PPS, CcidExchangeLevel, CcidFunctionalDescriptor,
 };
 use crate::engine::{
-    Action, CcidEngine, InputEvent, IoCompletion, MonotonicTime, Operation, OperationId,
-    OperationResult,
+    Action, CcidEngine, ConnectionGen, InputEvent, IoCompletion, MonotonicTime, Operation,
+    OperationId, OperationResult, SlotIndex, UsbInterface,
 };
 use crate::error::{CcidError, CcidProtocolDesync};
 
@@ -39,10 +39,6 @@ const SW1_BYTES_AVAILABLE: u8 = 0x61;
 const SW1_WRONG_LE: u8 = 0x6C;
 /// Default timeout for CCID transport operations in milliseconds.
 const DEFAULT_TRANSPORT_TIMEOUT_MS: u32 = 5000;
-/// Default waiting integer for direct commands (0 = use reader/card default).
-const DEFAULT_B_WI: u8 = 0;
-/// Default level parameter for unfragmented direct commands (aliases protocol `W_LEVEL_NONE`).
-const DEFAULT_W_LEVEL_PARAMETER: u16 = crate::engine::W_LEVEL_NONE;
 /// Length of ISO 7816-4 status word bytes (SW1, SW2).
 const STATUS_BYTES_LEN: usize = 2;
 
@@ -180,7 +176,12 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
                 actual: b_slot,
             });
         }
-        let engine = CcidEngine::new(interface_number, b_slot, 1, descriptor);
+        let engine = CcidEngine::new(
+            UsbInterface::new(interface_number),
+            SlotIndex::new(b_slot),
+            ConnectionGen::INITIAL,
+            descriptor,
+        );
         let mut transport = Self {
             host,
             engine,
@@ -194,9 +195,7 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
             timeout_ms: DEFAULT_TRANSPORT_TIMEOUT_MS,
         };
 
-        let res = transport.execute_op(Operation::PowerOn {
-            voltage: AUTOMATIC_VOLTAGE_SELECTION,
-        })?;
+        let res = transport.execute_op(Operation::power_on_auto())?;
 
         match res {
             OperationResult::PowerOn(atr_bytes) => {
@@ -360,9 +359,7 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
             self.abort()?;
         }
         let _ = self.execute_op(Operation::PowerOff);
-        let res = self.execute_op(Operation::PowerOn {
-            voltage: AUTOMATIC_VOLTAGE_SELECTION,
-        })?;
+        let res = self.execute_op(Operation::power_on_auto())?;
         match res {
             OperationResult::PowerOn(atr_bytes) => match Atr::new(&atr_bytes) {
                 Ok(parsed) => {
@@ -437,11 +434,7 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
         {
             return Err(CcidError::UnsupportedProtocol);
         }
-        let op = Operation::Secure {
-            b_wi: DEFAULT_B_WI,
-            w_level_parameter: DEFAULT_W_LEVEL_PARAMETER,
-            data: Zeroizing::new(data.to_vec()),
-        };
+        let op = Operation::secure(data.to_vec());
         let raw_resp = match self.execute_op(op) {
             Ok(OperationResult::Secure(payload)) => payload,
             Ok(_) => {
@@ -598,11 +591,7 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
 
     /// Drive one logical APDU exchange, handling `SW=61xx` `GET RESPONSE` chaining.
     fn run_exchange(&mut self, apdu_bytes: &[u8]) -> Result<TransportOutcome, CcidError> {
-        let op = Operation::TransferBlock {
-            b_wi: DEFAULT_B_WI,
-            w_level_parameter: DEFAULT_W_LEVEL_PARAMETER,
-            data: Zeroizing::new(apdu_bytes.to_vec()),
-        };
+        let op = Operation::transfer(apdu_bytes.to_vec());
         let raw_resp = match self.execute_op(op) {
             Ok(OperationResult::TransferBlock(data)) => data,
             Ok(_) => return Ok(TransportOutcome::ProtocolDesync),
@@ -642,11 +631,7 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
                     self.protocol,
                     self.engine.exchange_level(),
                 )?;
-                let chain_op = Operation::TransferBlock {
-                    b_wi: DEFAULT_B_WI,
-                    w_level_parameter: DEFAULT_W_LEVEL_PARAMETER,
-                    data: Zeroizing::new(get_resp_bytes),
-                };
+                let chain_op = Operation::transfer(get_resp_bytes);
                 let chain_raw = match self.execute_op(chain_op) {
                     Ok(OperationResult::TransferBlock(data)) => data,
                     Ok(_) => return Ok(TransportOutcome::ProtocolDesync),

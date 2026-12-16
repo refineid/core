@@ -48,8 +48,9 @@ pub use codec::{
 pub use daemon::{CcidDaemon, CcidEventPoller, CcidSlotEvent, SlotState};
 pub use descriptor::{CcidExchangeLevel, CcidFunctionalDescriptor};
 pub use engine::{
-    Action, CcidEngine, Deadline, DeadlineId, InputEvent, IoCompletion, MonotonicTime, Operation,
-    OperationId, OperationResult, Transition,
+    Action, CardGen, CcidEngine, ChainLevel, ConnectionGen, Deadline, DeadlineId, DurationMs,
+    InputEvent, IoCompletion, MonotonicTime, Operation, OperationId, OperationResult, PowerVoltage,
+    SlotIndex, Transition, UsbInterface, WaitingInteger,
 };
 pub use error::{CcidDescriptorError, CcidError, CcidIoError, CcidProtocolDesync};
 pub use hotplug::{
