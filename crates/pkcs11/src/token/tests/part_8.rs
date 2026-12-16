@@ -1,0 +1,233 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+use super::helpers::*;
+use super::*;
+
+#[test]
+fn estonian_auto_detected_login_falls_back_to_document_number_when_token_info_is_absent() {
+    const DOC_NUMBER_TEXT: &str = "AA0000000";
+    let scheme = refineid_auth::PinReferenceScheme::Estonian;
+    let pristine = scheme.pin_retry_limit();
+    let probe_for = |target: refineid_auth::PinReferenceScheme| {
+        probe_ref_wire(target.reference(refineid_auth::PinSlot::Pin1))
+    };
+    let doc_path = refineid_apdu::iso7816::AbsolutePath::new(vec![
+        refineid_pkcs15::DF_ESTONIAN_PERSONAL_DATA_FID,
+        refineid_pkcs15::EF_ESTONIAN_DOCUMENT_NUMBER_FID,
+    ])
+    .expect("DF.DD / EF.5007 absolute path is valid");
+    let select_doc_wire = refineid_apdu::iso7816::SelectFile {
+        class: refineid_apdu::ApduClass::Plain,
+        target: refineid_apdu::iso7816::SelectFileTarget::AbsolutePath(doc_path),
+        response_mode: refineid_apdu::iso7816::SelectFileResponseMode::Fcp,
+    }
+    .into_apdu()
+    .as_bytes()
+    .to_vec();
+    let probe_cap = u8::try_from(refineid_pkcs15::DOCUMENT_NUMBER_CHARS + 1)
+        .expect("document-number probe cap fits u8");
+    let read_doc_wire = refineid_apdu::iso7816::ReadBinary {
+        class: refineid_apdu::ApduClass::Plain,
+        offset: refineid_apdu::iso7816::ReadBinaryOffset::Direct(
+            refineid_apdu::iso7816::DirectOffset15::try_new(0).expect("offset zero is valid"),
+        ),
+        le: probe_cap,
+    }
+    .into_apdu()
+    .as_bytes()
+    .to_vec();
+    let probe_ok = Ok(apdu_response(
+        &[],
+        StatusWord::PinIncorrect {
+            retries: retries(pristine),
+        },
+    ));
+    let steps = vec![
+        (
+            select_pkcs15_wire(),
+            Ok(apdu_response(&[], StatusWord::Success)),
+        ),
+        (
+            probe_for(refineid_auth::PinReferenceScheme::Citizen),
+            Ok(apdu_response(&[], StatusWord::ReferenceDataNotFound)),
+        ),
+        (
+            probe_for(refineid_auth::PinReferenceScheme::Organizational),
+            Ok(apdu_response(&[], StatusWord::ReferenceDataNotFound)),
+        ),
+        (probe_for(scheme), probe_ok.clone()),
+        (
+            select_pkcs15_wire(),
+            Ok(apdu_response(&[], StatusWord::Success)),
+        ),
+        (
+            select_token_info_wire(),
+            Ok(apdu_response(&[], StatusWord::Success)),
+        ),
+        (
+            read_token_info_wire(),
+            Ok(apdu_response(&[], StatusWord::FileNotFound)),
+        ),
+        (select_doc_wire, Ok(apdu_response(&[], StatusWord::Success))),
+        (
+            read_doc_wire,
+            Ok(apdu_response(
+                DOC_NUMBER_TEXT.as_bytes(),
+                StatusWord::Success,
+            )),
+        ),
+        (
+            select_pkcs15_wire(),
+            Ok(apdu_response(&[], StatusWord::Success)),
+        ),
+        (probe_for(scheme), probe_ok),
+    ];
+    let mut card = ScriptedLoginCard::new(steps, Some(Ok(StatusWord::Success)));
+    let pin_cache = std::sync::Arc::new(std::sync::Mutex::new(login_cache()));
+    super::super::run_card_login_with_profile(
+        &mut card,
+        || Ok(LOGIN_READER_EVENTS),
+        &pin_cache,
+        random_pin(),
+        &super::super::CardSessionProfile::Fineid,
+    )
+    .expect(
+        "auto-detected Estonian login falls back to document number when EF.TokenInfo is absent",
+    );
+    card.assert_drained();
+    let mut guard = pin_cache.lock().expect("cache mutex is unpoisoned");
+    let expected_serial = refineid_pkcs15::ChipSerial::new(DOC_NUMBER_TEXT.to_owned());
+    assert!(
+        guard
+            .checkout_pin1(
+                &expected_serial,
+                LOGIN_READER_EVENTS,
+                scheme,
+                PinStatus::Remaining(retries(pristine)),
+            )
+            .is_some(),
+        "held PIN1 must bind to the fallback document number and Estonian scheme"
+    );
+}
+
+#[test]
+fn estonian_login_does_not_fall_back_to_document_number_on_token_info_transport_error() {
+    let scheme = refineid_auth::PinReferenceScheme::Estonian;
+    let pristine = scheme.pin_retry_limit();
+    let probe_for = |target: refineid_auth::PinReferenceScheme| {
+        probe_ref_wire(target.reference(refineid_auth::PinSlot::Pin1))
+    };
+    let steps = vec![
+        (
+            select_pkcs15_wire(),
+            Ok(apdu_response(&[], StatusWord::Success)),
+        ),
+        (
+            probe_for(refineid_auth::PinReferenceScheme::Citizen),
+            Ok(apdu_response(&[], StatusWord::ReferenceDataNotFound)),
+        ),
+        (
+            probe_for(refineid_auth::PinReferenceScheme::Organizational),
+            Ok(apdu_response(&[], StatusWord::ReferenceDataNotFound)),
+        ),
+        (
+            probe_for(scheme),
+            Ok(apdu_response(
+                &[],
+                StatusWord::PinIncorrect {
+                    retries: retries(pristine),
+                },
+            )),
+        ),
+        (
+            select_pkcs15_wire(),
+            Ok(apdu_response(&[], StatusWord::Success)),
+        ),
+        (
+            select_token_info_wire(),
+            Err("token info transport fault".to_owned()),
+        ),
+    ];
+    let mut card = ScriptedLoginCard::new(steps, None);
+    let pin_cache = std::sync::Arc::new(std::sync::Mutex::new(held_login_cache()));
+    let res = super::super::run_card_login_with_profile(
+        &mut card,
+        || Ok(LOGIN_READER_EVENTS),
+        &pin_cache,
+        random_pin(),
+        &super::super::CardSessionProfile::Fineid,
+    );
+    assert_eq!(res, Err(CKR_DEVICE_ERROR));
+    card.assert_drained();
+    assert!(
+        !pin_cache
+            .lock()
+            .expect("cache mutex is unpoisoned")
+            .holds_pin1()
+    );
+}
+
+#[cfg(feature = "pin-change")]
+#[test]
+fn directory_change_pin1_honors_live_aod_parameters_and_fails_closed_on_drift() {
+    const CUSTOM_AID: &[u8] = &[0xD2, 0x33, 0x00, 0x00, 0x00, 0x45, 0x45, 0x32];
+    const CUSTOM_AOD_EF: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0x5203);
+    const CUSTOM_PIN1_REF: u8 = 0x84;
+    const CUSTOM_STORED: u8 = 8;
+    const CUSTOM_PAD: u8 = 0xFF;
+
+    let ef_aod = build_aod_record(0x11, CUSTOM_PIN1_REF, 5, CUSTOM_STORED, 8, Some(CUSTOM_PAD));
+    let profile = super::super::CardSessionProfile::Directory(parsed_directory_profile(
+        CUSTOM_AID,
+        CUSTOM_AOD_EF,
+        0x01,
+        0x11,
+        &ef_aod,
+        CUSTOM_PIN1_REF,
+    ));
+    let pristine = refineid_auth::PinReferenceScheme::Estonian.pin_retry_limit();
+    let steps = vec![
+        (
+            select_abs_path_no_fci_wire(&[CUSTOM_AOD_EF]),
+            Ok(apdu_response(&[], StatusWord::Success)),
+        ),
+        (
+            read_binary_wire(0),
+            Ok(apdu_response(&ef_aod, StatusWord::EndOfFile)),
+        ),
+        (
+            select_aid_wire(CUSTOM_AID),
+            Ok(apdu_response(&[], StatusWord::Success)),
+        ),
+        (
+            probe_ref_wire(CUSTOM_PIN1_REF),
+            Ok(apdu_response(
+                &[],
+                StatusWord::PinIncorrect {
+                    retries: retries(pristine),
+                },
+            )),
+        ),
+    ];
+    let mut card = ScriptedLoginCard::new(steps, Some(Ok(StatusWord::Success)));
+    let current = crate::pin::PinBytes::try_from(*b"54321").expect("current PIN1");
+    let next = crate::pin::PinBytes::try_from(*b"67890").expect("new PIN1");
+    super::super::run_card_change_pin1_with_profile(&mut card, current, next, &profile)
+        .expect("directory PIN1 change succeeds");
+    card.assert_drained();
+    let wire = card
+        .last_credential_wire
+        .as_ref()
+        .expect("CHANGE REFERENCE DATA wire recorded");
+    assert_eq!(wire[1], refineid_auth::manage::CHANGE_REFERENCE_DATA_INS);
+    assert_eq!(wire[3], CUSTOM_PIN1_REF);
+    assert_eq!(wire[4], CUSTOM_STORED * 2);
+    assert_eq!(
+        &wire[5..],
+        &[
+            b'5', b'4', b'3', b'2', b'1', CUSTOM_PAD, CUSTOM_PAD, CUSTOM_PAD, b'6', b'7', b'8',
+            b'9', b'0', CUSTOM_PAD, CUSTOM_PAD, CUSTOM_PAD,
+        ]
+    );
+}

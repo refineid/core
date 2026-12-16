@@ -61,24 +61,4 @@ pub fn unix_time_seconds() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        InstantClock, MILLISECONDS_PER_SECOND, MonotonicClock, monotonic_ms, unix_time_ms,
-        unix_time_seconds,
-    };
-
-    #[test]
-    fn monotonic_clock_never_runs_backwards() {
-        let first = monotonic_ms();
-        let second = InstantClock.now_ms();
-        assert!(second >= first);
-    }
-
-    #[test]
-    fn wall_clock_is_consistent() {
-        let seconds = unix_time_seconds();
-        let millis = unix_time_ms();
-        assert!(seconds > 0);
-        assert!(millis >= seconds * MILLISECONDS_PER_SECOND);
-    }
-}
+mod tests;

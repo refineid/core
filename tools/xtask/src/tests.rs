@@ -1,0 +1,484 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+#[cfg(unix)]
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+use std::path::Path;
+#[cfg(unix)]
+use std::process;
+
+use syn::visit::Visit;
+#[cfg(unix)]
+use walkdir::WalkDir;
+
+#[cfg(unix)]
+use super::reject_source_tree_symlink;
+use super::{
+    MagicNumberVisitor, Violation, ViolationKind, inspect_non_rust_bytes, inspect_rust_comments,
+    is_ignored_root_path, is_policy_exempt_path, reject_executable_doctests,
+    validate_cargo_target_source,
+};
+
+fn literals(source: &str) -> Vec<String> {
+    let syntax = syn::parse_file(source).expect("test source parses");
+    let mut visitor = MagicNumberVisitor::new(Path::new("fixture.rs"));
+    visitor.visit_file(&syntax);
+    visitor
+        .violations
+        .into_iter()
+        .filter_map(|violation| match violation.kind {
+            ViolationKind::AnonymousLiteral(literal) => Some(literal),
+            ViolationKind::SourceIndirection(_) | ViolationKind::TextNumericSpelling(_) => None,
+        })
+        .collect()
+}
+
+fn source_indirections(source: &str) -> Vec<&'static str> {
+    let syntax = syn::parse_file(source).expect("test source parses");
+    let mut visitor = MagicNumberVisitor::new(Path::new("fixture.rs"));
+    visitor.visit_file(&syntax);
+    visitor
+        .violations
+        .into_iter()
+        .filter_map(|violation| match violation.kind {
+            ViolationKind::AnonymousLiteral(_) => None,
+            ViolationKind::SourceIndirection(form) => Some(form),
+            ViolationKind::TextNumericSpelling(_) => None,
+        })
+        .collect()
+}
+
+fn text_issues(violations: Vec<Violation>) -> Vec<&'static str> {
+    violations
+        .into_iter()
+        .filter_map(|violation| match violation.kind {
+            ViolationKind::TextNumericSpelling(form) => Some(form),
+            ViolationKind::AnonymousLiteral(_) | ViolationKind::SourceIndirection(_) => None,
+        })
+        .collect()
+}
+
+fn non_rust_issues(source: &str) -> Vec<&'static str> {
+    let mut violations: Vec<Violation> = Vec::new();
+    inspect_non_rust_bytes(Path::new("fixture.md"), source.as_bytes(), &mut violations);
+    text_issues(violations)
+}
+
+fn rust_comment_issues(source: &str) -> Vec<&'static str> {
+    let mut violations: Vec<Violation> = Vec::new();
+    inspect_rust_comments(Path::new("fixture.rs"), source, &mut violations);
+    text_issues(violations)
+}
+
+#[test]
+fn allows_literals_in_named_constant_definitions() {
+    // Split the base prefix so the checker fixture itself does not leave
+    // an anonymous hexadecimal spelling in the repository.
+    let source = concat!(
+        "const ISO_COMMAND_CLASS: u8 = 0",
+        "x00; enum Tag { Application = 0",
+        "x60 }"
+    );
+    assert!(literals(source).is_empty());
+}
+
+#[test]
+fn catches_nested_patterns_masks_arrays_and_macro_tokens() {
+    for source in [
+        concat!(
+            "fn f(x: Option<u8>) { match x { Some(0",
+            "x80) => (), _ => () } }"
+        ),
+        concat!("fn f(x: u8) { let _ = x & 0", "x80; }"),
+        concat!("fn f() { let _ = [0", "x01, 0", "x02]; }"),
+        concat!("fn f(x: u8) { let _ = matches!(x, 0", "x80); }"),
+    ] {
+        assert!(!literals(source).is_empty(), "missed source: {source}");
+    }
+}
+
+#[test]
+fn delayed_executable_bodies_do_not_inherit_a_constant_name() {
+    assert_eq!(literals("static CALLBACK: fn() -> u8 = || 128;"), ["128"]);
+    assert_eq!(
+        literals("const WRAPPER: () = { fn delayed() -> u8 { 128 } };"),
+        ["128"]
+    );
+    assert_eq!(
+        literals("const FUTURE: () = async { let _ = 128; };"),
+        ["128"]
+    );
+}
+
+#[test]
+fn opaque_macro_tokens_never_inherit_a_constant_name() {
+    let delayed = concat!(
+        "macro_rules! pass { ($e:expr) => { $e } } ",
+        "static CALLBACK: fn() -> u8 = pass!(|| 128);"
+    );
+    assert_eq!(literals(delayed), ["128"]);
+    assert_eq!(literals("const CODE: u8 = identity!(128);"), ["128"]);
+}
+
+#[test]
+fn enum_fields_and_attributes_are_not_named_values() {
+    assert_eq!(literals("enum Example { Value([u8; 128]) }"), ["128"]);
+    assert_eq!(
+        literals("#[some_attr(code = 128)] const CODE: usize = 2;"),
+        ["128"]
+    );
+}
+
+#[test]
+fn decimal_laundering_is_rejected() {
+    assert_eq!(literals("fn f() { let _ = 128; }"), ["128"]);
+    assert_eq!(literals("fn f() { let _ = 128.0 as u8; }"), ["128.0"]);
+}
+
+#[test]
+fn anonymous_constants_are_not_named_definitions() {
+    assert_eq!(literals("const _: u8 = 128;"), ["128"]);
+    assert!(literals("const NAMED_VALUE: u8 = 128;").is_empty());
+}
+
+#[test]
+fn numeric_escapes_and_documented_hex_are_rejected() {
+    let byte_literals = concat!(
+        "fn f() { let _ = b'\\",
+        "x80'; let _ = b\"\\",
+        "x00\\",
+        "xa4\"; }"
+    );
+    assert_eq!(
+        literals(byte_literals),
+        [concat!("b'\\", "x80'"), concat!("b\"\\", "x00\\", "xa4\"")]
+    );
+
+    let documented_hex = concat!("/// `0", "x80` is anonymous.\nfn f() {}");
+    assert!(!literals(documented_hex).is_empty());
+}
+
+#[test]
+fn source_indirection_is_prohibited() {
+    assert_eq!(
+        source_indirections("include!(\"hidden.inc\");"),
+        ["include!"]
+    );
+    assert_eq!(
+        source_indirections("std::include!(\"hidden.inc\");"),
+        ["include!"]
+    );
+    assert_eq!(
+        source_indirections("#[path = \"hidden.inc\"] mod hidden;"),
+        ["path attribute"]
+    );
+    assert_eq!(
+        source_indirections("#[r#path = \"hidden.inc\"] mod hidden;"),
+        ["path attribute"]
+    );
+    assert_eq!(
+        source_indirections("#[cfg_attr(not(any()), path = \"hidden.inc\")] mod hidden;"),
+        [
+            "unapproved attribute macro",
+            "macro-generated path attribute"
+        ]
+    );
+    assert_eq!(
+        source_indirections("macro_rules! hidden { () => { include!(\"hidden.inc\"); } }"),
+        ["macro-generated include!"]
+    );
+    assert_eq!(
+        source_indirections("use std::include as hidden; hidden!(\"/dev/null\");"),
+        ["include! import", "unapproved opaque macro"]
+    );
+    assert_eq!(
+        source_indirections(concat!(
+            "macro_rules! module_with_attribute { ",
+            "($attribute:ident) => { #[$attribute = \"/dev/null\"] mod hidden; }; } ",
+            "module_with_attribute!(path);"
+        )),
+        ["unapproved opaque macro"]
+    );
+    assert_eq!(
+        source_indirections(concat!(
+            "macro_rules! dispatch { ",
+            "($attribute:ident) => { #[$attribute = \"/dev/null\"] mod hidden; }; } ",
+            "fn f() { assert!({ dispatch!(path); true }); }"
+        )),
+        ["nested unapproved opaque macro"]
+    );
+    assert_eq!(
+        source_indirections("#[macro_use] extern crate hidden;"),
+        ["macro_use attribute"]
+    );
+}
+
+#[test]
+fn only_reviewed_transparent_macros_are_accepted() {
+    assert!(source_indirections("fn f() { assert!(true); println!(\"ok\"); }").is_empty());
+    assert_eq!(
+        source_indirections("fn f() { opaque_macro!(); }"),
+        ["unapproved opaque macro"]
+    );
+    assert_eq!(
+        source_indirections("use hidden::format; fn f() { format!(\"ok\"); }"),
+        ["trusted macro name import"]
+    );
+    assert_eq!(
+        source_indirections("macro_rules! format { () => {} }"),
+        ["trusted macro name definition"]
+    );
+    assert_eq!(
+        source_indirections("macro_rules! r#format { () => {} } fn f() { format!(); }"),
+        ["trusted macro name definition"]
+    );
+    assert_eq!(
+        source_indirections("#[evil] fn generated() {}"),
+        ["unapproved attribute macro"]
+    );
+    assert_eq!(
+        source_indirections("#[derive(evil::Generate)] struct Generated;"),
+        ["unapproved derive macro"]
+    );
+    assert!(
+        source_indirections(
+            "#[derive(Debug, Default, Hash, Zeroize, ZeroizeOnDrop)] struct Reviewed;"
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        source_indirections("#[derive(evil::Default)] struct Qualified;"),
+        ["unapproved derive macro"]
+    );
+    assert_eq!(
+        source_indirections("use evil::Default; #[derive(Default)] struct Shadowed;"),
+        ["trusted derive name import"]
+    );
+    assert_eq!(
+        source_indirections("use evil::Evil as Hash; #[derive(Hash)] struct Aliased;"),
+        ["trusted derive name alias"]
+    );
+    assert!(
+        source_indirections("use core::hash::Hash; #[derive(Hash)] struct Standard;").is_empty()
+    );
+}
+
+#[test]
+fn only_the_reviewed_proof_and_fuzz_entry_points_are_accepted() {
+    assert!(source_indirections("#[kani::proof] fn harness() {}").is_empty());
+    assert!(
+        source_indirections("#![no_main] libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {});")
+            .is_empty()
+    );
+    assert_eq!(
+        source_indirections("#[kani::unwind] fn harness() {}"),
+        ["unapproved attribute macro"]
+    );
+    assert_eq!(
+        source_indirections("#[::kani::proof] fn harness() {}"),
+        ["unapproved attribute macro"]
+    );
+    assert_eq!(
+        source_indirections("#[proof] fn harness() {}"),
+        ["unapproved attribute macro"]
+    );
+    assert_eq!(
+        source_indirections("fn f() { fuzz_target!(|bytes: &[u8]| {}); }"),
+        ["unapproved opaque macro"]
+    );
+    assert_eq!(
+        source_indirections("fn f() { other::fuzz_target!(|bytes: &[u8]| {}); }"),
+        ["unapproved opaque macro"]
+    );
+    assert_eq!(
+        source_indirections("libfuzzer_sys::fuzz_target!(|bytes: &[u8]| { hidden::emit!(); });"),
+        ["nested unapproved opaque macro"]
+    );
+    assert!(source_indirections("fn f(a: u8, b: u8) { assert!(a != b); }").is_empty());
+    assert_eq!(
+        source_indirections("fn f() { assert!(hidden ! ()); }"),
+        ["nested unapproved opaque macro"]
+    );
+}
+
+#[test]
+fn non_rust_text_has_a_strict_zero_radix_policy() {
+    let source = concat!(
+        "wire value 0",
+        "x80\nbinary 0",
+        "b10\nescape \\",
+        "x7f\njson \\",
+        "u0080\noctal \\",
+        "200\nshort octal \\",
+        "7"
+    );
+    assert_eq!(
+        non_rust_issues(source),
+        [
+            "radix numeric spelling",
+            "radix numeric spelling",
+            "numeric escape",
+            "numeric escape",
+            "numeric escape",
+            "numeric escape"
+        ]
+    );
+
+    let bytes = [u8::MAX, b'\n', b'0', b'x', b'8', b'0'];
+    let mut violations = Vec::new();
+    inspect_non_rust_bytes(Path::new("fixture.bin"), &bytes, &mut violations);
+    assert_eq!(text_issues(violations), ["radix numeric spelling"]);
+}
+
+#[test]
+fn hex_hashes_and_commit_shas_do_not_trigger_false_radix_violations() {
+    assert!(
+        non_rust_issues("uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1")
+            .is_empty()
+    );
+    assert!(rust_comment_issues("// commit 3d3c42e5aac5ba805825da76410c181273ba90b1").is_empty());
+    assert!(non_rust_issues("commit 0b1a2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b").is_empty());
+    assert!(non_rust_issues("hash 1234567890b0abcdef1234567890abcdef123456").is_empty());
+    assert!(non_rust_issues("node0b1 worker0x80 file_0o7").is_empty());
+
+    let genuine_binary = concat!("literal 0", "b10 and 0", "b1");
+    assert_eq!(
+        non_rust_issues(genuine_binary),
+        ["radix numeric spelling", "radix numeric spelling"]
+    );
+}
+
+#[test]
+fn ordinary_rust_comments_are_checked_lexically() {
+    let source = concat!(
+        "const NAMED: u8 = 0",
+        "x80; // anonymous 0",
+        "x81\nlet text = \"0",
+        "x82\"; /* escape \\",
+        "x7f */"
+    );
+    assert_eq!(
+        rust_comment_issues(source),
+        ["radix numeric spelling", "numeric escape"]
+    );
+
+    let shebang = concat!("#!/usr/bin/env rust-script 0", "x80\nfn main() {}");
+    assert_eq!(rust_comment_issues(shebang), ["radix numeric spelling"]);
+}
+
+#[test]
+fn cargo_targets_must_be_in_repository_rust_files() {
+    let root = Path::new("/workspace");
+    assert!(validate_cargo_target_source(root, Path::new("/workspace/src/lib.rs")).is_ok());
+    assert!(validate_cargo_target_source(root, Path::new("/workspace/src/lib.inc")).is_err());
+    assert!(validate_cargo_target_source(root, Path::new("/elsewhere/lib.rs")).is_err());
+    assert!(validate_cargo_target_source(root, Path::new("/workspace/target/lib.rs")).is_err());
+    assert!(reject_executable_doctests(Path::new("/workspace/src/lib.rs"), false).is_ok());
+    assert!(reject_executable_doctests(Path::new("/workspace/src/lib.rs"), true).is_err());
+}
+
+#[test]
+fn only_generated_build_and_git_paths_are_ignored() {
+    let root = Path::new("/workspace");
+    assert!(is_ignored_root_path(root, Path::new("/workspace/target")));
+    assert!(is_ignored_root_path(
+        root,
+        Path::new("/workspace/.git/objects")
+    ));
+    assert!(is_ignored_root_path(
+        root,
+        Path::new("/workspace/Cargo.lock")
+    ));
+    assert!(!is_ignored_root_path(
+        root,
+        Path::new("/workspace/src/target/mod.rs")
+    ));
+    assert!(!is_ignored_root_path(
+        root,
+        Path::new("/workspace/crates/apdu/Cargo.lock")
+    ));
+    for generated in [
+        "/workspace/fuzz/target/debug/build",
+        "/workspace/fuzz/Cargo.lock",
+        "/workspace/fuzz/corpus/ber/input",
+        "/workspace/fuzz/artifacts/ber/crash",
+        "/workspace/fuzz/coverage/ber",
+    ] {
+        assert!(
+            is_ignored_root_path(root, Path::new(generated)),
+            "{generated}"
+        );
+    }
+    assert!(!is_ignored_root_path(
+        root,
+        Path::new("/workspace/fuzz/fuzz_targets/ber.rs")
+    ));
+    assert!(!is_ignored_root_path(
+        root,
+        Path::new("/workspace/fuzz/Cargo.toml")
+    ));
+}
+
+#[test]
+fn policy_exemption_covers_only_the_admitted_subtrees() {
+    let root = Path::new("/workspace");
+    assert!(is_policy_exempt_path(
+        root,
+        Path::new("/workspace/crates/rapp/src/wire.rs")
+    ));
+    assert!(is_policy_exempt_path(
+        root,
+        Path::new("/workspace/crates/doc-sign/src/lib.rs")
+    ));
+    assert!(is_policy_exempt_path(
+        root,
+        Path::new("/workspace/crates/pcsc/src/lib.rs")
+    ));
+    assert!(is_policy_exempt_path(
+        root,
+        Path::new("/workspace/crates/pkcs11/src/lib.rs")
+    ));
+    assert!(is_policy_exempt_path(
+        root,
+        Path::new("/workspace/Documentation/protocols/vectors/rapp-v26.9.13.json")
+    ));
+    assert!(!is_policy_exempt_path(
+        root,
+        Path::new("/workspace/crates/rapp-other/src/lib.rs")
+    ));
+    assert!(!is_policy_exempt_path(
+        root,
+        Path::new("/workspace/crates/apdu/src/lib.rs")
+    ));
+}
+
+#[test]
+#[cfg(unix)]
+fn source_tree_symlinks_are_rejected() {
+    let root = std::env::temp_dir().join(format!("refineid-xtask-symlink-{}", process::id()));
+    let link = root.join("linked.rs");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("temporary fixture directory is created");
+    symlink("missing.rs", &link).expect("fixture symlink is created");
+
+    let entry = WalkDir::new(&root)
+        .into_iter()
+        .filter_map(Result::ok)
+        .find(|entry| entry.path() == link)
+        .expect("fixture symlink is walked");
+    let result = reject_source_tree_symlink(&entry);
+
+    fs::remove_dir_all(&root).expect("temporary fixture directory is removed");
+    assert!(result.is_err());
+}
+
+#[test]
+fn tier_zero_control_values_remain_available() {
+    assert!(literals("fn f() { let _ = 0; let _ = 1; }").is_empty());
+    assert_eq!(
+        literals(concat!("fn f() { let _ = 0", "x0; }")),
+        [concat!("0", "x0")]
+    );
+}

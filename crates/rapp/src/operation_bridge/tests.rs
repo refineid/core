@@ -1,0 +1,74 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+use crate::ProgressEvent;
+
+#[test]
+fn close_reasons_convert_both_ways() {
+    for reason in [
+        RappCloseReason::Normal,
+        RappCloseReason::Complete,
+        RappCloseReason::UserDisconnect,
+        RappCloseReason::Policy,
+        RappCloseReason::ProtocolViolation,
+        RappCloseReason::PairingRevoked,
+        RappCloseReason::Shutdown,
+        RappCloseReason::CardUnavailable,
+        RappCloseReason::ServiceWithdrawn,
+    ] {
+        assert_eq!(RappCloseReason::from(CloseReason::from(reason)), reason);
+    }
+}
+
+#[test]
+fn progress_events_convert_both_ways() {
+    for event in [
+        RappProgressEvent::Queued,
+        RappProgressEvent::ConsentShown,
+        RappProgressEvent::WaitingForCard,
+        RappProgressEvent::CardWaitEnded,
+    ] {
+        assert_eq!(RappProgressEvent::from(ProgressEvent::from(event)), event);
+    }
+}
+
+#[test]
+fn card_readers_convert_both_ways() {
+    for reader in [RappCardReader::Attached, RappCardReader::Absent] {
+        assert_eq!(RappCardReader::from(CardReader::from(reader)), reader);
+    }
+}
+
+#[test]
+fn a_present_card_reports_its_fingerprint() {
+    let fingerprint = CertificateFingerprint::of_certificate(b"certificate");
+    let action = requester_dispatch(RequesterDispatch::CardStatus(CardStatusMessage {
+        card: CardPresence::Present(fingerprint),
+        reader: CardReader::Absent,
+    }));
+    assert_eq!(action.kind, RappBridgeActionKind::CardStatus);
+    assert_eq!(action.card_present, Some(true));
+    assert_eq!(
+        action.certificate_fingerprint,
+        Some(fingerprint.as_bytes().to_vec())
+    );
+    assert_eq!(action.card_reader, Some(RappCardReader::Absent));
+}
+
+#[test]
+fn an_absent_card_reports_the_custodians_reader() {
+    for (reader, exported) in [
+        (CardReader::Attached, RappCardReader::Attached),
+        (CardReader::Absent, RappCardReader::Absent),
+    ] {
+        let action = requester_dispatch(RequesterDispatch::CardStatus(CardStatusMessage {
+            card: CardPresence::Absent,
+            reader,
+        }));
+        assert_eq!(action.kind, RappBridgeActionKind::CardStatus);
+        assert_eq!(action.card_present, Some(false));
+        assert_eq!(action.certificate_fingerprint, None);
+        assert_eq!(action.card_reader, Some(exported));
+    }
+}

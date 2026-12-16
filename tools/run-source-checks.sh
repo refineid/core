@@ -19,11 +19,13 @@ if [ "$meta_only" -eq 0 ]; then
     cargo fmt --check
     cargo run -q -p xtask -- check-magic-numbers
     PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/check-file-length.py" --root "$root"
+    PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/check-separate-tests.py" --root "$root"
     PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/rapp-vectors/generate.py"
 fi
 
 "$root/tools/verify-hygiene.sh"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-file-length.py"
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-separate-tests.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-documentation-gate.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-workflow-policy.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-push-scope.py"

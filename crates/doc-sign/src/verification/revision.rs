@@ -1672,73 +1672,7 @@ fn changed_beyond(
 }
 
 #[cfg(test)]
-mod page_geometry_tests {
-    use super::{PdfIndex, PdfObjectReference, Snapshot, fits_in_page};
-
-    #[test]
-    fn the_visible_page_box_is_the_crop_box_clipped_to_the_media_box() {
-        let pdf = crate::testkit::incremental_update(
-            &crate::testkit::minimal_pdf(),
-            &[(
-                3,
-                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /CropBox [0 0 100 50] >>",
-            )],
-        );
-        let index = PdfIndex::parse(&pdf).expect("indexes");
-        let view = Snapshot::new(&index).expect("a view");
-        let page = PdfObjectReference {
-            number: 3,
-            generation: 0,
-        };
-        let visible = view.visible_page_box(page).expect("a visible box");
-        assert_eq!(visible, [0.0, 100.0, 0.0, 50.0]);
-        assert!(fits_in_page([0.0, 0.0, 20.0, 20.0], visible));
-        assert!(
-            !fits_in_page([0.0, 0.0, 100.0, 50.0], visible),
-            "the crop box is the page a viewer shows"
-        );
-    }
-
-    #[test]
-    fn a_page_without_a_crop_box_shows_its_media_box() {
-        let pdf = crate::testkit::minimal_pdf();
-        let index = PdfIndex::parse(&pdf).expect("indexes");
-        let view = Snapshot::new(&index).expect("a view");
-        let page = PdfObjectReference {
-            number: 3,
-            generation: 0,
-        };
-        assert_eq!(view.visible_page_box(page), Some([0.0, 200.0, 0.0, 200.0]));
-    }
-}
+mod page_geometry_tests;
 
 #[cfg(test)]
-mod pdf_number_parsing_tests {
-    use super::parse_pdf_number;
-
-    #[test]
-    fn parses_valid_integers_and_reals() {
-        assert_eq!(parse_pdf_number(b"0"), Some(0.0));
-        assert_eq!(parse_pdf_number(b"-1"), Some(-1.0));
-        assert_eq!(parse_pdf_number(b"+42.5"), Some(42.5));
-        assert_eq!(parse_pdf_number(b"42.125"), Some(42.125));
-        assert_eq!(parse_pdf_number(b".5"), Some(0.5));
-        assert_eq!(parse_pdf_number(b"10."), Some(10.0));
-    }
-
-    #[test]
-    fn rejects_nan_inf_and_exponents() {
-        assert_eq!(parse_pdf_number(b"NaN"), None);
-        assert_eq!(parse_pdf_number(b"nan"), None);
-        assert_eq!(parse_pdf_number(b"inf"), None);
-        assert_eq!(parse_pdf_number(b"-inf"), None);
-        assert_eq!(parse_pdf_number(b"+inf"), None);
-        assert_eq!(parse_pdf_number(b"1e5"), None);
-        assert_eq!(parse_pdf_number(b"1E-3"), None);
-        assert_eq!(parse_pdf_number(b"."), None);
-        assert_eq!(parse_pdf_number(b"+"), None);
-        assert_eq!(parse_pdf_number(b"-"), None);
-        assert_eq!(parse_pdf_number(b"+."), None);
-        assert_eq!(parse_pdf_number(b""), None);
-    }
-}
+mod pdf_number_parsing_tests;

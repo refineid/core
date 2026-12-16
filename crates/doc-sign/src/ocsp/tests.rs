@@ -1,0 +1,349 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+use super::{
+    CertStatus, IssuerKeyHash, IssuerNameHash, OID_OCSP_NONCE, OID_SHA1, ObjectIdentifier,
+    OcspHelpers, OcspNonce, OcspResponseStatus, TAG_CONTEXT_0, TAG_CONTEXT_0_PRIMITIVE,
+    TAG_CONTEXT_1, TAG_CONTEXT_2, TAG_GENERALIZED_TIME, TAG_INTEGER, TAG_NULL, TAG_OCTET_STRING,
+    TAG_OID, TAG_SEQUENCE, build_request, build_request_with_nonce,
+};
+
+/// `BIT STRING` -- only the fixtures write one.
+const TAG_BIT_STRING: u8 = 0x03;
+/// `ENUMERATED` -- `responseStatus` and `CRLReason`, likewise.
+const TAG_ENUMERATED: u8 = 0x0A;
+/// `[2]` primitive -- `certStatus` `unknown`. The parser reaches
+/// `Unknown` through its fallback arm rather than by naming this,
+/// so only a fixture writes it.
+const TAG_CONTEXT_2_PRIMITIVE: u8 = 0x82;
+use crate::ber::tlv;
+use crate::identity::CertSerial;
+use refineid_cms::x509::SIGNATURE_BIT_STRING_UNUSED_BITS;
+use spki::der::{DateTime, Reader as _};
+
+/// Arbitrary distinct issuer hashes -- the values are irrelevant
+/// here; only name-vs-key distinctness matters.
+const FILL_NAME_HASH: [u8; 20] = [0xAA; 20];
+const FILL_KEY_HASH: [u8; 20] = [0xBB; 20];
+/// Serial the round-trip tests follow through the encoding.
+const ROUNDTRIP_SERIAL: [u8; 3] = [0x12, 0x34, 0x56];
+/// `id-pkix-ocsp-basic`, the only responseType this crate reads.
+const OID_BASIC: &str = "1.3.6.1.5.5.7.48.1.1";
+
+/// A distinct cert serial for fixtures. The value is arbitrary
+/// -- only uniqueness matters; OCSP matching keys on serial
+/// equality.
+fn fixture_serial(n: u8) -> CertSerial {
+    CertSerial::from_bytes(vec![n])
+}
+
+/// A `GeneralizedTime` TLV for a civil time, `YYYYMMDDHHMMSSZ`.
+fn gtime(year: u16, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> Vec<u8> {
+    let text = format!("{year:04}{month:02}{day:02}{hour:02}{minute:02}{second:02}Z");
+    tlv(TAG_GENERALIZED_TIME, text.as_bytes())
+}
+
+/// A `CertID` about `serial`.
+fn cert_id_der(serial: &CertSerial) -> Vec<u8> {
+    let mut algorithm = tlv(TAG_OID, OID_SHA1.as_bytes());
+    algorithm.extend_from_slice(&tlv(TAG_NULL, &[]));
+    let mut body = tlv(TAG_SEQUENCE, &algorithm);
+    body.extend_from_slice(&tlv(TAG_OCTET_STRING, &FILL_NAME_HASH));
+    body.extend_from_slice(&tlv(TAG_OCTET_STRING, &FILL_KEY_HASH));
+    body.extend_from_slice(&tlv(TAG_INTEGER, serial.as_bytes()));
+    tlv(TAG_SEQUENCE, &body)
+}
+
+/// One `SingleResponse`; `status` is the `certStatus` alternative.
+fn single_response_der(serial: &CertSerial, status: &[u8]) -> Vec<u8> {
+    let mut body = cert_id_der(serial);
+    body.extend_from_slice(status);
+    body.extend_from_slice(&gtime(2026, 5, 20, 12, 0, 0));
+    tlv(TAG_SEQUENCE, &body)
+}
+
+/// A successful `OCSPResponse` around one `ResponseData` body.
+///
+/// The signature is never checked here -- `parse` reads bytes and
+/// `verify` is a separate door -- so it is three filler octets.
+fn wrap_response(response_data: Vec<u8>) -> Vec<u8> {
+    wrap_response_with_unused_bits(response_data, SIGNATURE_BIT_STRING_UNUSED_BITS)
+}
+
+/// [`wrap_response`] with the signature BIT STRING declaring
+/// `unused_bits` unused bits.
+fn wrap_response_with_unused_bits(response_data: Vec<u8>, unused_bits: u8) -> Vec<u8> {
+    let mut basic = tlv(TAG_SEQUENCE, &response_data);
+    basic.extend_from_slice(&tlv(TAG_SEQUENCE, &tlv(TAG_OID, OID_SHA1.as_bytes())));
+    basic.extend_from_slice(&tlv(TAG_BIT_STRING, &[unused_bits, b's', b'i', b'g']));
+    let basic = tlv(TAG_SEQUENCE, &basic);
+
+    let mut response_bytes = tlv(TAG_OID, ObjectIdentifier::new_unwrap(OID_BASIC).as_bytes());
+    response_bytes.extend_from_slice(&tlv(TAG_OCTET_STRING, &basic));
+    let mut outer = tlv(TAG_ENUMERATED, &[0x00]);
+    outer.extend_from_slice(&tlv(TAG_CONTEXT_0, &tlv(TAG_SEQUENCE, &response_bytes)));
+    tlv(TAG_SEQUENCE, &outer)
+}
+
+/// `ResponseData` carrying `singles`, plus optional extensions.
+fn response_data(singles: &[u8], extensions: Option<Vec<u8>>) -> Vec<u8> {
+    // responderID byName [1], empty Name -- never read.
+    let mut body = tlv(TAG_CONTEXT_1, &tlv(TAG_SEQUENCE, &[]));
+    body.extend_from_slice(&gtime(2026, 5, 20, 12, 0, 0));
+    body.extend_from_slice(&tlv(TAG_SEQUENCE, singles));
+    if let Some(extensions) = extensions {
+        body.extend_from_slice(&tlv(TAG_CONTEXT_1, &extensions));
+    }
+    body
+}
+
+/// A successful response carrying exactly one `SingleResponse`,
+/// built by hand so the parser is checked against an encoder that
+/// is not the one under test.
+fn build_response(single: &[u8]) -> Vec<u8> {
+    wrap_response(response_data(single, None))
+}
+
+/// A bare `OCSPResponse` SEQUENCE { responseStatus }.
+fn status_only_response(status_byte: u8) -> Vec<u8> {
+    tlv(TAG_SEQUENCE, &tlv(TAG_ENUMERATED, &[status_byte]))
+}
+
+/// The `CertID` bytes out of a built request.
+///
+/// `OCSPRequest > tbsRequest > requestList > Request > CertID`,
+/// every layer a SEQUENCE taking the first element.
+fn cert_id_of(request_der: &[u8]) -> Vec<u8> {
+    let mut current = request_der.to_vec();
+    for _ in 0_u8..4 {
+        let mut reader =
+            OcspHelpers::sequence_reader(&current, "test").expect("each layer is a SEQUENCE");
+        current = reader.tlv_bytes().expect("a first element").to_vec();
+    }
+    current
+}
+
+#[test]
+fn a_built_request_parses_back_to_what_went_in() {
+    // Deconstruct what the encoder constructed. The two are
+    // separate code, so their agreement is evidence about both.
+    let serial = CertSerial::from_bytes(ROUNDTRIP_SERIAL.to_vec());
+    let request = build_request(
+        IssuerNameHash::new(FILL_NAME_HASH),
+        IssuerKeyHash::new(FILL_KEY_HASH),
+        &serial,
+    );
+    let parsed = OcspHelpers::parse_cert_id(&cert_id_of(request.as_der()))
+        .expect("the encoder's CertID parses");
+    assert_eq!(parsed.hash_algorithm_oid, OID_SHA1.as_bytes());
+    assert_eq!(parsed.issuer_name_hash, FILL_NAME_HASH);
+    assert_eq!(parsed.issuer_key_hash, FILL_KEY_HASH);
+    assert_eq!(parsed.serial.as_bytes(), ROUNDTRIP_SERIAL);
+}
+
+#[test]
+fn a_parsed_cert_id_re_encodes_to_the_same_bytes() {
+    // ...and reconstruct it. Byte equality after the round trip
+    // catches what field-by-field equality cannot: a field read
+    // into the right place from the wrong offset.
+    let serial = CertSerial::from_bytes(ROUNDTRIP_SERIAL.to_vec());
+    let original = cert_id_der(&serial);
+    let parsed = OcspHelpers::parse_cert_id(&original).expect("parses");
+    let mut algorithm = tlv(TAG_OID, &parsed.hash_algorithm_oid);
+    algorithm.extend_from_slice(&tlv(TAG_NULL, &[]));
+    let mut body = tlv(TAG_SEQUENCE, &algorithm);
+    body.extend_from_slice(&tlv(TAG_OCTET_STRING, &parsed.issuer_name_hash));
+    body.extend_from_slice(&tlv(TAG_OCTET_STRING, &parsed.issuer_key_hash));
+    body.extend_from_slice(&tlv(TAG_INTEGER, parsed.serial.as_bytes()));
+    assert_eq!(
+        tlv(TAG_SEQUENCE, &body),
+        original,
+        "CertID did not survive a decode-then-encode round trip"
+    );
+}
+
+#[test]
+fn a_requested_nonce_comes_back_out_of_the_request() {
+    let nonce = OcspNonce::random().expect("the test host has randomness");
+    let request = build_request_with_nonce(
+        IssuerNameHash::new(FILL_NAME_HASH),
+        IssuerKeyHash::new(FILL_KEY_HASH),
+        &CertSerial::from_bytes(ROUNDTRIP_SERIAL.to_vec()),
+        &nonce,
+    );
+    let mut outer = OcspHelpers::sequence_reader(request.as_der(), "OCSPRequest")
+        .expect("OCSPRequest is a SEQUENCE");
+    let tbs = outer.tlv_bytes().expect("tbsRequest");
+    let mut fields =
+        OcspHelpers::sequence_reader(tbs, "tbsRequest").expect("tbsRequest is a SEQUENCE");
+    let mut found = None;
+    while !fields.is_finished() {
+        let field = fields.tlv_bytes().expect("a field");
+        if field.first() == Some(&TAG_CONTEXT_2) {
+            let extensions = OcspHelpers::value_of(field, "extensions").expect("[2] has a value");
+            found = OcspHelpers::nonce_from_extensions(extensions).expect("parses");
+        }
+    }
+    assert_eq!(
+        found.as_ref().map(super::ResponseNonce::as_bytes),
+        Some(nonce.as_bytes()),
+        "the nonce did not survive encode then decode"
+    );
+}
+
+#[test]
+fn a_request_without_a_nonce_names_no_nonce_extension() {
+    let request = build_request(
+        IssuerNameHash::new(FILL_NAME_HASH),
+        IssuerKeyHash::new(FILL_KEY_HASH),
+        &CertSerial::from_bytes(ROUNDTRIP_SERIAL.to_vec()),
+    );
+    let needle = OID_OCSP_NONCE.as_bytes();
+    assert!(
+        !request.as_der().windows(needle.len()).any(|w| w == needle),
+        "a request built without a nonce named the nonce extension"
+    );
+}
+
+#[test]
+fn nonzero_unused_bits_is_refused() {
+    let single = single_response_der(&fixture_serial(1), &tlv(TAG_CONTEXT_0_PRIMITIVE, &[]));
+    let whole = wrap_response(response_data(&single, None));
+    super::OcspResponse::parse(&whole).expect("whole octets parse");
+    let partial = wrap_response_with_unused_bits(
+        response_data(&single, None),
+        SIGNATURE_BIT_STRING_UNUSED_BITS + 1,
+    );
+    assert!(matches!(
+        super::OcspResponse::parse(&partial),
+        Err(super::X509Error::UnexpectedStructure(_))
+    ));
+}
+
+#[test]
+fn parse_response_decodes_good_status() {
+    let serial = fixture_serial(1);
+    let der = build_response(&single_response_der(
+        &serial,
+        &tlv(TAG_CONTEXT_0_PRIMITIVE, &[]),
+    ));
+    let resp = super::OcspResponse::parse(&der).expect("parses");
+    assert_eq!(resp.status, OcspResponseStatus::Successful);
+    let basic = resp.basic.expect("basic present");
+    assert_eq!(
+        basic.produced_at,
+        DateTime::new(2026, 5, 20, 12, 0, 0).expect("valid")
+    );
+    let single = basic.find_serial(&serial).expect("serial found");
+    assert!(matches!(single.status, CertStatus::Good));
+    let absent = fixture_serial(9);
+    assert!(basic.find_serial(&absent).is_none());
+}
+
+#[test]
+fn parse_response_decodes_revoked_status_with_reason() {
+    // RevokedInfo ::= SEQUENCE { revocationTime GeneralizedTime,
+    //   revocationReason [0] EXPLICIT CRLReason OPTIONAL }
+    let mut revoked_info = gtime(2026, 5, 1, 8, 0, 0);
+    revoked_info.extend_from_slice(&tlv(TAG_CONTEXT_0, &tlv(TAG_ENUMERATED, &[0x01])));
+    let serial = fixture_serial(2);
+    let der = build_response(&single_response_der(
+        &serial,
+        &tlv(TAG_CONTEXT_1, &revoked_info),
+    ));
+    let resp = super::OcspResponse::parse(&der).expect("parses");
+    let basic = resp.basic.expect("basic present");
+    let sr = basic.find_serial(&serial).expect("serial found");
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "CertStatus is #[non_exhaustive]; the test asserts the Revoked-with-reason path and panics on every non-Revoked variant (Good, Unknown) or future addition with a Debug rendering for diagnosis."
+    )]
+    match sr.status {
+        CertStatus::Revoked { revoked_at, reason } => {
+            assert_eq!(revoked_at.year(), 2026);
+            assert_eq!(reason, Some(crate::crl::CrlReason::KeyCompromise));
+        }
+        _ => panic!("expected Revoked, got {:?}", sr.status),
+    }
+}
+
+#[test]
+fn parse_response_decodes_unknown_status() {
+    let serial = fixture_serial(3);
+    let der = build_response(&single_response_der(
+        &serial,
+        &tlv(TAG_CONTEXT_2_PRIMITIVE, &[]),
+    ));
+    let resp = super::OcspResponse::parse(&der).expect("parses");
+    let basic = resp.basic.expect("basic present");
+    let sr = basic.find_serial(&serial).expect("serial found");
+    assert!(matches!(sr.status, CertStatus::Unknown));
+}
+
+#[test]
+fn parse_response_handles_try_later() {
+    let der = status_only_response(3);
+    let resp = super::OcspResponse::parse(&der).expect("parses");
+    assert_eq!(resp.status, OcspResponseStatus::TryLater);
+    assert!(resp.basic.is_none());
+}
+
+#[test]
+fn a_next_update_is_read_when_the_responder_gives_one() {
+    let serial = fixture_serial(4);
+    let mut body = cert_id_der(&serial);
+    body.extend_from_slice(&tlv(TAG_CONTEXT_0_PRIMITIVE, &[]));
+    body.extend_from_slice(&gtime(2026, 5, 20, 12, 0, 0));
+    body.extend_from_slice(&tlv(TAG_CONTEXT_0, &gtime(2026, 6, 20, 12, 0, 0)));
+    let der = build_response(&tlv(TAG_SEQUENCE, &body));
+    let resp = super::OcspResponse::parse(&der).expect("parses");
+    let basic = resp.basic.expect("basic present");
+    let sr = basic.find_serial(&serial).expect("serial found");
+    assert_eq!(
+        sr.next_update,
+        Some(DateTime::new(2026, 6, 20, 12, 0, 0).expect("valid"))
+    );
+}
+
+#[test]
+fn a_responder_nonce_is_read_back_from_the_response() {
+    let serial = fixture_serial(5);
+    let single = single_response_der(&serial, &tlv(TAG_CONTEXT_0_PRIMITIVE, &[]));
+    let mut extension = tlv(TAG_OID, OID_OCSP_NONCE.as_bytes());
+    extension.extend_from_slice(&tlv(
+        TAG_OCTET_STRING,
+        &tlv(TAG_OCTET_STRING, &[0xDE, 0xAD, 0xBE, 0xEF]),
+    ));
+    let extensions = tlv(TAG_SEQUENCE, &tlv(TAG_SEQUENCE, &extension));
+    let der = wrap_response(response_data(&single, Some(extensions)));
+    let resp = super::OcspResponse::parse(&der).expect("parses");
+    let basic = resp.basic.expect("basic present");
+    assert_eq!(
+        basic.nonce.as_ref().map(super::ResponseNonce::as_bytes),
+        Some(&[0xDE, 0xAD, 0xBE, 0xEF][..])
+    );
+}
+
+#[test]
+fn a_responder_id_before_produced_at_is_not_read_as_extensions() {
+    // Both are [1]; only position separates them. A parser that
+    // matched on the tag alone would read the responder's name as
+    // an extension list and lose the nonce.
+    let serial = fixture_serial(6);
+    let single = single_response_der(&serial, &tlv(TAG_CONTEXT_0_PRIMITIVE, &[]));
+    let mut extension = tlv(TAG_OID, OID_OCSP_NONCE.as_bytes());
+    extension.extend_from_slice(&tlv(
+        TAG_OCTET_STRING,
+        &tlv(TAG_OCTET_STRING, &[0x01, 0x02]),
+    ));
+    let extensions = tlv(TAG_SEQUENCE, &tlv(TAG_SEQUENCE, &extension));
+    let der = wrap_response(response_data(&single, Some(extensions)));
+    let basic = super::OcspResponse::parse(&der)
+        .expect("parses")
+        .basic
+        .expect("basic present");
+    assert_eq!(
+        basic.nonce.as_ref().map(super::ResponseNonce::as_bytes),
+        Some(&[0x01, 0x02][..])
+    );
+}
