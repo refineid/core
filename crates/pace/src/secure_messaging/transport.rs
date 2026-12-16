@@ -1,32 +1,15 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! ISO 7816-4 secure messaging over the AES-256 session keys PACE
-//! produces (BSI TR-03110-3 section F).
-//!
-//! A wrapped command sets the secure-messaging class, steps the send
-//! sequence counter, encrypts any command data into a cryptogram
-//! object, protects the expected-length byte, and appends a
-//! message-authentication object over the counter, padded header, and
-//! objects. A wrapped response is authenticated the same way before its
-//! cryptogram is decrypted and its status object is read. A failed
-//! authentication breaks the channel.
-//!
-//! [`SmTransport`] is itself a card transport, so the layers above it
-//! see an ordinary transport and the secure-messaging mechanics stay
-//! invisible. Credential commands are protected the same way and remain
-//! consumed exactly once end to end.
+//! [`SmTransport`] implementation: command wrapping, response
+//! authentication/decryption, and [`CardTransport`] implementation.
 
 use subtle::ConstantTimeEq as _;
 use zeroize::Zeroizing;
 
-use refineid_apdu::iso7816::ReadBinary;
 use refineid_apdu::{
     ApduClass, CardTransport, CommandApdu, CommandHeader, CredentialCommand, ResponseApdu,
-    StatusWord, TransportErrorExt, TransportErrorKind, TransportOutcome,
-};
-use refineid_auth::{
-    ManageOutcome, Pin1PaceChannel, Pin2PaceChannel, PinStatus, PukPaceChannel, VerifyOutcome,
+    StatusWord, TransportOutcome,
 };
 use refineid_ber::BerTlvIter;
 
@@ -35,77 +18,15 @@ use crate::crypto::symmetric::{
     AES_BLOCK, Aes256Key, aes256_cbc_decrypt_no_padding, aes256_cbc_encrypt_no_padding,
     aes256_cmac_truncated, aes256_ecb_encrypt_block,
 };
-use crate::handshake::{
-    OpenedByPin1, OpenedByPin2, OpenedByPuk, PaceSession, Pin2PresentationSpent, SessionKeys, Ssc,
+use crate::handshake::{PaceSession, SessionKeys, Ssc};
+
+use super::error::{PoisonedTransport, SmError};
+use super::framing::{
+    CASE2_COMMAND_LEN, HEADER_LEN, INS_ODD_MASK, MAC_LEN, PADDING_INDICATOR, SM_LE_ANY,
+    SM_READ_BINARY_MAX_LE, STATUS_LEN, TAG_CRYPTOGRAM, TAG_CRYPTOGRAM_ODD, TAG_MAC,
+    TAG_PROTECTED_LE, TAG_PROTECTED_STATUS, decode_short_apdu, iso7816_4_pad, iso7816_4_unpad,
+    split_protected_read,
 };
-
-/// Cryptogram object tag: the encrypted, padded command or response
-/// body. The first value byte is the padding-content indicator.
-pub(crate) const TAG_CRYPTOGRAM: u8 = 0x87;
-/// Cryptogram object tag for odd instructions (ISO 7816-4:2020 section 6.2.3.1):
-/// ciphertext directly without padding-content indicator.
-const TAG_CRYPTOGRAM_ODD: u8 = 0x85;
-/// Bit indicating an odd instruction code in ISO/IEC 7816-4 (least significant bit of INS).
-const INS_ODD_MASK: u8 = 0x01;
-/// Protected expected-length object tag.
-pub(crate) const TAG_PROTECTED_LE: u8 = 0x97;
-/// Protected status-word object tag.
-pub(crate) const TAG_PROTECTED_STATUS: u8 = 0x99;
-/// Message-authentication object tag.
-pub(crate) const TAG_MAC: u8 = 0x8E;
-
-/// Padding-content indicator for ISO 7816-4 padding.
-pub(crate) const PADDING_INDICATOR: u8 = 0x01;
-/// ISO 7816-4 padding marker byte.
-const PAD_MARKER: u8 = 0x80;
-/// ISO 7816-4 padding filler byte.
-const PAD_FILLER: u8 = 0x00;
-
-/// Expected-length byte requesting every available response byte.
-const SM_LE_ANY: u8 = 0x00;
-
-/// Largest READ BINARY length the protected channel issues on the
-/// wire. A wrapped response carries the cryptogram object, the
-/// two-byte protected status, and the eight-byte authentication tag,
-/// so a 224-byte span wraps to 258 response bytes: more than one
-/// short-APDU response holds. The card answers 61F2 and the recovered
-/// span fails framing, observed on production hardware. At 223 bytes
-/// the wrapped response is 242 bytes, inside both the 256-byte
-/// short-APDU response and the smallest CCID payload ceilings, so
-/// every span completes in one staging exchange plus one GET RESPONSE.
-/// Plain transports are unaffected and keep their own chunk sizes;
-/// only the wrapped command fragments here.
-const SM_READ_BINARY_MAX_LE: u8 = 0xDF;
-/// READ BINARY lengths are case-2 commands: the four header bytes
-/// plus the Le byte.
-const CASE2_COMMAND_LEN: usize = 5;
-/// Class index in a raw command.
-const CLA_INDEX: usize = 0;
-/// Instruction index in a raw command.
-const INS_INDEX: usize = 1;
-/// P1 index in a raw command.
-const P1_INDEX: usize = 2;
-/// P2 index in a raw command.
-const P2_INDEX: usize = 3;
-/// Le index in a case-2 command.
-const LE_INDEX: usize = 4;
-/// P1 flag selecting the short-file-identifier offset form.
-const P1_SFI_FORM_FLAG: u8 = 0x80;
-/// P1 low bits carrying the offset high bits in the SFI form.
-const P1_SFI_OFFSET_HIGH_MASK: u8 = 0x07;
-/// Short-form Le byte meaning "all", 256 bytes.
-const LE_ALL_BYTES: usize = 256;
-/// Largest direct-form offset: fifteen bits.
-const DIRECT_OFFSET_MAX: u16 = 0x7FFF;
-/// Largest SFI-form offset: eleven bits.
-const SFI_OFFSET_MAX: u16 = 0x07FF;
-
-/// The command-header length in bytes.
-pub(crate) const HEADER_LEN: usize = 4;
-/// Length of a protected status word, in bytes.
-const STATUS_LEN: usize = 2;
-/// Length of the truncated message-authentication tag, in bytes.
-const MAC_LEN: usize = 8;
 
 /// A secure-messaging channel over a raw transport with an established
 /// PACE session.
@@ -122,96 +43,13 @@ pub struct SmTransport<T: CardTransport, O> {
     k_enc: Aes256Key,
     k_mac: Aes256Key,
     ssc: Ssc,
-    opened_by: O,
+    pub(super) opened_by: O,
     /// Set once an exchange fails authentication, framing, or transport
     /// after advancing the send-sequence counter. A poisoned channel
     /// refuses all further operations and refuses to hand back session
     /// keys through [`Self::into_parts`].
     poisoned: bool,
 }
-
-/// A failure from the secure-messaging layer.
-#[derive(Debug)]
-pub enum SmError<E> {
-    /// An adapter-level transport failure.
-    Transport(E),
-    /// A malformed command or response at a named point.
-    Malformed(&'static str),
-    /// The card's message-authentication tag did not match; the channel
-    /// is broken.
-    MacMismatch,
-    /// The response carried no secure-messaging protection. On an
-    /// established channel every response carries the protected status
-    /// object and the authentication object (ISO 7816-4; BSI TR-03110-3
-    /// section F); a response without them cannot be authenticated. The
-    /// enclosed status word is unauthenticated -- it may be exactly what
-    /// the card sent or exactly what an active attacker chose, and nothing
-    /// in the response distinguishes the two, so it must never be read as a
-    /// result. The only safe response is to abandon the channel.
-    Unprotected(StatusWord),
-    /// The channel was poisoned by an earlier authentication, framing,
-    /// or transport failure and cannot be reused.
-    Poisoned,
-    /// A wrapped command exceeded the short form.
-    CommandTooLong,
-}
-
-impl<E: core::fmt::Display> core::fmt::Display for SmError<E> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Transport(e) => write!(f, "SM transport: {e}"),
-            Self::Malformed(what) => write!(f, "SM: malformed {what}"),
-            Self::MacMismatch => f.write_str("SM: card authentication tag did not match"),
-            Self::Unprotected(_) => f.write_str("SM: response carried no authentication"),
-            Self::Poisoned => f.write_str("SM: channel poisoned after earlier failure"),
-            Self::CommandTooLong => f.write_str("SM: wrapped command exceeds the short form"),
-        }
-    }
-}
-
-impl<E: core::fmt::Debug + core::fmt::Display + 'static> core::error::Error for SmError<E> {}
-
-impl<E: TransportErrorExt> TransportErrorExt for SmError<E> {
-    fn kind(&self) -> TransportErrorKind {
-        match self {
-            Self::Transport(error) => error.kind(),
-            Self::Malformed(_) | Self::MacMismatch | Self::Unprotected(_) | Self::Poisoned => {
-                TransportErrorKind::ProtocolDesync
-            }
-            Self::CommandTooLong => TransportErrorKind::Backend,
-        }
-    }
-}
-
-/// Raw card transport recovered from a poisoned [`SmTransport`].
-///
-/// Returned as the `Err` variant of [`SmTransport::into_inner`] so callers
-/// cannot accidentally continue using a card whose secure-messaging state
-/// desynchronized or failed authentication without explicitly acknowledging
-/// the poisoned state (for example, to issue a power reset before discarding).
-pub struct PoisonedTransport<T>(T);
-
-impl<T> PoisonedTransport<T> {
-    /// Extract the underlying transport explicitly for cleanup or power reset.
-    #[must_use]
-    pub fn into_transport_for_reset(self) -> T {
-        self.0
-    }
-}
-
-impl<T> core::fmt::Debug for PoisonedTransport<T> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("PoisonedTransport(..)")
-    }
-}
-
-impl<T> core::fmt::Display for PoisonedTransport<T> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("secure-messaging channel was poisoned before transport release")
-    }
-}
-
-impl<T> core::error::Error for PoisonedTransport<T> {}
 
 impl<T: CardTransport, O> SmTransport<T, O> {
     /// Adopt the keys, counter and password proof from a completed PACE
@@ -308,7 +146,10 @@ impl<T: CardTransport, O> SmTransport<T, O> {
     /// returning its header and protected body. The command data, when
     /// present, is encrypted; the padded plaintext is held in a
     /// zeroizing buffer and wiped before return.
-    fn wrap(&mut self, plain: &[u8]) -> Result<(CommandHeader, Vec<u8>), SmError<T::Error>> {
+    pub(super) fn wrap(
+        &mut self,
+        plain: &[u8],
+    ) -> Result<(CommandHeader, Vec<u8>), SmError<T::Error>> {
         if self.poisoned {
             return Err(SmError::Poisoned);
         }
@@ -538,9 +379,7 @@ impl<T: CardTransport, O> SmTransport<T, O> {
         let [sw1, sw2] = sw.as_u16().to_be_bytes();
         Ok(TransportOutcome::Response(ResponseApdu { body, sw1, sw2 }))
     }
-}
 
-impl<T: CardTransport, O> SmTransport<T, O> {
     /// One protected exchange: wrap, transmit, authenticate.
     fn transmit_single(&mut self, plain: &[u8]) -> Result<TransportOutcome, SmError<T::Error>> {
         let (header, body) = self.wrap(plain)?;
@@ -595,142 +434,6 @@ impl<T: CardTransport, O> SmTransport<T, O> {
     }
 }
 
-/// Two case-2 wire reads covering one overlong READ BINARY span.
-type FragmentPair = ([u8; CASE2_COMMAND_LEN], [u8; CASE2_COMMAND_LEN]);
-
-/// Split a case-2 READ BINARY whose Le exceeds
-/// [`SM_READ_BINARY_MAX_LE`] into two wire reads covering the same
-/// span: a full first fragment plus the remainder. Every other
-/// command transmits as one exchange. An Le of zero reads all 256
-/// short-form bytes as a full fragment plus a 33-byte remainder.
-fn split_protected_read<E>(command: &[u8]) -> Result<Option<FragmentPair>, SmError<E>> {
-    if command.len() != CASE2_COMMAND_LEN || command[INS_INDEX] != ReadBinary::INS {
-        return Ok(None);
-    }
-    let le = command[LE_INDEX];
-    let total = if le == SM_LE_ANY {
-        LE_ALL_BYTES
-    } else {
-        usize::from(le)
-    };
-    let first_len = usize::from(SM_READ_BINARY_MAX_LE);
-    if total <= first_len {
-        return Ok(None);
-    }
-    let p1 = command[P1_INDEX];
-    let p2 = command[P2_INDEX];
-    let offset = if p1 & P1_SFI_FORM_FLAG == 0 {
-        (u16::from(p1) << u8::BITS) | u16::from(p2)
-    } else {
-        (u16::from(p1 & P1_SFI_OFFSET_HIGH_MASK) << u8::BITS) | u16::from(p2)
-    };
-    let ceiling = if p1 & P1_SFI_FORM_FLAG == 0 {
-        DIRECT_OFFSET_MAX
-    } else {
-        SFI_OFFSET_MAX
-    };
-    let second_offset = offset
-        .checked_add(u16::from(SM_READ_BINARY_MAX_LE))
-        .filter(|advanced| *advanced <= ceiling)
-        .ok_or(SmError::Malformed("fragmented read offset out of form"))?;
-    let second_le =
-        u8::try_from(total - first_len).map_err(|_| SmError::Malformed("fragment too long"))?;
-    let (second_p1, second_p2) = if p1 & P1_SFI_FORM_FLAG == 0 {
-        ((second_offset >> u8::BITS) as u8, second_offset as u8)
-    } else {
-        (
-            (p1 & !P1_SFI_OFFSET_HIGH_MASK)
-                | ((second_offset >> u8::BITS) as u8 & P1_SFI_OFFSET_HIGH_MASK),
-            second_offset as u8,
-        )
-    };
-    let class = command[CLA_INDEX];
-    Ok(Some((
-        [class, ReadBinary::INS, p1, p2, SM_READ_BINARY_MAX_LE],
-        [class, ReadBinary::INS, second_p1, second_p2, second_le],
-    )))
-}
-
-impl<T: CardTransport> SmTransport<T, OpenedByPin2> {
-    /// Spend the one PIN 2 presentation the handshake made on this
-    /// channel; the qualified-signature key it unlocks is the only
-    /// consumer.
-    ///
-    /// # Errors
-    ///
-    /// [`Pin2PresentationSpent`] when the presentation was already
-    /// spent; the card then needs a fresh VERIFY PIN 2 on the channel.
-    pub const fn spend_pin2_presentation(&mut self) -> Result<(), Pin2PresentationSpent> {
-        self.opened_by.spend()
-    }
-}
-
-/// The channel only a PACE handshake with the PUK opens: the PIN resets
-/// of `refineid_auth::PukPaceChannelOps` run on it.
-impl<T: CardTransport> refineid_auth::pace_channel::sealed::Sealed for SmTransport<T, OpenedByPuk> {}
-
-impl<T: CardTransport> PukPaceChannel for SmTransport<T, OpenedByPuk> {
-    fn puk_counter(&self) -> PinStatus {
-        self.opened_by.counter()
-    }
-
-    fn lower_puk_counter(&mut self, answer: ManageOutcome) {
-        self.opened_by.lower(answer);
-    }
-
-    fn mark_puk_counter_unanswered(&mut self) {
-        self.opened_by.mark_unanswered();
-    }
-}
-
-/// The channel only a PACE handshake with PIN 2 opens: the PIN 2
-/// presentation and the PIN 2 change of `refineid_auth::Pin2PaceChannelOps`
-/// run on it, floored on this record and never on a probe over secure
-/// messaging.
-impl<T: CardTransport> refineid_auth::pace_channel::sealed::Sealed
-    for SmTransport<T, OpenedByPin2>
-{
-}
-
-impl<T: CardTransport> Pin2PaceChannel for SmTransport<T, OpenedByPin2> {
-    fn pin2_counter(&self) -> PinStatus {
-        self.opened_by.counter()
-    }
-
-    fn settle_pin2_counter(&mut self, answer: VerifyOutcome) {
-        self.opened_by.settle(answer);
-    }
-
-    fn lower_pin2_counter(&mut self, answer: ManageOutcome) {
-        self.opened_by.lower(answer);
-    }
-
-    fn mark_pin2_counter_unanswered(&mut self) {
-        self.opened_by.mark_unanswered();
-    }
-}
-
-/// The channel only a PACE handshake with PIN 1 opens: the PIN 1 change
-/// of `refineid_auth::Pin1PaceChannelOps` runs on it.
-impl<T: CardTransport> refineid_auth::pace_channel::sealed::Sealed
-    for SmTransport<T, OpenedByPin1>
-{
-}
-
-impl<T: CardTransport> Pin1PaceChannel for SmTransport<T, OpenedByPin1> {
-    fn pin1_counter(&self) -> PinStatus {
-        self.opened_by.counter()
-    }
-
-    fn lower_pin1_counter(&mut self, answer: ManageOutcome) {
-        self.opened_by.lower(answer);
-    }
-
-    fn mark_pin1_counter_unanswered(&mut self) {
-        self.opened_by.mark_unanswered();
-    }
-}
-
 impl<T: CardTransport, O> CardTransport for SmTransport<T, O> {
     type Error = SmError<T::Error>;
 
@@ -770,70 +473,3 @@ impl<T: CardTransport, O> CardTransport for SmTransport<T, O> {
         self.finish(raw)
     }
 }
-
-/// ISO 7816-4 padding: append the marker, then filler to the next block
-/// boundary. Padding is never empty.
-pub(crate) fn iso7816_4_pad(data: &[u8]) -> Vec<u8> {
-    let full_blocks = data.len().div_euclid(AES_BLOCK);
-    let capacity = full_blocks.saturating_add(1).saturating_mul(AES_BLOCK);
-    let mut out = Vec::with_capacity(capacity);
-    out.extend_from_slice(data);
-    out.push(PAD_MARKER);
-    while !out.len().is_multiple_of(AES_BLOCK) {
-        out.push(PAD_FILLER);
-    }
-    out
-}
-
-/// Inverse of [`iso7816_4_pad`]: strip trailing [`PAD_FILLER`] octets
-/// and the mandatory [`PAD_MARKER`]. Returns `None` on empty input,
-/// non-block length, missing marker, or padding exceeding one cipher
-/// block.
-pub(crate) fn iso7816_4_unpad(data: &[u8]) -> Option<Vec<u8>> {
-    if data.is_empty() || !data.len().is_multiple_of(AES_BLOCK) {
-        return None;
-    }
-    let trailing_filler = data
-        .iter()
-        .rev()
-        .take_while(|&&byte| byte == PAD_FILLER)
-        .count();
-    let pad_len = trailing_filler.checked_add(1)?;
-    if pad_len > AES_BLOCK {
-        return None;
-    }
-    let marker_pos = data.len().checked_sub(pad_len)?;
-    if data.get(marker_pos) != Some(&PAD_MARKER) {
-        return None;
-    }
-    Some(data[..marker_pos].to_vec())
-}
-
-/// Decode a short-form APDU into its data field and optional
-/// expected-length byte. `None` when the length does not match a
-/// short-form case.
-fn decode_short_apdu(apdu: &[u8]) -> Option<(&[u8], Option<u8>)> {
-    let case_1_len = HEADER_LEN;
-    let case_2_len = HEADER_LEN + 1;
-    if apdu.len() == case_1_len {
-        return Some((&[], None));
-    }
-    if apdu.len() == case_2_len {
-        return apdu.get(HEADER_LEN).map(|&le| (&[][..], Some(le)));
-    }
-    let lc = usize::from(*apdu.get(HEADER_LEN)?);
-    let body_start = HEADER_LEN + 1;
-    let body_end = body_start.checked_add(lc)?;
-    let data = apdu.get(body_start..body_end)?;
-    if apdu.len() == body_end {
-        Some((data, None))
-    } else if apdu.len() == body_end.checked_add(1)? {
-        let le = *apdu.get(body_end)?;
-        Some((data, Some(le)))
-    } else {
-        None
-    }
-}
-
-#[cfg(test)]
-mod tests;

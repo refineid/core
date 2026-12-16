@@ -4,7 +4,7 @@ error[E0599]: the method `reset_pin1_after_puk_pace` exists for mutable referenc
 6 |     let _ = channel.reset_pin1_after_puk_pace(l, new, ChannelProof::PaceHandshake);
   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^ method cannot be called on `&mut SmTransport<T, OpenedByCan>` due to unsatisfied trait bounds
   |
- ::: src/secure_messaging.rs
+ ::: src/secure_messaging/transport.rs
   |
   | pub struct SmTransport<T: CardTransport, O> {
   | ------------------------------------------- doesn't satisfy `SmTransport<T, OpenedByCan>: PukPaceChannelOps` or `SmTransport<T, OpenedByCan>: PukPaceChannel`
@@ -21,7 +21,7 @@ error[E0599]: the method `reset_pin1_after_puk_pace` exists for mutable referenc
 10 |     let _ = channel.reset_pin1_after_puk_pace(l, new, ChannelProof::PaceHandshake);
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-  ::: src/secure_messaging.rs
+  ::: src/secure_messaging/transport.rs
    |
    | pub struct SmTransport<T: CardTransport, O> {
    | ------------------------------------------- doesn't satisfy `SmTransport<T, OpenedByPin1>: PukPaceChannelOps` or `SmTransport<T, OpenedByPin1>: PukPaceChannel`
@@ -38,7 +38,7 @@ error[E0599]: the method `reset_pin1_after_puk_pace` exists for mutable referenc
 14 |     let _ = channel.reset_pin1_after_puk_pace(l, new, ChannelProof::PaceHandshake);
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-  ::: src/secure_messaging.rs
+  ::: src/secure_messaging/transport.rs
    |
    | pub struct SmTransport<T: CardTransport, O> {
    | ------------------------------------------- doesn't satisfy `SmTransport<T, OpenedByPin2>: PukPaceChannelOps` or `SmTransport<T, OpenedByPin2>: PukPaceChannel`
