@@ -24,42 +24,26 @@
 //! [`refineid_ber`] rather than a general X.509 parser, so no dependency
 //! is added.
 
-use refineid_ber::{BerError, BerTlvAny};
+mod der;
 
-/// ASN.1 universal tag for SEQUENCE (constructed).
-const TAG_SEQUENCE: u16 = 0x30;
-/// ASN.1 universal tag for INTEGER.
-const TAG_INTEGER: u16 = 0x02;
-/// ASN.1 universal tag for BIT STRING.
-const TAG_BIT_STRING: u16 = 0x03;
-/// ASN.1 universal tag for OBJECT IDENTIFIER.
-const TAG_OID: u16 = 0x06;
-/// ASN.1 universal tag for NULL: the rsaEncryption parameters.
-const TAG_NULL: u16 = 0x05;
-/// ASN.1 context-specific `[0]` constructed tag: the explicit TBS version.
-const TAG_VERSION: u16 = 0xA0;
+use const_oid::ObjectIdentifier;
+use refineid_ber::{BerError, BerTag, BitString, Integer, Oid, Sequence};
 
-/// Object identifier `rsaEncryption` (1.2.840.113549.1.1.1), DER value.
-const OID_RSA_ENCRYPTION_ID: const_oid::ObjectIdentifier =
-    const_oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
-const OID_RSA_ENCRYPTION: &[u8] = OID_RSA_ENCRYPTION_ID.as_bytes();
-/// Object identifier `id-RSASSA-PSS` (1.2.840.113549.1.1.10), DER value.
-const OID_RSASSA_PSS_ID: const_oid::ObjectIdentifier =
-    const_oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.10");
-const OID_RSASSA_PSS: &[u8] = OID_RSASSA_PSS_ID.as_bytes();
-/// Object identifier `id-ecPublicKey` (1.2.840.10045.2.1), DER value.
-const OID_EC_PUBLIC_KEY_ID: const_oid::ObjectIdentifier =
-    const_oid::ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
-const OID_EC_PUBLIC_KEY: &[u8] = OID_EC_PUBLIC_KEY_ID.as_bytes();
-/// Object identifier `secp384r1` (1.3.132.0.34), DER value.
-const OID_SECP384R1_ID: const_oid::ObjectIdentifier =
-    const_oid::ObjectIdentifier::new_unwrap("1.3.132.0.34");
-const OID_SECP384R1: &[u8] = OID_SECP384R1_ID.as_bytes();
-/// Object identifier `prime256v1` / `secp256r1` (1.2.840.10045.3.1.7),
-/// DER value.
-const OID_PRIME256V1_ID: const_oid::ObjectIdentifier =
-    const_oid::ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
-const OID_PRIME256V1: &[u8] = OID_PRIME256V1_ID.as_bytes();
+use der::{
+    DerElement, ExplicitVersionTag, NullTag, UnusedBits, child_any_with_bytes, child_typed,
+    expect_children, first_child_bytes, parse_exact_typed, positive_integer_magnitude,
+};
+
+/// Object identifier `rsaEncryption` (1.2.840.113549.1.1.1).
+const OID_RSA_ENCRYPTION: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
+/// Object identifier `id-RSASSA-PSS` (1.2.840.113549.1.1.10).
+const OID_RSASSA_PSS: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.10");
+/// Object identifier `id-ecPublicKey` (1.2.840.10045.2.1).
+const OID_EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
+/// Object identifier `secp384r1` (1.3.132.0.34).
+const OID_SECP384R1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
+/// Object identifier `prime256v1` / `secp256r1` (1.2.840.10045.3.1.7).
+const OID_PRIME256V1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
 
 /// SubjectPublicKeyInfo index among the TBSCertificate fields when the
 /// explicit version is present: version, serial, signature, issuer,
@@ -73,11 +57,11 @@ const SPKI_INDEX_NO_VERSION: usize = 5;
 const SPKI_FIELDS: usize = 2;
 /// A PKCS#1 RSAPublicKey is exactly two INTEGERs: modulus and exponent.
 const RSA_PUBLIC_KEY_FIELDS: usize = 2;
+/// `AlgorithmIdentifier` with OID only (parameters absent).
+const ALG_ID_OID_ONLY: usize = 1;
+/// `AlgorithmIdentifier` with OID and one parameters field.
+const ALG_ID_WITH_PARAMS: usize = 2;
 
-/// The high bit of a DER INTEGER's leading byte: set, it would read as a
-/// sign, so the canonical encoding pads a positive integer with one zero
-/// byte (X.690 section 8.3).
-const INTEGER_HIGH_BIT: u8 = 0x80;
 /// The SEC1 uncompressed-point form indicator opening an EC subjectPublicKey
 /// (SEC1 section 2.3.3; RFC 5480 section 2.2).
 const SEC1_UNCOMPRESSED: u8 = 0x04;
@@ -105,11 +89,11 @@ impl EcCurve {
         }
     }
 
-    /// The named-curve object identifier, DER value.
-    const fn oid(self) -> &'static [u8] {
+    /// The named-curve object identifier.
+    const fn oid(self) -> &'static ObjectIdentifier {
         match self {
-            Self::P256 => OID_PRIME256V1,
-            Self::P384 => OID_SECP384R1,
+            Self::P256 => &OID_PRIME256V1,
+            Self::P384 => &OID_SECP384R1,
         }
     }
 }
@@ -203,7 +187,7 @@ enum RsaKeyAlgorithm {
     /// `id-RSASSA-PSS` (RFC 4055 section 3.1), retaining any DER-encoded
     /// `RSASSA-PSS-params` SEQUENCE verbatim so PSS restrictions are never
     /// downgraded to `rsaEncryption` on re-serialization.
-    RsassaPss { parameters_der: Option<Vec<u8>> },
+    RsassaPss { parameters: Option<DerElement> },
 }
 
 /// A validated RSA public key: its modulus, public exponent, and SPKI
@@ -234,12 +218,10 @@ impl RsaPublicKey {
         rsa_public_key_der: &[u8],
         algorithm: RsaKeyAlgorithm,
     ) -> Result<Self, X509Error> {
-        let rsa_public_key = sequence(rsa_public_key_der)?;
+        let rsa_public_key = parse_exact_typed::<Sequence>(rsa_public_key_der)?;
         expect_children(rsa_public_key.value(), RSA_PUBLIC_KEY_FIELDS)?;
-        let modulus = child(rsa_public_key.value(), 0)?;
-        expect_tag(modulus, TAG_INTEGER)?;
-        let exponent = child(rsa_public_key.value(), 1)?;
-        expect_tag(exponent, TAG_INTEGER)?;
+        let modulus = child_typed::<Integer>(rsa_public_key.value(), 0)?;
+        let exponent = child_typed::<Integer>(rsa_public_key.value(), 1)?;
         Ok(Self {
             modulus: RsaModulus::reconstruct(modulus.value())?,
             exponent: RsaPublicExponent::reconstruct(exponent.value())?,
@@ -349,75 +331,64 @@ impl PublicKey {
     ///
     /// [`X509Error::Ber`] when a length exceeds the encoder's range.
     pub fn to_spki_der(&self) -> Result<Vec<u8>, X509Error> {
-        match self {
+        let spki = match self {
             Self::Rsa(rsa) => {
-                let modulus = der_integer(rsa.modulus().as_bytes())?;
-                let exponent = der_integer(rsa.exponent().as_bytes())?;
-                let mut rsa_public_key_value = modulus;
-                rsa_public_key_value.extend_from_slice(&exponent);
-                let rsa_public_key = encode(TAG_SEQUENCE, &rsa_public_key_value)?;
+                let modulus = DerElement::positive_integer(rsa.modulus().as_bytes())?;
+                let exponent = DerElement::positive_integer(rsa.exponent().as_bytes())?;
+                let rsa_public_key = DerElement::sequence(&[&modulus, &exponent])?;
+                let key_bits = DerElement::bit_string(UnusedBits::ZERO, rsa_public_key.as_bytes())?;
 
-                let mut bit_string = vec![0];
-                bit_string.extend_from_slice(&rsa_public_key);
-
-                let algorithm_value = match &rsa.algorithm {
+                let algorithm = match &rsa.algorithm {
                     RsaKeyAlgorithm::RsaEncryption => {
-                        let mut value = encode(TAG_OID, OID_RSA_ENCRYPTION)?;
-                        value.extend_from_slice(&encode(TAG_NULL, &[])?);
-                        value
+                        let oid = DerElement::oid(&OID_RSA_ENCRYPTION)?;
+                        let null = DerElement::null()?;
+                        DerElement::sequence(&[&oid, &null])?
                     }
-                    RsaKeyAlgorithm::RsassaPss { parameters_der } => {
-                        let mut value = encode(TAG_OID, OID_RSASSA_PSS)?;
-                        if let Some(params) = parameters_der {
-                            value.extend_from_slice(params);
+                    RsaKeyAlgorithm::RsassaPss { parameters } => {
+                        let oid = DerElement::oid(&OID_RSASSA_PSS)?;
+                        match parameters {
+                            Some(params) => DerElement::sequence(&[&oid, params])?,
+                            None => DerElement::sequence(&[&oid])?,
                         }
-                        value
                     }
                 };
-                let algorithm = encode(TAG_SEQUENCE, &algorithm_value)?;
-
-                let mut spki_value = algorithm;
-                spki_value.extend_from_slice(&encode(TAG_BIT_STRING, &bit_string)?);
-                encode(TAG_SEQUENCE, &spki_value)
+                DerElement::sequence(&[&algorithm, &key_bits])?
             }
             Self::Ecdsa(ec) => {
-                let mut algorithm_value = encode(TAG_OID, OID_EC_PUBLIC_KEY)?;
-                algorithm_value.extend_from_slice(&encode(TAG_OID, ec.curve().oid())?);
-                let algorithm = encode(TAG_SEQUENCE, &algorithm_value)?;
+                let alg_oid = DerElement::oid(&OID_EC_PUBLIC_KEY)?;
+                let curve_oid = DerElement::oid(ec.curve().oid())?;
+                let algorithm = DerElement::sequence(&[&alg_oid, &curve_oid])?;
 
-                let mut bit_string = vec![0, SEC1_UNCOMPRESSED];
-                bit_string.extend_from_slice(ec.x());
-                bit_string.extend_from_slice(ec.y());
+                let mut point = Vec::with_capacity(1 + ec.x().len() + ec.y().len());
+                point.push(SEC1_UNCOMPRESSED);
+                point.extend_from_slice(ec.x());
+                point.extend_from_slice(ec.y());
+                let key_bits = DerElement::bit_string(UnusedBits::ZERO, &point)?;
 
-                let mut spki_value = algorithm;
-                spki_value.extend_from_slice(&encode(TAG_BIT_STRING, &bit_string)?);
-                encode(TAG_SEQUENCE, &spki_value)
+                DerElement::sequence(&[&algorithm, &key_bits])?
             }
-        }
+        };
+        Ok(spki.into_bytes())
     }
 
     /// Deconstruct one certificate DER to its SubjectPublicKeyInfo and
     /// reconstruct the typed key.
     fn reconstruct(certificate_der: &[u8]) -> Result<Self, X509Error> {
-        let certificate = sequence(certificate_der)?;
-        let tbs = sequence(first_child_bytes(certificate.value())?)?;
+        let certificate = parse_exact_typed::<Sequence>(certificate_der)?;
+        let tbs = parse_exact_typed::<Sequence>(first_child_bytes(certificate.value())?)?;
 
-        let (first, _) = child_with_bytes(tbs.value(), 0)?;
-        let spki_index = if first.tag() == TAG_VERSION {
+        let (first, _) = child_any_with_bytes(tbs.value(), 0)?;
+        let spki_index = if first.tag() == ExplicitVersionTag::TAG {
             SPKI_INDEX_WITH_VERSION
         } else {
             SPKI_INDEX_NO_VERSION
         };
-        let spki = child(tbs.value(), spki_index)?;
-        expect_tag(spki, TAG_SEQUENCE)?;
+        let spki = child_typed::<Sequence>(tbs.value(), spki_index)?;
         expect_children(spki.value(), SPKI_FIELDS)?;
 
-        let algorithm = child(spki.value(), 0)?;
-        expect_tag(algorithm, TAG_SEQUENCE)?;
-        let subject_public_key = child(spki.value(), 1)?;
-        expect_tag(subject_public_key, TAG_BIT_STRING)?;
-        let algorithm_oid = child(algorithm.value(), 0)?;
-        expect_tag(algorithm_oid, TAG_OID)?;
+        let algorithm = child_typed::<Sequence>(spki.value(), 0)?;
+        let subject_public_key = child_typed::<BitString>(spki.value(), 1)?;
+        let algorithm_oid = child_typed::<Oid>(algorithm.value(), 0)?;
         let oid = algorithm_oid.value();
 
         // The BIT STRING opens with its unused-bits count; a key's is zero.
@@ -425,21 +396,16 @@ impl PublicKey {
             .value()
             .split_first()
             .ok_or(X509Error::Malformed("empty subjectPublicKey bit string"))?;
-        if unused_bits != 0 {
+        if unused_bits != UnusedBits::ZERO.as_u8() {
             return Err(X509Error::Malformed("subjectPublicKey with unused bits"));
         }
 
-        /// `AlgorithmIdentifier` with OID only (parameters absent).
-        const ALG_ID_OID_ONLY: usize = 1;
-        /// `AlgorithmIdentifier` with OID and one parameters field.
-        const ALG_ID_WITH_PARAMS: usize = 2;
-
-        if oid == OID_RSA_ENCRYPTION {
+        if oid == OID_RSA_ENCRYPTION.as_bytes() {
             // RFC 3279 sec.2.3.1: rsaEncryption parameters MUST be NULL
             // (or absent in legacy encodings), with no trailing fields.
-            if let Ok(parameters) = child(algorithm.value(), 1) {
+            if child_any_with_bytes(algorithm.value(), 1).is_ok() {
                 expect_children(algorithm.value(), ALG_ID_WITH_PARAMS)?;
-                expect_tag(parameters, TAG_NULL)?;
+                let parameters = child_typed::<NullTag>(algorithm.value(), 1)?;
                 if !parameters.value().is_empty() {
                     return Err(X509Error::Malformed(
                         "non-empty rsaEncryption NULL parameter",
@@ -453,165 +419,35 @@ impl PublicKey {
                 RsaKeyAlgorithm::RsaEncryption,
             )?));
         }
-        if oid == OID_RSASSA_PSS {
+        if oid == OID_RSASSA_PSS.as_bytes() {
             // RFC 4055 sec.3.1: RSASSA-PSS parameters are optional; when
             // present they are a single RSASSA-PSS-params SEQUENCE.
-            let parameters_der =
-                if let Ok((parameters, raw)) = child_with_bytes(algorithm.value(), 1) {
-                    expect_children(algorithm.value(), ALG_ID_WITH_PARAMS)?;
-                    expect_tag(parameters, TAG_SEQUENCE)?;
-                    Some(raw.to_vec())
-                } else {
-                    expect_children(algorithm.value(), ALG_ID_OID_ONLY)?;
-                    None
-                };
+            let parameters = if let Ok((params, raw)) = child_any_with_bytes(algorithm.value(), 1) {
+                expect_children(algorithm.value(), ALG_ID_WITH_PARAMS)?;
+                let _ = params
+                    .expect::<Sequence>()
+                    .map_err(|_mismatch| X509Error::Malformed("unexpected tag"))?;
+                Some(DerElement::from_validated_der(raw.to_vec()))
+            } else {
+                expect_children(algorithm.value(), ALG_ID_OID_ONLY)?;
+                None
+            };
             return Ok(Self::Rsa(RsaPublicKey::reconstruct(
                 key_bytes,
-                RsaKeyAlgorithm::RsassaPss { parameters_der },
+                RsaKeyAlgorithm::RsassaPss { parameters },
             )?));
         }
-        if oid == OID_EC_PUBLIC_KEY {
+        if oid == OID_EC_PUBLIC_KEY.as_bytes() {
             expect_children(algorithm.value(), ALG_ID_WITH_PARAMS)?;
-            let parameters = child(algorithm.value(), 1)?;
-            expect_tag(parameters, TAG_OID)?;
+            let parameters = child_typed::<Oid>(algorithm.value(), 1)?;
             let curve = match parameters.value() {
-                value if value == OID_SECP384R1 => EcCurve::P384,
-                value if value == OID_PRIME256V1 => EcCurve::P256,
+                value if value == OID_SECP384R1.as_bytes() => EcCurve::P384,
+                value if value == OID_PRIME256V1.as_bytes() => EcCurve::P256,
                 _ => return Err(X509Error::UnsupportedCurve),
             };
             return Ok(Self::Ecdsa(EcPublicKey::reconstruct(curve, key_bytes)?));
         }
         Err(X509Error::UnsupportedAlgorithm)
-    }
-}
-
-/// The big-endian magnitude of a DER INTEGER that must be a positive,
-/// canonically encoded value -- as every RSA key component is.
-///
-/// X.690 section 8.3 admits a leading zero byte only as a sign pad before a
-/// byte whose high bit is set; a redundant pad is non-minimal, and a high
-/// bit without the pad is a negative two's-complement value, not an RSA
-/// key component. Any of those is rejected rather than reinterpreted, so
-/// the returned magnitude is minimal and its leading byte is non-zero.
-fn positive_integer_magnitude(integer_value: &[u8]) -> Result<&[u8], X509Error> {
-    match integer_value {
-        [] => Err(X509Error::InvalidKey("empty RSA integer")),
-        [0, rest @ ..]
-            if rest
-                .first()
-                .is_some_and(|&byte| byte & INTEGER_HIGH_BIT != 0) =>
-        {
-            Ok(rest)
-        }
-        [0, ..] => Err(X509Error::InvalidKey("non-minimal RSA integer")),
-        [first, ..] if first & INTEGER_HIGH_BIT != 0 => {
-            Err(X509Error::InvalidKey("negative RSA integer"))
-        }
-        _ => Ok(integer_value),
-    }
-}
-
-/// Encode a magnitude as a DER INTEGER, re-inserting the sign-pad byte
-/// when the leading byte's high bit is set (X.690 section 8.3).
-fn der_integer(magnitude: &[u8]) -> Result<Vec<u8>, X509Error> {
-    let mut value = Vec::with_capacity(magnitude.len() + 1);
-    if magnitude
-        .first()
-        .is_some_and(|&top| top & INTEGER_HIGH_BIT != 0)
-    {
-        value.push(0);
-    }
-    value.extend_from_slice(magnitude);
-    encode(TAG_INTEGER, &value)
-}
-
-/// Encode one TLV with the crate's BER encoder.
-fn encode(tag: u16, value: &[u8]) -> Result<Vec<u8>, X509Error> {
-    let tag = u8::try_from(tag).map_err(|_error| X509Error::Malformed("tag exceeds one byte"))?;
-    refineid_ber::tlv(tag, value)
-        .map_err(|_too_large| X509Error::Malformed("value exceeds the encoder length"))
-}
-
-/// Parse `bytes` as exactly one definite-length TLV that consumes all of
-/// `bytes`, so a value followed by trailing bytes is rejected rather than
-/// silently truncated to its first element.
-fn single_tlv(bytes: &[u8]) -> Result<BerTlvAny<'_>, X509Error> {
-    let tlv = BerTlvAny::parse(bytes).map_err(X509Error::Ber)?;
-    if tlv.size() != bytes.len() {
-        return Err(X509Error::Malformed("trailing bytes after value"));
-    }
-    Ok(tlv)
-}
-
-/// Parse `bytes` as a single SEQUENCE that consumes all of `bytes`.
-fn sequence(bytes: &[u8]) -> Result<BerTlvAny<'_>, X509Error> {
-    let tlv = single_tlv(bytes)?;
-    expect_tag(tlv, TAG_SEQUENCE)?;
-    Ok(tlv)
-}
-
-/// Require a constructed value to hold exactly `count` children and nothing
-/// else -- no missing child, no extra child, no trailing bytes. A
-/// fixed-arity structure (a SubjectPublicKeyInfo, an RSAPublicKey) is that
-/// many fields and no more.
-fn expect_children(value: &[u8], count: usize) -> Result<(), X509Error> {
-    let mut cursor = 0;
-    for _ in 0..count {
-        let rest = value.get(cursor..).ok_or(X509Error::Malformed(
-            "fewer children than the structure requires",
-        ))?;
-        let field = BerTlvAny::parse(rest).map_err(X509Error::Ber)?;
-        cursor = cursor
-            .checked_add(field.size())
-            .ok_or(X509Error::Malformed("length overflow"))?;
-    }
-    if cursor != value.len() {
-        return Err(X509Error::Malformed("extra children after the structure"));
-    }
-    Ok(())
-}
-
-/// The full byte span of the first child of a constructed value.
-fn first_child_bytes(value: &[u8]) -> Result<&[u8], X509Error> {
-    let (_, bytes) = child_with_bytes(value, 0)?;
-    Ok(bytes)
-}
-
-/// The `index`-th child TLV of a constructed value.
-fn child(value: &[u8], index: usize) -> Result<BerTlvAny<'_>, X509Error> {
-    let (tlv, _) = child_with_bytes(value, index)?;
-    Ok(tlv)
-}
-
-/// The `index`-th child TLV of a constructed value, together with the
-/// exact bytes it occupies, walking the definite-length encodings.
-fn child_with_bytes(value: &[u8], index: usize) -> Result<(BerTlvAny<'_>, &[u8]), X509Error> {
-    let mut cursor = 0;
-    for _ in 0..index {
-        let rest = value
-            .get(cursor..)
-            .ok_or(X509Error::Malformed("child index past end"))?;
-        let field = BerTlvAny::parse(rest).map_err(X509Error::Ber)?;
-        cursor = cursor
-            .checked_add(field.size())
-            .ok_or(X509Error::Malformed("length overflow"))?;
-    }
-    let rest = value
-        .get(cursor..)
-        .ok_or(X509Error::Malformed("child index past end"))?;
-    let field = BerTlvAny::parse(rest).map_err(X509Error::Ber)?;
-    let bytes = rest
-        .get(..field.size())
-        .ok_or(X509Error::Malformed("child length past end"))?;
-    Ok((field, bytes))
-}
-
-/// Require a parsed TLV to carry `tag`.
-fn expect_tag(tlv: BerTlvAny<'_>, tag: u16) -> Result<(), X509Error> {
-    if tlv.tag() == tag {
-        Ok(())
-    } else {
-        Err(X509Error::Malformed("unexpected tag"))
     }
 }
 

@@ -86,6 +86,5 @@
   "crates/remote/src/lib.rs": 590,
   "crates/scs/src/document.rs": 563,
   "crates/sign/src/lib.rs": 1091,
-  "crates/sign/tests/sign_flow.rs": 1440,
-  "crates/x509/src/lib.rs": 651
+  "crates/sign/tests/sign_flow.rs": 1440
 }
