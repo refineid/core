@@ -1,0 +1,18 @@
+//! Closed RAPP operation registry.
+//!
+//! Requests describe user-visible authorization goals. They never contain a
+//! raw APDU or CAN/PIN/PUK value; card credentials are collected and retained
+//! by the authorizer endpoint.
+
+mod definition;
+mod request;
+mod types;
+
+pub use definition::{CardOperation, ContainedFiles};
+pub use request::{
+    DEFAULT_OPERATION_LIFETIME_MS, OperationRequest, OperationRequestRefusal, RequestError,
+};
+pub use types::{
+    CardIdentity, CardInspection, CardKeyProfile, CardOperationError, CardOperationResult,
+    CertificateKind, CredentialKind, SignatureAlgorithm,
+};

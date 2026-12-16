@@ -16,6 +16,7 @@ mod authorization;
 #[cfg(feature = "bindings")]
 pub mod bindings;
 pub mod ble_sar;
+mod card_operation;
 pub mod cpace;
 mod crypto;
 mod display_name;
