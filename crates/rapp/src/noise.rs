@@ -25,6 +25,12 @@ pub const KK_HANDSHAKE_MESSAGE_SIZE: usize = X25519_KEY_SIZE + NOISE_TAG_SIZE;
 /// Nonce zero-prefix length in bytes for ChaCha20Poly1305 in Noise.
 const NONCE_ZERO_PREFIX_LEN: usize = 4;
 
+/// Symmetric cipher key length in bytes (ChaCha20-Poly1305).
+const NOISE_KEY_SIZE: usize = 32;
+
+/// Hash and chaining-key length in bytes (SHA-512).
+const NOISE_HASH_SIZE: usize = 64;
+
 /// Single cipher state holding a 32-byte key and 64-bit sequence counter.
 #[derive(Default)]
 pub struct NoiseCipherState {
@@ -193,9 +199,8 @@ impl NoiseSymmetricState {
         mac2.update(&[2]);
         let output2 = mac2.finalize().into_bytes();
 
-        let out1: [u8; 64] = output1.into();
-        let mut out2 = [0u8; 32];
-        out2.copy_from_slice(&output2[..32]);
+        let out1: [u8; NOISE_HASH_SIZE] = output1.into();
+        let out2: [u8; NOISE_KEY_SIZE] = core::array::from_fn(|i| output2[i]);
         (out1, out2)
     }
 
@@ -228,24 +233,10 @@ impl NoiseSymmetricState {
 
     /// Split chaining key into two transport cipher keys: `(c1, c2) = HKDF(ck, zerolen, 2)`.
     #[must_use]
-    pub fn split(&self) -> ([u8; 32], [u8; 32]) {
-        let mut temp_mac = crate::cpace::hmac_sha512(&self.chaining_key);
-        temp_mac.update(&[]);
-        let temp_key = temp_mac.finalize().into_bytes();
-
-        let mut mac1 = crate::cpace::hmac_sha512(&temp_key);
-        mac1.update(&[1]);
-        let output1 = mac1.finalize().into_bytes();
-
-        let mut mac2 = crate::cpace::hmac_sha512(&temp_key);
-        mac2.update(&output1);
-        mac2.update(&[2]);
-        let output2 = mac2.finalize().into_bytes();
-
-        let mut c1 = [0u8; 32];
-        c1.copy_from_slice(&output1[..32]);
-        let mut c2 = [0u8; 32];
-        c2.copy_from_slice(&output2[..32]);
+    pub fn split(&self) -> ([u8; NOISE_KEY_SIZE], [u8; NOISE_KEY_SIZE]) {
+        let (out1, c2) = Self::derive_2(&self.chaining_key, &[]);
+        let out1 = Zeroizing::new(out1);
+        let c1: [u8; NOISE_KEY_SIZE] = core::array::from_fn(|i| out1[i]);
         (c1, c2)
     }
 }

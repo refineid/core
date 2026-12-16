@@ -415,17 +415,21 @@ pub fn hkdf_extract_sha512(salt: &[u8], ikm: &[u8]) -> [u8; CPACE_PRK_SIZE] {
     mac.finalize().into_bytes().into()
 }
 
+/// Length in bytes of a single-block HKDF-Expand-SHA512 output key.
+const HKDF_EXPAND_KEY_SIZE: usize = 32;
+
 /// HKDF-Expand-SHA512 for a single 32-byte output block (N=1) per RFC 5869 Section 2.3:
 /// `OKM = HMAC-SHA512(PRK, info || 0x01)[..32]`.
 #[must_use]
-pub fn hkdf_expand_sha512_32(prk: &[u8; CPACE_PRK_SIZE], info: &[u8]) -> [u8; 32] {
+pub fn hkdf_expand_sha512_32(
+    prk: &[u8; CPACE_PRK_SIZE],
+    info: &[u8],
+) -> [u8; HKDF_EXPAND_KEY_SIZE] {
     let mut mac = hmac_sha512(prk);
     mac.update(info);
     mac.update(&[1u8]);
     let result = mac.finalize().into_bytes();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&result[..32]);
-    out
+    core::array::from_fn(|i| result[i])
 }
 
 /// Computes a 32-byte mutual confirmation tag (FIRST32 of HMAC-SHA-512) per RAPP v26.11.8 §6.1.3:
