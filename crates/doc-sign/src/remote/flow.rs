@@ -1,0 +1,389 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+//! Signing flow for documents signed through the paired phone's card.
+
+use refineid_cms::x509::{
+    EcCurve, MessageSignatureAlgorithm, OwnedCert, PublicKeyAlgorithm, extract_key_usage,
+};
+use refineid_remote::{DigestHash, RemoteKeyProfile, SignatureRequest, SignatureScheme};
+
+use crate::cades::SignatureAlgorithm;
+use crate::digest::Sha256;
+use crate::document::{self, DocumentPlan};
+use crate::service::{
+    LocalVerifyOutcome, SignErrorKind, SignOutput, SignReport, SignSlot, SigningDevice,
+    document_signer, ensure_visible_signature_format, finish_document, load_data_objects,
+    verify_against_certificate,
+};
+
+use super::types::{
+    ContainedFiles, DocumentName, PhoneCertificateError, PhoneDocument, PhoneDocumentOutcome,
+    PhoneSignOptions, PhoneSigningBatch, RemoteSigner, UnvalidatedPhoneCertificate,
+    UnvalidatedPhoneSignature,
+};
+
+/// Modulus width of the RAPP key profile `rsa_2048` (section 9.2).
+const RSA_2048_MODULUS_BITS: usize = 2048;
+/// Modulus width of the RAPP key profile `rsa_3072` (section 9.2).
+const RSA_3072_MODULUS_BITS: usize = 3072;
+
+/// The paired phone's certificate, checked: a qualified-signature
+/// certificate whose key has a RAPP key profile.
+pub(super) struct PhoneSignatureCertificate {
+    /// The certificate.
+    cert: OwnedCert,
+    /// Its key's RAPP profile.
+    key_profile: RemoteKeyProfile,
+}
+
+impl PhoneSignatureCertificate {
+    /// Parse and check the phone's answer.
+    pub(super) fn from_phone(
+        unvalidated: UnvalidatedPhoneCertificate,
+    ) -> Result<Self, SignErrorKind> {
+        let cert = OwnedCert::from_der(&unvalidated.0).map_err(|e| {
+            SignErrorKind::PhoneCertificate(PhoneCertificateError::Unparseable(e.to_string()))
+        })?;
+        let view = cert.view();
+        let non_repudiation = view
+            .extensions
+            .and_then(extract_key_usage)
+            .is_some_and(|usage| usage.non_repudiation);
+        if !non_repudiation {
+            return Err(SignErrorKind::PhoneCertificate(
+                PhoneCertificateError::NotQualifiedSignature,
+            ));
+        }
+        let key_profile = match view.spki.algorithm() {
+            PublicKeyAlgorithm::Rsa {
+                modulus_bits: RSA_2048_MODULUS_BITS,
+            } => RemoteKeyProfile::Rsa2048,
+            PublicKeyAlgorithm::Rsa {
+                modulus_bits: RSA_3072_MODULUS_BITS,
+            } => RemoteKeyProfile::Rsa3072,
+            PublicKeyAlgorithm::Ec(EcCurve::Secp384r1) => RemoteKeyProfile::EcdsaP384,
+            PublicKeyAlgorithm::Rsa { .. }
+            | PublicKeyAlgorithm::Ec(_)
+            | PublicKeyAlgorithm::Other => {
+                return Err(SignErrorKind::PhoneCertificate(
+                    PhoneCertificateError::UnsupportedKey,
+                ));
+            }
+        };
+        Ok(Self { cert, key_profile })
+    }
+}
+
+/// The signature scheme the card computes for a format's signature
+/// algorithm, and the verifier that checks the card's answer in the
+/// RAPP section 9.2 wire format.
+const fn phone_scheme(
+    algorithm: SignatureAlgorithm,
+) -> (SignatureScheme, MessageSignatureAlgorithm) {
+    match algorithm {
+        SignatureAlgorithm::RsaPkcs1Sha256 => (
+            SignatureScheme::RsaPkcs1(DigestHash::Sha256),
+            MessageSignatureAlgorithm::RsaPkcs1Sha256,
+        ),
+        SignatureAlgorithm::RsaPkcs1Sha384 => (
+            SignatureScheme::RsaPkcs1(DigestHash::Sha384),
+            MessageSignatureAlgorithm::RsaPkcs1Sha384,
+        ),
+        SignatureAlgorithm::EcdsaSha256 => (
+            SignatureScheme::EcdsaHashed(DigestHash::Sha256),
+            MessageSignatureAlgorithm::EcdsaSha256Raw,
+        ),
+        SignatureAlgorithm::EcdsaSha384 => (
+            SignatureScheme::EcdsaHashed(DigestHash::Sha384),
+            MessageSignatureAlgorithm::EcdsaSha384Raw,
+        ),
+    }
+}
+
+/// One document planned around the phone's certificate, before the
+/// phone signs.
+pub(super) struct PreparedDocument {
+    /// The options it was asked with.
+    options: PhoneSignOptions,
+    /// Length of the input file.
+    input_len: u64,
+    /// SHA-256 of the input file.
+    input_sha256: Sha256,
+    /// The half-built document the signature completes.
+    pub(super) plan: DocumentPlan,
+    /// What the phone is asked to sign for it.
+    phone_document: PhoneDocument,
+    /// The verifier for the phone's answer.
+    verifier: MessageSignatureAlgorithm,
+}
+
+/// Sign one or several documents with the paired phone's card.
+///
+/// Steps:
+///
+///   1. Check every document's request, as the local path does before
+///      it opens a reader, and that a package is the only document: a
+///      package is signed with its own `sign_document`, never in a
+///      batch.
+///   2. Read the phone's certificate ([`RemoteSigner::signature_certificate`])
+///      and refuse it unless it is a qualified-signature certificate
+///      with a key a document signature can be made with.
+///   3. Plan every document around that certificate and take the
+///      digest of exactly what its format signs.
+///   4. Send every digest in one [`RemoteSigner::sign`]: one consent and
+///      one PIN 2 entry on the phone.
+///   5. Refuse the whole answer unless it has one signature per
+///      document and each verifies against the certificate's key over
+///      its own document's signed octets, in order; nothing is written
+///      then.
+///   6. Finish each document on the local path's finish -- timestamps,
+///      long-term material, output -- and report each.
+///
+/// # Errors
+/// The outer error means no document was written: a request refused,
+/// a phone refusal, a certificate refused, or an answer that does not
+/// verify. Once every signature has verified, each document finishes on
+/// its own, and its outcome is the inner result at its position: a
+/// timestamp authority that refuses one document leaves the others
+/// written.
+pub fn sign_on_phone(
+    signer: &mut dyn RemoteSigner,
+    documents: Vec<PhoneSignOptions>,
+) -> Result<Vec<PhoneDocumentOutcome>, SignErrorKind> {
+    if documents.is_empty() {
+        return Err(SignErrorKind::NoDocuments);
+    }
+    for options in &documents {
+        options.document.validate_signing_policy()?;
+        ensure_visible_signature_format(&options.document)?;
+    }
+    if documents.len() > 1
+        && documents
+            .iter()
+            .any(|options| !options.document.format.is_single_file())
+    {
+        return Err(SignErrorKind::PackageInBatch);
+    }
+    let certificate = PhoneSignatureCertificate::from_phone(
+        signer
+            .signature_certificate()
+            .map_err(SignErrorKind::Phone)?,
+    )?;
+    for options in &documents {
+        options
+            .document
+            .check_signer_path(certificate.cert.as_der())?;
+    }
+    let prepared = documents
+        .into_iter()
+        .map(|options| prepare_document(options, &certificate))
+        .collect::<Result<Vec<_>, _>>()?;
+    let batch = batch_of(&certificate, &prepared)?;
+    let returned = signer.sign(&batch).map_err(SignErrorKind::Phone)?;
+    let signatures = verify_returned(&certificate, &prepared, returned)?;
+    Ok(prepared
+        .into_iter()
+        .zip(signatures)
+        .map(|(document, signature)| finish_phone_document(document, &certificate, &signature))
+        .collect())
+}
+
+/// Read one document and plan it around the phone's certificate.
+pub(super) fn prepare_document(
+    options: PhoneSignOptions,
+    certificate: &PhoneSignatureCertificate,
+) -> Result<PreparedDocument, SignErrorKind> {
+    let input_bytes = std::fs::read(&options.input).map_err(|source| SignErrorKind::InputRead {
+        path: options.input.clone(),
+        source,
+    })?;
+    let input_len: u64 = u64::try_from(input_bytes.len()).unwrap_or(u64::MAX);
+    let input_sha256 = Sha256::of(&input_bytes);
+    let view = certificate.cert.view();
+    let parameters = document_signer(
+        &view,
+        view.spki.algorithm(),
+        SignSlot::Qualified,
+        options.document.signing_time,
+    )?;
+    let objects = load_data_objects(&options.input, &options.document, &input_bytes)?;
+    let plan = document::plan(
+        options.document.format,
+        objects,
+        &parameters,
+        &options.document.metadata,
+    )
+    .map_err(SignErrorKind::Document)?;
+    let (name, contained_files) = phone_names(&plan, &options)?;
+    let (scheme, verifier) = phone_scheme(parameters.signature_algorithm);
+    if !scheme.supports_key_profile(certificate.key_profile) {
+        return Err(SignErrorKind::PhoneCertificate(
+            PhoneCertificateError::UnsupportedKey,
+        ));
+    }
+    let digest = parameters.digest_algorithm.digest(plan.to_be_signed());
+    let request = SignatureRequest::new(scheme, digest).map_err(|_incompatible| {
+        SignErrorKind::PhoneCertificate(PhoneCertificateError::UnsupportedKey)
+    })?;
+    Ok(PreparedDocument {
+        options,
+        input_len,
+        input_sha256,
+        plan,
+        phone_document: PhoneDocument {
+            name,
+            contained_files,
+            request,
+        },
+        verifier,
+    })
+}
+
+/// The name the phone shows for a planned document and, for a package,
+/// the files it lists under it: the plan's admitted data objects, in
+/// the order the signed document holds them.
+fn phone_names(
+    plan: &DocumentPlan,
+    options: &PhoneSignOptions,
+) -> Result<(DocumentName, Option<ContainedFiles>), SignErrorKind> {
+    let objects = plan.data_object_names();
+    if options.document.format.is_single_file() {
+        // The plan admitted exactly one object for a single-file format.
+        let only = objects
+            .first()
+            .ok_or(SignErrorKind::Document(document::DocumentError::NoInput))?;
+        Ok((DocumentName::of_file(only)?, None))
+    } else {
+        Ok((
+            DocumentName::of_file(&package_name(&options.output))?,
+            Some(ContainedFiles::of_plan_objects(
+                objects.into_iter().map(str::to_owned).collect(),
+            )?),
+        ))
+    }
+}
+
+/// A package's own name: the file name of the container the signing
+/// writes. A path given by the caller is the name as written; the
+/// default signed name carries the best-signature-time, which exists
+/// only once the signature is timestamped, so the phone is shown that
+/// name without its time. Empty when the output path names no file,
+/// which the name bound refuses.
+fn package_name(output: &SignOutput) -> String {
+    match output {
+        SignOutput::At(path) => path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        SignOutput::SignedName(pending) => pending.file_name_without_time(),
+    }
+}
+
+/// The batch the phone is asked to sign: every prepared document, in
+/// order, under the certificate's key profile and the one algorithm the
+/// documents share.
+fn batch_of(
+    certificate: &PhoneSignatureCertificate,
+    prepared: &[PreparedDocument],
+) -> Result<PhoneSigningBatch, SignErrorKind> {
+    // The algorithm is a function of the certificate's key alone
+    // (`document_signer`), so every document of the batch names the
+    // first one's.
+    let Some(first) = prepared.first() else {
+        return Err(SignErrorKind::NoDocuments);
+    };
+    let algorithm = first
+        .phone_document
+        .request
+        .scheme()
+        .named_algorithm()
+        .ok_or(SignErrorKind::PhoneCertificate(
+            PhoneCertificateError::UnsupportedKey,
+        ))?;
+    Ok(PhoneSigningBatch {
+        key_profile: certificate.key_profile,
+        algorithm,
+        documents: prepared
+            .iter()
+            .map(|document| document.phone_document.clone())
+            .collect(),
+    })
+}
+
+/// The phone's signatures, each verified against the certificate's key
+/// over the signed octets of the document at its position.
+fn verify_returned(
+    certificate: &PhoneSignatureCertificate,
+    prepared: &[PreparedDocument],
+    returned: Vec<UnvalidatedPhoneSignature>,
+) -> Result<Vec<Vec<u8>>, SignErrorKind> {
+    if returned.len() != prepared.len() {
+        return Err(SignErrorKind::PhoneSignatureCount {
+            expected: prepared.len(),
+            got: returned.len(),
+        });
+    }
+    let view = certificate.cert.view();
+    prepared
+        .iter()
+        .zip(returned)
+        .map(|(document, UnvalidatedPhoneSignature(signature))| {
+            verify_against_certificate(
+                &view,
+                document.verifier,
+                document.plan.to_be_signed(),
+                &signature,
+            )
+            .map(|()| signature)
+            .map_err(|detail| SignErrorKind::PhoneSignatureInvalid {
+                document: document.phone_document.name.clone(),
+                detail,
+            })
+        })
+        .collect()
+}
+
+/// Finish one document on the shared finish and report it.
+fn finish_phone_document(
+    document: PreparedDocument,
+    certificate: &PhoneSignatureCertificate,
+    signature: &[u8],
+) -> PhoneDocumentOutcome {
+    let PreparedDocument {
+        options,
+        input_len,
+        input_sha256,
+        plan,
+        ..
+    } = document;
+    let assembled = finish_document(
+        &options.document,
+        plan,
+        &certificate.cert,
+        SignSlot::Qualified,
+        signature,
+    )?;
+    let signature_path = options.output.write(
+        assembled.best_signature_time,
+        assembled.below_requested.as_ref(),
+        &assembled.bytes,
+    )?;
+    Ok(SignReport {
+        device: SigningDevice::PairedPhone,
+        slot: SignSlot::Qualified,
+        input_len,
+        input_sha256,
+        signature_path,
+        cert_path: None,
+        signature_len: signature.len(),
+        timestamps: assembled.timestamps,
+        best_signature_time: assembled.best_signature_time,
+        output_len: assembled.bytes.len(),
+        cert_subject_cn: certificate.cert.view().subject.common_name(),
+        pin_retries_after: None,
+        local_verify: LocalVerifyOutcome::Ok,
+        below_requested_level: assembled.below_requested,
+        timestamp_warnings: assembled.timestamp_warnings,
+    })
+}
