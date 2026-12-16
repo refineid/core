@@ -1,0 +1,272 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+
+fn code(text: &str) -> PairingCode {
+    PairingCode::parse(text).expect("a valid pairing code")
+}
+
+#[test]
+fn cpace_draft_appendix_a_utility_functions() {
+    // Appendix A.1.2: prepend_len(b"") -> 00
+    assert_eq!(prepend_len(b""), vec![0x00]);
+    // prepend_len(b"1234") -> 0431323334
+    assert_eq!(prepend_len(b"1234"), vec![0x04, 0x31, 0x32, 0x33, 0x34]);
+
+    // Appendix A.1.4: lv_cat(b"1234", b"5", b"", b"678") -> 043132333401350003363738
+    let cat = lv_cat(&[b"1234", b"5", b"", b"678"]);
+    let expected = [
+        0x04, 0x31, 0x32, 0x33, 0x34, 0x01, 0x35, 0x00, 0x03, 0x36, 0x37, 0x38,
+    ];
+    assert_eq!(cat, expected);
+}
+
+#[test]
+fn cpace_draft_appendix_b3_official_test_vector() {
+    // draft-irtf-cfrg-cpace-21 Appendix B.3 (CPACE-RISTR255-SHA512)
+    let prs = b"Password";
+    let dsi = b"CPaceRistretto255";
+    let ci: [u8; 24] = [
+        0x0b, 0x41, 0x5f, 0x69, 0x6e, 0x69, 0x74, 0x69, 0x61, 0x74, 0x6f, 0x72, 0x0b, 0x42, 0x5f,
+        0x72, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x64, 0x65, 0x72,
+    ];
+    let sid: [u8; 16] = [
+        0x7e, 0x4b, 0x47, 0x91, 0xd6, 0xa8, 0xef, 0x01, 0x9b, 0x93, 0x6c, 0x79, 0xfb, 0x7f, 0x2c,
+        0x57,
+    ];
+
+    let gen_str = generator_string(dsi, prs, &ci, &sid, 128);
+    assert_eq!(gen_str.len(), 170);
+
+    let mut hasher = Sha512::new();
+    hasher.update(&gen_str);
+    let gen_str_hash: [u8; 64] = hasher.finalize().into();
+    let expected_hash_prefix: [u8; 8] = [0xda, 0x6d, 0x3d, 0xdc, 0x88, 0x02, 0xfc, 0xa9];
+    assert_eq!(&gen_str_hash[..8], &expected_hash_prefix);
+
+    let g = RistrettoPoint::from_uniform_bytes(&gen_str_hash);
+    let encoded_g = g.compress().to_bytes();
+    let expected_g: [u8; 32] = [
+        0x22, 0x2b, 0x6b, 0x19, 0x5f, 0xe8, 0x4b, 0x16, 0x52, 0xba, 0xdb, 0x6f, 0x6a, 0x3a, 0xe3,
+        0xd2, 0x43, 0x41, 0xe7, 0x30, 0x69, 0x67, 0xf0, 0xb8, 0x11, 0x5b, 0x40, 0xd5, 0x69, 0x8c,
+        0x7e, 0x56,
+    ];
+    assert_eq!(encoded_g, expected_g);
+
+    // Party A scalar and public point
+    let ya_bytes: [u8; 32] = [
+        0xda, 0x3d, 0x23, 0x70, 0x0a, 0x9e, 0x56, 0x99, 0x25, 0x8a, 0xef, 0x94, 0xdc, 0x06, 0x0d,
+        0xfd, 0xa5, 0xeb, 0xb6, 0x1f, 0x02, 0xa5, 0xea, 0x77, 0xfa, 0xd5, 0x3f, 0x4f, 0xf0, 0x97,
+        0x6d, 0x08,
+    ];
+    let ya = Scalar::from_canonical_bytes(ya_bytes).expect("canonical scalar");
+    let ya_point = g * ya;
+    let ya_public = ya_point.compress().to_bytes();
+    let expected_ya: [u8; 32] = [
+        0xd6, 0xba, 0xc4, 0x80, 0xf2, 0xc3, 0x86, 0xc3, 0x94, 0xef, 0xc7, 0xc4, 0x7a, 0xdb, 0x99,
+        0x25, 0xdc, 0xd2, 0x63, 0x0b, 0x64, 0xf2, 0x40, 0xc5, 0x0f, 0x8d, 0x0e, 0xec, 0x48, 0x2b,
+        0x91, 0x57,
+    ];
+    assert_eq!(ya_public, expected_ya);
+
+    // Party B scalar and public point
+    let yb_bytes: [u8; 32] = [
+        0xd2, 0x31, 0x6b, 0x45, 0x47, 0x18, 0xc3, 0x53, 0x62, 0xd8, 0x3d, 0x69, 0xdf, 0x63, 0x20,
+        0xf3, 0x85, 0x78, 0xed, 0x59, 0x84, 0x65, 0x14, 0x35, 0xe2, 0x94, 0x97, 0x62, 0xd9, 0x00,
+        0xb8, 0x0d,
+    ];
+    let yb = Scalar::from_canonical_bytes(yb_bytes).expect("canonical scalar");
+    let yb_point = g * yb;
+    let yb_public = yb_point.compress().to_bytes();
+    let expected_yb: [u8; 32] = [
+        0x3e, 0xa7, 0xe0, 0xb1, 0x95, 0x60, 0xd7, 0xc0, 0xb0, 0xf5, 0x73, 0x4f, 0x63, 0xb9, 0x55,
+        0x28, 0x6d, 0xfa, 0x82, 0x32, 0xb5, 0xeb, 0xe6, 0x33, 0x24, 0xe2, 0xd9, 0xe7, 0x43, 0x3f,
+        0x72, 0x58,
+    ];
+    assert_eq!(yb_public, expected_yb);
+
+    // Shared point K
+    let k_a = (CompressedRistretto(yb_public).decompress().expect("valid") * ya)
+        .compress()
+        .to_bytes();
+    let k_b = (CompressedRistretto(ya_public).decompress().expect("valid") * yb)
+        .compress()
+        .to_bytes();
+    assert_eq!(k_a, k_b);
+    let expected_k: [u8; 32] = [
+        0x80, 0xb6, 0x9a, 0x8a, 0x76, 0x45, 0x7a, 0xb6, 0xa4, 0xd7, 0xf8, 0x87, 0xa4, 0xbf, 0x6b,
+        0x55, 0xa2, 0xf8, 0x0a, 0xc1, 0x9c, 0x33, 0x3f, 0x91, 0x7a, 0x05, 0xfc, 0x98, 0x87, 0xc8,
+        0xb4, 0x0f,
+    ];
+    assert_eq!(k_a, expected_k);
+
+    // ISK derivation
+    let ada = b"ADa";
+    let adb = b"ADb";
+    let isk = calculate_isk(&sid, &k_a, &ya_public, ada, &yb_public, adb);
+    let expected_isk_prefix: [u8; 8] = [0xb6, 0x9e, 0xff, 0xbf, 0x61, 0xb5, 0x1d, 0x56];
+    assert_eq!(&isk[..8], &expected_isk_prefix);
+    let expected_isk_suffix: [u8; 8] = [0x3f, 0xa2, 0x06, 0x8a, 0xf7, 0x90, 0x04, 0x47];
+    assert_eq!(&isk[56..], &expected_isk_suffix);
+}
+
+#[test]
+fn cpace_kc2_golden_synthetic_vectors() {
+    let code = code("7KX4M9");
+    let sid_bytes = hex::decode("101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f")
+        .expect("valid hex");
+    let offer_hash_bytes: [u8; 32] =
+        hex::decode("303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f")
+            .expect("valid hex")
+            .try_into()
+            .expect("offer hash is 32 bytes");
+
+    let sid_array: [u8; 32] = sid_bytes.as_slice().try_into().expect("sid is 32 bytes");
+    let offer_id = OfferId::from_array(sid_array);
+
+    // 1. Context C, whose BLE length RAPP v26.11.8 section 6.1.1 states.
+    const BLE_CONTEXT_LENGTH: usize = 177;
+    let context = standard_pairing_context_v2(
+        &offer_hash_bytes,
+        crate::BLE_PROFILE,
+        crate::BLE_CANDIDATE_ID,
+    )
+    .expect("context cbor");
+    assert_eq!(context.len(), BLE_CONTEXT_LENGTH);
+    let expected_context_hex = concat!(
+        "8874726170702d70616972696e672d636f6e7465787483181a0b08784543504143452d5249535452",
+        "3235352d5348413531322d524150502d4b4332202b204e6f6973655f585870736b335f3235353139",
+        "5f436861436861506f6c795f5348413531327466692e726566696e6569642e726170702e626c6563",
+        "626c655820303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f697265",
+        "7175657374657269637573746f6469616e"
+    );
+    assert_eq!(hex::encode(&context), expected_context_hex);
+
+    // 2. Generator G (32 bytes)
+    let g = calculate_generator_kc2(code.as_prs(), &context, &sid_bytes)
+        .expect("generator computation");
+    assert_ne!(g, RistrettoPoint::identity());
+    let g_bytes = g.compress().to_bytes();
+    assert_eq!(
+        hex::encode(g_bytes),
+        "6c7cbcd5a41ff70edd3a6950310fc1d8258e4d989aaf30da58ba16cad98be65a"
+    );
+
+    // 3. Option B Scalars: 64 repeated bytes
+    let random_a = [0x55_u8; 64];
+    let random_b = [0x66_u8; 64];
+
+    let scalar_a = sample_scalar_wide(&random_a).expect("scalar A");
+    assert_eq!(
+        hex::encode(scalar_a.as_bytes()),
+        "4ff685e0a9d1b2fe09107fae2c074f4c773fa7b2f07bf944bf886529096b8806"
+    );
+
+    let scalar_b = sample_scalar_wide(&random_b).expect("scalar B");
+    assert_eq!(
+        hex::encode(scalar_b.as_bytes()),
+        "0006d881f4d3680e83d49bf6423e9fb9284c62d620fbc452b23de06471807001"
+    );
+
+    // 4. Step 1: Initiator computes Y_A (32 bytes)
+    let (alice, msg1) =
+        CpaceKc2Initiator::new(&code, &context, &offer_id, &random_a).expect("alice init succeeds");
+    assert_eq!(
+        hex::encode(msg1),
+        "22c655ac27f661558e54aeeec53d3124744cd1dad1b66afd6b3a9e9136f11875"
+    );
+
+    // 5. Step 2: Responder processes Y_A and outputs Y_B || T_B (64 bytes)
+    let (msg2, bob_waiting) =
+        CpaceKc2Responder::process_step1(&code, &context, &offer_id, &msg1, &random_b)
+            .expect("bob step1 succeeds");
+    assert_eq!(msg2.len(), 64);
+    assert_eq!(
+        hex::encode(&msg2[..32]),
+        "a692639061983c73d1495b365dc08f8ad39dd03ae584bd98be61c803c46ace5d"
+    );
+    assert_eq!(
+        hex::encode(&msg2[32..]),
+        "beb6c747183f025d1d874e280c27770da76f0e37481db77cc4565939fb32273a"
+    );
+
+    // 6. Step 3: Initiator verifies T_B and outputs T_A (32 bytes) + PSK
+    let (msg3, alice_secret) = alice.process_step2(&msg2).expect("alice step2 succeeds");
+    assert_eq!(
+        hex::encode(msg3),
+        "3a7afdd81d755db58aa1c22b1b90ab3c5ec981199fce4c9fba94186bb455eec0"
+    );
+    assert_eq!(
+        hex::encode(alice_secret.expose()),
+        "2751abaa442156742d8e1dab864e3f00e2f34a44895b8043a762d9929153b0f0"
+    );
+
+    // 7. Responder verifies T_A and completes with PSK
+    let bob_secret = bob_waiting
+        .process_step3(&msg3)
+        .expect("bob step3 succeeds");
+    assert_eq!(
+        hex::encode(bob_secret.expose()),
+        "2751abaa442156742d8e1dab864e3f00e2f34a44895b8043a762d9929153b0f0"
+    );
+    assert_eq!(alice_secret.expose(), bob_secret.expose());
+
+    // 8. Verify all published intermediate cryptographic values
+    let yb_arr: [u8; 32] = msg2[..32].try_into().expect("msg2 yb slice is 32 bytes");
+    let ya_point = g * scalar_a;
+    assert_eq!(ya_point.compress().to_bytes(), msg1);
+    let yb_point = g * scalar_b;
+    assert_eq!(yb_point.compress().to_bytes(), yb_arr);
+    let k_point = yb_point * scalar_a;
+    assert_eq!(ya_point * scalar_b, k_point);
+    assert_eq!(
+        hex::encode(k_point.compress().to_bytes()),
+        "7a3d99c396c1110ee68a1037d5bee8759fdbd08dea4f84b24d9bedd180067723"
+    );
+
+    let isk = calculate_isk(
+        &sid_bytes,
+        &k_point.compress().to_bytes(),
+        &msg1,
+        &[],
+        &yb_arr,
+        &[],
+    );
+    assert_eq!(
+        hex::encode(isk),
+        "5374c73d28dfbd3e80f88e8f89fa95329ad4bd2c71928c0cbf7c98678c54568ff0ea090d6cc93c2a431e5d13222bdc6e981f06a774c14272f900d1c12f6ddfcb"
+    );
+
+    let th = calculate_transcript_hash_v2(&sid_bytes, &context, &msg1, &yb_arr);
+    assert_eq!(
+        hex::encode(th),
+        "523e8649897976818ddf1c8d294e9bfa2c69ebd7d70d97057963126e70c5955ea0c4aa1b9c1d6c83df1e3db7249f0df473c186cad49ad9a56d2f6235e113c72a"
+    );
+
+    let keys = derive_kc2_keys(&isk, &th);
+    assert_eq!(
+        hex::encode(keys.prk()),
+        "3075f4b70274dcb26c08128b200ccdc5cda33ef62b4e9b5f3886738be0224b4a3200ee0f068716bea6bf9f1181176ff68712e43e0f7d7a85705ca474e2339778"
+    );
+    assert_eq!(
+        hex::encode(keys.psk()),
+        "2751abaa442156742d8e1dab864e3f00e2f34a44895b8043a762d9929153b0f0"
+    );
+    assert_eq!(
+        hex::encode(keys.k_a()),
+        "52e2f3885d29cc598392c1a5346ce30cb1d402ec73aca57f80f4928d00fa99b0"
+    );
+    assert_eq!(
+        hex::encode(keys.k_b()),
+        "9f46c90ebf1788ef52d148772f709cb66ce1f6a13d39e31f2edc075d9faafd77"
+    );
+    assert_eq!(
+        hex::encode(keys.tag_a()),
+        "3a7afdd81d755db58aa1c22b1b90ab3c5ec981199fce4c9fba94186bb455eec0"
+    );
+    assert_eq!(
+        hex::encode(keys.tag_b()),
+        "beb6c747183f025d1d874e280c27770da76f0e37481db77cc4565939fb32273a"
+    );
+}
