@@ -38,7 +38,7 @@ pub use password::{
 pub use protocol::run_pace;
 pub use session::{PaceError, PaceSession, Ssc};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 pub(crate) use protocol::{encode_auth_token, scalar_from_nonce};
 pub(crate) use session::SessionKeys;
 

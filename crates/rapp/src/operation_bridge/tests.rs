@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    CardPresence, CardReader, CardStatusMessage, CertificateFingerprint, CloseReason,
-    RappBridgeActionKind, RappCardReader, RappCloseReason, RappProgressEvent, RequesterDispatch,
-    requester_dispatch,
+    RappBridgeActionKind, RappCardReader, RappCloseReason, RappProgressEvent,
+    dispatch::requester_dispatch,
 };
-use crate::ProgressEvent;
+use crate::{
+    CardPresence, CardReader, CardStatusMessage, CertificateFingerprint, CloseReason,
+    ProgressEvent, RequesterDispatch,
+};
 
 #[test]
 fn close_reasons_convert_both_ways() {
