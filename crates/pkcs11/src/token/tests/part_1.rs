@@ -1,10 +1,28 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::helpers::read_test_cert;
+use super::{
+    CKR_DEVICE_ERROR, CKR_PIN_LOCKED, DER_LONG_FORM_ONE_OCTET, DER_TAG_INTEGER,
+    DER_TAG_OCTET_STRING, OBJ_CERTIFICATE, OBJ_PRIVATE_KEY, OBJ_PROFILE, OBJ_PUBLIC_KEY,
+    ObjectKind, OwnedCert, PinRetries, PinStatus, StatusWord, der_integer, der_octet_string,
+    pin1_verify_guard,
+};
+
+const INTERMEDIATE_G4E_CERT: &str = "fineid-intermediate-01-citizen-g4e.der";
+const INTERMEDIATE_G4R_CERT: &str = "fineid-intermediate-02-citizen-g4r.der";
+const ROOT_G3_ECC_CERT: &str = "dvv-gov-root-ca-g3-ecc.der";
+const ROOT_G3_RSA_CERT: &str = "dvv-gov-root-ca-g3-rsa.der";
 
 #[test]
 fn pin1_verify_guard_refuses_the_last_try_and_an_unreadable_counter() {
+    const RETRIES_FIVE: u8 = 5;
+    const RETRIES_FOUR: u8 = 4;
+    const RETRIES_THREE: u8 = 3;
+    const RETRIES_TWO: u8 = 2;
+    const SW_UNSPECIFIED_SW1: u8 = 0x6F;
+    const SW_UNSPECIFIED_SW2: u8 = 0x00;
+
     let retries = |count| {
         PinRetries::from_nibble(count).expect("test retry count fits the status-word nibble")
     };
@@ -12,31 +30,31 @@ fn pin1_verify_guard_refuses_the_last_try_and_an_unreadable_counter() {
     let estonian = refineid_auth::PinReferenceScheme::Estonian;
 
     assert_eq!(
-        pin1_verify_guard(PinStatus::Remaining(retries(5)), citizen),
+        pin1_verify_guard(PinStatus::Remaining(retries(RETRIES_FIVE)), citizen),
         Ok(())
     );
     assert_eq!(
-        pin1_verify_guard(PinStatus::Remaining(retries(4)), citizen),
+        pin1_verify_guard(PinStatus::Remaining(retries(RETRIES_FOUR)), citizen),
         Ok(())
     );
     assert_eq!(
-        pin1_verify_guard(PinStatus::Remaining(retries(3)), citizen),
+        pin1_verify_guard(PinStatus::Remaining(retries(RETRIES_THREE)), citizen),
         Ok(())
     );
     assert_eq!(
-        pin1_verify_guard(PinStatus::Remaining(retries(2)), citizen),
+        pin1_verify_guard(PinStatus::Remaining(retries(RETRIES_TWO)), citizen),
         Ok(())
     );
     assert_eq!(
-        pin1_verify_guard(PinStatus::Remaining(retries(3)), estonian),
+        pin1_verify_guard(PinStatus::Remaining(retries(RETRIES_THREE)), estonian),
         Ok(())
     );
     assert_eq!(
-        pin1_verify_guard(PinStatus::Remaining(retries(2)), estonian),
+        pin1_verify_guard(PinStatus::Remaining(retries(RETRIES_TWO)), estonian),
         Ok(())
     );
     assert_eq!(
-        pin1_verify_guard(PinStatus::Remaining(retries(4)), estonian),
+        pin1_verify_guard(PinStatus::Remaining(retries(RETRIES_FOUR)), estonian),
         Err(CKR_DEVICE_ERROR)
     );
     assert_eq!(
@@ -61,7 +79,10 @@ fn pin1_verify_guard_refuses_the_last_try_and_an_unreadable_counter() {
     );
     assert_eq!(
         pin1_verify_guard(
-            PinStatus::Other(StatusWord::from_bytes(0x6F, 0x00)),
+            PinStatus::Other(StatusWord::from_bytes(
+                SW_UNSPECIFIED_SW1,
+                SW_UNSPECIFIED_SW2,
+            )),
             citizen
         ),
         Err(CKR_DEVICE_ERROR)
@@ -100,13 +121,10 @@ fn object_kind_handle_round_trip() {
 fn key_locality_and_unused_usages_are_answered() {
     use crate::ck::{CK_FALSE, CK_TRUE, CKA_DECRYPT, CKA_LOCAL, CKA_VERIFY_RECOVER};
 
-    const TEST_CERT_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
-    let objects = super::super::TokenObjects::from_cert_der(
-        TEST_CERT_DER.to_vec(),
-        super::super::KeyGate::Login,
-    )
-    .expect("token objects from cert der");
+    let test_cert_der = read_test_cert(INTERMEDIATE_G4E_CERT);
+    let objects =
+        super::super::TokenObjects::from_cert_der(test_cert_der, super::super::KeyGate::Login)
+            .expect("token objects from cert der");
     let value = |kind, attr| {
         objects
             .attribute(kind, attr)
@@ -134,10 +152,9 @@ fn the_profile_object_claims_public_certificates_only() {
         CKA_TOKEN, CKO_PROFILE, CKP_AUTHENTICATION_TOKEN, CKP_PUBLIC_CERTIFICATES_TOKEN,
     };
 
-    const TEST_CA_1_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
+    let test_ca_1_der = read_test_cert(INTERMEDIATE_G4E_CERT);
     let mut objects = super::super::TokenObjects::from_cert_der(
-        TEST_CA_1_DER.to_vec(),
+        test_ca_1_der.clone(),
         super::super::KeyGate::Login,
     )
     .expect("token objects from cert der");
@@ -152,7 +169,7 @@ fn the_profile_object_claims_public_certificates_only() {
             .collect::<Vec<_>>()
     };
     assert_eq!(profiles(&objects), vec![ObjectKind::Profile]);
-    objects.push_ca_cert(OwnedCert::from_der(TEST_CA_1_DER).expect("valid cert"));
+    objects.push_ca_cert(OwnedCert::from_der(&test_ca_1_der).expect("valid cert"));
     assert_eq!(profiles(&objects), vec![ObjectKind::Profile]);
 
     let read = |attr| {
@@ -196,20 +213,23 @@ fn empty_der_span_is_an_absent_attribute() {
 
 #[test]
 fn der_integer_short_form() {
-    const TEST_SERIAL_BYTES: [u8; 3] = [1, 2, 3];
-    let tlv = der_integer(&TEST_SERIAL_BYTES);
-    let mut expected = Vec::with_capacity(TEST_SERIAL_BYTES.len().saturating_add(2));
+    const TEST_SERIAL_BYTES: &[u8] = &[1, 2, 3];
+    const SHORT_DER_HEADER_LEN: usize = 2;
+    let tlv = der_integer(TEST_SERIAL_BYTES);
+    let mut expected =
+        Vec::with_capacity(TEST_SERIAL_BYTES.len().saturating_add(SHORT_DER_HEADER_LEN));
     expected.push(DER_TAG_INTEGER);
     expected.push(u8::try_from(TEST_SERIAL_BYTES.len()).expect("test serial len fits in u8"));
-    expected.extend_from_slice(&TEST_SERIAL_BYTES);
+    expected.extend_from_slice(TEST_SERIAL_BYTES);
     assert_eq!(tlv, expected);
 }
 
 #[test]
 fn der_octet_string_short_form() {
     const TEST_OCTETS: &[u8] = b"sample-point-bytes";
+    const SHORT_DER_HEADER_LEN: usize = 2;
     let tlv = der_octet_string(TEST_OCTETS);
-    let mut expected = Vec::with_capacity(TEST_OCTETS.len().saturating_add(2));
+    let mut expected = Vec::with_capacity(TEST_OCTETS.len().saturating_add(SHORT_DER_HEADER_LEN));
     expected.push(DER_TAG_OCTET_STRING);
     expected.push(u8::try_from(TEST_OCTETS.len()).expect("test octet len fits in u8"));
     expected.extend_from_slice(TEST_OCTETS);
@@ -223,6 +243,7 @@ fn der_length_long_form_one_octet() {
     const TAG_OVERHEAD_BYTES: usize = 1;
     const LENGTH_FLAG_BYTES: usize = 1;
     const LENGTH_VALUE_BYTES: usize = 1;
+    const LENGTH_VALUE_INDEX: usize = TAG_OVERHEAD_BYTES + LENGTH_FLAG_BYTES;
     const TOTAL_HEADER_BYTES: usize = TAG_OVERHEAD_BYTES + LENGTH_FLAG_BYTES + LENGTH_VALUE_BYTES;
 
     let body = vec![ZERO_BYTE; TEST_PAYLOAD_LEN];
@@ -230,7 +251,7 @@ fn der_length_long_form_one_octet() {
     assert_eq!(tlv[0], DER_TAG_OCTET_STRING);
     assert_eq!(tlv[1], DER_LONG_FORM_ONE_OCTET);
     assert_eq!(
-        tlv[2],
+        tlv[LENGTH_VALUE_INDEX],
         u8::try_from(TEST_PAYLOAD_LEN).expect("200 fits in u8")
     );
     assert_eq!(tlv.len(), TEST_PAYLOAD_LEN + TOTAL_HEADER_BYTES);
@@ -241,13 +262,11 @@ fn refined_trust_store_invariants() {
     const INITIAL_COUNT: usize = 2;
     const OUT_OF_BOUNDS_INDEX: usize = 99;
 
-    const TEST_CA_1_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
-    const TEST_CA_2_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-02-citizen-g4r.der");
+    let test_ca_1_der = read_test_cert(INTERMEDIATE_G4E_CERT);
+    let test_ca_2_der = read_test_cert(INTERMEDIATE_G4R_CERT);
 
-    let cert1 = OwnedCert::from_der(TEST_CA_1_DER).expect("valid cert1");
-    let cert2 = OwnedCert::from_der(TEST_CA_2_DER).expect("valid cert2");
+    let cert1 = OwnedCert::from_der(&test_ca_1_der).expect("valid cert1");
+    let cert2 = OwnedCert::from_der(&test_ca_2_der).expect("valid cert2");
 
     let mut store = super::super::RefinedTrustStore::default();
     assert!(store.is_empty());
@@ -276,15 +295,12 @@ fn refined_trust_store_invariants() {
 
 #[test]
 fn ca_object_and_trust_object_kinds_are_paired() {
-    const TEST_CA_1_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
+    let test_ca_1_der = read_test_cert(INTERMEDIATE_G4E_CERT);
 
-    let cert1 = OwnedCert::from_der(TEST_CA_1_DER).expect("valid cert1");
-    let mut objects = super::super::TokenObjects::from_cert_der(
-        TEST_CA_1_DER.to_vec(),
-        super::super::KeyGate::Login,
-    )
-    .expect("token objects from cert der");
+    let cert1 = OwnedCert::from_der(&test_ca_1_der).expect("valid cert1");
+    let mut objects =
+        super::super::TokenObjects::from_cert_der(test_ca_1_der, super::super::KeyGate::Login)
+            .expect("token objects from cert der");
     assert!(!objects.object_exists(ObjectKind::Ca(0)));
 
     objects.push_ca_cert(cert1);
@@ -310,13 +326,12 @@ fn leaf_and_expired_certs_fail_ca_and_validity_checks() {
 
     const BASIC_CONSTRAINTS_OID_DER: &[u8] = b"\x06\x03\x55\x1d\x13";
     const NON_CA_EXTENSION_OID_DER: &[u8] = b"\x06\x03\x55\x1d\x14";
-    const CA_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
     const EXPIRED_YEAR: u16 = 2020;
     const EXPIRED_MONTH: u8 = 1;
     const EXPIRED_DAY: u8 = 1;
 
-    let mut leaf_der = CA_DER.to_vec();
+    let ca_der = read_test_cert(INTERMEDIATE_G4E_CERT);
+    let mut leaf_der = ca_der.clone();
     let pos = leaf_der
         .windows(BASIC_CONSTRAINTS_OID_DER.len())
         .position(|w| w == BASIC_CONSTRAINTS_OID_DER)
@@ -325,7 +340,7 @@ fn leaf_and_expired_certs_fail_ca_and_validity_checks() {
     let leaf = OwnedCert::from_der(&leaf_der).expect("valid leaf cert DER");
     assert!(!super::super::is_ca_cert(&leaf));
 
-    let parsed_fixture = OwnedCert::from_der(CA_DER).expect("valid fixture DER");
+    let parsed_fixture = OwnedCert::from_der(&ca_der).expect("valid fixture DER");
     let original_not_after_tlv = UtcTime::from_date_time(parsed_fixture.view().not_after)
         .expect("valid fixture notAfter in UTCTime window")
         .to_der()
@@ -337,7 +352,7 @@ fn leaf_and_expired_certs_fail_ca_and_validity_checks() {
         .to_der()
         .expect("UTCTime encodes");
     assert_eq!(original_not_after_tlv.len(), expired_not_after_tlv.len());
-    let mut expired_der = CA_DER.to_vec();
+    let mut expired_der = ca_der;
     let tlv_len = original_not_after_tlv.len();
     let pos = expired_der
         .windows(tlv_len)
@@ -354,14 +369,16 @@ fn empty_or_corrupt_trusted_lists_dir_yields_no_eu_cas() {
     const TEST_YEAR: u16 = 2026;
     const TEST_MONTH: u8 = 6;
     const TEST_DAY: u8 = 20;
+    const TEST_NOON_HOUR: u8 = 12;
     let unique_name = format!("refineid-test-eu-tl-empty-{}", std::process::id());
     let temp_dir = std::env::temp_dir().join(unique_name);
     let _ = std::fs::remove_dir_all(&temp_dir);
     std::fs::create_dir_all(&temp_dir).expect("create temp dir");
     std::fs::write(temp_dir.join("forged.list"), b"not a signed EU list")
         .expect("write forged file");
-    let now = refineid_cms::x509::DateTime::new(TEST_YEAR, TEST_MONTH, TEST_DAY, 12, 0, 0)
-        .expect("valid date");
+    let now =
+        refineid_cms::x509::DateTime::new(TEST_YEAR, TEST_MONTH, TEST_DAY, TEST_NOON_HOUR, 0, 0)
+            .expect("valid date");
     let loaded = super::super::load_eu_trusted_list_cas_from(
         &temp_dir,
         &refineid_doc_sign::verification::trusted_list::lotl_signers(),
@@ -377,13 +394,12 @@ fn remote_token_attaches_only_eu_trusted_ca_and_grants_delegator_trust() {
         CKA_NSS_TRUST_CLIENT_AUTH, CKA_NSS_TRUST_CODE_SIGNING, CKA_NSS_TRUST_EMAIL_PROTECTION,
         CKA_NSS_TRUST_SERVER_AUTH, CKT_NSS_MUST_VERIFY_TRUST, CKT_NSS_TRUSTED_DELEGATOR,
     };
-    const LEAF_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
-    const ROOT_DER: &[u8] = include_bytes!("../../../test-certs/dvv-gov-root-ca-g3-ecc.der");
+    let leaf_der = read_test_cert(INTERMEDIATE_G4E_CERT);
+    let root_der = read_test_cert(ROOT_G3_ECC_CERT);
     let pair_id = crate::slot_kind::RemoteSlotId::parse("42424242424242424242424242424242")
         .expect("valid pair id");
-    let session_cert = crate::remote::SessionCertificate::new(LEAF_DER.to_vec());
-    let root = OwnedCert::from_der(ROOT_DER).expect("valid root");
+    let session_cert = crate::remote::SessionCertificate::new(leaf_der);
+    let root = OwnedCert::from_der(&root_der).expect("valid root");
 
     // Without any verified EU TL anchors, remote token exposes zero CAs.
     let unverified = super::super::remote_token_objects_with_eu_cas(&pair_id, &session_cert, &[])
@@ -419,13 +435,12 @@ fn remote_token_attaches_only_eu_trusted_ca_and_grants_delegator_trust() {
 
 #[test]
 fn only_the_leafs_issuing_chain_is_selected() {
-    const LEAF_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
-    const ROOT_DER: &[u8] = include_bytes!("../../../test-certs/dvv-gov-root-ca-g3-ecc.der");
-    const UNRELATED_DER: &[u8] = include_bytes!("../../../test-certs/dvv-gov-root-ca-g3-rsa.der");
-    let leaf = OwnedCert::from_der(LEAF_DER).expect("valid leaf");
-    let root = OwnedCert::from_der(ROOT_DER).expect("valid root");
-    let unrelated = OwnedCert::from_der(UNRELATED_DER).expect("valid unrelated CA");
+    let leaf_der = read_test_cert(INTERMEDIATE_G4E_CERT);
+    let root_der = read_test_cert(ROOT_G3_ECC_CERT);
+    let unrelated_der = read_test_cert(ROOT_G3_RSA_CERT);
+    let leaf = OwnedCert::from_der(&leaf_der).expect("valid leaf");
+    let root = OwnedCert::from_der(&root_der).expect("valid root");
+    let unrelated = OwnedCert::from_der(&unrelated_der).expect("valid unrelated CA");
 
     let chain = super::super::ca_chain_for_leaf(&leaf, &[unrelated, root.clone()]);
     assert_eq!(chain.len(), 1);

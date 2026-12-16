@@ -6,9 +6,12 @@ use alloc::string::ToString;
 use refineid_pcsc::ReaderId;
 use refineid_remote::DisplayText;
 
+/// Repeated byte filling sample RAPP pair identifiers in tests.
+const SAMPLE_PAIR_ID_BYTE: u8 = 0xA5;
+
 /// A valid pair identifier as the hex a pairing record carries.
 fn valid_hex() -> String {
-    hex::encode([0xA5_u8; PAIR_ID_SIZE])
+    hex::encode([SAMPLE_PAIR_ID_BYTE; PAIR_ID_SIZE])
 }
 
 #[test]
@@ -21,12 +24,12 @@ fn valid_pair_id_round_trips() {
 
 #[test]
 fn wrong_length_is_refused() {
-    let short = hex::encode([0xA5_u8; PAIR_ID_SIZE - 1]);
+    let short = hex::encode([SAMPLE_PAIR_ID_BYTE; PAIR_ID_SIZE - 1]);
     assert_eq!(
         RemoteSlotId::parse(&short),
         Err(RemoteSlotIdError::WrongLength)
     );
-    let long = hex::encode([0xA5_u8; PAIR_ID_SIZE + 1]);
+    let long = hex::encode([SAMPLE_PAIR_ID_BYTE; PAIR_ID_SIZE + 1]);
     assert_eq!(
         RemoteSlotId::parse(&long),
         Err(RemoteSlotIdError::WrongLength)
@@ -64,8 +67,8 @@ fn a_local_and_a_remote_slot_never_share_a_cache_key() {
         label: "Alpha Phone".to_string(),
         context: DisplayText::new("alpha-desk".to_string()).expect("bounded text"),
     };
-    assert_ne!(local.cache_key(), remote.cache_key());
-    assert_ne!(local.display_name(), remote.display_name());
+    assert!(local.cache_key() != remote.cache_key());
+    assert!(local.display_name() != remote.display_name());
 }
 
 #[test]

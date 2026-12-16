@@ -17,6 +17,18 @@ const WIDTHS: &str = "/W [1 2 2]";
 /// Bytes in one row under [`WIDTHS`].
 const ROW: usize = 5;
 
+/// Half-divisor used to form mid-range allocation ceilings.
+const HALF_DIVISOR: usize = 2;
+
+/// Field widths matching [`WIDTHS`].
+const SAMPLE_WIDTHS: [usize; ENTRY_FIELDS] = [1, 2, 2];
+
+/// Sample declared entry count for payload-shortfall tests.
+const SAMPLE_DECLARED_ENTRIES: usize = 4;
+
+/// Two-entry count for paired index tests.
+const TWO_ENTRIES: usize = 2;
+
 /// One cross-reference stream object at offset zero.
 fn section(keys: &str, payload: &[u8]) -> Vec<u8> {
     let mut pdf = format!(
@@ -58,7 +70,11 @@ fn oversized_columns_is_refused() {
 
 #[test]
 fn columns_beyond_any_allocation_are_refused() {
-    for columns in [usize::MAX, usize::MAX / 2, isize::MAX.unsigned_abs()] {
+    for columns in [
+        usize::MAX,
+        usize::MAX / HALF_DIVISOR,
+        isize::MAX.unsigned_abs(),
+    ] {
         let keys = format!(
             "/Size 1 {WIDTHS} /Filter /FlateDecode \
              /DecodeParms << /Predictor 12 /Columns {columns} >>"
@@ -125,7 +141,7 @@ fn an_index_over_the_pair_ceiling_is_refused() {
 
 #[test]
 fn a_row_shorter_than_its_widths_is_refused_not_indexed() {
-    let widths = [1, 2, 2];
+    let widths = SAMPLE_WIDTHS;
     let full: usize = widths.iter().sum();
     assert_eq!(widths.len(), ENTRY_FIELDS);
     for short in 0..full {
@@ -164,7 +180,7 @@ fn size_at_the_ceiling_is_read_against_its_index() {
 
 #[test]
 fn index_pairs_exceeding_payload_are_refused() {
-    let declared = 4;
+    let declared = SAMPLE_DECLARED_ENTRIES;
     let keys = format!("/Size {declared} /Index [0 {declared}] {WIDTHS}");
     assert_eq!(
         parsed(&keys, &free_rows(declared - 1)),
@@ -187,7 +203,7 @@ fn index_pairs_together_are_bounded() {
     let keys = format!("/Size 1 /Index [0 1 0 {MAX_XREF_ENTRIES}] {WIDTHS}");
     assert_eq!(parsed(&keys, &free_rows(1)), Err(PdfError::MissingTrailer));
     let keys = format!("/Size 1 /Index [0 1 0 1] {WIDTHS}");
-    assert_eq!(parsed(&keys, &free_rows(2)), Ok(2));
+    assert_eq!(parsed(&keys, &free_rows(TWO_ENTRIES)), Ok(TWO_ENTRIES));
 }
 
 #[test]
@@ -225,7 +241,7 @@ fn index_past_the_object_ceiling_is_refused() {
 
 #[test]
 fn index_past_the_declared_size_is_refused() {
-    let declared = 2;
+    let declared = TWO_ENTRIES;
     for index in ["[0 3]", "[1 2]", "[0 1 2 1]"] {
         let keys = format!("/Size {declared} /Index {index} {WIDTHS}");
         assert_eq!(
@@ -242,7 +258,7 @@ fn index_past_the_declared_size_is_refused() {
 
 #[test]
 fn zero_widths_make_no_entries_from_no_bytes() {
-    let declared = 4;
+    let declared = SAMPLE_DECLARED_ENTRIES;
     let keys = format!("/Size {declared} /W [0 0 0]");
     assert_eq!(parsed(&keys, &[]), Err(PdfError::MissingTrailer));
 }

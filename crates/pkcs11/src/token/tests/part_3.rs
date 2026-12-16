@@ -1,8 +1,11 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::helpers::*;
-use super::*;
+use super::helpers::{context, impersonating_local_kind, pair_id, read_test_cert, sha384_digest};
+use super::{AnsweringSource, ObjectKind, OwnedCert};
+
+const INTERMEDIATE_G4E_CERT: &str = "fineid-intermediate-01-citizen-g4e.der";
+const ROOT_G3_ECC_CERT: &str = "dvv-gov-root-ca-g3-ecc.der";
 
 #[test]
 fn reencoded_semantically_equal_dn_links_to_signing_ca() {
@@ -76,17 +79,18 @@ fn reencoded_semantically_equal_dn_links_to_signing_ca() {
 
 #[test]
 fn all_published_ca_fixtures_assert_ca_basic_constraints() {
-    let fixtures: [&[u8]; 6] = [
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der"),
-        include_bytes!("../../../test-certs/fineid-intermediate-02-citizen-g4r.der"),
-        include_bytes!("../../../test-certs/fineid-intermediate-00-citizen-g3.der"),
-        include_bytes!("../../../test-certs/fineid-intermediate-03-organisation-g4r.der"),
-        include_bytes!("../../../test-certs/dvv-gov-root-ca-g3-ecc.der"),
-        include_bytes!("../../../test-certs/dvv-gov-root-ca-g3-rsa.der"),
+    const FIXTURE_NAMES: &[&str] = &[
+        "fineid-intermediate-01-citizen-g4e.der",
+        "fineid-intermediate-02-citizen-g4r.der",
+        "fineid-intermediate-00-citizen-g3.der",
+        "fineid-intermediate-03-organisation-g4r.der",
+        "dvv-gov-root-ca-g3-ecc.der",
+        "dvv-gov-root-ca-g3-rsa.der",
     ];
 
-    for der in fixtures {
-        let cert = OwnedCert::from_der(der).expect("valid cert");
+    for name in FIXTURE_NAMES {
+        let der = read_test_cert(name);
+        let cert = OwnedCert::from_der(&der).expect("valid cert");
         assert!(super::super::is_ca_cert(&cert));
     }
 }
@@ -105,13 +109,10 @@ fn ca_handle_round_trip_and_bounds() {
     assert_eq!(ObjectKind::Ca(0).handle(), super::super::OBJ_CA_BASE);
     assert_eq!(ObjectKind::Ca(1).handle(), super::super::OBJ_CA_BASE + 1);
 
-    const TEST_CA_1_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
-    let objects = super::super::TokenObjects::from_cert_der(
-        TEST_CA_1_DER.to_vec(),
-        super::super::KeyGate::Login,
-    )
-    .expect("token objects from cert der");
+    let test_ca_1_der = read_test_cert(INTERMEDIATE_G4E_CERT);
+    let objects =
+        super::super::TokenObjects::from_cert_der(test_ca_1_der, super::super::KeyGate::Login)
+            .expect("token objects from cert der");
     assert!(!objects.object_exists(ObjectKind::Ca(0)));
     const HIGH_OUT_OF_BOUNDS_INDEX: usize = 9999;
     assert!(!objects.object_exists(ObjectKind::Ca(HIGH_OUT_OF_BOUNDS_INDEX)));
@@ -124,15 +125,14 @@ fn ca_handle_round_trip_and_bounds() {
 /// label and subject, and matches no other certificate's template.
 #[test]
 fn each_ca_certificate_has_one_trust_record_found_by_issuer_and_serial() {
-    const CA_1_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
-    const CA_2_DER: &[u8] = include_bytes!("../../../test-certs/dvv-gov-root-ca-g3-ecc.der");
+    let ca_1_der = read_test_cert(INTERMEDIATE_G4E_CERT);
+    let ca_2_der = read_test_cert(ROOT_G3_ECC_CERT);
     let mut objects =
-        super::super::TokenObjects::from_cert_der(CA_1_DER.to_vec(), super::super::KeyGate::Login)
+        super::super::TokenObjects::from_cert_der(ca_1_der.clone(), super::super::KeyGate::Login)
             .expect("token objects from cert der");
     assert!(!objects.object_exists(ObjectKind::Trust(0)));
-    objects.push_ca_cert(OwnedCert::from_der(CA_1_DER).expect("valid CA 1"));
-    objects.push_ca_cert(OwnedCert::from_der(CA_2_DER).expect("valid CA 2"));
+    objects.push_ca_cert(OwnedCert::from_der(&ca_1_der).expect("valid CA 1"));
+    objects.push_ca_cert(OwnedCert::from_der(&ca_2_der).expect("valid CA 2"));
     assert_eq!(
         objects.all_object_kinds(),
         vec![
@@ -197,14 +197,13 @@ fn a_trust_record_marks_the_ca_for_client_auth_and_email_only() {
         CKA_PRIVATE, CKA_TOKEN, CKA_VALUE, CKO_NSS_TRUST, CKT_NSS_MUST_VERIFY_TRUST,
         CKT_NSS_TRUSTED_DELEGATOR,
     };
-    const LEAF_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
-    const ROOT_DER: &[u8] = include_bytes!("../../../test-certs/dvv-gov-root-ca-g3-ecc.der");
+    let leaf_der = read_test_cert(INTERMEDIATE_G4E_CERT);
+    let root_der = read_test_cert(ROOT_G3_ECC_CERT);
     let mut objects =
-        super::super::TokenObjects::from_cert_der(LEAF_DER.to_vec(), super::super::KeyGate::Login)
+        super::super::TokenObjects::from_cert_der(leaf_der.clone(), super::super::KeyGate::Login)
             .expect("token objects from cert der");
-    objects.push_ca_cert(OwnedCert::from_der(ROOT_DER).expect("valid root"));
-    objects.push_eu_trusted_ca_cert(OwnedCert::from_der(LEAF_DER).expect("valid eu ca"));
+    objects.push_ca_cert(OwnedCert::from_der(&root_der).expect("valid root"));
+    objects.push_eu_trusted_ca_cert(OwnedCert::from_der(&leaf_der).expect("valid eu ca"));
 
     // Unverified CA (index 0): MustVerifyTrust on all four purposes.
     let unverified = ObjectKind::Trust(0);
@@ -226,13 +225,13 @@ fn a_trust_record_marks_the_ca_for_client_auth_and_email_only() {
     assert_eq!(
         attr(CKA_NSS_CERT_SHA1_HASH),
         Some(super::super::AttrValue::Borrowed(
-            refineid_digest::Sha1::of(ROOT_DER).as_bytes()
+            refineid_digest::Sha1::of(&root_der).as_bytes()
         ))
     );
     assert_eq!(
         attr(CKA_NSS_CERT_MD5_HASH),
         Some(super::super::AttrValue::Borrowed(
-            refineid_digest::Md5::of(ROOT_DER).as_bytes()
+            refineid_digest::Md5::of(&root_der).as_bytes()
         ))
     );
     assert_eq!(
@@ -312,13 +311,12 @@ fn trust_handle_round_trip_and_bounds() {
 /// are both reachable by handle and nothing beyond them exists.
 #[test]
 fn the_store_admits_no_more_than_its_handle_range() {
-    const CA_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
+    let ca_der = read_test_cert(INTERMEDIATE_G4E_CERT);
     let mut store = super::super::RefinedTrustStore::default();
     // Distinct DER per variant: the last byte of the signature value
     // differs, which parsing does not check.
     for variant in 0..=super::super::MAX_CA_OBJECTS {
-        let mut der = CA_DER.to_vec();
+        let mut der = ca_der.clone();
         *der.last_mut().expect("non-empty DER") =
             u8::try_from(variant).expect("variant count fits a byte");
         store.push_anchor(super::super::CaObject::new(
@@ -328,7 +326,7 @@ fn the_store_admits_no_more_than_its_handle_range() {
     assert_eq!(store.len(), super::super::MAX_CA_OBJECTS);
 
     let mut objects =
-        super::super::TokenObjects::from_cert_der(CA_DER.to_vec(), super::super::KeyGate::Login)
+        super::super::TokenObjects::from_cert_der(ca_der, super::super::KeyGate::Login)
             .expect("token objects from cert der");
     objects.ca_store = store;
     let last = super::super::MAX_CA_OBJECTS - 1;
@@ -346,9 +344,8 @@ fn the_store_admits_no_more_than_its_handle_range() {
 
 #[test]
 fn not_after_boundary_inclusivity() {
-    const TEST_CA_1_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
-    let cert = OwnedCert::from_der(TEST_CA_1_DER).expect("valid cert");
+    let test_ca_1_der = read_test_cert(INTERMEDIATE_G4E_CERT);
+    let cert = OwnedCert::from_der(&test_ca_1_der).expect("valid cert");
     let view = cert.view();
     let not_before = view.not_before.unix_duration();
     let not_after = view.not_after.unix_duration();
@@ -390,7 +387,7 @@ fn a_local_reader_naming_itself_a_pairing_never_takes_the_remote_path() {
 #[test]
 fn a_local_reader_naming_itself_a_pairing_has_no_remote_pin_state() {
     let res = super::super::card_pin1_status(&impersonating_local_kind());
-    assert_ne!(res, Ok(super::super::PinStatus::Verified));
+    assert!(res != Ok(super::super::PinStatus::Verified));
 }
 
 /// `C_Login` succeeds without a card only for a host-admitted
@@ -407,7 +404,8 @@ fn a_local_reader_naming_itself_a_pairing_does_not_skip_login() {
 
 #[test]
 fn an_ecdsa_digest_carries_its_length_without_naming_a_hash_or_key() {
-    let signature = vec![7_u8; super::super::ECDSA_P384_SIGNATURE_BYTES];
+    const SAMPLE_SIGNATURE_BYTE: u8 = 7;
+    let signature = vec![SAMPLE_SIGNATURE_BYTE; super::super::ECDSA_P384_SIGNATURE_BYTES];
     let source = AnsweringSource::answering(Ok(signature.clone()));
     let res = super::super::remote_card_sign(
         &source,

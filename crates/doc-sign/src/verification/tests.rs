@@ -33,53 +33,29 @@ use refineid_cms::oid::known;
 use refineid_cms::signed_data::HashAlgorithm;
 use refineid_cms::x509::{DateTime, OwnedCert};
 
-/// Root common name.
 const ROOT: &str = "Synthetic Root CA";
-/// Intermediate common name.
 const INTERMEDIATE: &str = "Synthetic Issuing CA";
-/// Common name of the signer the root issues.
 const DIRECT_SIGNER: &str = "Synthetic Signer";
-/// Common name of the signer the intermediate issues.
 const ISSUED_SIGNER: &str = "Synthetic Issued Signer";
-/// Common name of the RSA signer the root issues.
 const RSA_SIGNER: &str = "Synthetic RSA Signer";
-/// Time-stamping root common name.
 const TSA_ROOT: &str = "Synthetic Time Stamping Root";
-/// TSA common name.
 const TSA: &str = "Synthetic Time Stamping Unit";
-/// Common name of a self-made time-stamping root nobody trusts.
 const ROGUE_TSA_ROOT: &str = "Synthetic Self-made Time Stamping Root";
-/// Common name of the TSA the self-made root issues.
 const ROGUE_TSA: &str = "Synthetic Self-made Time Stamping Unit";
-/// Common name of a root nobody trusts.
 const STRANGER: &str = "Synthetic Stranger CA";
-/// A second root, cross-certifying the intermediate's name and key.
 const SECOND_ROOT: &str = "Synthetic Second Root CA";
 
-/// Root serial.
 const ROOT_SERIAL: u8 = 1;
-/// Intermediate serial.
 const INTERMEDIATE_SERIAL: u8 = 2;
-/// Direct signer serial.
 const DIRECT_SIGNER_SERIAL: u8 = 3;
-/// Issued signer serial.
 const ISSUED_SIGNER_SERIAL: u8 = 4;
-/// TSA serial.
 const TSA_SERIAL: u8 = 5;
-/// Stranger root serial.
 const STRANGER_SERIAL: u8 = 6;
-/// Person certificate serial.
 const PERSON_SERIAL: u8 = 7;
-/// Time-stamping root serial.
 const TSA_ROOT_SERIAL: u8 = 8;
-/// Self-made TSA serial.
 const ROGUE_TSA_SERIAL: u8 = 9;
-/// RSA signer serial.
 const RSA_SIGNER_SERIAL: u8 = 10;
-/// Second root serial.
 const SECOND_ROOT_SERIAL: u8 = 11;
-/// Serial of the intermediate's cross-certificate under the second
-/// root.
 const CROSS_SERIAL: u8 = 12;
 
 /// Day every certificate starts.
@@ -99,6 +75,14 @@ const NOW: u8 = 20;
 const ENDS: u8 = 28;
 /// Hour of every fixture instant (`testkit::day`).
 const NOON: u8 = 12;
+/// Number of rows for a signature plus its counter-signature.
+const OUTER_AND_COUNTER_ROWS: usize = 2;
+/// Offset of the third allocated PDF object in a three-object fixture.
+const THIRD_ALLOCATED_OFFSET: u32 = 2;
+/// Number of OCSP responders configured on the synthetic signer.
+const TWO_OCSP_RESPONDERS: usize = 2;
+/// Day after [`NOW`] for a post-dated timestamp token.
+const POST_DATED_DAY: u8 = 25;
 
 /// A container entry's content.
 const NOTE: &[u8] = b"Synthetic note, signed for the verifier tests";
@@ -1714,17 +1698,19 @@ fn the_content_type_attribute_must_name_data() {
 fn attribute_from(attributes: &[u8], oid: refineid_cms::oid::Oid<'_>) -> Vec<u8> {
     let set = crate::ber::BerTlvAny::parse(attributes).expect("a SET");
     let mut rest = set.value();
+    let mut found = None;
     while !rest.is_empty() {
         let attribute = crate::ber::BerTlvAny::parse(rest).expect("an Attribute");
         let (der, tail) = rest.split_at(attribute.size());
         let mut fields = crate::ber::BerTlvIter::new(attribute.value());
         let attribute_oid = fields.next().expect("a type").expect("a TLV");
         if attribute_oid.value() == oid.as_bytes() {
-            return der.to_vec();
+            found = Some(der.to_vec());
+            break;
         }
         rest = tail;
     }
-    panic!("the attribute is present");
+    found.expect("the attribute is present")
 }
 
 /// The evidence a timestamp token carries in its own `SignedData.crls`
@@ -2091,7 +2077,7 @@ fn place_in_counter(document: &str, id: &str, counter: &str) -> String {
 }
 
 /// The two rows of `report`: a signature and its counter-signature.
-fn xades_rows(report: &DocumentReport) -> [&SignatureRow; 2] {
+fn xades_rows(report: &DocumentReport) -> [&SignatureRow; OUTER_AND_COUNTER_ROWS] {
     let [outer, counter] = exactly(report.rows(), "a signature and its counter-signature");
     [outer, counter]
 }
@@ -2462,7 +2448,7 @@ fn a_nested_counter_signer_is_found_in_an_enclosing_signature() {
 fn counter_signatures_nest_to_a_bounded_depth() {
     use crate::xades::{CANONICALIZATION_EXCLUSIVE, NAMESPACE_DSIG};
     let world = World::new();
-    let levels = super::MAX_COUNTER_SIGNATURE_DEPTH + 2;
+    let levels = super::MAX_COUNTER_SIGNATURE_DEPTH + OUTER_AND_COUNTER_ROWS;
     let certificate = crate::base64::encode(&world.rsa_signer);
     let mut inner = String::new();
     for level in (1..=levels).rev() {
@@ -2489,7 +2475,7 @@ fn counter_signatures_nest_to_a_bounded_depth() {
     let rows = report.rows();
     assert_eq!(
         rows.len(),
-        super::MAX_COUNTER_SIGNATURE_DEPTH + 2,
+        super::MAX_COUNTER_SIGNATURE_DEPTH + OUTER_AND_COUNTER_ROWS,
         "the outer row, the bounded levels and the refused one"
     );
     for (index, row) in rows.iter().enumerate().skip(1) {
@@ -3347,7 +3333,7 @@ fn an_added_widget_with_a_stub_signature_and_full_page_appearance_is_a_change() 
     let signed = world.pdf(Signer::Direct, Stamp::None, &ValidationMaterial::default());
     let widget = next_object(&signed);
     let stub = widget + 1;
-    let drawn = widget + 2;
+    let drawn = widget + THIRD_ALLOCATED_OFFSET;
     let body = format!(
         "<< /Type /Annot /Subtype /Widget /FT /Sig /V {stub} 0 R /Rect [0 0 595 842] /AP << /N {drawn} 0 R >> >>"
     );
@@ -3436,7 +3422,7 @@ fn an_appended_copy_of_a_signed_dictionary_cannot_pass_for_a_new_signature() {
     let copied = newest_body(&signed, signature_object_number(&signed));
     let node = next_object(&signed);
     let copy = node + 1;
-    let drawn = node + 2;
+    let drawn = node + THIRD_ALLOCATED_OFFSET;
     let widget = format!(
         "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Copy) /V {copy} 0 R \
          /Rect [0 0 40 20] /AP << /N {drawn} 0 R >> >>"
@@ -3474,7 +3460,7 @@ fn doc_mdp_iso_standard_sig_ref_refuses_a_second_signature() {
     let world = World::new();
     let sig_obj = ADDED_OBJECT;
     let ref_obj = ADDED_OBJECT + 1;
-    let params_obj = ADDED_OBJECT + 2;
+    let params_obj = ADDED_OBJECT + THIRD_ALLOCATED_OFFSET;
     let catalog = edited(
         &newest_body(&minimal_pdf(), CATALOG_OBJECT),
         "/Type /Catalog",
@@ -3626,7 +3612,7 @@ fn a_certificate_added_after_the_archive_timestamp_is_not_used_at_the_archive_ti
         !chain,
         "the intermediate is not covered by the archive index"
     );
-    assert_ne!(verdict, Verdict::Valid);
+    assert!(verdict != Verdict::Valid);
 }
 
 #[test]
@@ -3680,7 +3666,7 @@ fn a_token_with_no_index_or_two_is_invalid() {
                 Kind::Invalid(TimestampError::Malformed(reason))
             )]
         );
-        assert_ne!(verdict, Verdict::Valid);
+        assert!(verdict != Verdict::Valid);
     }
 }
 
@@ -3703,7 +3689,7 @@ fn xades_material_after_the_archive_timestamp_is_not_used_at_the_archive_time() 
     );
     assert_eq!(kinds, [(ArchiveForm::Xades, Kind::Anchored(day(ARCHIVED)))]);
     assert!(!chain, "the intermediate follows the archive timestamp");
-    assert_ne!(verdict, Verdict::Valid);
+    assert!(verdict != Verdict::Valid);
 }
 
 /// The object number `key` references in `body`, as `/Key N 0 R` or
@@ -4049,7 +4035,7 @@ fn validation_data_after_an_archive_timestamp_serves_that_timestamp_alone() {
         !chain,
         "the signer's intermediate in that validation data is not used for the signer"
     );
-    assert_ne!(verdict, Verdict::Valid);
+    assert!(verdict != Verdict::Valid);
 
     let (kinds, _chain, verdict) = judged_on_expiry(
         &world,
@@ -4057,7 +4043,7 @@ fn validation_data_after_an_archive_timestamp_serves_that_timestamp_alone() {
         archived_xades(&world, &archive, XadesArchiveFault::AuthorityDataMissing),
     );
     assert_eq!(kinds, [(ArchiveForm::Xades, Kind::Claimed(day(ARCHIVED)))]);
-    assert_ne!(verdict, Verdict::Valid);
+    assert!(verdict != Verdict::Valid);
 }
 
 /// What a scripted OCSP responder answers, in turn.
@@ -4217,7 +4203,11 @@ fn a_live_lookup_asks_the_next_responder_after_one_that_does_not_hold_up() {
     );
     let live = super::live::live_revocation_from(only(&report), &anchors, day(NOW), &source);
     assert_eq!(live, Revocation::Good { at: day(NOW) });
-    assert_eq!(source.ocsp_asked.get(), 2, "both responders were asked");
+    assert_eq!(
+        source.ocsp_asked.get(),
+        TWO_OCSP_RESPONDERS,
+        "both responders were asked"
+    );
     assert_eq!(
         source.crl_asked.get(),
         1,
@@ -4251,7 +4241,7 @@ fn a_live_revoked_crl_overrides_an_earlier_good_ocsp() {
             reason: None,
         }
     );
-    assert_eq!(source.ocsp_asked.get(), 2);
+    assert_eq!(source.ocsp_asked.get(), TWO_OCSP_RESPONDERS);
     assert_eq!(source.crl_asked.get(), 1);
 }
 
@@ -4281,7 +4271,7 @@ fn a_live_lookup_falls_back_to_the_crl_when_no_responder_holds_up() {
             reason: None,
         }
     );
-    assert_eq!(source.ocsp_asked.get(), 2);
+    assert_eq!(source.ocsp_asked.get(), TWO_OCSP_RESPONDERS);
     assert_eq!(source.crl_asked.get(), 1);
 }
 
@@ -4603,7 +4593,7 @@ fn a_post_dated_future_timestamp_is_claimed_and_does_not_prove_existence() {
         &world.tsa_key,
         DigestAlgorithm::Sha256,
         &imprint,
-        day(25),
+        day(POST_DATED_DAY),
     );
     let pdf = planned
         .finish(
@@ -4616,7 +4606,10 @@ fn a_post_dated_future_timestamp_is_claimed_and_does_not_prove_existence() {
 
     let report = world.verify(pdf).expect("report");
     let signature = only(&report);
-    assert_eq!(kinds(signature.timestamps()), [Kind::Claimed(day(25))]);
+    assert_eq!(
+        kinds(signature.timestamps()),
+        [Kind::Claimed(day(POST_DATED_DAY))]
+    );
     assert_eq!(
         signature.proof_of_existence(),
         None,

@@ -1,8 +1,16 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::helpers::*;
-use super::*;
+use super::helpers::{
+    ANSWERED, EARLY, ENDED_EARLY, ENDS, INTERMEDIATE, ISSUED, REVOKED, ROOT_SERIAL, VALIDATED, at,
+    chain, chain_with, issuing, none, signer_revocation,
+};
+use super::{
+    AnchorRole, GrantedPeriod, KEY_USAGE_CA, KEY_USAGE_CA_UNUSED, Revocation, ValidationMaterial,
+    When, crl, day, judge, key_usage,
+};
+
+const POOL_CHAIN_CERTS: usize = 2;
 
 #[test]
 fn a_revoked_intermediate_revokes_the_path() {
@@ -85,7 +93,7 @@ fn the_pool_holds_each_item_once_and_skips_unreadable_ones() {
         ocsp_responses: vec![chain.good(), chain.good(), b"not an answer".to_vec()],
         crls: vec![b"not a list".to_vec()],
     });
-    assert_eq!(pool.certificates.len(), 2);
+    assert_eq!(pool.certificates.len(), POOL_CHAIN_CERTS);
     assert_eq!(pool.ocsp_responses.len(), 1);
     assert!(pool.crls.is_empty());
 }

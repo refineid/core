@@ -1,7 +1,14 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    AnnotsTarget, FieldListTarget, PdfError, fragment_index, object_body, only_target,
+    plan_annotation, plan_field_list,
+};
+
+const WIDGET_OBJECT_NUMBER: u32 = 9;
+const ACROFORM_OBJECT_NUMBER: u32 = 2;
+const FIELDS_ARRAY_OBJECT_NUMBER: u32 = 3;
 
 /// An `/ID` held in an object is carried forward inline, through
 /// the grammar.
@@ -46,14 +53,27 @@ fn a_binary_id_is_carried_byte_for_byte() {
 /// is an error, never a field silently left out.
 #[test]
 fn a_field_is_appended_past_comments_and_a_broken_array_is_refused() {
-    match plan_annotation(b"<< /Type /Page /Annots [7 0 R % kept\n ] >>", 9).expect("plans") {
-        AnnotsTarget::Page(body) => assert_eq!(
-            String::from_utf8_lossy(&body),
-            "<< /Type /Page /Annots [7 0 R % kept\n  9 0 R] >>"
-        ),
-        AnnotsTarget::Array(_) => panic!("a direct array is a page rewrite"),
+    let body = match plan_annotation(
+        b"<< /Type /Page /Annots [7 0 R % kept\n ] >>",
+        WIDGET_OBJECT_NUMBER,
+    )
+    .expect("plans")
+    {
+        AnnotsTarget::Page(body) => Some(body),
+        AnnotsTarget::Array(_) => None,
     }
-    assert!(plan_annotation(b"<< /Type /Page /Annots (not an array) >>", 9).is_err());
+    .expect("a direct array is a page rewrite");
+    assert_eq!(
+        String::from_utf8_lossy(&body),
+        "<< /Type /Page /Annots [7 0 R % kept\n  9 0 R] >>"
+    );
+    assert!(
+        plan_annotation(
+            b"<< /Type /Page /Annots (not an array) >>",
+            WIDGET_OBJECT_NUMBER
+        )
+        .is_err()
+    );
     assert_eq!(
         super::super::append_to_array_object(b"\n[7 0 R\n", "9 0 R"),
         Err(PdfError::MalformedValue)
@@ -71,28 +91,29 @@ fn a_form_without_sig_flags_gains_them() {
 3 0 obj\n[7 0 R]\nendobj\n";
     let index = fragment_index(pdf);
     let catalog = object_body(pdf, 1).expect("catalog");
-    let targets = plan_field_list(&index, &catalog, 9).expect("plans");
-    let [
-        FieldListTarget::Object(3, array),
-        FieldListTarget::Object(2, form),
-    ] = targets.as_slice()
-    else {
-        panic!("the array and the form are both reissued: {targets:?}");
-    };
+    let targets = plan_field_list(&index, &catalog, WIDGET_OBJECT_NUMBER).expect("plans");
+    let (array, form) = match targets.as_slice() {
+        [
+            FieldListTarget::Object(FIELDS_ARRAY_OBJECT_NUMBER, array),
+            FieldListTarget::Object(ACROFORM_OBJECT_NUMBER, form),
+        ] => Some((array, form)),
+        _ => None,
+    }
+    .expect("the array and the form are both reissued");
     assert!(String::from_utf8_lossy(array).contains("7 0 R 9 0 R"));
     assert!(String::from_utf8_lossy(form).contains("/SigFlags 3"));
 
     let inline = b"<< /Type /Catalog /AcroForm << /Fields [7 0 R] >> >>";
-    match only_target(plan_field_list(&index, inline, 9)) {
-        FieldListTarget::Catalog(body) => {
-            let text = String::from_utf8_lossy(&body).into_owned();
-            assert!(
-                text.contains("7 0 R 9 0 R") && text.contains("/SigFlags 3"),
-                "{text}"
-            );
-        }
-        FieldListTarget::Object(..) => panic!("an inline form is edited in the catalog"),
+    let body = match only_target(plan_field_list(&index, inline, WIDGET_OBJECT_NUMBER)) {
+        FieldListTarget::Catalog(body) => Some(body),
+        FieldListTarget::Object(..) => None,
     }
+    .expect("an inline form is edited in the catalog");
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        text.contains("7 0 R 9 0 R") && text.contains("/SigFlags 3"),
+        "{text}"
+    );
 }
 
 /// A key is inserted into a dictionary only when the dictionary
@@ -100,19 +121,21 @@ fn a_form_without_sig_flags_gains_them() {
 #[test]
 fn insertion_finds_the_key_and_the_close_through_the_grammar() {
     let page = b"<< /Type /Page /Note (/Annots) /Extra << /Annots [1 0 R] >> >>";
-    match plan_annotation(page, 9).expect("plans") {
-        AnnotsTarget::Page(body) => assert_eq!(
-            String::from_utf8_lossy(&body),
-            "<< /Type /Page /Note (/Annots) /Extra << /Annots [1 0 R] >> \n/Annots [9 0 R]\n>>"
-        ),
-        AnnotsTarget::Array(_) => panic!("the page has no /Annots of its own"),
+    let body = match plan_annotation(page, WIDGET_OBJECT_NUMBER).expect("plans") {
+        AnnotsTarget::Page(body) => Some(body),
+        AnnotsTarget::Array(_) => None,
     }
+    .expect("the page has no /Annots of its own");
+    assert_eq!(
+        String::from_utf8_lossy(&body),
+        "<< /Type /Page /Note (/Annots) /Extra << /Annots [1 0 R] >> \n/Annots [9 0 R]\n>>"
+    );
     let catalog = b"<< /Type /Catalog /AcroFormx 5 0 R /Pages 2 0 R >>";
     let index = fragment_index(b"%PDF-1.7\n");
-    match only_target(plan_field_list(&index, catalog, 9)) {
-        FieldListTarget::Catalog(body) => assert!(
-            String::from_utf8_lossy(&body).contains("/AcroForm << /Fields [9 0 R] /SigFlags 3 >>")
-        ),
-        FieldListTarget::Object(..) => panic!("/AcroFormx is not /AcroForm"),
+    let body = match only_target(plan_field_list(&index, catalog, WIDGET_OBJECT_NUMBER)) {
+        FieldListTarget::Catalog(body) => Some(body),
+        FieldListTarget::Object(..) => None,
     }
+    .expect("/AcroFormx is not /AcroForm");
+    assert!(String::from_utf8_lossy(&body).contains("/AcroForm << /Fields [9 0 R] /SigFlags 3 >>"));
 }

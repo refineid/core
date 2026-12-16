@@ -1,7 +1,12 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    CKF_USER_PIN_COUNT_LOW, CKF_USER_PIN_FINAL_TRY, CKF_USER_PIN_LOCKED, CKR_OK, CkInfo, CkUlong,
+    CkUtf8Char, KeyGate, MODULE_TESTS, PHONE_SCRIPT, PhoneScript, PinRetries, PinStatus,
+    c_get_info, install_test_phone, installed_module, padded_field, phone_cert_der, phone_offer,
+    script_phone, test_pair_id, token_info_value, ulong_of, user_pin_status_flags,
+};
 
 /// A token the phone stops offering leaves at the next call that
 /// could show it: a search begun on it finds nothing more, and its
@@ -15,23 +20,24 @@ fn a_withdrawn_phone_token_is_not_shown_again() {
     use crate::state::{ModuleState, SlotRecord};
     use crate::token::ObjectKind;
 
+    const NEXT_SLOT_ID: crate::ck::CkSlotId = 2;
+
     let slot = SlotRecord::remote_for_test(1, test_pair_id(), "Alpha Phone", "alpha-desk", true);
-    let mut state = ModuleState::from_parts_for_test(vec![slot], 2);
-    let token = state.raise_remote_token_for_test(
-        1,
-        &crate::remote::SessionCertificate::new(PHONE_CERT_DER.to_vec()),
-    );
+    let mut state = ModuleState::from_parts_for_test(vec![slot], NEXT_SLOT_ID);
+    let cert_der = phone_cert_der();
+    let token = state
+        .raise_remote_token_for_test(1, &crate::remote::SessionCertificate::new(cert_der.clone()));
     let certificate = token.handle(ObjectKind::Certificate);
     let session = state.open_session(1, CKF_SERIAL_SESSION);
     let _module = installed_module(state);
     script_phone(PhoneScript {
-        offer: Some(phone_offer(Some(PHONE_CERT_DER))),
+        offer: Some(phone_offer(Some(&cert_der))),
         ..PhoneScript::default()
     });
     let mut class = CKO_CERTIFICATE;
     let mut find = CkAttribute {
         attr_type: CKA_CLASS,
-        p_value: core::ptr::addr_of_mut!(class).cast(),
+        p_value: (&raw mut class).cast(),
         ul_value_len: ulong_of(core::mem::size_of_val(&class)),
     };
     assert_eq!(
@@ -56,7 +62,7 @@ fn a_withdrawn_phone_token_is_not_shown_again() {
         unsafe { super::super::c_find_objects_final(session) },
         CKR_OK
     );
-    let mut der = vec![0_u8; PHONE_CERT_DER.len()];
+    let mut der = vec![0_u8; cert_der.len()];
     let mut read = CkAttribute {
         attr_type: CKA_VALUE,
         p_value: der.as_mut_ptr().cast(),
@@ -84,15 +90,13 @@ fn the_profile_object_is_found_without_login() {
     use crate::state::{ModuleState, SlotRecord};
     use crate::token::{KeyGate, ObjectKind, TokenObjects};
 
-    /// A P-384 certificate standing in for the card's.
-    const CARD_CERT_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
     /// More handles than the token has objects.
     const HANDLE_ROOM: usize = 64;
+    const NEXT_SLOT_ID: crate::ck::CkSlotId = 2;
 
     let slot = SlotRecord::local_for_test(1, "Test Reader 00 00");
-    let mut state = ModuleState::from_parts_for_test(vec![slot], 2);
-    let objects = TokenObjects::from_cert_der(CARD_CERT_DER.to_vec(), KeyGate::Login)
+    let mut state = ModuleState::from_parts_for_test(vec![slot], NEXT_SLOT_ID);
+    let objects = TokenObjects::from_cert_der(phone_cert_der(), KeyGate::Login)
         .expect("token objects from cert der");
     let token = state.raise_token_for_test(1, objects);
     let profile = token.handle(ObjectKind::Profile);
@@ -156,12 +160,12 @@ fn the_profile_object_is_found_without_login() {
     let mut nss_template = [
         CkAttribute {
             attr_type: CKA_TOKEN,
-            p_value: core::ptr::addr_of_mut!(token_object).cast(),
+            p_value: (&raw mut token_object).cast(),
             ul_value_len: ulong_of(core::mem::size_of_val(&token_object)),
         },
         CkAttribute {
             attr_type: CKA_CLASS,
-            p_value: core::ptr::addr_of_mut!(class).cast(),
+            p_value: (&raw mut class).cast(),
             ul_value_len: ulong_of(core::mem::size_of_val(&class)),
         },
     ];
@@ -173,7 +177,7 @@ fn the_profile_object_is_found_without_login() {
     let mut profile_id: CkUlong = 0;
     attribute(
         CKA_PROFILE_ID,
-        core::ptr::addr_of_mut!(profile_id).cast(),
+        (&raw mut profile_id).cast(),
         core::mem::size_of_val(&profile_id),
     );
     assert_eq!(profile_id, CKP_PUBLIC_CERTIFICATES_TOKEN);
@@ -183,11 +187,7 @@ fn the_profile_object_is_found_without_login() {
         (CKA_MODIFIABLE, CK_FALSE),
     ] {
         let mut flag: CkBbool = !expected;
-        attribute(
-            attr_type,
-            core::ptr::addr_of_mut!(flag),
-            core::mem::size_of_val(&flag),
-        );
+        attribute(attr_type, &raw mut flag, core::mem::size_of_val(&flag));
         assert_eq!(flag, expected);
     }
 
@@ -195,7 +195,7 @@ fn the_profile_object_is_found_without_login() {
     let mut forbidden = CKP_AUTHENTICATION_TOKEN;
     let mut by_forbidden_id = [CkAttribute {
         attr_type: CKA_PROFILE_ID,
-        p_value: core::ptr::addr_of_mut!(forbidden).cast(),
+        p_value: (&raw mut forbidden).cast(),
         ul_value_len: ulong_of(core::mem::size_of_val(&forbidden)),
     }];
     assert_eq!(find(&mut by_forbidden_id), Vec::<CkObjectHandle>::new());
@@ -203,16 +203,23 @@ fn the_profile_object_is_found_without_login() {
 
 #[test]
 fn padded_field_is_space_padded_and_truncated() {
-    let field: [u8; 4] = padded_field("AB");
+    const PADDED_FIELD_LEN: usize = 4;
+    const TRUNCATED_FIELD_LEN: usize = 2;
+
+    let field: [u8; PADDED_FIELD_LEN] = padded_field("AB");
     assert_eq!(&field, b"AB  ");
-    let truncated: [u8; 2] = padded_field("ABCD");
+    let truncated: [u8; TRUNCATED_FIELD_LEN] = padded_field("ABCD");
     assert_eq!(&truncated, b"AB");
 }
 
 #[test]
 fn manufacturer_names_refineid() {
-    let expected: [CkUtf8Char; 32] = padded_field("RefineID");
-    let retries = PinRetries::from_nibble(5).expect("test retry count fits the status-word nibble");
+    const MANUFACTURER_ID_LEN: usize = 32;
+    const PRISTINE_RETRY_COUNT: u8 = 5;
+
+    let expected: [CkUtf8Char; MANUFACTURER_ID_LEN] = padded_field("RefineID");
+    let retries = PinRetries::from_nibble(PRISTINE_RETRY_COUNT)
+        .expect("test retry count fits the status-word nibble");
     let token = token_info_value(
         "TEST123",
         PinStatus::Remaining(retries),
@@ -228,24 +235,29 @@ fn manufacturer_names_refineid() {
 
 #[test]
 fn user_pin_flags_follow_live_five_try_policy() {
+    const FIVE_RETRIES: u8 = 5;
+    const FOUR_RETRIES: u8 = 4;
+    const THREE_RETRIES: u8 = 3;
+    const TWO_RETRIES: u8 = 2;
+
     let retries = |count| {
         PinRetries::from_nibble(count).expect("test retry count fits the status-word nibble")
     };
 
     assert_eq!(
-        user_pin_status_flags(PinStatus::Remaining(retries(5)), None),
+        user_pin_status_flags(PinStatus::Remaining(retries(FIVE_RETRIES)), None),
         0
     );
     assert_eq!(
-        user_pin_status_flags(PinStatus::Remaining(retries(4)), None),
+        user_pin_status_flags(PinStatus::Remaining(retries(FOUR_RETRIES)), None),
         CKF_USER_PIN_COUNT_LOW
     );
     assert_eq!(
-        user_pin_status_flags(PinStatus::Remaining(retries(3)), None),
+        user_pin_status_flags(PinStatus::Remaining(retries(THREE_RETRIES)), None),
         CKF_USER_PIN_COUNT_LOW
     );
     assert_eq!(
-        user_pin_status_flags(PinStatus::Remaining(retries(2)), None),
+        user_pin_status_flags(PinStatus::Remaining(retries(TWO_RETRIES)), None),
         CKF_USER_PIN_COUNT_LOW
     );
     assert_eq!(
@@ -297,7 +309,9 @@ fn a_caller_pin_is_read_up_to_one_past_the_longest() {
 
     let mut longest = vec![DIGIT; PinBytes::MAX_LENGTH];
     assert!(read(&mut longest).is_ok());
-    let mut overlong = vec![DIGIT; super::super::PIN_READ_LIMIT.saturating_mul(2)];
+    const OVERLONG_MULTIPLIER: usize = 2;
+    let mut overlong =
+        vec![DIGIT; super::super::PIN_READ_LIMIT.saturating_mul(OVERLONG_MULTIPLIER)];
     assert!(matches!(
         read(&mut overlong),
         Err(PinRoleError::WrongLength { .. })

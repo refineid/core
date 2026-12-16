@@ -1,47 +1,39 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Tests of the trusted-list store over synthetic lists: a list of
-//! the lists pointing at one national list with one qualified
-//! certificate service, every signer a testkit key, served by a
-//! scripted fetch in place of the network. They cover the cache
-//! layout (and, on Unix, the modes), the refresh policy (due by next
-//! update, by age, by request, by a list that no longer reads, by a
-//! missing Finnish list), a fetch that fails with and without a
-//! cache, the source the run reports, and the events it reports them
-//! through.
+//! Tests of the trusted-list store over synthetic lists: cache layout,
+//! refresh policy, offline/failed fetches, reported sources, and events.
 
 use core::cell::Cell;
+use sha2::{Digest as _, Sha256};
+use std::fs;
 
-use sha2::Sha256;
-
-use super::*;
+use super::{
+    AnchorSource, CacheEvent, CachedList, DateTime, Duration, FINNISH_TERRITORY, FinnishListGap,
+    KEY_LOCATION, KEY_SEPARATOR, LIST_EXTENSION, LISTS_OF_THE_LISTS, LOTL_LOCATION, ListCache,
+    ListFailure, MAX_TEMP_ATTEMPTS, Mutex, OwnedCert, PARALLEL_FETCHES, PoisonError, REFRESH_AFTER,
+    Refresh, TrustedList, TrustedListError, TrustedLists, Uri, age, certificate_issuing_ders,
+    national_locations, prefetch, run_anchors, temporary_path, without_lists,
+    write_atomically_with_suffix,
+};
+#[cfg(unix)]
+use super::{DIRECTORY_MODE, FILE_MODE};
 use crate::base64;
 use crate::test_util::{TempDir, TestResult, check, check_true};
 use crate::testkit::{CertificateSpec, TestCurve, TestKey, ca_extensions, certificate, day};
 use crate::verification::xml::{Canonicalization, Comments, XmlDocument};
 
-/// A report sink that keeps nothing.
-fn discard(_: CacheEvent) {}
+const TWO_CACHE_EVENTS: usize = 2;
 
-/// Where the synthetic national list is published.
+fn discard(_: CacheEvent) {}
 const NATIONAL_LOCATION: &str = "https://trusted-list.example/national.xml";
-/// The list type of the EU list of the lists (TS 119 612 annex D.5.1).
 const TSL_TYPE_LOTL: &str = "http://uri.etsi.org/TrstSvc/TrustedList/TSLType/EUlistofthelists";
-/// The list type of an EU member state's list (TS 119 612 annex D.5.1).
 const TSL_TYPE_NATIONAL: &str = "http://uri.etsi.org/TrstSvc/TrustedList/TSLType/EUgeneric";
-/// The qualified certificate-issuing service type (TS 119 612 clause
-/// 5.5.1.1 (a)).
 const SERVICE_TYPE_CA_QC: &str = "http://uri.etsi.org/TrstSvc/Svctype/CA/QC";
-/// The `granted` status (TS 119 612 annex D.5.6).
 const STATUS_GRANTED: &str = "http://uri.etsi.org/TrstSvc/TrustedList/Svcstatus/granted";
-/// The media type of a machine-processable list (TS 119 612 clause 6.2).
 const MIME_XML: &str = "application/vnd.etsi.tsl+xml";
-/// The trusted-list namespace (TS 119 612 annex B.0).
 const NAMESPACE_TSL: &str = "http://uri.etsi.org/02231/v2#";
-/// The additional-types namespace (TS 119 612 annex B.0).
 const NAMESPACE_TSL_ADDITIONAL: &str = "http://uri.etsi.org/02231/v2/additionaltypes#";
-/// The XML Signature namespace (XML Signature 1.1 sec.4).
 const NAMESPACE_DSIG: &str = "http://www.w3.org/2000/09/xmldsig#";
 /// The `XAdES` 1.3.2 namespace (ETSI EN 319 132-1 annex A).
 const NAMESPACE_XADES: &str = "http://uri.etsi.org/01903/v1.3.2#";
@@ -1333,7 +1325,7 @@ fn an_unreadable_cache_and_a_failed_fetch_are_reported() -> TestResult {
         &AnchorSource::Unavailable(TrustedListError::NotFetched),
         "source",
     )?;
-    check(&events.len(), &2, "two events")?;
+    check(&events.len(), &TWO_CACHE_EVENTS, "two events")?;
     check_true(
         matches!(events[0], CacheEvent::CachedListsUnreadable { .. }),
         "the cache did not read",

@@ -72,7 +72,6 @@ impl Drop for TempDir {
 ///
 /// # Errors
 /// Returns an `Err` when `actual != expected`.
-#[inline]
 pub fn check<T: PartialEq + Debug + ?Sized>(actual: &T, expected: &T, label: &str) -> TestResult {
     if actual == expected {
         Ok(())
@@ -85,7 +84,6 @@ pub fn check<T: PartialEq + Debug + ?Sized>(actual: &T, expected: &T, label: &st
 ///
 /// # Errors
 /// Returns an `Err` carrying `label` when `cond` is false.
-#[inline]
 pub fn check_true(cond: bool, label: &str) -> TestResult {
     if cond {
         Ok(())

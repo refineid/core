@@ -1,7 +1,12 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    Algorithm, Comments, EXC_2_1_ENVELOPED, EXC_2_1_EXCLUSIVE, EXC_2_1_INCLUSIVE,
+    EXC_2_2_EXCLUSIVE, EXC_2_2_FIRST, EXC_2_2_FIRST_INCLUSIVE, EXC_2_2_SECOND,
+    EXC_2_2_SECOND_INCLUSIVE, InclusivePrefixes, XmlError, canonical, join_uri_references, named,
+    parse, refuse, under,
+};
 
 /// `xmlns:xml` bound to its own namespace is legal (Namespaces in
 /// XML 1.0 sec.3) and never rendered; another URI for it is not.

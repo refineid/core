@@ -12,22 +12,20 @@
     reason = "integration test helpers panic on setup failure"
 )]
 
-use std::collections::BTreeMap;
+mod rapp_operation_corpus_messages;
+
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use refineid_rapp::{
-    CardKeyProfile, CardOperation, CardOperationError, CardOperationResult, CardPresence,
-    CardReader, CardStatusMessage, CertificateFingerprint, CertificateKind, ContainedFiles,
-    Envelope, GrantsHash, MessageType, OperationId, OperationRequest, OperationRequestRefusal,
-    PairId, ProfileName, ProgressEvent, ProtocolErrorMessage, RequestError, ResultError,
-    ResultStatus, SESSION_ID_SIZE, SessionId, SignatureAlgorithm, TransportProfile, TypedMessage,
-    WireError, WireValue, decode_deterministic_cbor, encode_deterministic_cbor,
+    CardOperation, CardPresence, CardReader, CardStatusMessage, CertificateFingerprint,
+    CertificateKind, Envelope, MessageType, OperationId, OperationRequest, PairId, ProgressEvent,
+    ProtocolErrorMessage, ResultError, ResultStatus, SESSION_ID_SIZE, SessionId, TypedMessage,
+    WireValue, decode_deterministic_cbor, encode_deterministic_cbor,
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
-const CORPUS: &str =
-    include_str!("../../../Documentation/protocols/vectors/rapp-operation-v26.11.8.json");
-const SESSION_ID: SessionId = SessionId::from_array([0xbb; 16]);
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-operation-v26.11.8.json";
+const SESSION_ID: SessionId = SessionId::from_array([0xbb; SESSION_ID_SIZE]);
 
 #[derive(Deserialize)]
 struct Corpus {
@@ -87,9 +85,6 @@ struct FrameBoundVector {
     refused_body_sha256_hex: String,
 }
 
-/// The letter that pads a frame-bound entry to its length.
-const ENTRY_PADDING: char = 'x';
-
 #[derive(Deserialize)]
 struct Vector {
     name: String,
@@ -98,35 +93,39 @@ struct Vector {
 }
 
 fn corpus() -> Corpus {
-    serde_json::from_str(CORPUS).expect("the checked-in operation corpus must be valid JSON")
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(CORPUS_REL_PATH);
+    let raw = fs::read_to_string(path).expect("read the checked-in operation corpus");
+    serde_json::from_str(&raw).expect("the checked-in operation corpus must be valid JSON")
 }
 
 fn message_type(name: &str) -> MessageType {
     match name {
-        "OperationRequest" => MessageType::OperationRequest,
-        "OperationResult" => MessageType::OperationResult,
-        "OperationProgress" => MessageType::OperationProgress,
-        "PairingStored" => MessageType::PairingStored,
-        "PairingHello" => MessageType::PairingHello,
-        "PairingConfirm" => MessageType::PairingConfirm,
-        "PairingAbort" => MessageType::PairingAbort,
-        "SessionReady" => MessageType::SessionReady,
-        "SessionHello" => MessageType::SessionHello,
-        "LivenessPing" => MessageType::LivenessPing,
-        "LivenessPong" => MessageType::LivenessPong,
-        "CardStatus" => MessageType::CardStatus,
-        "Error" => MessageType::Error,
-        other => panic!("unregistered corpus message type {other}"),
+        "OperationRequest" => Some(MessageType::OperationRequest),
+        "OperationResult" => Some(MessageType::OperationResult),
+        "OperationProgress" => Some(MessageType::OperationProgress),
+        "PairingStored" => Some(MessageType::PairingStored),
+        "PairingHello" => Some(MessageType::PairingHello),
+        "PairingConfirm" => Some(MessageType::PairingConfirm),
+        "PairingAbort" => Some(MessageType::PairingAbort),
+        "SessionReady" => Some(MessageType::SessionReady),
+        "SessionHello" => Some(MessageType::SessionHello),
+        "LivenessPing" => Some(MessageType::LivenessPing),
+        "LivenessPong" => Some(MessageType::LivenessPong),
+        "CardStatus" => Some(MessageType::CardStatus),
+        "Error" => Some(MessageType::Error),
+        _ => None,
     }
+    .expect("registered corpus message type")
 }
 
 fn body(hex_body: &str) -> BTreeMap<String, WireValue> {
-    let WireValue::Map(map) = decode_deterministic_cbor(&hex::decode(hex_body).expect("valid hex"))
+    match decode_deterministic_cbor(&hex::decode(hex_body).expect("valid hex"))
         .expect("corpus body is deterministic CBOR")
-    else {
-        panic!("corpus body must be a map");
-    };
-    map
+    {
+        WireValue::Map(map) => Some(map),
+        _ => None,
+    }
+    .expect("corpus body must be a map")
 }
 
 /// Decodes one vector into its typed message exactly as a receiver would.
@@ -147,12 +146,36 @@ fn find(corpus: &Corpus, name: &str) -> TypedMessage {
         .vectors
         .iter()
         .find(|vector| vector.name == name)
-        .unwrap_or_else(|| panic!("corpus lacks {name}"));
-    decode(vector, &corpus.fixed_inputs).unwrap_or_else(|error| panic!("{name}: {error}"))
+        .expect("corpus contains named vector");
+    decode(vector, &corpus.fixed_inputs).expect("corpus vector decodes")
 }
 
 fn identifier(hex_text: &str) -> OperationId {
     OperationId::reconstruct(&hex::decode(hex_text).expect("valid hex")).expect("id length")
+}
+
+fn expect_result(message: TypedMessage) -> refineid_rapp::OperationResultMessage {
+    match message {
+        TypedMessage::OperationResult(result) => Some(result),
+        _ => None,
+    }
+    .expect("expected OperationResult")
+}
+
+fn expect_request(message: TypedMessage) -> OperationRequest {
+    match message {
+        TypedMessage::OperationRequest(request) => Some(request),
+        _ => None,
+    }
+    .expect("expected OperationRequest")
+}
+
+fn expect_pairing_hello(message: TypedMessage) -> refineid_rapp::PairingHelloMessage {
+    match message {
+        TypedMessage::PairingHello(hello) => Some(hello),
+        _ => None,
+    }
+    .expect("expected PairingHello")
 }
 
 #[test]
@@ -166,12 +189,9 @@ fn corpus_names_this_protocol_version() {
 fn every_body_decodes_and_re_encodes_byte_for_byte() {
     let corpus = corpus();
     for vector in &corpus.vectors {
-        let message = decode(vector, &corpus.fixed_inputs)
-            .unwrap_or_else(|error| panic!("{} fails decoding: {error}", vector.name));
+        let message = decode(vector, &corpus.fixed_inputs).expect("corpus vector decodes");
         let encoded = encode_deterministic_cbor(&WireValue::Map(
-            message
-                .to_wire_body()
-                .unwrap_or_else(|error| panic!("{} fails to encode: {error:?}", vector.name)),
+            message.to_wire_body().expect("corpus vector encodes"),
         ))
         .expect("typed body encodes");
         assert_eq!(hex::encode(encoded), vector.body_hex, "{}", vector.name);
@@ -203,15 +223,13 @@ fn completed_responses_read_as_the_operation_they_answer() {
             },
         ),
     ] {
-        let TypedMessage::OperationResult(result) = find(&corpus, name) else {
-            panic!("{name} is not a result");
-        };
+        let result = expect_result(find(&corpus, name));
         result
             .response
             .as_ref()
-            .unwrap_or_else(|| panic!("{name} carries no response"))
+            .expect("result carries a response")
             .typed_for(&operation)
-            .unwrap_or_else(|error| panic!("{name} does not answer its operation: {error:?}"));
+            .expect("result answers its operation");
     }
 }
 
@@ -245,9 +263,7 @@ fn results_and_errors_decode_to_their_meaning() {
             ResultError::InvalidLifetime,
         ),
     ] {
-        let TypedMessage::OperationResult(result) = find(&corpus, name) else {
-            panic!("{name} is a result");
-        };
+        let result = expect_result(find(&corpus, name));
         assert_eq!(result.status, status, "{name}");
         assert_eq!(result.error, Some(error), "{name}");
     }
@@ -303,9 +319,11 @@ fn card_status_carries_the_certificate_fingerprint_and_the_reader() {
 #[test]
 fn storage_and_progress_decode_to_their_meaning() {
     let corpus = corpus();
-    let TypedMessage::PairingStored(stored) = find(&corpus, "pairing-stored") else {
-        panic!("pairing-stored is a storage confirmation");
-    };
+    let stored = match find(&corpus, "pairing-stored") {
+        TypedMessage::PairingStored(stored) => Some(stored),
+        _ => None,
+    }
+    .expect("pairing-stored is a storage confirmation");
     assert_eq!(
         stored.pair_id,
         PairId::reconstruct(&hex::decode(&corpus.fixed_inputs.pair_id).expect("valid hex"))
@@ -318,339 +336,12 @@ fn storage_and_progress_decode_to_their_meaning() {
         ("progress-waiting-for-card", ProgressEvent::WaitingForCard),
         ("progress-card-wait-ended", ProgressEvent::CardWaitEnded),
     ] {
-        let TypedMessage::OperationProgress(progress) = find(&corpus, name) else {
-            panic!("{name} is a progress update");
-        };
+        let progress = match find(&corpus, name) {
+            TypedMessage::OperationProgress(progress) => Some(progress),
+            _ => None,
+        }
+        .expect("entry is a progress update");
         assert_eq!(progress.event, event, "{name}");
         assert_eq!(progress.operation_id, operation_id, "{name}");
     }
-}
-
-#[test]
-fn a_batch_carries_its_documents_and_signatures_in_order() {
-    let corpus = corpus();
-    let TypedMessage::OperationRequest(request) = find(&corpus, "request-batch-sign-documents")
-    else {
-        panic!("the batch request is admitted");
-    };
-    let CardOperation::BatchSignDocuments {
-        document_names,
-        key_profile,
-        algorithm,
-        digests,
-    } = &request.operation
-    else {
-        panic!("the batch request names a batch");
-    };
-    assert_eq!(
-        document_names
-            .iter()
-            .map(refineid_rapp::DisplayText::as_str)
-            .collect::<Vec<_>>(),
-        vec!["Contract.pdf", "Annex.pdf"]
-    );
-    assert_eq!(*key_profile, CardKeyProfile::EcdsaP256);
-    assert_eq!(*algorithm, SignatureAlgorithm::EcdsaSha256);
-    assert_eq!(digests.len(), document_names.len());
-
-    let TypedMessage::OperationResult(completed) =
-        find(&corpus, "result-completed-batch-signatures")
-    else {
-        panic!("the batch result is a result");
-    };
-    completed
-        .validate_for(completed.operation_id, &request.operation)
-        .expect("the completed batch answers the batch");
-    let Ok(CardOperationResult::Signatures(signatures)) = completed
-        .response
-        .as_ref()
-        .expect("a completed batch carries signatures")
-        .typed_for(&request.operation)
-    else {
-        panic!("the completed batch reads as signatures");
-    };
-    assert_eq!(signatures.len(), digests.len());
-}
-
-#[test]
-fn a_package_carries_its_name_and_every_file_in_order() {
-    let corpus = corpus();
-    let TypedMessage::OperationRequest(request) = find(&corpus, "request-sign-document-package")
-    else {
-        panic!("the package request is admitted");
-    };
-    let CardOperation::SignDocument {
-        document_name,
-        contained_files: Some(files),
-        key_profile,
-        algorithm,
-        ..
-    } = &request.operation
-    else {
-        panic!("the package request names a package");
-    };
-    assert_eq!(document_name.as_str(), corpus.fixed_inputs.package_name);
-    assert_eq!(files.names(), corpus.fixed_inputs.package_files.as_slice());
-    assert_eq!(*key_profile, CardKeyProfile::Rsa2048);
-    assert_eq!(*algorithm, SignatureAlgorithm::RsaPkcs1Sha256);
-
-    let TypedMessage::OperationRequest(single) = find(&corpus, "request-sign-document") else {
-        panic!("the single request is admitted");
-    };
-    assert!(matches!(
-        single.operation,
-        CardOperation::SignDocument {
-            contained_files: None,
-            ..
-        }
-    ));
-}
-
-/// Entry `index` of a frame-bound vector, by its rule.
-fn frame_bound_entry(vector: &FrameBoundVector, index: usize) -> String {
-    let mut entry = format!("{index:0width$}", width = vector.entry_index_digits);
-    while entry.len() < vector.entry_bytes {
-        entry.push(ENTRY_PADDING);
-    }
-    entry
-}
-
-/// The package request of a frame-bound vector with `count` entries, built
-/// without the admission check so that the refused one can be measured.
-fn frame_bound_request(
-    corpus: &Corpus,
-    vector: &FrameBoundVector,
-    count: usize,
-) -> OperationRequest {
-    let inputs = &corpus.fixed_inputs;
-    OperationRequest {
-        operation_id: identifier(&inputs.operation_id_request),
-        profile: ProfileName::DocumentSigning,
-        local_start_ms: inputs.local_start_ms,
-        expires_after_ms: inputs.expires_after_ms,
-        operation: CardOperation::SignDocument {
-            document_name: refineid_rapp::DisplayText::reconstruct(vector.document_name.clone())
-                .expect("corpus document name is valid display text"),
-            contained_files: Some(
-                ContainedFiles::reconstruct(
-                    (0..count)
-                        .map(|index| frame_bound_entry(vector, index))
-                        .collect(),
-                )
-                .expect("the entries are usable names"),
-            ),
-            key_profile: CardKeyProfile::Rsa2048,
-            algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
-            digest: hex::decode(&inputs.digest_sha256).expect("valid hex"),
-        },
-    }
-}
-
-/// The `operation.request` body of `request` as the wire carries it.
-fn wire_body(request: &OperationRequest) -> BTreeMap<String, WireValue> {
-    let (action, context, payload) = request.wire_parts();
-    let mut body = BTreeMap::new();
-    body.insert(
-        "operation_id".into(),
-        WireValue::Bytes(request.operation_id.as_bytes().to_vec()),
-    );
-    body.insert(
-        "profile".into(),
-        WireValue::Text(request.profile.as_str().to_owned()),
-    );
-    body.insert("action".into(), WireValue::Text(action.to_owned()));
-    body.insert(
-        "expires_after_ms".into(),
-        WireValue::Unsigned(request.expires_after_ms),
-    );
-    body.insert("context".into(), WireValue::Map(context));
-    body.insert("payload".into(), WireValue::Map(payload));
-    body
-}
-
-/// The envelope of `body` at the widest sequence with a zero session.
-fn widest_envelope(body: BTreeMap<String, WireValue>) -> Result<Vec<u8>, WireError> {
-    Envelope::reconstruct(
-        MessageType::OperationRequest,
-        SessionId::from_array([u8::MIN; SESSION_ID_SIZE]),
-        u64::MAX,
-        body,
-    )?
-    .encode()
-}
-
-#[test]
-fn the_smallest_package_over_one_frame_is_refused_and_one_fewer_admitted() {
-    let corpus = corpus();
-    assert_eq!(corpus.rejected_by_frame_bound.len(), 1);
-    for vector in &corpus.rejected_by_frame_bound {
-        assert_eq!(vector.name, "request-sign-document-package-over-one-frame");
-        assert_eq!(
-            message_type(&vector.message_type),
-            MessageType::OperationRequest
-        );
-        assert_eq!(
-            vector.frame_plaintext_limit,
-            refineid_rapp::MAX_FRAME_PLAINTEXT
-        );
-
-        let refused = frame_bound_request(&corpus, vector, vector.smallest_refused_count);
-        let body = wire_body(&refused);
-        let digest = Sha256::digest(
-            encode_deterministic_cbor(&WireValue::Map(body.clone())).expect("the body encodes"),
-        );
-        assert_eq!(hex::encode(digest), vector.refused_body_sha256_hex);
-        assert_eq!(
-            widest_envelope(body.clone()),
-            Err(WireError::OversizedPlaintext {
-                got: vector.refused_envelope_length
-            })
-        );
-        assert_eq!(
-            refused.validate(),
-            Err(CardOperationError::PackageTooLarge),
-            "the requester refuses the package before sending"
-        );
-        assert_eq!(
-            OperationRequest::from_wire_body(body, corpus.fixed_inputs.local_start_ms),
-            Err(RequestError::Refused(OperationRequestRefusal {
-                operation_id: refused.operation_id,
-                error: ResultError::UnsupportedParameter,
-            })),
-            "the custodian refuses it at admission"
-        );
-
-        let admitted = frame_bound_request(&corpus, vector, vector.smallest_refused_count - 1);
-        let body = wire_body(&admitted);
-        assert_eq!(
-            widest_envelope(body.clone()).map(|bytes| bytes.len()),
-            Ok(vector.admitted_envelope_length)
-        );
-        assert_eq!(admitted.validate(), Ok(()));
-        assert_eq!(
-            OperationRequest::from_wire_body(body, corpus.fixed_inputs.local_start_ms)
-                .map(|request| request.operation),
-            Ok(admitted.operation)
-        );
-    }
-}
-
-#[test]
-fn every_refused_request_is_answered_with_its_rejection() {
-    let corpus = corpus();
-    assert!(!corpus.refused.is_empty());
-    let request_id = identifier(&corpus.fixed_inputs.operation_id_request);
-    for refused in &corpus.refused {
-        assert_eq!(refused.error, "unsupported_parameter", "{}", refused.name);
-        let vector = Vector {
-            name: refused.name.clone(),
-            message_type: refused.message_type.clone(),
-            body_hex: refused.body_hex.clone(),
-        };
-        assert_eq!(
-            decode(&vector, &corpus.fixed_inputs),
-            Ok(TypedMessage::OperationRequestRefused(
-                OperationRequestRefusal {
-                    operation_id: request_id,
-                    error: ResultError::UnsupportedParameter,
-                }
-            )),
-            "{}",
-            refused.name
-        );
-    }
-}
-
-#[test]
-fn pairing_and_session_bodies_decode_to_their_fixed_inputs() {
-    let corpus = corpus();
-    let expected_profiles: Vec<ProfileName> = corpus
-        .fixed_inputs
-        .granted_profiles
-        .iter()
-        .map(|name| ProfileName::parse(name).expect("registered profile"))
-        .collect();
-
-    let TypedMessage::PairingHello(custodian_hello) = find(&corpus, "pairing-hello-custodian")
-    else {
-        panic!("pairing-hello-custodian must decode as PairingHello");
-    };
-    assert_eq!(
-        hex::encode(custodian_hello.parameters.offer_hash),
-        corpus.fixed_inputs.offer_hash
-    );
-    assert_eq!(
-        custodian_hello.parameters.transport_profile,
-        TransportProfile::Stream.name()
-    );
-    assert_eq!(
-        custodian_hello.display_name.as_str(),
-        corpus.fixed_inputs.display_name
-    );
-    assert_eq!(
-        custodian_hello.platform.as_str(),
-        corpus.fixed_inputs.platform
-    );
-    assert_eq!(custodian_hello.requested_profiles, None);
-
-    let TypedMessage::PairingHello(requester_hello) = find(&corpus, "pairing-hello-requester")
-    else {
-        panic!("pairing-hello-requester must decode as PairingHello");
-    };
-    assert_eq!(
-        requester_hello.parameters.transport_profile,
-        TransportProfile::Ble.name()
-    );
-    assert_eq!(
-        requester_hello.requested_profiles,
-        Some(expected_profiles.clone())
-    );
-
-    let TypedMessage::PairingConfirm(confirm) = find(&corpus, "pairing-confirm") else {
-        panic!("pairing-confirm must decode as PairingConfirm");
-    };
-    assert_eq!(confirm.granted_profiles, expected_profiles);
-
-    let TypedMessage::PairingAbort(abort) = find(&corpus, "pairing-abort") else {
-        panic!("pairing-abort must decode as PairingAbort");
-    };
-    assert_eq!(abort.reason.as_str(), corpus.fixed_inputs.abort_reason);
-
-    let TypedMessage::SessionReady(ready) = find(&corpus, "session-ready") else {
-        panic!("session-ready must decode as SessionReady");
-    };
-    assert_eq!(
-        ready.parameters.grants_hash,
-        GrantsHash::reconstruct(&hex::decode(&corpus.fixed_inputs.grants_hash).expect("hex"))
-            .expect("grants hash")
-    );
-    assert_eq!(hex::encode(ready.nonce), corpus.fixed_inputs.session_nonce);
-    assert_eq!(
-        ready.display_name.as_str(),
-        corpus.fixed_inputs.display_name
-    );
-
-    let TypedMessage::SessionHello(hello) = find(&corpus, "session-hello") else {
-        panic!("session-hello must decode as SessionHello");
-    };
-    assert_eq!(
-        hello.display_name.as_str(),
-        corpus.fixed_inputs.display_name
-    );
-
-    let TypedMessage::LivenessPing(ping) = find(&corpus, "liveness-ping") else {
-        panic!("liveness-ping must decode as LivenessPing");
-    };
-    assert_eq!(
-        hex::encode(ping.challenge.as_bytes()),
-        corpus.fixed_inputs.liveness_challenge
-    );
-
-    let TypedMessage::LivenessPong(pong) = find(&corpus, "liveness-pong") else {
-        panic!("liveness-pong must decode as LivenessPong");
-    };
-    assert_eq!(
-        hex::encode(pong.challenge.as_bytes()),
-        corpus.fixed_inputs.liveness_challenge
-    );
 }

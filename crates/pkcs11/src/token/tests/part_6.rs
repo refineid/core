@@ -1,8 +1,12 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::helpers::*;
-use super::*;
+use super::helpers::{
+    LOGIN_READER_EVENTS, REPEATED_SIGN_USES, RETRIES_BELOW_FLOOR, RETRIES_ONE_SPENT,
+    RETRIES_PRISTINE, apdu_response, held_login_cache, login_cache, login_serial, pin_from,
+    pin1_probe_wire, pre_verify_steps_with_probe, random_digits, retries,
+};
+use super::{CKR_PIN_LOCKED, ScriptedLoginCard, StatusWord};
 
 #[test]
 fn run_card_sign_settles_accepted_wrong_locked_and_floor_outcomes() {
@@ -184,7 +188,7 @@ fn clear_positive_destroys_held_pin1_through_a_poisoned_mutex() {
     let poison_ref = std::sync::Arc::clone(&pin_cache);
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _guard = poison_ref.lock().expect("cache mutex starts unpoisoned");
-        panic!("poison cache mutex");
+        std::panic::panic_any("poison cache mutex");
     }));
     assert!(pin_cache.is_poisoned());
     super::super::clear_positive(&pin_cache);

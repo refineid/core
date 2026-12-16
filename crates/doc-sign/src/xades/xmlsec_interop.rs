@@ -9,6 +9,15 @@ use std::process::Command;
 use super::{DataObject, SignerParameters, plan};
 use crate::cades::{DigestAlgorithm, SignatureAlgorithm, SigningTime};
 
+const INTEROP_SIGNING_TIME: SigningTime = SigningTime {
+    year: 2026,
+    month: 8,
+    day: 3,
+    hour: 12,
+    minute: 34,
+    second: 56,
+};
+
 /// Run a command in `directory`, returning its output, failing
 /// loudly.
 ///
@@ -20,7 +29,7 @@ fn run_in(directory: &Path, program: &str, arguments: &[&str]) -> String {
         .current_dir(directory)
         .args(arguments)
         .output()
-        .unwrap_or_else(|error| panic!("{program} not runnable: {error}"));
+        .expect("external tool runnable");
     let combined = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -97,14 +106,7 @@ fn xmlsec1_verifies_the_signature() {
         certificate: &certificate,
         digest_algorithm: DigestAlgorithm::Sha256,
         signature_algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
-        signing_time: Some(SigningTime {
-            year: 2026,
-            month: 8,
-            day: 3,
-            hour: 12,
-            minute: 34,
-            second: 56,
-        }),
+        signing_time: Some(INTEROP_SIGNING_TIME),
     };
     let signature_plan = plan(&objects, &parameters).expect("plan");
 
@@ -235,14 +237,7 @@ fn a_container_survives_unzip_and_verifies() {
         certificate: &certificate,
         digest_algorithm: DigestAlgorithm::Sha256,
         signature_algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
-        signing_time: Some(SigningTime {
-            year: 2026,
-            month: 8,
-            day: 3,
-            hour: 12,
-            minute: 34,
-            second: 56,
-        }),
+        signing_time: Some(INTEROP_SIGNING_TIME),
     };
     let signature_plan = plan(&objects, &parameters).expect("plan");
     std::fs::write(dir.join("signedinfo.xml"), signature_plan.signed_info())

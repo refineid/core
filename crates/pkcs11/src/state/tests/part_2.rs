@@ -1,7 +1,10 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    CKF_SERIAL_SESSION, FineidCardObservation, PinBytes, STEADY_READER_EVENTS,
+    ScriptedProbeTransport, ScriptedProber, SlotRecord, probe_reply, state_with_slots,
+};
 
 /// Reader contention while a slot's card was present must
 /// preserve the slot's last known state, not evict it.
@@ -124,6 +127,8 @@ fn probe_card_transport_admits_custom_aid_estonian_card_and_rejects_unrelated_to
 
     const CUSTOM_AID: &[u8] = &[0xD2, 0x33, 0x00, 0x00, 0x00, 0x45, 0x45, 0x31];
     const READ_CHUNK: u8 = 0xDF;
+    const EF_DIR_TEMPLATE_PREFIX: &[u8] = &[0x61, 24, 0x4F, 8];
+    const EF_DIR_LABEL_PREFIX: &[u8] = &[0x50, 12];
 
     let select_aid = |bytes: &[u8]| {
         SelectByAidNoFci {
@@ -177,9 +182,9 @@ fn probe_card_transport_admits_custom_aid_estonian_card_and_rejects_unrelated_to
     standard.assert_drained();
 
     // 2. Non-PKCS15-AID Estonian card discovered via EF.DIR ("Estonian eID") and selected.
-    let mut ef_dir = vec![0x61, 24, 0x4F, 8];
+    let mut ef_dir = EF_DIR_TEMPLATE_PREFIX.to_vec();
     ef_dir.extend_from_slice(CUSTOM_AID);
-    ef_dir.extend_from_slice(&[0x50, 12]);
+    ef_dir.extend_from_slice(EF_DIR_LABEL_PREFIX);
     ef_dir.extend_from_slice(b"Estonian eID");
     let mut custom = ScriptedProbeTransport::new(vec![
         (

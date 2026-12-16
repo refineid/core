@@ -1,7 +1,10 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    CARD_A_SERIAL, CARD_B_SERIAL, PinReferenceScheme, READER_EVENTS, accepted, accepted_held,
+    cache, completed, holding, pin_from, pristine, random_digits, random_pin, remaining, serial,
+};
 
 #[test]
 fn dropping_a_checkout_destroys_the_value() {
@@ -108,39 +111,71 @@ fn a_checkout_counts_as_the_login_until_it_settles() {
 
 #[test]
 fn parameter_mismatch_destroys_directory_held_pin1() {
+    const TLV_HEADER_LEN: usize = 2;
+    const DER_SIGN_BIT_THRESHOLD: u8 = 0x80;
+    const DER_POSITIVE_SIGN_PREFIX: u8 = 0x00;
+    const DER_TAG_INTEGER: u8 = 0x02;
+    const DER_TAG_BIT_STRING: u8 = 0x03;
+    const DER_TAG_OCTET_STRING: u8 = 0x04;
+    const DER_TAG_ENUMERATED: u8 = 0x0A;
+    const DER_TAG_UTF8_STRING: u8 = 0x0C;
+    const DER_TAG_SEQUENCE: u8 = 0x30;
+    const DER_TAG_CONTEXT_PRIMITIVE_0: u8 = 0x80;
+    const DER_TAG_CONTEXT_CONSTRUCTED_1: u8 = 0xA1;
+    const PWD_FLAGS_UNUSED_BITS: u8 = 0x02;
+    const PWD_FLAGS_NEEDS_PADDING: u8 = 0x04;
+    const PWD_TYPE_ASCII_NUMERIC: u8 = 0x01;
+    const AUTH_OBJECT_ID: u8 = 0x01;
+    const AOD_MIN_PIN_LENGTH: u8 = 4;
+    const PIN1_REF_PRIMARY: u8 = 0x84;
+    const PIN1_REF_ALT: u8 = 0x81;
+    const STORED_LEN_STANDARD: u8 = 8;
+    const STORED_LEN_EXTENDED: u8 = 12;
+    const PAD_CHAR_FF: u8 = 0xFF;
+    const PAD_CHAR_ZERO: u8 = 0x00;
+
     let aod_with = |reference: u8, stored: u8, pad: u8| {
         let tlv = |tag: u8, body: &[u8]| {
-            let mut out = Vec::with_capacity(body.len() + 2);
+            let mut out = Vec::with_capacity(body.len() + TLV_HEADER_LEN);
             out.push(tag);
             out.push(u8::try_from(body.len()).expect("short DER len"));
             out.extend_from_slice(body);
             out
         };
         let der_u8_int = |tag: u8, val: u8| {
-            if val >= 0x80 {
-                tlv(tag, &[0x00, val])
+            if val >= DER_SIGN_BIT_THRESHOLD {
+                tlv(tag, &[DER_POSITIVE_SIGN_PREFIX, val])
             } else {
                 tlv(tag, &[val])
             }
         };
         let mut attrs = Vec::new();
-        // pwdFlags BIT STRING: needs-padding (bit 5 = 0x04 in octet 0, 2 unused bits)
-        attrs.extend_from_slice(&tlv(0x03, &[0x02, 0x04]));
-        // pwdType ENUMERATED ascii-numeric (1)
-        attrs.extend_from_slice(&tlv(0x0A, &[0x01]));
-        // minLength=4, storedLength, maxLength=storedLength
-        attrs.extend_from_slice(&der_u8_int(0x02, 4));
-        attrs.extend_from_slice(&der_u8_int(0x02, stored));
-        attrs.extend_from_slice(&der_u8_int(0x02, stored));
-        // [0] IMPLICIT INTEGER pwdReference
-        attrs.extend_from_slice(&der_u8_int(0x80, reference));
-        // OCTET STRING padChar
-        attrs.extend_from_slice(&tlv(0x04, &[pad]));
+        // pwdFlags BIT STRING: needs-padding bit in octet 0 with two unused bits.
+        attrs.extend_from_slice(&tlv(
+            DER_TAG_BIT_STRING,
+            &[PWD_FLAGS_UNUSED_BITS, PWD_FLAGS_NEEDS_PADDING],
+        ));
+        // pwdType ENUMERATED ascii-numeric.
+        attrs.extend_from_slice(&tlv(DER_TAG_ENUMERATED, &[PWD_TYPE_ASCII_NUMERIC]));
+        // minLength, storedLength, maxLength=storedLength.
+        attrs.extend_from_slice(&der_u8_int(DER_TAG_INTEGER, AOD_MIN_PIN_LENGTH));
+        attrs.extend_from_slice(&der_u8_int(DER_TAG_INTEGER, stored));
+        attrs.extend_from_slice(&der_u8_int(DER_TAG_INTEGER, stored));
+        // [0] IMPLICIT INTEGER pwdReference.
+        attrs.extend_from_slice(&der_u8_int(DER_TAG_CONTEXT_PRIMITIVE_0, reference));
+        // OCTET STRING padChar.
+        attrs.extend_from_slice(&tlv(DER_TAG_OCTET_STRING, &[pad]));
         let mut body = Vec::new();
-        body.extend_from_slice(&tlv(0x30, &tlv(0x0C, b"PIN1")));
-        body.extend_from_slice(&tlv(0x30, &tlv(0x04, &[0x01])));
-        body.extend_from_slice(&tlv(0xA1, &tlv(0x30, &attrs)));
-        let raw = tlv(0x30, &body);
+        body.extend_from_slice(&tlv(DER_TAG_SEQUENCE, &tlv(DER_TAG_UTF8_STRING, b"PIN1")));
+        body.extend_from_slice(&tlv(
+            DER_TAG_SEQUENCE,
+            &tlv(DER_TAG_OCTET_STRING, &[AUTH_OBJECT_ID]),
+        ));
+        body.extend_from_slice(&tlv(
+            DER_TAG_CONTEXT_CONSTRUCTED_1,
+            &tlv(DER_TAG_SEQUENCE, &attrs),
+        ));
+        let raw = tlv(DER_TAG_SEQUENCE, &body);
         let parsed =
             refineid_pkcs15::AuthenticationObjects::parse(&raw).expect("synthetic EF.AOD parses");
         let obj = parsed
@@ -150,10 +185,10 @@ fn parameter_mismatch_destroys_directory_held_pin1() {
             .expect("synthetic parameters valid")
     };
 
-    let original = aod_with(0x84, 8, 0xFF);
-    let different_ref = aod_with(0x81, 8, 0xFF);
-    let different_stored = aod_with(0x84, 12, 0xFF);
-    let different_pad = aod_with(0x84, 8, 0x00);
+    let original = aod_with(PIN1_REF_PRIMARY, STORED_LEN_STANDARD, PAD_CHAR_FF);
+    let different_ref = aod_with(PIN1_REF_ALT, STORED_LEN_STANDARD, PAD_CHAR_FF);
+    let different_stored = aod_with(PIN1_REF_PRIMARY, STORED_LEN_EXTENDED, PAD_CHAR_FF);
+    let different_pad = aod_with(PIN1_REF_PRIMARY, STORED_LEN_STANDARD, PAD_CHAR_ZERO);
     let estonian_pristine = remaining(PinReferenceScheme::Estonian.pin_retry_limit());
 
     for mismatched in [different_ref, different_stored, different_pad] {

@@ -10,13 +10,22 @@ use super::{DataObject, Format, SignatureMetadata, SignerParameters, plan};
 use crate::cades::{DigestAlgorithm, SignatureAlgorithm, SigningTime};
 use refineid_cms::x509::Certificate;
 
+const INTEROP_SIGNING_TIME: SigningTime = SigningTime {
+    year: 2026,
+    month: 8,
+    day: 3,
+    hour: 12,
+    minute: 34,
+    second: 56,
+};
+
 /// Run a command in `directory` and fail loudly, returning output.
 fn run_in(directory: &Path, program: &str, arguments: &[&str]) -> String {
     let output = Command::new(program)
         .current_dir(directory)
         .args(arguments)
         .output()
-        .unwrap_or_else(|error| panic!("{program} not runnable: {error}"));
+        .expect("external tool runnable");
     let combined = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -88,14 +97,7 @@ fn parameters_for<'a>(certificate: &'a Certificate<'a>) -> SignerParameters<'a> 
         certificate,
         digest_algorithm: DigestAlgorithm::Sha256,
         signature_algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
-        signing_time: Some(SigningTime {
-            year: 2026,
-            month: 8,
-            day: 3,
-            hour: 12,
-            minute: 34,
-            second: 56,
-        }),
+        signing_time: Some(INTEROP_SIGNING_TIME),
     }
 }
 

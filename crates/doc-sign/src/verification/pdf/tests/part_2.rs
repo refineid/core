@@ -1,7 +1,17 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    DateTime, DigestAlgorithm, DocumentChange, END_OF_FILE_MARKER, END_OF_LINE_CR,
+    END_OF_LINE_CRLF, END_OF_LINE_LF, EXTRA_OBJECT, FIRST_OBJECT, FREE, HIGH_SIZE, IN_USE,
+    MIDNIGHT, NONZERO_HEX_DIGIT, NUL, PAGE_GENERATION, PAGE_OBJECTS, PdfDate, PdfDocument,
+    PdfIndex, PdfReadError, Revision, Row, SIGNING_TIME_ENTRY, SIGNING_TIME_UTC,
+    SYNTHETIC_CERTIFICATE, SYNTHETIC_SIGNED_DATA, UNDEFINED_FLAG, VERTICAL_TAB,
+    XREF_GENERATION_DIGITS, XREF_OFFSET_DIGITS, XREF_TYPE_COMPRESSED, XREF_TYPE_DIRECT, ZERO,
+    append_update, append_validation_store, classic_pdf, closed_by, entry_line, exactly,
+    find_first, find_last, last_start_xref, object_offset, object_stream, only_signature,
+    page_objects, pdf_date, read, reflagged, replaced, signed, xref_stream,
+};
 
 #[test]
 fn a_byte_range_naming_another_dictionarys_hole_is_malformed() {

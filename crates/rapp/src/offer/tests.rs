@@ -9,17 +9,28 @@ use super::{
     PairingOfferError, RETRY_AFTER_FIELD, SCHEME, version_value,
 };
 use crate::{
-    OfferId, ProfileName, TransportCandidate, TransportProfile, WIRE_VERSION, WireValue,
-    encode_deterministic_cbor,
+    OFFER_ID_SIZE, OfferId, ProfileName, TransportCandidate, TransportProfile, WIRE_VERSION,
+    WireValue, encode_deterministic_cbor,
 };
+
+const TEST_OFFER_ID_BYTE: u8 = 0x10;
+const FORBIDDEN_PAIRING_SECRET_BYTE: u8 = 0x42;
+const PAIRING_SECRET_SIZE: usize = 32;
+const IN_RANGE_RETRY_AFTER_MS: u64 = 250;
+const DEADLINE_START_MS: u64 = 10_000;
+const BEFORE_DEADLINE_START_MS: u64 = 9_999;
 
 fn profiles() -> Vec<ProfileName> {
     ProfileName::ALL.to_vec()
 }
 
 fn offer(transports: &[TransportProfile]) -> PairingOffer {
-    PairingOffer::create(OfferId::from_array([0x10; 32]), profiles(), transports)
-        .expect("fixture is valid")
+    PairingOffer::create(
+        OfferId::from_array([TEST_OFFER_ID_BYTE; OFFER_ID_SIZE]),
+        profiles(),
+        transports,
+    )
+    .expect("fixture is valid")
 }
 
 #[test]
@@ -90,7 +101,10 @@ fn a_busy_wait_is_held_to_the_schema_range() {
         PairingBusy::until_admissible(PAIRING_BUSY_RETRY_AFTER_MAX_MS + 1).retry_after_ms(),
         PAIRING_BUSY_RETRY_AFTER_MAX_MS
     );
-    assert_eq!(PairingBusy::until_admissible(250).retry_after_ms(), 250);
+    assert_eq!(
+        PairingBusy::until_admissible(IN_RANGE_RETRY_AFTER_MS).retry_after_ms(),
+        IN_RANGE_RETRY_AFTER_MS
+    );
     assert_eq!(
         PairingBusy::new(0),
         Err(PairingOfferError::RetryAfterOutOfRange { got: 0 })
@@ -125,13 +139,14 @@ fn malformed_busy_answers_are_refused() {
         ),
         Err(PairingOfferError::WrongType)
     );
+    let (major, minor, patch) = WIRE_VERSION;
     let mut wrong_version = busy_map(Some(WireValue::Unsigned(PAIRING_BUSY_RETRY_AFTER_MIN_MS)));
     wrong_version.insert(
         "version".to_owned(),
         WireValue::Array(vec![
-            WireValue::Unsigned(u64::from(WIRE_VERSION.0)),
-            WireValue::Unsigned(u64::from(WIRE_VERSION.1)),
-            WireValue::Unsigned(u64::from(WIRE_VERSION.2) + 1),
+            WireValue::Unsigned(u64::from(major)),
+            WireValue::Unsigned(u64::from(minor)),
+            WireValue::Unsigned(u64::from(patch) + 1),
         ]),
     );
     assert_eq!(
@@ -145,7 +160,10 @@ fn malformed_busy_answers_are_refused() {
         Err(PairingOfferError::WrongScheme)
     );
     let mut extra = busy_map(Some(WireValue::Unsigned(PAIRING_BUSY_RETRY_AFTER_MIN_MS)));
-    extra.insert("offer_id".to_owned(), WireValue::Bytes(vec![0x10; 32]));
+    extra.insert(
+        "offer_id".to_owned(),
+        WireValue::Bytes(vec![TEST_OFFER_ID_BYTE; OFFER_ID_SIZE]),
+    );
     assert_eq!(
         BootstrapAnswer::from_bootstrap(&encode(extra), TransportProfile::Stream),
         Err(PairingOfferError::UnknownField),
@@ -181,7 +199,7 @@ fn entries_are_sorted_by_profile() {
 #[test]
 fn unsorted_or_unregistered_entries_are_refused() {
     let unsorted = PairingOffer::reconstruct(
-        OfferId::from_array([1; 32]),
+        OfferId::from_array([1; OFFER_ID_SIZE]),
         vec![crate::CPACE_KC2_SUITE.to_owned()],
         profiles(),
         vec![
@@ -194,7 +212,7 @@ fn unsorted_or_unregistered_entries_are_refused() {
     let mut altered = TransportProfile::Stream.offer_entry();
     altered.candidate_id = "stream-2".to_owned();
     let unregistered = PairingOffer::reconstruct(
-        OfferId::from_array([1; 32]),
+        OfferId::from_array([1; OFFER_ID_SIZE]),
         vec![crate::CPACE_KC2_SUITE.to_owned()],
         profiles(),
         vec![altered],
@@ -202,7 +220,7 @@ fn unsorted_or_unregistered_entries_are_refused() {
     );
     assert_eq!(unregistered, Err(PairingOfferError::InvalidTransport));
     let unknown = PairingOffer::reconstruct(
-        OfferId::from_array([1; 32]),
+        OfferId::from_array([1; OFFER_ID_SIZE]),
         vec![crate::CPACE_KC2_SUITE.to_owned()],
         profiles(),
         vec![TransportCandidate {
@@ -220,7 +238,7 @@ fn offer_with_pairing_secret_is_strictly_rejected() {
     let mut map = offer(&[TransportProfile::Ble]).to_map();
     map.insert(
         "pairing_secret".to_owned(),
-        WireValue::Bytes(vec![0x42; 32]),
+        WireValue::Bytes(vec![FORBIDDEN_PAIRING_SECRET_BYTE; PAIRING_SECRET_SIZE]),
     );
     let forbidden_cbor = encode_deterministic_cbor(&WireValue::Map(map)).expect("CBOR encodes");
     assert_eq!(
@@ -239,13 +257,14 @@ fn offer_fits_one_att_value_with_both_transports() {
 
 #[test]
 fn monotonic_deadline_is_live_only_inside_original_interval() {
-    let deadline = PairingOfferDeadline::from_offer(&offer(&[TransportProfile::Ble]), 10_000)
-        .expect("deadline does not overflow");
+    let deadline =
+        PairingOfferDeadline::from_offer(&offer(&[TransportProfile::Ble]), DEADLINE_START_MS)
+            .expect("deadline does not overflow");
 
-    assert!(!deadline.is_live(9_999));
-    assert!(deadline.is_live(10_000));
-    assert!(deadline.is_live(10_000 + crate::OFFER_TTL_MS - 1));
-    assert!(!deadline.is_live(10_000 + crate::OFFER_TTL_MS));
+    assert!(!deadline.is_live(BEFORE_DEADLINE_START_MS));
+    assert!(deadline.is_live(DEADLINE_START_MS));
+    assert!(deadline.is_live(DEADLINE_START_MS + crate::OFFER_TTL_MS - 1));
+    assert!(!deadline.is_live(DEADLINE_START_MS + crate::OFFER_TTL_MS));
 }
 
 #[test]
@@ -258,7 +277,7 @@ fn monotonic_deadline_revalidates_mutated_offer_ttl() {
     let mut mutated = offer(&[TransportProfile::Ble]);
     mutated.offer_ttl_ms = 0;
     assert_eq!(
-        PairingOfferDeadline::from_offer(&mutated, 10_000),
+        PairingOfferDeadline::from_offer(&mutated, DEADLINE_START_MS),
         Err(PairingOfferError::InvalidTtl { got: 0 })
     );
 }

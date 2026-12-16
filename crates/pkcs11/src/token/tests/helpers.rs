@@ -1,7 +1,18 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{PinRetries, PinStatus, StatusWord, der_integer, der_octet_string};
+
+const SHA384_DIGEST_LEN_U8: u8 = 48;
+const SHORT_DER_HEADER_RESERVE: usize = 2;
+const DER_TLV_HEADER_RESERVE: usize = 4;
+
+pub(super) fn read_test_cert(name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("test-certs")
+        .join(name);
+    std::fs::read(&path).expect("read test certificate fixture")
+}
 
 /// A reader that names itself after a pairing: local, and so never
 /// routed to the remote sign path.
@@ -22,7 +33,7 @@ pub(super) fn context() -> refineid_remote::DisplayText {
 
 /// A SHA-384 digest that is not a degenerate sentinel.
 pub(super) fn sha384_digest() -> Vec<u8> {
-    (1_u8..=48_u8).collect()
+    (1_u8..=SHA384_DIGEST_LEN_U8).collect()
 }
 
 /// Retry count of a pristine FINEID PIN.
@@ -177,7 +188,7 @@ pub(super) fn token_info_der_fixture() -> Vec<u8> {
     let version = der_integer(&[1]);
     let serial = der_octet_string(LOGIN_CARD_SERIAL.as_bytes());
     let content_len = version.len().saturating_add(serial.len());
-    let mut out = Vec::with_capacity(content_len.saturating_add(2));
+    let mut out = Vec::with_capacity(content_len.saturating_add(SHORT_DER_HEADER_RESERVE));
     out.push(DER_TAG_SEQUENCE);
     super::super::push_der_len(&mut out, content_len);
     out.extend_from_slice(&version);
@@ -223,7 +234,7 @@ pub(super) fn pre_verify_steps_with_probe(
 }
 
 pub(super) fn der_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(value.len().saturating_add(4));
+    let mut out = Vec::with_capacity(value.len().saturating_add(DER_TLV_HEADER_RESERVE));
     out.push(tag);
     super::super::push_der_len(&mut out, value.len());
     out.extend_from_slice(value);

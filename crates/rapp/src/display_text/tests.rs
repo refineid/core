@@ -3,6 +3,13 @@
 
 use super::{DISPLAY_TEXT_BYTES, DisplayText, DisplayTextError};
 
+const BLANK_DISPLAY_TEXTS: &[&str] = &[" ", "   ", "\u{00A0}"];
+const TEXT_WITH_NEXT_LINE: &str = "contract\u{0085}fake";
+const TEXT_WITH_LINE_SEPARATOR: &str = "contract\u{2028}fake";
+const TEXT_WITH_RTL_OVERRIDE: &str = "contract\u{202E}fdp.exe";
+const TEXT_WITH_RTL_ISOLATE: &str = "contract\u{2067}fake";
+const INVISIBLE_CODE_POINTS: &[char] = &['\u{200B}', '\u{2060}', '\u{FEFF}', '\u{E0041}'];
+
 #[test]
 fn display_text_accepts_the_spec_bounds() {
     let min = "a".repeat(*DISPLAY_TEXT_BYTES.start());
@@ -26,9 +33,9 @@ fn display_text_rejects_over_spec_length() {
 
 #[test]
 fn display_text_rejects_blank() {
-    for blank in [" ", "   ", "\u{00A0}"] {
+    for blank in BLANK_DISPLAY_TEXTS {
         assert_eq!(
-            DisplayText::reconstruct(blank.to_owned()),
+            DisplayText::reconstruct((*blank).to_owned()),
             Err(DisplayTextError::Blank)
         );
     }
@@ -41,11 +48,11 @@ fn display_text_rejects_control_characters() {
         Err(DisplayTextError::ForbiddenCodePoint)
     );
     assert_eq!(
-        DisplayText::reconstruct("contract\u{0085}fake".to_owned()),
+        DisplayText::reconstruct(TEXT_WITH_NEXT_LINE.to_owned()),
         Err(DisplayTextError::ForbiddenCodePoint)
     );
     assert_eq!(
-        DisplayText::reconstruct("contract\u{2028}fake".to_owned()),
+        DisplayText::reconstruct(TEXT_WITH_LINE_SEPARATOR.to_owned()),
         Err(DisplayTextError::ForbiddenCodePoint)
     );
 }
@@ -53,18 +60,18 @@ fn display_text_rejects_control_characters() {
 #[test]
 fn display_text_rejects_bidi_controls() {
     assert_eq!(
-        DisplayText::reconstruct("contract\u{202E}fdp.exe".to_owned()),
+        DisplayText::reconstruct(TEXT_WITH_RTL_OVERRIDE.to_owned()),
         Err(DisplayTextError::ForbiddenCodePoint)
     );
     assert_eq!(
-        DisplayText::reconstruct("contract\u{2067}fake".to_owned()),
+        DisplayText::reconstruct(TEXT_WITH_RTL_ISOLATE.to_owned()),
         Err(DisplayTextError::ForbiddenCodePoint)
     );
 }
 
 #[test]
 fn display_text_rejects_invisible_characters() {
-    for invisible in ['\u{200B}', '\u{2060}', '\u{FEFF}', '\u{E0041}'] {
+    for invisible in INVISIBLE_CODE_POINTS {
         let text = format!("contract{invisible}.pdf");
         assert_eq!(
             DisplayText::reconstruct(text),

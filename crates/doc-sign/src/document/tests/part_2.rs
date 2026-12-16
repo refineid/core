@@ -1,7 +1,18 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    DigestAlgorithm, DocumentError, Format, SignatureAlgorithm, SignatureMetadata,
+    ValidationMaterial, certificate_der, objects, plan, signer,
+};
+
+const STAND_IN_SIG_BYTE: u8 = 0x41;
+const P384_RAW_SIG_LEN: usize = 96;
+const TWO_DOCUMENTS: usize = 2;
+const BAD_CONTROL_CHAR_NAME: &str = "bad\u{7f}.pdf";
+const P384_FILLER_BYTE: u8 = 0x7F;
+const ODD_ECDSA_SIG_BYTE: u8 = 0x01;
+const ODD_ECDSA_SIG_LEN: usize = 95;
 
 /// `XAdES` timestamps the canonicalised `ds:SignatureValue`
 /// element rather than the signature octets, so the digest handed
@@ -9,7 +20,8 @@ use super::*;
 /// declaration, `Id` and all.
 #[test]
 fn xades_timestamps_the_element_not_the_octets() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = signer(&certificate);
     let document_plan = plan(
         Format::AsicEXades,
@@ -18,7 +30,7 @@ fn xades_timestamps_the_element_not_the_octets() {
         &SignatureMetadata::default(),
     )
     .expect("plan");
-    let signature = [0x41; 96];
+    let signature = [STAND_IN_SIG_BYTE; P384_RAW_SIG_LEN];
 
     let element = crate::xades::SignaturePlan::signature_value_element(&signature);
     assert!(element.starts_with("<ds:SignatureValue xmlns:ds="));
@@ -30,11 +42,11 @@ fn xades_timestamps_the_element_not_the_octets() {
         "the digest must be over the canonical element"
     );
     // And not over the raw signature, which is the easy mistake.
-    assert_ne!(
+    assert!(
         document_plan
             .timestamp_digest(&parameters, &signature, DigestAlgorithm::Sha256)
-            .expect("digest"),
-        DigestAlgorithm::Sha256.digest(&signature)
+            .expect("digest")
+            != DigestAlgorithm::Sha256.digest(&signature)
     );
 
     let container = document_plan
@@ -57,18 +69,22 @@ fn xades_timestamps_the_element_not_the_octets() {
 
 #[test]
 fn one_file_formats_refuse_a_set() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = signer(&certificate);
     for format in [Format::Cades, Format::CadesDetached, Format::Pades] {
         assert_eq!(
             plan(
                 format,
-                objects(2),
+                objects(TWO_DOCUMENTS),
                 &parameters,
                 &SignatureMetadata::default()
             )
             .err(),
-            Some(DocumentError::SingleFileOnly { format, offered: 2 }),
+            Some(DocumentError::SingleFileOnly {
+                format,
+                offered: TWO_DOCUMENTS
+            }),
             "{format:?} must refuse two files"
         );
     }
@@ -86,7 +102,8 @@ fn one_file_formats_refuse_a_set() {
 
 #[test]
 fn container_formats_refuse_ambiguous_object_names() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = signer(&certificate);
     for name in [
         "",
@@ -98,7 +115,7 @@ fn container_formats_refuse_ambiguous_object_names() {
         "a/./b.pdf",
         "a//b.pdf",
         r"a\b.pdf",
-        "bad\u{7f}.pdf",
+        BAD_CONTROL_CHAR_NAME,
     ] {
         let mut files = objects(1);
         files[0].name = name.to_owned();
@@ -118,7 +135,8 @@ fn container_formats_refuse_ambiguous_object_names() {
 
 #[test]
 fn harmless_dots_inside_a_path_component_are_allowed() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = signer(&certificate);
     let mut files = objects(1);
     files[0].name = "a..b.pdf".to_owned();
@@ -137,13 +155,14 @@ fn harmless_dots_inside_a_path_component_are_allowed() {
 /// so the CMS formats must convert and the XML one must not.
 #[test]
 fn ecdsa_is_re_encoded_only_where_cms_needs_it() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let mut parameters = signer(&certificate);
     parameters.signature_algorithm = SignatureAlgorithm::EcdsaSha384;
     parameters.digest_algorithm = DigestAlgorithm::Sha384;
 
     // 96 octets: P-384's pair.
-    let raw = [0x7F; 96];
+    let raw = [P384_FILLER_BYTE; P384_RAW_SIG_LEN];
     let cms = plan(
         Format::CadesDetached,
         objects(1),
@@ -171,11 +190,13 @@ fn ecdsa_is_re_encoded_only_where_cms_needs_it() {
         .expect("plan")
         .finish(
             &parameters,
-            &[0x01; 95],
+            &[ODD_ECDSA_SIG_BYTE; ODD_ECDSA_SIG_LEN],
             &[],
             &ValidationMaterial::default()
         )
         .err(),
-        Some(DocumentError::MalformedEcdsaSignature { length: 95 })
+        Some(DocumentError::MalformedEcdsaSignature {
+            length: ODD_ECDSA_SIG_LEN
+        })
     );
 }

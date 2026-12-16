@@ -26,6 +26,8 @@ const LONGEST_PIN: &[u8] = b"135792468024";
 
 /// Offset of INS in a command APDU (ISO 7816-4 s5.1).
 const INS_INDEX: usize = 1;
+/// Number of SELECT commands before PIN 2 VERIFY (MF + DF.ESIGN).
+const QUALIFIED_SELECT_COUNT: usize = 2;
 
 /// Records every command's wire, plain and credential apart, and
 /// accepts it.
@@ -104,7 +106,7 @@ fn organization_signing_verify_sends_a_twelve_digit_pin_unpadded() -> TestResult
         // sent where the caller selected. Either VERIFY probes
         // the counter first.
         let mut plain = match slot {
-            SignSlot::Qualified => vec![Some(SelectFile::INS); 2],
+            SignSlot::Qualified => vec![Some(SelectFile::INS); QUALIFIED_SELECT_COUNT],
             SignSlot::Authentication => Vec::new(),
         };
         plain.push(Some(VERIFY_INS));

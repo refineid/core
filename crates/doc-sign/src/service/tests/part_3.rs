@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{SignErrorKind, SignOutput, TestResult, check, check_true, pending_name};
 
 #[test]
 fn a_default_name_never_replaces_an_existing_file() -> TestResult {
@@ -13,8 +13,8 @@ fn a_default_name_never_replaces_an_existing_file() -> TestResult {
     check_true(
         matches!(
             &refused,
-            Err(SignErrorKind::SignatureWrite { path, source })
-                if *path == taken && source.kind() == std::io::ErrorKind::AlreadyExists
+            Err(SignErrorKind::SignatureWrite { path: err_path, source })
+                if *err_path == taken && source.kind() == std::io::ErrorKind::AlreadyExists
         ),
         "refused",
     )?;

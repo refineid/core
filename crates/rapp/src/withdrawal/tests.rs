@@ -18,6 +18,7 @@ const FILLER_BYTE: u8 = 0x44;
 const INSTANCE: &str = "refineid-7f2a1c84";
 const OTHER_INSTANCE: &str = "refineid-b3d90e15";
 const COUNTER: u64 = 29_858_400;
+const OUT_OF_WINDOW_COUNTER_OFFSET: u64 = 2;
 const LAST_USED_MS: u64 = 1;
 
 fn keys() -> (WithdrawalKey, WithdrawalKey) {
@@ -66,8 +67,8 @@ fn a_hint_matches_its_counter_and_both_neighbours_only() {
     for counter in [COUNTER - 1, COUNTER, COUNTER + 1] {
         assert!(requester.matches(&record, &name, counter));
     }
-    assert!(!requester.matches(&record, &name, COUNTER + 2));
-    assert!(!requester.matches(&record, &name, COUNTER - 2));
+    assert!(!requester.matches(&record, &name, COUNTER + OUT_OF_WINDOW_COUNTER_OFFSET));
+    assert!(!requester.matches(&record, &name, COUNTER - OUT_OF_WINDOW_COUNTER_OFFSET));
 }
 
 #[test]

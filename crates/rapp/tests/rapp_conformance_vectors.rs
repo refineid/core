@@ -8,7 +8,7 @@
     reason = "integration test helpers panic on setup failure"
 )]
 
-use std::collections::HashSet;
+use std::{collections::HashSet, fs, path::PathBuf};
 
 use refineid_rapp::{
     ProfileName, WireValue, compute_grants_hash, decode_deterministic_cbor, derive_pair_id,
@@ -16,7 +16,13 @@ use refineid_rapp::{
 };
 use serde::Deserialize;
 
-const CORPUS: &str = include_str!("../../../Documentation/protocols/vectors/rapp-v26.11.8.json");
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-v26.11.8.json";
+const EXPECTED_DETERMINISTIC_CBOR_COUNT: usize = 15;
+const EXPECTED_IDENTIFIER_DERIVATION_COUNT: usize = 2;
+const EXPECTED_GRANTS_HASH_COUNT: usize = 3;
+const EXPECTED_REJECTED_CBOR_COUNT: usize = 8;
+const HEX_CHARS_PER_BYTE: usize = 2;
+const HEX_RADIX: u32 = 16;
 
 #[derive(Debug, Deserialize)]
 struct Corpus {
@@ -82,10 +88,16 @@ fn corpus_metadata_and_names_are_stable() {
     let corpus = corpus();
     assert_eq!(corpus.format, "fi.refineid.rapp.conformance");
     assert_eq!(corpus.protocol_document_version, "26.11.8");
-    assert_eq!(corpus.deterministic_cbor.len(), 15);
-    assert_eq!(corpus.identifier_derivation.len(), 2);
-    assert_eq!(corpus.grants_hash.len(), 3);
-    assert_eq!(corpus.rejected_cbor.len(), 8);
+    assert_eq!(
+        corpus.deterministic_cbor.len(),
+        EXPECTED_DETERMINISTIC_CBOR_COUNT
+    );
+    assert_eq!(
+        corpus.identifier_derivation.len(),
+        EXPECTED_IDENTIFIER_DERIVATION_COUNT
+    );
+    assert_eq!(corpus.grants_hash.len(), EXPECTED_GRANTS_HASH_COUNT);
+    assert_eq!(corpus.rejected_cbor.len(), EXPECTED_REJECTED_CBOR_COUNT);
 
     let names = corpus
         .deterministic_cbor
@@ -185,7 +197,9 @@ fn forbidden_and_noncanonical_cbor_is_rejected_by_class() {
 }
 
 fn corpus() -> Corpus {
-    serde_json::from_str(CORPUS).expect("the checked-in RAPP corpus must be valid JSON")
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(CORPUS_REL_PATH);
+    let raw = fs::read_to_string(path).expect("read the checked-in RAPP corpus");
+    serde_json::from_str(&raw).expect("the checked-in RAPP corpus must be valid JSON")
 }
 
 fn to_wire_value(value: CorpusValue) -> WireValue {
@@ -210,15 +224,15 @@ fn to_wire_value(value: CorpusValue) -> WireValue {
 
 fn decode_hex(value: &str) -> Vec<u8> {
     assert!(
-        value.len().is_multiple_of(2),
+        value.len().is_multiple_of(HEX_CHARS_PER_BYTE),
         "hex must have an even length"
     );
-    let (pairs, _) = value.as_bytes().as_chunks::<2>();
+    let (pairs, _) = value.as_bytes().as_chunks::<HEX_CHARS_PER_BYTE>();
     pairs
         .iter()
         .map(|pair| {
             let pair = core::str::from_utf8(pair).expect("hex must be ASCII");
-            u8::from_str_radix(pair, 16).expect("hex must contain only hexadecimal digits")
+            u8::from_str_radix(pair, HEX_RADIX).expect("hex must contain only hexadecimal digits")
         })
         .collect()
 }

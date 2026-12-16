@@ -1,7 +1,12 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    CardStatusMessage, MAX_SEEN_OPERATION_IDS, OperationId, OperationRequest,
+    OperationResultMessage, ProfileName, ProtocolErrorMessage, ProxyDispatch, ProxyEngineError,
+    ProxyFailure, ProxyOperationEngine, ProxySessionCloseAction, ProxyViolation, ResultStatus,
+    TypedMessage, UserApproval,
+};
 use crate::{
     CardOperation, CardPresence, CardReader, OPERATION_ID_SIZE, OperationRequestRefusal,
     ResultError,
@@ -10,9 +15,11 @@ use crate::{
 const START_MS: u64 = 1_000;
 const LIFETIME_MS: u64 = 5_000;
 const MAXIMUM_LIFETIME_MS: u64 = 300_000;
+const SECOND_REQUEST_ID_BYTE: u8 = 2;
+const REFUSED_REQUEST_ID_BYTE: u8 = 3;
 
 fn inspection_request(byte: u8) -> OperationRequest {
-    inspection_request_for(OperationId::from_array([byte; 16]))
+    inspection_request_for(OperationId::from_array([byte; OPERATION_ID_SIZE]))
 }
 
 fn inspection_request_for(operation_id: OperationId) -> OperationRequest {
@@ -52,16 +59,18 @@ fn engine_with_full_memory() -> ProxyOperationEngine {
 
 fn sent_error(dispatch: ProxyDispatch) -> ProtocolErrorMessage {
     match dispatch {
-        ProxyDispatch::Send(TypedMessage::Error(error)) => error,
-        other => panic!("expected an error, got {other:?}"),
+        ProxyDispatch::Send(TypedMessage::Error(error)) => Some(error),
+        _ => None,
     }
+    .expect("expected an error")
 }
 
 fn sent_result(dispatch: ProxyDispatch) -> OperationResultMessage {
     match dispatch {
-        ProxyDispatch::Send(TypedMessage::OperationResult(result)) => result,
-        other => panic!("expected a result, got {other:?}"),
+        ProxyDispatch::Send(TypedMessage::OperationResult(result)) => Some(result),
+        _ => None,
     }
+    .expect("expected a result")
 }
 
 #[test]
@@ -83,7 +92,7 @@ fn a_second_request_while_one_is_live_is_busy() {
         engine.receive(TypedMessage::OperationRequest(inspection_request(1))),
         Ok(ProxyDispatch::InspectPrerequisites(_))
     ));
-    let second = inspection_request(2);
+    let second = inspection_request(SECOND_REQUEST_ID_BYTE);
     assert_eq!(
         sent_error(
             engine
@@ -174,7 +183,7 @@ fn session_close_resets_the_seen_bound() {
 #[test]
 fn a_refused_request_is_answered_with_its_error() {
     let mut engine = ProxyOperationEngine::new(vec![ProfileName::CardStatus]);
-    let operation_id = OperationId::from_array([3; 16]);
+    let operation_id = OperationId::from_array([REFUSED_REQUEST_ID_BYTE; OPERATION_ID_SIZE]);
     let result = sent_result(
         engine
             .receive(TypedMessage::OperationRequestRefused(
@@ -197,12 +206,14 @@ fn a_read_skips_consent() {
     engine
         .receive(TypedMessage::OperationRequest(request.clone()))
         .expect("admitted");
-    let ProxyDispatch::ExecuteSafeRead { read, .. } = engine
+    let read = match engine
         .prerequisites_complete(operation_id, START_MS, MAXIMUM_LIFETIME_MS)
         .expect("the read has the card")
-    else {
-        panic!("a read runs without consent");
-    };
+    {
+        ProxyDispatch::ExecuteSafeRead { read, .. } => Some(read),
+        _ => None,
+    }
+    .expect("a read runs without consent");
     assert_eq!(read.operation, request.operation);
     assert!(
         engine

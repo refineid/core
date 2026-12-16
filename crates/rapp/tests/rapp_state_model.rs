@@ -12,10 +12,9 @@ use refineid_rapp::{
     SESSION_SILENCE_LIMIT_MS, SessionEvent, SessionState,
 };
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
-const MODEL: &str =
-    include_str!("../../../Documentation/protocols/rapp-state-machine-v26.11.8.yaml");
+const MODEL_REL_PATH: &str = "../../Documentation/protocols/rapp-state-machine-v26.11.8.yaml";
 
 #[derive(Deserialize)]
 struct Model {
@@ -74,7 +73,9 @@ impl OneOrMany {
 }
 
 fn model() -> Model {
-    serde_saphyr::from_str(MODEL).expect("normative RAPP state model must parse")
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MODEL_REL_PATH);
+    let raw = fs::read_to_string(path).expect("read normative RAPP state model");
+    serde_saphyr::from_str(&raw).expect("normative RAPP state model must parse")
 }
 
 const fn all_guards() -> Guards {
@@ -92,11 +93,12 @@ const fn all_guards() -> Guards {
 
 fn roles(rule: &Rule) -> &'static [EndpointRole] {
     match rule.role.as_str() {
-        "requester" => &[EndpointRole::Requester],
-        "custodian" => &[EndpointRole::Proxy],
-        "both" => &[EndpointRole::Requester, EndpointRole::Proxy],
-        value => panic!("unknown formal role {value}"),
+        "requester" => Some(&[EndpointRole::Requester][..]),
+        "custodian" => Some(&[EndpointRole::Proxy][..]),
+        "both" => Some(&[EndpointRole::Requester, EndpointRole::Proxy][..]),
+        _ => None,
     }
+    .expect("known formal role")
 }
 
 fn guard_is_registered(guard: &str) -> bool {
@@ -188,8 +190,8 @@ fn no_withdrawal_revokes_a_pairing() {
             "withdrawal changes a pairing: {}",
             rule.event
         );
-        assert_ne!(rule.to, "revoked", "{}", rule.event);
-        assert_ne!(rule.to, "unpaired", "{}", rule.event);
+        assert!(rule.to != "revoked", "{}", rule.event);
+        assert!(rule.to != "unpaired", "{}", rule.event);
     }
 }
 
@@ -243,10 +245,7 @@ const REMOTE_USE_CONDITIONS: &[&str] =
 fn nothing_reaches_a_phone_while_remote_use_is_off_or_suspended() {
     let model = model();
     for guard in ["initiation_permitted", "untried_pairing_candidate"] {
-        let statement = model
-            .guards
-            .get(guard)
-            .unwrap_or_else(|| panic!("the model names {guard}"));
+        let statement = model.guards.get(guard).expect("the model names guard");
         for condition in REMOTE_USE_CONDITIONS {
             assert!(
                 statement.contains(condition),
@@ -333,12 +332,7 @@ fn assert_pairing_rules(machine: &Machine) {
             for &role in roles(rule) {
                 let transition = pairing_state(from)
                     .transition(role, pairing_event(&rule.event), all_guards())
-                    .unwrap_or_else(|error| {
-                        panic!(
-                            "formal pairing rule rejected: {from} / {} / {role:?}: {error:?}",
-                            rule.event
-                        )
-                    });
+                    .expect("formal pairing rule accepted");
                 assert_eq!(transition.state, pairing_state(&rule.to));
                 assert_actions(transition.actions, rule, from, role);
             }
@@ -357,12 +351,7 @@ fn assert_session_rules(machine: &Machine) {
             for &role in roles(rule) {
                 let transition = session_state(from)
                     .transition(role, session_event(&rule.event), all_guards())
-                    .unwrap_or_else(|error| {
-                        panic!(
-                            "formal session rule rejected: {from} / {} / {role:?}: {error:?}",
-                            rule.event
-                        )
-                    });
+                    .expect("formal session rule accepted");
                 assert_eq!(transition.state, session_state(&rule.to));
                 assert_actions(transition.actions, rule, from, role);
             }
@@ -384,12 +373,7 @@ fn assert_operation_rules(machine: &Machine) {
             for &role in roles(rule) {
                 let transition = operation_state(from)
                     .transition(role, operation_event(&rule.event), all_guards())
-                    .unwrap_or_else(|error| {
-                        panic!(
-                            "formal operation rule rejected: {from} / {} / {role:?}: {error:?}",
-                            rule.event
-                        )
-                    });
+                    .expect("formal operation rule accepted");
                 assert_eq!(transition.state, operation_state(&rule.to));
                 assert_actions(transition.actions, rule, from, role);
             }
@@ -570,60 +554,48 @@ fn pairing_state(value: &str) -> PairingState {
     PAIRING_STATES
         .iter()
         .find(|(name, _)| *name == value)
-        .map_or_else(
-            || panic!("unknown pairing state {value}"),
-            |(_, state)| *state,
-        )
+        .map(|(_, state)| *state)
+        .expect("known pairing state")
 }
 
 fn pairing_event(value: &str) -> PairingEvent {
     PAIRING_EVENTS
         .iter()
         .find(|(name, _)| *name == value)
-        .map_or_else(
-            || panic!("unknown pairing event {value}"),
-            |(_, event)| *event,
-        )
+        .map(|(_, event)| *event)
+        .expect("known pairing event")
 }
 
 fn session_state(value: &str) -> SessionState {
     SESSION_STATES
         .iter()
         .find(|(name, _)| *name == value)
-        .map_or_else(
-            || panic!("unknown session state {value}"),
-            |(_, state)| *state,
-        )
+        .map(|(_, state)| *state)
+        .expect("known session state")
 }
 
 fn session_event(value: &str) -> SessionEvent {
     SESSION_EVENTS
         .iter()
         .find(|(name, _)| *name == value)
-        .map_or_else(
-            || panic!("unknown session event {value}"),
-            |(_, event)| *event,
-        )
+        .map(|(_, event)| *event)
+        .expect("known session event")
 }
 
 fn operation_state(value: &str) -> OperationState {
     OPERATION_STATES
         .iter()
         .find(|(name, _)| *name == value)
-        .map_or_else(
-            || panic!("unknown operation state {value}"),
-            |(_, state)| *state,
-        )
+        .map(|(_, state)| *state)
+        .expect("known operation state")
 }
 
 fn operation_event(value: &str) -> OperationEvent {
     OPERATION_EVENTS
         .iter()
         .find(|(name, _)| *name == value)
-        .map_or_else(
-            || panic!("unknown operation event {value}"),
-            |(_, event)| *event,
-        )
+        .map(|(_, event)| *event)
+        .expect("known operation event")
 }
 
 const PAIRING_STATES: &[(&str, PairingState)] = &[

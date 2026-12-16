@@ -31,6 +31,13 @@ pub(super) use x509_cert::time::Time;
 
 mod part_1;
 
+const CRL_YEAR: u16 = 2026;
+const THIS_UPDATE_MONTH: u8 = 5;
+const NEXT_UPDATE_MONTH: u8 = 6;
+const UPDATE_DAY: u8 = 20;
+const UPDATE_HOUR: u8 = 12;
+const DEFAULT_REVOKED_SERIAL_ID: u8 = 6;
+
 /// One revoked-cert row for [`build_crl`], in our domain types.
 struct RevokedFixture {
     /// The revoked cert's serial number.
@@ -121,8 +128,9 @@ fn build_crl_with(shape: CrlShape<'_>) -> Vec<u8> {
         version: Version::V2,
         signature: sig_alg.clone(),
         issuer: Name::from_str("CN=Issuer").expect("issuer name parses"),
-        this_update: at(2026, 5, 20, 12, 0, 0),
-        next_update: with_next_update.then(|| at(2026, 6, 20, 12, 0, 0)),
+        this_update: at(CRL_YEAR, THIS_UPDATE_MONTH, UPDATE_DAY, UPDATE_HOUR, 0, 0),
+        next_update: with_next_update
+            .then(|| at(CRL_YEAR, NEXT_UPDATE_MONTH, UPDATE_DAY, UPDATE_HOUR, 0, 0)),
         revoked_certificates: (!revoked.is_empty()).then_some(revoked),
         crl_extensions,
     };
@@ -196,8 +204,8 @@ fn crl_with_extensions(crl_extensions: Vec<Extension>) -> Vec<u8> {
 /// One revoked row without a reason.
 fn revoked_row() -> RevokedFixture {
     RevokedFixture {
-        serial: fixture_serial(6),
-        revoked_at: DateTime::new(2026, 1, 1, 0, 0, 0).expect("valid"),
+        serial: fixture_serial(DEFAULT_REVOKED_SERIAL_ID),
+        revoked_at: DateTime::new(CRL_YEAR, 1, 1, 0, 0, 0).expect("valid"),
         reason: None,
     }
 }

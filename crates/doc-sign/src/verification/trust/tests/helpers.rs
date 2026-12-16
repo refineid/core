@@ -1,7 +1,11 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    AnchorRole, CertificateSpec, Chain, CrossCertified, GrantedPeriod, MaterialPool, OwnedCert,
+    Revocation, TestCurve, TestKey, TrustAnchor, TrustAnchors, When, ca_extensions, certificate,
+    day, judge, key_usage,
+};
 
 /// Root common name.
 pub(super) const ROOT: &str = "Synthetic Root CA";

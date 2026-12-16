@@ -1,7 +1,16 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+#[cfg(debug_assertions)]
+use super::BaselineLevel;
+use super::{
+    Answer, BATCH_SIZE, DocumentRequest, Format, MaterialError, MaterialPath, PendingSignedName,
+    PhoneSignOptions, PhoneSignatureCertificate, RemoteKeyProfile, RemoteSignatureAlgorithm,
+    RemoteSigner as _, SHA256_LEN, SHA384_LEN, ScriptedPhone, SignErrorKind, SignOutput,
+    SigningBuild, SigningDevice, TempDir, TestKey, TestResult, VERIFIED_ON, check, check_true, day,
+    minimal_pdf, one, outputs, pdf_batch, prepare_document, request, require_nothing_written,
+    require_verified, sign_on_phone, signed_files, unreachable_lta,
+};
 
 #[test]
 fn each_format_is_signed_by_the_phone_and_verifies() -> TestResult {

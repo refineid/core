@@ -1,13 +1,32 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    DataObject, Format, SignatureMetadata, ValidationMaterial, certificate_der, minimal_pdf,
+    objects, plan, signer,
+};
+
+const STAND_IN_SIG_BYTE: u8 = 0x41;
+const RSA_3072_SIG_LEN: usize = 384;
+const THREE_DOCUMENTS: usize = 3;
+const TWO_DOCUMENTS: usize = 2;
+const ZIP_MAGIC_LEN: usize = 2;
+const DER_SEQUENCE_TAG: u8 = 0x30;
+const PDF_M_KEY_LEN: usize = 3;
+const SIGNING_TIME_TLV: &[u8] = &[
+    0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x05,
+];
+const SIGNATURE_TIMESTAMP_OID_TLV: &[u8] = &[
+    0x06, 0x0B, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x10, 0x02, 0x0E,
+];
+const THREE_AUTHORITIES: usize = 3;
 
 /// Every format reaches a signature and back without the caller
 /// knowing which one it picked.
 #[test]
 fn every_format_plans_and_finishes() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = signer(&certificate);
     for format in [
         Format::Cades,
@@ -25,8 +44,8 @@ fn every_format_plans_and_finishes() {
         } else {
             objects(1)
         };
-        let document_plan = plan(format, files, &parameters, &SignatureMetadata::default())
-            .unwrap_or_else(|error| panic!("{format:?} plan: {error}"));
+        let document_plan =
+            plan(format, files, &parameters, &SignatureMetadata::default()).expect("plan");
         assert!(
             !document_plan.to_be_signed().is_empty(),
             "{format:?} must have octets to sign"
@@ -36,11 +55,11 @@ fn every_format_plans_and_finishes() {
         let output = document_plan
             .finish(
                 &parameters,
-                &[0x41; 384],
+                &[STAND_IN_SIG_BYTE; RSA_3072_SIG_LEN],
                 &[],
                 &ValidationMaterial::default(),
             )
-            .unwrap_or_else(|error| panic!("{format:?} finish: {error}"));
+            .expect("finish");
         assert!(!output.is_empty(), "{format:?} produced nothing");
     }
 }
@@ -49,16 +68,17 @@ fn every_format_plans_and_finishes() {
 /// signed document holds them.
 #[test]
 fn a_plan_names_its_admitted_objects_in_order() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = signer(&certificate);
     for format in [Format::AsicECades, Format::AsicEXades] {
         let document_plan = plan(
             format,
-            objects(3),
+            objects(THREE_DOCUMENTS),
             &parameters,
             &SignatureMetadata::default(),
         )
-        .unwrap_or_else(|error| panic!("{format:?} plan: {error}"));
+        .expect("plan");
         assert_eq!(
             document_plan.data_object_names(),
             ["file0.txt", "file1.txt", "file2.txt"],
@@ -72,7 +92,7 @@ fn a_plan_names_its_admitted_objects_in_order() {
             &parameters,
             &SignatureMetadata::default(),
         )
-        .unwrap_or_else(|error| panic!("{format:?} plan: {error}"));
+        .expect("plan");
         assert_eq!(
             document_plan.data_object_names(),
             ["file0.txt"],
@@ -90,7 +110,7 @@ fn a_plan_names_its_admitted_objects_in_order() {
         &parameters,
         &SignatureMetadata::default(),
     )
-    .unwrap_or_else(|error| panic!("Pades plan: {error}"));
+    .expect("Pades plan");
     assert_eq!(
         document_plan.data_object_names(),
         ["doc.pdf"],
@@ -116,12 +136,8 @@ fn a_plan_names_its_admitted_objects_in_order() {
 /// refactor that stopped moving it would look harmless.
 #[test]
 fn a_pades_signature_carries_no_signing_time_attribute() {
-    /// `id-signingTime`, as a DER `OBJECT IDENTIFIER` TLV.
-    const SIGNING_TIME_TLV: &[u8] = &[
-        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x05,
-    ];
-
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = signer(&certificate);
     // The caller asks for a signing time, so the attribute would
     // be there if nothing moved it.
@@ -151,13 +167,13 @@ fn a_pades_signature_carries_no_signing_time_attribute() {
     let signed = plan
         .finish(
             &parameters,
-            &[0x41; 384],
+            &[STAND_IN_SIG_BYTE; RSA_3072_SIG_LEN],
             &[],
             &ValidationMaterial::default(),
         )
         .expect("finish");
     assert!(
-        signed.windows(3).any(|window| window == b"/M "),
+        signed.windows(PDF_M_KEY_LEN).any(|window| window == b"/M "),
         "the signature dictionary carries no /M"
     );
 }
@@ -165,7 +181,8 @@ fn a_pades_signature_carries_no_signing_time_attribute() {
 /// wrong assembler.
 #[test]
 fn each_format_produces_its_own_shape() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = signer(&certificate);
 
     let pdf = plan(
@@ -181,7 +198,7 @@ fn each_format_produces_its_own_shape() {
     .expect("plan")
     .finish(
         &parameters,
-        &[0x41; 384],
+        &[STAND_IN_SIG_BYTE; RSA_3072_SIG_LEN],
         &[],
         &ValidationMaterial::default(),
     )
@@ -191,19 +208,19 @@ fn each_format_produces_its_own_shape() {
     for format in [Format::AsicECades, Format::AsicEXades] {
         let archive = plan(
             format,
-            objects(2),
+            objects(TWO_DOCUMENTS),
             &parameters,
             &SignatureMetadata::default(),
         )
         .expect("plan")
         .finish(
             &parameters,
-            &[0x41; 384],
+            &[STAND_IN_SIG_BYTE; RSA_3072_SIG_LEN],
             &[],
             &ValidationMaterial::default(),
         )
         .expect("finish");
-        assert_eq!(&archive[..2], b"PK", "{format:?} must be a ZIP");
+        assert_eq!(&archive[..ZIP_MAGIC_LEN], b"PK", "{format:?} must be a ZIP");
     }
 
     let cms = plan(
@@ -215,12 +232,16 @@ fn each_format_produces_its_own_shape() {
     .expect("plan")
     .finish(
         &parameters,
-        &[0x41; 384],
+        &[STAND_IN_SIG_BYTE; RSA_3072_SIG_LEN],
         &[],
         &ValidationMaterial::default(),
     )
     .expect("finish");
-    assert_eq!(cms.first(), Some(&0x30), "CMS must be a DER SEQUENCE");
+    assert_eq!(
+        cms.first(),
+        Some(&DER_SEQUENCE_TAG),
+        "CMS must be a DER SEQUENCE"
+    );
 }
 
 /// Where the signing time goes decides the profile. `EN 319 142-1`
@@ -230,7 +251,8 @@ fn each_format_produces_its_own_shape() {
 /// profile, and the signature is worth less for it.
 #[test]
 fn pades_puts_the_signing_time_in_the_pdf_not_the_attributes() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = signer(&certificate);
     let document_plan = plan(
         Format::Pades,
@@ -246,21 +268,18 @@ fn pades_puts_the_signing_time_in_the_pdf_not_the_attributes() {
 
     // 1.2.840.113549.1.9.5 is signing-time; its DER prefix is the
     // OID's encoded octets. It must not be among the attributes.
-    let signing_time_oid = [
-        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x05,
-    ];
     let attributes = document_plan.to_be_signed();
     assert!(
         !attributes
-            .windows(signing_time_oid.len())
-            .any(|window| window == signing_time_oid),
+            .windows(SIGNING_TIME_TLV.len())
+            .any(|window| window == SIGNING_TIME_TLV),
         "PAdES must not carry the CAdES signing-time attribute"
     );
 
     let pdf = document_plan
         .finish(
             &parameters,
-            &[0x41; 384],
+            &[STAND_IN_SIG_BYTE; RSA_3072_SIG_LEN],
             &[],
             &ValidationMaterial::default(),
         )
@@ -276,11 +295,9 @@ fn pades_puts_the_signing_time_in_the_pdf_not_the_attributes() {
 /// signing time lives for them.
 #[test]
 fn the_cms_formats_keep_the_signing_time_attribute() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = signer(&certificate);
-    let signing_time_oid = [
-        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x05,
-    ];
     for format in [Format::Cades, Format::CadesDetached, Format::AsicECades] {
         let document_plan = plan(
             format,
@@ -292,8 +309,8 @@ fn the_cms_formats_keep_the_signing_time_attribute() {
         assert!(
             document_plan
                 .to_be_signed()
-                .windows(signing_time_oid.len())
-                .any(|window| window == signing_time_oid),
+                .windows(SIGNING_TIME_TLV.len())
+                .any(|window| window == SIGNING_TIME_TLV),
             "{format:?} must carry signing-time"
         );
     }
@@ -305,7 +322,8 @@ fn the_cms_formats_keep_the_signing_time_attribute() {
 /// structure would have to contain a hash of itself.
 #[test]
 fn a_timestamp_rides_outside_the_signed_attributes() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = signer(&certificate);
     let token = b"a stand-in for a TimeStampToken".to_vec();
 
@@ -325,7 +343,7 @@ fn a_timestamp_rides_outside_the_signed_attributes() {
     let cms = document_plan
         .finish(
             &parameters,
-            &[0x41; 384],
+            &[STAND_IN_SIG_BYTE; RSA_3072_SIG_LEN],
             std::slice::from_ref(&token),
             &ValidationMaterial::default(),
         )
@@ -334,8 +352,7 @@ fn a_timestamp_rides_outside_the_signed_attributes() {
         cms.windows(token.len()).any(|window| window == token),
         "the token must reach the structure"
     );
-    // 0xA1 is `unsignedAttrs [1] IMPLICIT`; it appears only when a
-    // token is attached.
+    // `unsignedAttrs [1] IMPLICIT` appears only when a token is attached.
     let without = plan(
         Format::CadesDetached,
         objects(1),
@@ -345,7 +362,7 @@ fn a_timestamp_rides_outside_the_signed_attributes() {
     .expect("plan")
     .finish(
         &parameters,
-        &[0x41; 384],
+        &[STAND_IN_SIG_BYTE; RSA_3072_SIG_LEN],
         &[],
         &ValidationMaterial::default(),
     )
@@ -362,7 +379,8 @@ fn a_timestamp_rides_outside_the_signed_attributes() {
 /// the years a certificate stays valid.
 #[test]
 fn several_timestamps_each_get_their_own_attribute() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = signer(&certificate);
     let tokens = vec![
         b"token from the first authority".to_vec(),
@@ -378,7 +396,7 @@ fn several_timestamps_each_get_their_own_attribute() {
     .expect("plan")
     .finish(
         &parameters,
-        &[0x41; 384],
+        &[STAND_IN_SIG_BYTE; RSA_3072_SIG_LEN],
         &tokens,
         &ValidationMaterial::default(),
     )
@@ -393,11 +411,14 @@ fn several_timestamps_each_get_their_own_attribute() {
     // The attribute OID appears once per token: separate instances,
     // which is the shape EN 319 122-1 describes and validators look
     // for, not one attribute holding three values.
-    let oid = [
-        0x06, 0x0B, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x10, 0x02, 0x0E,
-    ];
-    let instances = cms.windows(oid.len()).filter(|w| *w == oid).count();
-    assert_eq!(instances, 3, "one attribute instance per authority");
+    let instances = cms
+        .windows(SIGNATURE_TIMESTAMP_OID_TLV.len())
+        .filter(|w| *w == SIGNATURE_TIMESTAMP_OID_TLV)
+        .count();
+    assert_eq!(
+        instances, THREE_AUTHORITIES,
+        "one attribute instance per authority"
+    );
 }
 
 /// A repeated token is not two attestations. DER SET OF has no
@@ -405,7 +426,8 @@ fn several_timestamps_each_get_their_own_attribute() {
 /// counting the same evidence twice.
 #[test]
 fn a_repeated_token_is_collapsed() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = signer(&certificate);
     let token = b"the very same token".to_vec();
     let cms = plan(
@@ -417,13 +439,15 @@ fn a_repeated_token_is_collapsed() {
     .expect("plan")
     .finish(
         &parameters,
-        &[0x41; 384],
+        &[STAND_IN_SIG_BYTE; RSA_3072_SIG_LEN],
         &[token.clone(), token],
         &ValidationMaterial::default(),
     )
     .expect("finish");
-    let oid = [
-        0x06, 0x0B, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x10, 0x02, 0x0E,
-    ];
-    assert_eq!(cms.windows(oid.len()).filter(|w| *w == oid).count(), 1);
+    assert_eq!(
+        cms.windows(SIGNATURE_TIMESTAMP_OID_TLV.len())
+            .filter(|w| *w == SIGNATURE_TIMESTAMP_OID_TLV)
+            .count(),
+        1
+    );
 }

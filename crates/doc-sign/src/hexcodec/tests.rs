@@ -10,5 +10,6 @@ fn hex_encode_empty() {
 
 #[test]
 fn hex_encode_bytes() {
-    assert_eq!(Hex::encode(&[0x00, 0x01, 0x0a, 0x0f, 0xff]), "00010a0fff");
+    const SAMPLE_BYTES: &[u8] = &[0x00, 0x01, 0x0a, 0x0f, 0xff];
+    assert_eq!(Hex::encode(SAMPLE_BYTES), "00010a0fff");
 }

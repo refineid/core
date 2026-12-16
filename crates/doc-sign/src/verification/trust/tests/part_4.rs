@@ -1,8 +1,23 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::helpers::*;
-use super::*;
+use super::helpers::{
+    ANSWERED, ENDS, FIRST_LOOPING_SERIAL, INTERMEDIATE, JUNK_CERTIFICATES, JUNK_RESPONDER,
+    JUNK_RESPONSES, LOOPING, LOOPING_CERTIFICATES, REISSUED_PATHS, REVOKED, ROOT,
+    SECOND_CROSS_SERIAL, SECOND_ROOT, SIGNER, SIGNER_SERIAL, SUB_INTERMEDIATE_SERIAL, THIRD_ROOT,
+    THIRD_ROOT_SERIAL, TWO_PATH_VERIFICATIONS, TWO_STEP_VERIFICATIONS, VALIDATED, at, chain,
+    cross_certified, der_path, issuing, signer_revocation, spec,
+};
+use super::{
+    AnchorRole, CrlReason, CrossCertified, GrantedPeriod, MAX_PATH_DEPTH,
+    MAX_PATH_SEARCH_VERIFICATIONS, MAX_REVOCATION_VERIFICATIONS, OcspSpec, OwnedCert,
+    ResponderIndex, ResponderName, Revocation, RevocationBudget, TestCurve, TestKey, TrustAnchor,
+    TrustAnchors, ValidationMaterial, ca_extensions, certificate, crl_with_reason, day, judge,
+    junk_certificates, junk_responses, ocsp_response, search,
+};
+
+const BASE_CHAIN_CERTS: usize = 2;
+const BELOW_BUDGET_JUNK_COUNT: usize = 5;
 
 #[test]
 fn a_compromise_counts_whatever_the_proof_of_existence() {
@@ -359,7 +374,10 @@ fn revocation_over_an_adversarial_pool_spends_a_bounded_budget() {
             ),
             crls: Vec::new(),
         });
-        assert_eq!(pool.certificates.len(), JUNK_CERTIFICATES + 2);
+        assert_eq!(
+            pool.certificates.len(),
+            JUNK_CERTIFICATES + BASE_CHAIN_CERTS
+        );
         assert_eq!(pool.ocsp_responses.len(), JUNK_RESPONSES);
         let mut budget = RevocationBudget::new();
         let responders = ResponderIndex::of_pool(&pool);
@@ -390,13 +408,13 @@ fn a_flood_of_broken_answers_below_the_budget_leaves_genuine_answers() {
     let junk_key = TestKey::derive(TestCurve::P256, b"junk");
     let attacker_key = TestKey::derive(TestCurve::P256, b"attacker");
     let mut pool = chain.pool();
-    pool.add_certificate_ders(&junk_certificates(&junk_key, 5));
+    pool.add_certificate_ders(&junk_certificates(&junk_key, BELOW_BUDGET_JUNK_COUNT));
     let mut responses = vec![chain.good(), chain.intermediate_ocsp(false)];
     responses.extend(junk_responses(
         &attacker_key,
         &issuer,
         SIGNER_SERIAL,
-        5,
+        BELOW_BUDGET_JUNK_COUNT,
         ResponderName::ByName(JUNK_RESPONDER),
     ));
     pool.add_material(&ValidationMaterial {

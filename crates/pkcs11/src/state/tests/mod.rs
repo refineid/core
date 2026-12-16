@@ -112,13 +112,23 @@ impl crate::remote::RemoteTokenSource for ScriptedSource {
 
 /// A P-384 certificate as the source would offer it after checking
 /// it on its session.
-const OFFERED_CERT_DER: &[u8] =
-    include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
+fn offered_cert_der() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-certs/fineid-intermediate-01-citizen-g4e.der"
+    ))
+    .expect("read offered test certificate fixture")
+}
 
 /// Another P-384 certificate, for the offer that replaces the
 /// first.
-const REPLACEMENT_CERT_DER: &[u8] =
-    include_bytes!("../../../test-certs/dvv-gov-root-ca-g3-ecc.der");
+fn replacement_cert_der() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-certs/dvv-gov-root-ca-g3-ecc.der"
+    ))
+    .expect("read replacement test certificate fixture")
+}
 
 fn offer(pair_hex: &str, certificate: Option<&[u8]>) -> crate::remote::RemoteOffer {
     crate::remote::RemoteOffer::new(
@@ -272,7 +282,7 @@ impl refineid_apdu::CardTransport for ScriptedProbeTransport {
         &mut self,
         _command: refineid_apdu::CredentialCommand,
     ) -> Result<refineid_apdu::TransportOutcome, Self::Error> {
-        panic!("probe must never transmit a credential command");
+        std::panic::panic_any("probe must never transmit a credential command")
     }
 }
 

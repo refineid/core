@@ -21,14 +21,35 @@ use crate::identity::CertSerial;
 use refineid_cms::x509::SIGNATURE_BIT_STRING_UNUSED_BITS;
 use spki::der::{DateTime, Reader as _};
 
+const SHA1_HASH_LEN: usize = 20;
+const ROUNDTRIP_SERIAL_LEN: usize = 3;
 /// Arbitrary distinct issuer hashes -- the values are irrelevant
 /// here; only name-vs-key distinctness matters.
-const FILL_NAME_HASH: [u8; 20] = [0xAA; 20];
-const FILL_KEY_HASH: [u8; 20] = [0xBB; 20];
+const FILL_NAME_HASH: [u8; SHA1_HASH_LEN] = [0xAA; SHA1_HASH_LEN];
+const FILL_KEY_HASH: [u8; SHA1_HASH_LEN] = [0xBB; SHA1_HASH_LEN];
 /// Serial the round-trip tests follow through the encoding.
-const ROUNDTRIP_SERIAL: [u8; 3] = [0x12, 0x34, 0x56];
+const ROUNDTRIP_SERIAL: [u8; ROUNDTRIP_SERIAL_LEN] = [0x12, 0x34, 0x56];
 /// `id-pkix-ocsp-basic`, the only responseType this crate reads.
 const OID_BASIC: &str = "1.3.6.1.5.5.7.48.1.1";
+
+const FIXTURE_YEAR: u16 = 2026;
+const FIXTURE_MONTH: u8 = 5;
+const FIXTURE_NEXT_UPDATE_MONTH: u8 = 6;
+const FIXTURE_DAY: u8 = 20;
+const FIXTURE_HOUR: u8 = 12;
+const REVOKED_HOUR: u8 = 8;
+const OCSP_REQUEST_CERT_ID_DEPTH: u8 = 4;
+const OCSP_STATUS_SUCCESSFUL: u8 = 0x00;
+const OCSP_STATUS_TRY_LATER: u8 = 3;
+const CRL_REASON_KEY_COMPROMISE: u8 = 0x01;
+const SERIAL_ID_REVOKED: u8 = 2;
+const SERIAL_ID_UNKNOWN: u8 = 3;
+const SERIAL_ID_NEXT_UPDATE: u8 = 4;
+const SERIAL_ID_NONCE: u8 = 5;
+const SERIAL_ID_RESPONDER_ID: u8 = 6;
+const SERIAL_ID_ABSENT: u8 = 9;
+const RESPONDER_NONCE_BYTES: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF];
+const SHORT_NONCE_BYTES: &[u8] = &[0x01, 0x02];
 
 /// A distinct cert serial for fixtures. The value is arbitrary
 /// -- only uniqueness matters; OCSP matching keys on serial
@@ -58,7 +79,14 @@ fn cert_id_der(serial: &CertSerial) -> Vec<u8> {
 fn single_response_der(serial: &CertSerial, status: &[u8]) -> Vec<u8> {
     let mut body = cert_id_der(serial);
     body.extend_from_slice(status);
-    body.extend_from_slice(&gtime(2026, 5, 20, 12, 0, 0));
+    body.extend_from_slice(&gtime(
+        FIXTURE_YEAR,
+        FIXTURE_MONTH,
+        FIXTURE_DAY,
+        FIXTURE_HOUR,
+        0,
+        0,
+    ));
     tlv(TAG_SEQUENCE, &body)
 }
 
@@ -80,7 +108,7 @@ fn wrap_response_with_unused_bits(response_data: Vec<u8>, unused_bits: u8) -> Ve
 
     let mut response_bytes = tlv(TAG_OID, ObjectIdentifier::new_unwrap(OID_BASIC).as_bytes());
     response_bytes.extend_from_slice(&tlv(TAG_OCTET_STRING, &basic));
-    let mut outer = tlv(TAG_ENUMERATED, &[0x00]);
+    let mut outer = tlv(TAG_ENUMERATED, &[OCSP_STATUS_SUCCESSFUL]);
     outer.extend_from_slice(&tlv(TAG_CONTEXT_0, &tlv(TAG_SEQUENCE, &response_bytes)));
     tlv(TAG_SEQUENCE, &outer)
 }
@@ -89,7 +117,14 @@ fn wrap_response_with_unused_bits(response_data: Vec<u8>, unused_bits: u8) -> Ve
 fn response_data(singles: &[u8], extensions: Option<Vec<u8>>) -> Vec<u8> {
     // responderID byName [1], empty Name -- never read.
     let mut body = tlv(TAG_CONTEXT_1, &tlv(TAG_SEQUENCE, &[]));
-    body.extend_from_slice(&gtime(2026, 5, 20, 12, 0, 0));
+    body.extend_from_slice(&gtime(
+        FIXTURE_YEAR,
+        FIXTURE_MONTH,
+        FIXTURE_DAY,
+        FIXTURE_HOUR,
+        0,
+        0,
+    ));
     body.extend_from_slice(&tlv(TAG_SEQUENCE, singles));
     if let Some(extensions) = extensions {
         body.extend_from_slice(&tlv(TAG_CONTEXT_1, &extensions));
@@ -115,7 +150,7 @@ fn status_only_response(status_byte: u8) -> Vec<u8> {
 /// every layer a SEQUENCE taking the first element.
 fn cert_id_of(request_der: &[u8]) -> Vec<u8> {
     let mut current = request_der.to_vec();
-    for _ in 0_u8..4 {
+    for _ in 0_u8..OCSP_REQUEST_CERT_ID_DEPTH {
         let mut reader =
             OcspHelpers::sequence_reader(&current, "test").expect("each layer is a SEQUENCE");
         current = reader.tlv_bytes().expect("a first element").to_vec();
@@ -232,11 +267,11 @@ fn parse_response_decodes_good_status() {
     let basic = resp.basic.expect("basic present");
     assert_eq!(
         basic.produced_at,
-        DateTime::new(2026, 5, 20, 12, 0, 0).expect("valid")
+        DateTime::new(FIXTURE_YEAR, FIXTURE_MONTH, FIXTURE_DAY, FIXTURE_HOUR, 0, 0).expect("valid")
     );
     let single = basic.find_serial(&serial).expect("serial found");
     assert!(matches!(single.status, CertStatus::Good));
-    let absent = fixture_serial(9);
+    let absent = fixture_serial(SERIAL_ID_ABSENT);
     assert!(basic.find_serial(&absent).is_none());
 }
 
@@ -244,9 +279,12 @@ fn parse_response_decodes_good_status() {
 fn parse_response_decodes_revoked_status_with_reason() {
     // RevokedInfo ::= SEQUENCE { revocationTime GeneralizedTime,
     //   revocationReason [0] EXPLICIT CRLReason OPTIONAL }
-    let mut revoked_info = gtime(2026, 5, 1, 8, 0, 0);
-    revoked_info.extend_from_slice(&tlv(TAG_CONTEXT_0, &tlv(TAG_ENUMERATED, &[0x01])));
-    let serial = fixture_serial(2);
+    let mut revoked_info = gtime(FIXTURE_YEAR, FIXTURE_MONTH, 1, REVOKED_HOUR, 0, 0);
+    revoked_info.extend_from_slice(&tlv(
+        TAG_CONTEXT_0,
+        &tlv(TAG_ENUMERATED, &[CRL_REASON_KEY_COMPROMISE]),
+    ));
+    let serial = fixture_serial(SERIAL_ID_REVOKED);
     let der = build_response(&single_response_der(
         &serial,
         &tlv(TAG_CONTEXT_1, &revoked_info),
@@ -254,22 +292,22 @@ fn parse_response_decodes_revoked_status_with_reason() {
     let resp = super::OcspResponse::parse(&der).expect("parses");
     let basic = resp.basic.expect("basic present");
     let sr = basic.find_serial(&serial).expect("serial found");
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "CertStatus is #[non_exhaustive]; the test asserts the Revoked-with-reason path and panics on every non-Revoked variant (Good, Unknown) or future addition with a Debug rendering for diagnosis."
-    )]
-    match sr.status {
-        CertStatus::Revoked { revoked_at, reason } => {
-            assert_eq!(revoked_at.year(), 2026);
-            assert_eq!(reason, Some(crate::crl::CrlReason::KeyCompromise));
-        }
-        _ => panic!("expected Revoked, got {:?}", sr.status),
-    }
+    assert!(
+        matches!(
+            sr.status,
+            CertStatus::Revoked {
+                revoked_at,
+                reason: Some(crate::crl::CrlReason::KeyCompromise),
+            } if revoked_at.year() == FIXTURE_YEAR
+        ),
+        "expected Revoked with KeyCompromise in {FIXTURE_YEAR}, got {:?}",
+        sr.status
+    );
 }
 
 #[test]
 fn parse_response_decodes_unknown_status() {
-    let serial = fixture_serial(3);
+    let serial = fixture_serial(SERIAL_ID_UNKNOWN);
     let der = build_response(&single_response_der(
         &serial,
         &tlv(TAG_CONTEXT_2_PRIMITIVE, &[]),
@@ -282,7 +320,7 @@ fn parse_response_decodes_unknown_status() {
 
 #[test]
 fn parse_response_handles_try_later() {
-    let der = status_only_response(3);
+    let der = status_only_response(OCSP_STATUS_TRY_LATER);
     let resp = super::OcspResponse::parse(&der).expect("parses");
     assert_eq!(resp.status, OcspResponseStatus::TryLater);
     assert!(resp.basic.is_none());
@@ -290,29 +328,56 @@ fn parse_response_handles_try_later() {
 
 #[test]
 fn a_next_update_is_read_when_the_responder_gives_one() {
-    let serial = fixture_serial(4);
+    let serial = fixture_serial(SERIAL_ID_NEXT_UPDATE);
     let mut body = cert_id_der(&serial);
     body.extend_from_slice(&tlv(TAG_CONTEXT_0_PRIMITIVE, &[]));
-    body.extend_from_slice(&gtime(2026, 5, 20, 12, 0, 0));
-    body.extend_from_slice(&tlv(TAG_CONTEXT_0, &gtime(2026, 6, 20, 12, 0, 0)));
+    body.extend_from_slice(&gtime(
+        FIXTURE_YEAR,
+        FIXTURE_MONTH,
+        FIXTURE_DAY,
+        FIXTURE_HOUR,
+        0,
+        0,
+    ));
+    body.extend_from_slice(&tlv(
+        TAG_CONTEXT_0,
+        &gtime(
+            FIXTURE_YEAR,
+            FIXTURE_NEXT_UPDATE_MONTH,
+            FIXTURE_DAY,
+            FIXTURE_HOUR,
+            0,
+            0,
+        ),
+    ));
     let der = build_response(&tlv(TAG_SEQUENCE, &body));
     let resp = super::OcspResponse::parse(&der).expect("parses");
     let basic = resp.basic.expect("basic present");
     let sr = basic.find_serial(&serial).expect("serial found");
     assert_eq!(
         sr.next_update,
-        Some(DateTime::new(2026, 6, 20, 12, 0, 0).expect("valid"))
+        Some(
+            DateTime::new(
+                FIXTURE_YEAR,
+                FIXTURE_NEXT_UPDATE_MONTH,
+                FIXTURE_DAY,
+                FIXTURE_HOUR,
+                0,
+                0
+            )
+            .expect("valid")
+        )
     );
 }
 
 #[test]
 fn a_responder_nonce_is_read_back_from_the_response() {
-    let serial = fixture_serial(5);
+    let serial = fixture_serial(SERIAL_ID_NONCE);
     let single = single_response_der(&serial, &tlv(TAG_CONTEXT_0_PRIMITIVE, &[]));
     let mut extension = tlv(TAG_OID, OID_OCSP_NONCE.as_bytes());
     extension.extend_from_slice(&tlv(
         TAG_OCTET_STRING,
-        &tlv(TAG_OCTET_STRING, &[0xDE, 0xAD, 0xBE, 0xEF]),
+        &tlv(TAG_OCTET_STRING, RESPONDER_NONCE_BYTES),
     ));
     let extensions = tlv(TAG_SEQUENCE, &tlv(TAG_SEQUENCE, &extension));
     let der = wrap_response(response_data(&single, Some(extensions)));
@@ -320,7 +385,7 @@ fn a_responder_nonce_is_read_back_from_the_response() {
     let basic = resp.basic.expect("basic present");
     assert_eq!(
         basic.nonce.as_ref().map(super::ResponseNonce::as_bytes),
-        Some(&[0xDE, 0xAD, 0xBE, 0xEF][..])
+        Some(RESPONDER_NONCE_BYTES)
     );
 }
 
@@ -329,12 +394,12 @@ fn a_responder_id_before_produced_at_is_not_read_as_extensions() {
     // Both are [1]; only position separates them. A parser that
     // matched on the tag alone would read the responder's name as
     // an extension list and lose the nonce.
-    let serial = fixture_serial(6);
+    let serial = fixture_serial(SERIAL_ID_RESPONDER_ID);
     let single = single_response_der(&serial, &tlv(TAG_CONTEXT_0_PRIMITIVE, &[]));
     let mut extension = tlv(TAG_OID, OID_OCSP_NONCE.as_bytes());
     extension.extend_from_slice(&tlv(
         TAG_OCTET_STRING,
-        &tlv(TAG_OCTET_STRING, &[0x01, 0x02]),
+        &tlv(TAG_OCTET_STRING, SHORT_NONCE_BYTES),
     ));
     let extensions = tlv(TAG_SEQUENCE, &tlv(TAG_SEQUENCE, &extension));
     let der = wrap_response(response_data(&single, Some(extensions)));
@@ -344,6 +409,6 @@ fn a_responder_id_before_produced_at_is_not_read_as_extensions() {
         .expect("basic present");
     assert_eq!(
         basic.nonce.as_ref().map(super::ResponseNonce::as_bytes),
-        Some(&[0x01, 0x02][..])
+        Some(SHORT_NONCE_BYTES)
     );
 }

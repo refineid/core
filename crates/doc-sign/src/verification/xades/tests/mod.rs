@@ -33,8 +33,13 @@ mod part_2;
 
 /// A certificate to name as the signer. Only its bytes matter here:
 /// they are parsed and digested, and nothing is signed with it.
-const CERTIFICATE_DER: &[u8] =
-    include_bytes!("../../../../test-vectors/fineid-intermediate-01-citizen-g4e.der");
+fn certificate_der() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-vectors/fineid-intermediate-01-citizen-g4e.der"
+    ))
+    .expect("read fineid intermediate test vector")
+}
 
 /// Stands in for the signature value; it verifies under no key.
 const UNSIGNED_VALUE: &[u8] = b"not a signature value";
@@ -87,9 +92,10 @@ fn objects() -> Vec<DataObject> {
     ]
 }
 
-/// The writer's plan over [`objects`], naming [`CERTIFICATE_DER`].
+/// The writer's plan over [`objects`], naming [`certificate_der`].
 fn signature_plan() -> SignaturePlan {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = SignerParameters {
         certificate: &certificate,
         digest_algorithm: DigestAlgorithm::Sha256,

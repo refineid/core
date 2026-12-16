@@ -17,10 +17,10 @@ const DER_TAG_OID: u8 = 0x06;
 const DER_TAG_UTF8_STRING: u8 = 0x0C;
 const DER_TAG_SEQUENCE: u8 = 0x30;
 const DER_TAG_SET: u8 = 0x31;
-const NON_DER_BOOLEAN_VALUE: [u8; 1] = [0x01];
-const OVERLONG_BOOLEAN_VALUE: [u8; 2] = [0x00, 0x00];
+const NON_DER_BOOLEAN_VALUE: &[u8] = &[0x01];
+const OVERLONG_BOOLEAN_VALUE: &[u8] = &[0x00, 0x00];
 const TRUNCATED_OID_LEN: u8 = 5;
-const TRUNCATED_INNER_TLV: [u8; 2] = [DER_TAG_OID, TRUNCATED_OID_LEN];
+const TRUNCATED_INNER_TLV: &[u8] = &[DER_TAG_OID, TRUNCATED_OID_LEN];
 
 const TEST_OCSP_URL: &str = "http://ocsp.example.com/";
 const TEST_CA_ISSUERS_URL: &str = "http://ca.example.com/issuer.crt";
@@ -67,7 +67,7 @@ fn cdp_value(uri: &str) -> Result<Vec<u8>, String> {
 #[test]
 fn find_extension_skips_empty_and_malformed_sibling_extensions() -> TestResult {
     let empty_sibling = tlv(DER_TAG_SEQUENCE, &[]);
-    let malformed_sibling = tlv(DER_TAG_SEQUENCE, &TRUNCATED_INNER_TLV);
+    let malformed_sibling = tlv(DER_TAG_SEQUENCE, TRUNCATED_INNER_TLV);
     let aia_seq = tlv(
         DER_TAG_SEQUENCE,
         &access_description(OID_AD_OCSP, TEST_OCSP_URL, None)?,
@@ -176,11 +176,7 @@ fn find_extension_rejects_malformed_boolean_and_duplicate_fallthrough() -> TestR
         DER_TAG_SEQUENCE,
         &access_description(OID_AD_OCSP, TEST_OCSP_URL, None)?,
     );
-    for bad_bool in [
-        &NON_DER_BOOLEAN_VALUE[..],
-        &OVERLONG_BOOLEAN_VALUE[..],
-        &[][..],
-    ] {
+    for bad_bool in [NON_DER_BOOLEAN_VALUE, OVERLONG_BOOLEAN_VALUE, &[][..]] {
         let mut body = tlv(DER_TAG_OID, OID_AUTHORITY_INFO_ACCESS.as_bytes());
         body.extend_from_slice(&tlv(DER_TAG_BOOLEAN, bad_bool));
         body.extend_from_slice(&tlv(DER_TAG_OCTET_STRING, &aia_seq));

@@ -19,6 +19,8 @@ const TEST_QUIET: Duration = Duration::from_millis(600);
 const ANSWERS_AFTER: Duration = Duration::from_millis(50);
 /// What the scheduler may add to a reading beyond its wait.
 const SCHEDULING_SLACK: Duration = Duration::from_millis(500);
+/// Expected count of granted waits after a second reading wakes the gate.
+const TWO_GRANTED_WAITS: usize = 2;
 
 fn test_gate() -> WakeGate {
     WakeGate::new(TEST_WAIT, TEST_MEMO, TEST_QUIET)
@@ -127,7 +129,7 @@ fn an_absent_phone_holds_one_reading_per_quiet() {
 
     std::thread::sleep(TEST_QUIET);
     let _ = gate.read(&phone, Patience::Wake);
-    assert_eq!(phone.granted().len(), 2);
+    assert_eq!(phone.granted().len(), TWO_GRANTED_WAITS);
 }
 
 /// A phone that answers raises the token within the bound, and the
@@ -144,7 +146,7 @@ fn a_raised_token_answers_the_readings_after_it_at_once() {
 
     std::thread::sleep(TEST_MEMO);
     assert!(carries_token(gate.read(&phone, Patience::Wake).as_ref()));
-    assert_eq!(phone.granted().len(), 2);
+    assert_eq!(phone.granted().len(), TWO_GRANTED_WAITS);
 }
 
 /// A reading that arrives while another waits shares that wait:

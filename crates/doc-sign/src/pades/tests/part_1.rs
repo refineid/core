@@ -1,12 +1,31 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    AnnotsTarget, FieldListTarget, MAX_XREF_ENTRIES, PdfError, SignatureMetadata, StampLanguage,
+    VisibleSignature, append_validation_store, classic_table, classic_table_sized, fragment_index,
+    minimal_pdf, object_body, only_target, parse_xref_section, pdf_with_direct_dss,
+    pdf_with_stream_mentioning_fake_catalog, plan_annotation, plan_field_list, prepare,
+    prepare_document_timestamp, stream_pdf, two_page_pdf,
+};
+
+const STREAM_TEST_CAPACITY: usize = 64;
+const HALF_DIVISOR: usize = 2;
+const TWO_ROWS: usize = 2;
+const SAMPLE_CERT_BYTES: &[u8] = &[1, 2, 3];
+const WIDGET_TEST_CAPACITY: usize = 512;
+const DIAGNOSTIC_SNIPPET_LEN: usize = 200;
+const EXTENDED_SNIPPET_LEN: usize = 240;
+const WIDGET_OBJECT_NUMBER: u32 = 9;
+const INDIRECT_ANNOTS_OBJECT: u32 = 12;
+const ACROFORM_OBJECT_NUMBER: u32 = 2;
+const FIELDS_ARRAY_OBJECT_NUMBER: u32 = 3;
+const HIGH_OBJECT_NUMBER: u32 = 481;
 
 #[test]
 fn signs_behind_a_cross_reference_stream() {
     let pdf = stream_pdf(false);
-    let signed = prepare(&pdf, &SignatureMetadata::default(), 64)
+    let signed = prepare(&pdf, &SignatureMetadata::default(), STREAM_TEST_CAPACITY)
         .expect("a stream-indexed PDF prepares")
         .document;
     let update = String::from_utf8_lossy(&signed[pdf.len()..]).into_owned();
@@ -20,7 +39,7 @@ fn signs_behind_a_cross_reference_stream() {
 #[test]
 fn the_stream_revision_is_closed_with_a_stream() {
     let pdf = stream_pdf(false);
-    let signed = prepare(&pdf, &SignatureMetadata::default(), 64)
+    let signed = prepare(&pdf, &SignatureMetadata::default(), STREAM_TEST_CAPACITY)
         .expect("prepares")
         .document;
     let update = String::from_utf8_lossy(&signed[pdf.len()..]).into_owned();
@@ -35,7 +54,7 @@ fn the_stream_revision_is_closed_with_a_stream() {
 #[test]
 fn the_catalog_is_read_out_of_the_object_stream() {
     let pdf = stream_pdf(false);
-    let signed = prepare(&pdf, &SignatureMetadata::default(), 64)
+    let signed = prepare(&pdf, &SignatureMetadata::default(), STREAM_TEST_CAPACITY)
         .expect("prepares")
         .document;
     let update = String::from_utf8_lossy(&signed[pdf.len()..]).into_owned();
@@ -47,11 +66,15 @@ fn the_catalog_is_read_out_of_the_object_stream() {
 
 #[test]
 fn its_own_stream_revision_can_be_extended() {
-    let once = prepare(&stream_pdf(false), &SignatureMetadata::default(), 64)
-        .expect("first revision prepares")
-        .finish(&[1])
-        .expect("first signature fits");
-    let again = prepare_document_timestamp(&once, 64)
+    let once = prepare(
+        &stream_pdf(false),
+        &SignatureMetadata::default(),
+        STREAM_TEST_CAPACITY,
+    )
+    .expect("first revision prepares")
+    .finish(&[1])
+    .expect("first signature fits");
+    let again = prepare_document_timestamp(&once, STREAM_TEST_CAPACITY)
         .expect("the writer re-reads its own stream revision")
         .document;
     assert!(again.starts_with(&once), "the chain grows in place");
@@ -59,7 +82,7 @@ fn its_own_stream_revision_can_be_extended() {
 
 #[test]
 fn classic_subsections_together_are_bounded() {
-    let half = MAX_XREF_ENTRIES / 2;
+    let half = MAX_XREF_ENTRIES / HALF_DIVISOR;
     let rows = 1;
     // Each subsection lies below the ceiling; the second repeats the
     // first's numbers and declares more entries than it leaves room
@@ -102,7 +125,7 @@ fn classic_table_count_is_bounded() {
     ));
     // A subsection whose rows are present but whose numbers run past
     // the object ceiling.
-    let rows = 2;
+    let rows = TWO_ROWS;
     let past = classic_table(MAX_XREF_ENTRIES - 1, rows, rows);
     assert!(matches!(
         parse_xref_section(&past, 0),
@@ -115,9 +138,13 @@ fn classic_table_count_is_bounded() {
 
 #[test]
 fn flate_and_up_predictor_are_decoded() {
-    let signed = prepare(&stream_pdf(true), &SignatureMetadata::default(), 64)
-        .expect("an encoded stream section decodes")
-        .document;
+    let signed = prepare(
+        &stream_pdf(true),
+        &SignatureMetadata::default(),
+        STREAM_TEST_CAPACITY,
+    )
+    .expect("an encoded stream section decodes")
+    .document;
     let text = String::from_utf8_lossy(&signed);
     assert!(text.contains("/AcroForm"), "the catalog was reachable");
 }
@@ -125,7 +152,7 @@ fn flate_and_up_predictor_are_decoded() {
 #[test]
 fn the_validation_store_is_appended_behind_a_stream() {
     let pdf = stream_pdf(false);
-    let stored = append_validation_store(&pdf, &[vec![1, 2, 3]], &[], &[])
+    let stored = append_validation_store(&pdf, &[SAMPLE_CERT_BYTES.to_vec()], &[], &[])
         .expect("the store appends behind a stream chain");
     let update = String::from_utf8_lossy(&stored[pdf.len()..]).into_owned();
     assert!(update.contains("/Type /DSS"), "the store is written");
@@ -140,9 +167,13 @@ fn the_validation_store_is_appended_behind_a_stream() {
 /// that decides whether a signature is worth anything.
 #[test]
 fn the_widget_is_attached_to_a_page() {
-    let signed = prepare(&minimal_pdf(), &SignatureMetadata::default(), 512)
-        .expect("prepares")
-        .document;
+    let signed = prepare(
+        &minimal_pdf(),
+        &SignatureMetadata::default(),
+        WIDGET_TEST_CAPACITY,
+    )
+    .expect("prepares")
+    .document;
     let text = String::from_utf8_lossy(&signed);
     // Object 3 is the page. It must be reissued carrying the widget.
     let reissued = text
@@ -152,7 +183,7 @@ fn the_widget_is_attached_to_a_page() {
     assert!(
         reissued.contains("/Type /Page") && reissued.contains("/Annots [5 0 R]"),
         "the page must carry the widget: {}",
-        &reissued[..reissued.len().min(200)]
+        &reissued[..reissued.len().min(DIAGNOSTIC_SNIPPET_LEN)]
     );
 }
 
@@ -163,7 +194,8 @@ fn visible_signature_is_the_widget_appearance() {
         visible_signature: Some(visible),
         ..SignatureMetadata::default()
     };
-    let prepared = prepare(&minimal_pdf(), &metadata, 512).expect("visible PDF prepares");
+    let prepared =
+        prepare(&minimal_pdf(), &metadata, WIDGET_TEST_CAPACITY).expect("visible PDF prepares");
     let text = String::from_utf8_lossy(&prepared.document);
     // The fixture page is blank, so the free-spot search settles
     // the mark at clearance distance from the lower-right corner.
@@ -197,7 +229,7 @@ fn visible_signature_lands_on_the_last_page() {
         visible_signature: Some(visible),
         ..SignatureMetadata::default()
     };
-    let signed = prepare(&two_page_pdf(), &metadata, 512)
+    let signed = prepare(&two_page_pdf(), &metadata, WIDGET_TEST_CAPACITY)
         .expect("prepares")
         .document;
     let text = String::from_utf8_lossy(&signed);
@@ -212,12 +244,16 @@ fn visible_signature_lands_on_the_last_page() {
     assert!(
         reissued.contains("/Annots [6 0 R]"),
         "the last page carries the widget: {}",
-        &reissued[..reissued.len().min(200)]
+        &reissued[..reissued.len().min(DIAGNOSTIC_SNIPPET_LEN)]
     );
 
-    let invisible = prepare(&two_page_pdf(), &SignatureMetadata::default(), 512)
-        .expect("prepares")
-        .document;
+    let invisible = prepare(
+        &two_page_pdf(),
+        &SignatureMetadata::default(),
+        WIDGET_TEST_CAPACITY,
+    )
+    .expect("prepares")
+    .document;
     let text = String::from_utf8_lossy(&invisible);
     assert!(
         text.contains("/P 3 0 R"),
@@ -231,31 +267,32 @@ fn visible_signature_lands_on_the_last_page() {
 /// another object to rewrite instead.
 #[test]
 fn annotations_are_added_to_whichever_shape_the_page_uses() {
-    let absent = plan_annotation(b"<< /Type /Page >>", 9).expect("plans");
-    match absent {
-        AnnotsTarget::Page(body) => {
-            assert!(String::from_utf8_lossy(&body).contains("/Annots [9 0 R]"));
-        }
-        AnnotsTarget::Array(_) => panic!("an absent /Annots is a page rewrite"),
+    let absent = plan_annotation(b"<< /Type /Page >>", WIDGET_OBJECT_NUMBER).expect("plans");
+    let body = match absent {
+        AnnotsTarget::Page(body) => Some(body),
+        AnnotsTarget::Array(_) => None,
     }
+    .expect("an absent /Annots is a page rewrite");
+    assert!(String::from_utf8_lossy(&body).contains("/Annots [9 0 R]"));
 
     // An existing entry must survive.
-    let direct = plan_annotation(b"<< /Type /Page /Annots [7 0 R] >>", 9).expect("plans");
-    match direct {
-        AnnotsTarget::Page(body) => {
-            let text = String::from_utf8_lossy(&body).into_owned();
-            assert!(
-                text.contains("7 0 R"),
-                "the existing annotation stays: {text}"
-            );
-            assert!(text.contains("9 0 R"), "the widget is added: {text}");
-        }
-        AnnotsTarget::Array(_) => panic!("a direct array is a page rewrite"),
+    let direct =
+        plan_annotation(b"<< /Type /Page /Annots [7 0 R] >>", WIDGET_OBJECT_NUMBER).expect("plans");
+    let body = match direct {
+        AnnotsTarget::Page(body) => Some(body),
+        AnnotsTarget::Array(_) => None,
     }
+    .expect("a direct array is a page rewrite");
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        text.contains("7 0 R"),
+        "the existing annotation stays: {text}"
+    );
+    assert!(text.contains("9 0 R"), "the widget is added: {text}");
 
     assert_eq!(
-        plan_annotation(b"<< /Type /Page /Annots 12 0 R >>", 9).expect("plans"),
-        AnnotsTarget::Array(12),
+        plan_annotation(b"<< /Type /Page /Annots 12 0 R >>", WIDGET_OBJECT_NUMBER).expect("plans"),
+        AnnotsTarget::Array(INDIRECT_ANNOTS_OBJECT),
         "an indirect /Annots names the object holding the array"
     );
 }
@@ -291,17 +328,19 @@ fn an_indirect_acroform_is_followed_to_its_field_list() {
 2 0 obj\n<< /Fields [7 0 R] /SigFlags 3 >>\nendobj\n";
     let index = fragment_index(pdf);
     let catalog = object_body(pdf, 1).expect("catalog");
-    match only_target(plan_field_list(&index, &catalog, 9)) {
-        FieldListTarget::Object(number, body) => {
-            assert_eq!(number, 2, "the AcroForm object is the one to reissue");
-            let text = String::from_utf8_lossy(&body).into_owned();
-            assert!(text.contains("7 0 R"), "the existing field stays: {text}");
-            assert!(text.contains("9 0 R"), "the new field is added: {text}");
-        }
-        FieldListTarget::Catalog(_) => {
-            panic!("an indirect /AcroForm must not be edited in the catalog")
-        }
+    let (number, body) = match only_target(plan_field_list(&index, &catalog, WIDGET_OBJECT_NUMBER))
+    {
+        FieldListTarget::Object(number, body) => Some((number, body)),
+        FieldListTarget::Catalog(_) => None,
     }
+    .expect("an indirect /AcroForm must not be edited in the catalog");
+    assert_eq!(
+        number, ACROFORM_OBJECT_NUMBER,
+        "the AcroForm object is the one to reissue"
+    );
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert!(text.contains("7 0 R"), "the existing field stays: {text}");
+    assert!(text.contains("9 0 R"), "the new field is added: {text}");
 }
 
 /// The list can be one hop further out again: `/AcroForm` indirect,
@@ -314,14 +353,18 @@ fn an_indirect_field_array_is_followed_as_well() {
 3 0 obj\n[7 0 R]\nendobj\n";
     let index = fragment_index(pdf);
     let catalog = object_body(pdf, 1).expect("catalog");
-    match only_target(plan_field_list(&index, &catalog, 9)) {
-        FieldListTarget::Object(number, body) => {
-            assert_eq!(number, 3, "the array object is the one to reissue");
-            let text = String::from_utf8_lossy(&body).into_owned();
-            assert!(text.contains("7 0 R") && text.contains("9 0 R"), "{text}");
-        }
-        FieldListTarget::Catalog(_) => panic!("must follow the indirect array"),
+    let (number, body) = match only_target(plan_field_list(&index, &catalog, WIDGET_OBJECT_NUMBER))
+    {
+        FieldListTarget::Object(number, body) => Some((number, body)),
+        FieldListTarget::Catalog(_) => None,
     }
+    .expect("must follow the indirect array");
+    assert_eq!(
+        number, FIELDS_ARRAY_OBJECT_NUMBER,
+        "the array object is the one to reissue"
+    );
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert!(text.contains("7 0 R") && text.contains("9 0 R"), "{text}");
 }
 
 /// A document with no form at all still gets one.
@@ -330,12 +373,12 @@ fn a_document_without_a_form_gains_one() {
     let pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 4 0 R >>\nendobj\n";
     let index = fragment_index(pdf);
     let catalog = object_body(pdf, 1).expect("catalog");
-    match only_target(plan_field_list(&index, &catalog, 9)) {
-        FieldListTarget::Catalog(body) => {
-            assert!(String::from_utf8_lossy(&body).contains("/AcroForm << /Fields [9 0 R]"));
-        }
-        FieldListTarget::Object(..) => panic!("nothing to follow"),
+    let body = match only_target(plan_field_list(&index, &catalog, WIDGET_OBJECT_NUMBER)) {
+        FieldListTarget::Catalog(body) => Some(body),
+        FieldListTarget::Object(..) => None,
     }
+    .expect("nothing to follow");
+    assert!(String::from_utf8_lossy(&body).contains("/AcroForm << /Fields [9 0 R]"));
 }
 
 /// `1 0 obj` is a substring of `481 0 obj`, so a plain search for
@@ -353,7 +396,7 @@ fn object_lookup_matches_whole_numbers_only() {
         "object 1 is the page tree, not the tail of 481: {}",
         String::from_utf8_lossy(&body)
     );
-    let body = object_body(pdf, 481).expect("object 481");
+    let body = object_body(pdf, HIGH_OBJECT_NUMBER).expect("object 481");
     assert!(String::from_utf8_lossy(&body).contains("/Length 10"));
 }
 
@@ -364,7 +407,7 @@ fn object_lookup_follows_xref_not_stream_text() {
     let signed = prepare(
         &pdf_with_stream_mentioning_fake_catalog(),
         &SignatureMetadata::default(),
-        512,
+        WIDGET_TEST_CAPACITY,
     )
     .expect("prepares")
     .document;
@@ -376,7 +419,7 @@ fn object_lookup_follows_xref_not_stream_text() {
     assert!(
         catalog.contains("/Pages 2 0 R"),
         "the live catalog keeps the real page tree: {}",
-        &catalog[..catalog.len().min(240)]
+        &catalog[..catalog.len().min(EXTENDED_SNIPPET_LEN)]
     );
     let page = text
         .rfind("3 0 obj")
@@ -385,7 +428,7 @@ fn object_lookup_follows_xref_not_stream_text() {
     assert!(
         page.contains("/Annots [9 0 R]"),
         "the widget goes on the real first page: {}",
-        &page[..page.len().min(240)]
+        &page[..page.len().min(EXTENDED_SNIPPET_LEN)]
     );
 }
 
@@ -403,7 +446,7 @@ fn a_direct_dss_is_promoted_and_merged() {
     assert!(
         catalog.contains("/DSS 10 0 R"),
         "the direct store is promoted to an indirect object: {}",
-        &catalog[..catalog.len().min(240)]
+        &catalog[..catalog.len().min(EXTENDED_SNIPPET_LEN)]
     );
 
     let store = text
@@ -413,6 +456,6 @@ fn a_direct_dss_is_promoted_and_merged() {
     assert!(
         store.contains("/Certs [8 0 R 9 0 R]"),
         "existing and new evidence are both retained: {}",
-        &store[..store.len().min(240)]
+        &store[..store.len().min(EXTENDED_SNIPPET_LEN)]
     );
 }

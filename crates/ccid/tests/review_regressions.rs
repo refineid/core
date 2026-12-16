@@ -62,8 +62,22 @@ const REMOVAL_BITS: u8 = 0x02;
 const CONTINUATION_EXPECTED: u8 = 0x10;
 const W_LEVEL_OFFSET_START: usize = 8;
 const W_LEVEL_OFFSET_END: usize = 10;
+const W_LEVEL_SIZE: usize = 2;
 const PIN_VERIFY_INS: u8 = 0x20;
 const TEST_POLL_TIMEOUT_MS: u32 = 100;
+const CONTROL_SEQ_SHIFT: u32 = 8;
+const ABORT_SEQ_OFFSET: usize = 6;
+const TRUNCATED_BULK_IN_LEN: usize = 5;
+const REDACTED_PAYLOAD_LEN: usize = 32;
+const ATR2_GLOBAL_INTERFACE_BYTES: &[u8] =
+    &[0x3B, 0x75, 0x13, 0x00, 0x00, 0x9C, 0x02, 0x02, 0x01, 0x02];
+const EXPECTED_INVALID_DESCRIPTOR_MSG: &str =
+    "Invalid CCID descriptor: invalid CCID functional descriptor type: expected 0x21, got 0x42";
+const BASE_CCID_DESCRIPTOR: [u8; CCID_FUNCTIONAL_DESCRIPTOR_LENGTH] = [
+    54, 0x21, 0x10, 0x01, 0, 0x07, 3, 0, 0, 0, 0xC0, 0x12, 0, 0, 0xC0, 0x12, 0, 0, 0, 0x00, 0x2A,
+    0, 0, 0x00, 0x40, 0x05, 0, 0, 254, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 1,
+];
 
 fn descriptor(level: CcidExchangeLevel) -> CcidFunctionalDescriptor {
     descriptor_with_pin_support(level, ZERO)
@@ -81,18 +95,7 @@ fn descriptor_with_pin_support(
             refineid_ccid::descriptor::SHORT_AND_EXTENDED_APDU_EXCHANGE
         }
     };
-    let mut d = [ZERO; 54];
-    d[0] = 54;
-    d[1] = 0x21;
-    d[2] = 0x10;
-    d[3] = 0x01;
-    d[5] = 0x07;
-    d[6..10].copy_from_slice(&(u32::from(ONE | TWO)).to_le_bytes());
-    d[10..14].copy_from_slice(&4800_u32.to_le_bytes());
-    d[14..18].copy_from_slice(&4800_u32.to_le_bytes());
-    d[19..23].copy_from_slice(&10752_u32.to_le_bytes());
-    d[23..27].copy_from_slice(&344064_u32.to_le_bytes());
-    d[28..32].copy_from_slice(&254_u32.to_le_bytes());
+    let mut d = BASE_CCID_DESCRIPTOR;
     let features = level_bits | AUTOMATIC_PARAMETER_CONFIGURATION | AUTOMATIC_PPS;
     d[FEATURES_OFFSET..FEATURES_OFFSET + DWORD_SIZE].copy_from_slice(&features.to_le_bytes());
     let max_len = MINIMUM_SHORT_APDU_MESSAGE_LENGTH as u32;
@@ -136,6 +139,108 @@ fn completed_ok(t: &Transition) -> bool {
     t.actions
         .iter()
         .any(|a| matches!(a, Action::Complete { result: Ok(_), .. }))
+}
+
+#[derive(Default)]
+struct Host {
+    writes: Vec<Vec<u8>>,
+    replies: VecDeque<Result<Vec<u8>, CcidError>>,
+    controls: Vec<(u8, u8, u16, u16)>,
+    reject_control: bool,
+    reject_write: bool,
+    reads: usize,
+}
+
+impl UsbHostTransport for Host {
+    fn bulk_out(&mut self, _: u8, data: &[u8], _: u32) -> Result<usize, CcidError> {
+        if self.reject_write {
+            return Err(CcidError::Io(CcidIoError::SyntheticFailure));
+        }
+        self.writes.push(data.to_vec());
+        Ok(data.len())
+    }
+    fn bulk_in(&mut self, _: u8, buffer: &mut [u8], _: u32) -> Result<usize, CcidError> {
+        self.reads += BYTE_STEP;
+        let f = self
+            .replies
+            .pop_front()
+            .ok_or(CcidError::Io(CcidIoError::SyntheticFailure))??;
+        let dest = buffer.get_mut(..f.len()).ok_or(CcidError::LengthMismatch)?;
+        dest.copy_from_slice(&f);
+        Ok(f.len())
+    }
+    fn control_transfer(
+        &mut self,
+        kind: u8,
+        request: u8,
+        value: u16,
+        index: u16,
+        _: &mut [u8],
+        _: u32,
+    ) -> Result<usize, CcidError> {
+        self.controls.push((kind, request, value, index));
+        if self.reject_control {
+            Err(CcidError::Io(CcidIoError::SyntheticFailure))
+        } else {
+            Ok(usize::from(ZERO))
+        }
+    }
+}
+
+type SharedWrites = std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>;
+type SharedReplies = std::sync::Arc<std::sync::Mutex<VecDeque<Result<Vec<u8>, CcidError>>>>;
+
+#[derive(Clone, Default)]
+struct SharedHost {
+    writes: SharedWrites,
+    replies: SharedReplies,
+}
+
+impl UsbHostTransport for SharedHost {
+    fn bulk_out(&mut self, _: u8, data: &[u8], _: u32) -> Result<usize, CcidError> {
+        let mut guard = self.writes.lock().expect("writes mutex lock");
+        guard.push(data.to_vec());
+        Ok(data.len())
+    }
+    fn bulk_in(&mut self, _: u8, buffer: &mut [u8], _: u32) -> Result<usize, CcidError> {
+        let mut guard = self.replies.lock().expect("replies mutex lock");
+        let f = guard
+            .pop_front()
+            .ok_or(CcidError::Io(CcidIoError::SyntheticFailure))??;
+        let dest = buffer.get_mut(..f.len()).ok_or(CcidError::LengthMismatch)?;
+        dest.copy_from_slice(&f);
+        Ok(f.len())
+    }
+    fn control_transfer(
+        &mut self,
+        _: u8,
+        _: u8,
+        _: u16,
+        _: u16,
+        _: &mut [u8],
+        _: u32,
+    ) -> Result<usize, CcidError> {
+        Ok(usize::from(ZERO))
+    }
+}
+
+fn transport(
+    host: Host,
+    level: CcidExchangeLevel,
+    protocol: CardProtocol,
+) -> CcidCardTransport<Host> {
+    let desc = descriptor(level);
+    let atr = refineid_atr::Atr::new([TS_DIRECT, ZERO]).expect("valid test atr");
+    CcidCardTransport::from_existing(host, engine(level), desc, BULK_OUT, BULK_IN, atr, protocol)
+}
+
+fn header() -> CommandHeader {
+    CommandHeader {
+        class: ApduClass::Plain,
+        instruction: SYNTHETIC_INS,
+        p1: ZERO,
+        p2: ZERO,
+    }
 }
 
 #[test]
@@ -301,108 +406,6 @@ fn parameters_require_a_known_protocol_and_structure() {
     assert!(decode_response(&f, RDR_TO_PC_PARAMETERS, ZERO, ZERO).is_err());
 }
 
-#[derive(Default)]
-struct Host {
-    writes: Vec<Vec<u8>>,
-    replies: VecDeque<Result<Vec<u8>, CcidError>>,
-    controls: Vec<(u8, u8, u16, u16)>,
-    reject_control: bool,
-    reject_write: bool,
-    reads: usize,
-}
-
-impl UsbHostTransport for Host {
-    fn bulk_out(&mut self, _: u8, data: &[u8], _: u32) -> Result<usize, CcidError> {
-        if self.reject_write {
-            return Err(CcidError::Io(CcidIoError::SyntheticFailure));
-        }
-        self.writes.push(data.to_vec());
-        Ok(data.len())
-    }
-    fn bulk_in(&mut self, _: u8, buffer: &mut [u8], _: u32) -> Result<usize, CcidError> {
-        self.reads += BYTE_STEP;
-        let f = self
-            .replies
-            .pop_front()
-            .ok_or(CcidError::Io(CcidIoError::SyntheticFailure))??;
-        let dest = buffer.get_mut(..f.len()).ok_or(CcidError::LengthMismatch)?;
-        dest.copy_from_slice(&f);
-        Ok(f.len())
-    }
-    fn control_transfer(
-        &mut self,
-        kind: u8,
-        request: u8,
-        value: u16,
-        index: u16,
-        _: &mut [u8],
-        _: u32,
-    ) -> Result<usize, CcidError> {
-        self.controls.push((kind, request, value, index));
-        if self.reject_control {
-            Err(CcidError::Io(CcidIoError::SyntheticFailure))
-        } else {
-            Ok(usize::from(ZERO))
-        }
-    }
-}
-
-type SharedWrites = std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>;
-type SharedReplies = std::sync::Arc<std::sync::Mutex<VecDeque<Result<Vec<u8>, CcidError>>>>;
-
-#[derive(Clone, Default)]
-struct SharedHost {
-    writes: SharedWrites,
-    replies: SharedReplies,
-}
-
-impl UsbHostTransport for SharedHost {
-    fn bulk_out(&mut self, _: u8, data: &[u8], _: u32) -> Result<usize, CcidError> {
-        let mut guard = self.writes.lock().expect("writes mutex lock");
-        guard.push(data.to_vec());
-        Ok(data.len())
-    }
-    fn bulk_in(&mut self, _: u8, buffer: &mut [u8], _: u32) -> Result<usize, CcidError> {
-        let mut guard = self.replies.lock().expect("replies mutex lock");
-        let f = guard
-            .pop_front()
-            .ok_or(CcidError::Io(CcidIoError::SyntheticFailure))??;
-        let dest = buffer.get_mut(..f.len()).ok_or(CcidError::LengthMismatch)?;
-        dest.copy_from_slice(&f);
-        Ok(f.len())
-    }
-    fn control_transfer(
-        &mut self,
-        _: u8,
-        _: u8,
-        _: u16,
-        _: u16,
-        _: &mut [u8],
-        _: u32,
-    ) -> Result<usize, CcidError> {
-        Ok(usize::from(ZERO))
-    }
-}
-
-fn transport(
-    host: Host,
-    level: CcidExchangeLevel,
-    protocol: CardProtocol,
-) -> CcidCardTransport<Host> {
-    let desc = descriptor(level);
-    let atr = refineid_atr::Atr::new([TS_DIRECT, ZERO]).expect("valid test atr");
-    CcidCardTransport::from_existing(host, engine(level), desc, BULK_OUT, BULK_IN, atr, protocol)
-}
-
-fn header() -> CommandHeader {
-    CommandHeader {
-        class: ApduClass::Plain,
-        instruction: SYNTHETIC_INS,
-        p1: ZERO,
-        p2: ZERO,
-    }
-}
-
 #[test]
 fn abort_uses_abort_request_number() {
     let mut h = Host::default();
@@ -422,10 +425,10 @@ fn abort_uses_abort_request_number() {
         .expect("recorded control transfer");
     assert_eq!(control.0, CLASS_INTERFACE_OUT);
     assert_eq!(control.1, ABORT_REQUEST);
-    let control_seq = (control.2 >> 8) as u8;
+    let control_seq = (control.2 >> CONTROL_SEQ_SHIFT) as u8;
     let bulk_abort = t.host().writes.first().expect("recorded bulk abort");
     assert_eq!(bulk_abort[0], refineid_ccid::codec::PC_TO_RDR_ABORT);
-    assert_eq!(bulk_abort[6], control_seq); // Exact pairing test: wValue.seq == bulkAbort.bSeq per CCID §5.3.1
+    assert_eq!(bulk_abort[ABORT_SEQ_OFFSET], control_seq); // Exact pairing test: wValue.seq == bulkAbort.bSeq per CCID §5.3.1
 }
 
 #[test]
@@ -629,7 +632,7 @@ fn malformed_response_requires_recovery() {
     let _ = start(&mut e, Operation::GetSlotStatus);
     let _ = e.step(
         NOW,
-        InputEvent::IoCompleted(IoCompletion::BulkIn(vec![ZERO; 5])),
+        InputEvent::IoCompleted(IoCompletion::BulkIn(vec![ZERO; TRUNCATED_BULK_IN_LEN])),
     );
     assert!(e.needs_recovery());
 }
@@ -667,12 +670,12 @@ fn invalid_chain_transition_requires_recovery() {
 
 #[test]
 fn pso_decipher_response_debug_redacted() {
-    let result = OperationResult::TransferBlock(vec![0x42; 32]);
+    let result = OperationResult::TransferBlock(vec![SYNTHETIC_ERROR_CODE; REDACTED_PAYLOAD_LEN]);
     let debug_str = format!("{result:?}");
     assert!(debug_str.contains("[redacted]"));
     assert!(!debug_str.contains("42"));
 
-    let io = IoCompletion::BulkIn(vec![0x42; 32]);
+    let io = IoCompletion::BulkIn(vec![SYNTHETIC_ERROR_CODE; REDACTED_PAYLOAD_LEN]);
     let io_debug = format!("{io:?}");
     assert!(io_debug.contains("[redacted]"));
     assert!(!io_debug.contains("42"));
@@ -680,8 +683,7 @@ fn pso_decipher_response_debug_redacted() {
 
 #[test]
 fn atr2_classified_as_t0_despite_global_interface_bytes() {
-    let atr2_bytes = [0x3B, 0x75, 0x13, 0x00, 0x00, 0x9C, 0x02, 0x02, 0x01, 0x02];
-    if let Ok(parsed) = refineid_atr::Atr::new(atr2_bytes) {
+    if let Ok(parsed) = refineid_atr::Atr::new(ATR2_GLOBAL_INTERFACE_BYTES) {
         assert_eq!(CardProtocol::from_atr(&parsed), CardProtocol::T0);
     }
 }
@@ -718,7 +720,7 @@ fn outgoing_extended_apdu_chaining_via_wlevelparameter() {
             _ => None,
         })
         .expect("first chunk bulk out");
-    let level_bytes: [u8; 2] = first_out
+    let level_bytes: [u8; W_LEVEL_SIZE] = first_out
         .get(W_LEVEL_OFFSET_START..W_LEVEL_OFFSET_END)
         .and_then(|slice| slice.try_into().ok())
         .expect("wLevelParameter slice");
@@ -751,7 +753,7 @@ fn outgoing_extended_apdu_chaining_via_wlevelparameter() {
             _ => None,
         })
         .expect("second chunk bulk out");
-    let level_bytes2: [u8; 2] = second_out
+    let level_bytes2: [u8; W_LEVEL_SIZE] = second_out
         .get(W_LEVEL_OFFSET_START..W_LEVEL_OFFSET_END)
         .and_then(|slice| slice.try_into().ok())
         .expect("wLevelParameter slice");
@@ -907,10 +909,7 @@ fn structured_error_variants_and_display() {
             actual: SYNTHETIC_ERROR_CODE,
         },
     );
-    assert_eq!(
-        format!("{desc_err}"),
-        "Invalid CCID descriptor: invalid CCID functional descriptor type: expected 0x21, got 0x42"
-    );
+    assert_eq!(format!("{desc_err}"), EXPECTED_INVALID_DESCRIPTOR_MSG);
 }
 
 #[test]

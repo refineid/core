@@ -167,12 +167,16 @@ fn later() -> Result<DateTime, String> {
 
 /// A certificate standing in for a timestamp signer; only the
 /// generation time is consulted.
-const SIGNER_DER: &[u8] = include_bytes!("../../test-vectors/dvv-gov-root-ca-g3-rsa.der");
+const SIGNER_DER_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/test-vectors/dvv-gov-root-ca-g3-rsa.der"
+);
 
 fn token_at(generated_at: DateTime) -> Result<VerifiedTimestampToken, Box<dyn core::error::Error>> {
+    let signer_der = std::fs::read(SIGNER_DER_PATH)?;
     Ok(VerifiedTimestampToken::from_parts_for_test(
         Vec::new(),
-        OwnedCert::from_der(SIGNER_DER)?,
+        OwnedCert::from_der(&signer_der)?,
         Vec::new(),
         generated_at,
     ))

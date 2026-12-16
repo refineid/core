@@ -9,16 +9,17 @@
     reason = "integration test helpers panic on setup failure"
 )]
 
+use std::{fs, path::PathBuf};
+
 use refineid_rapp::{
     AnnouncementCandidate, DISCOVERY_HINT_EPOCH_SECONDS, DiscoveryKey, DiscoveryRecord,
     InstanceName, PairId, RoutingKey, RoutingPreamble, RoutingReplayCache, SessionRouting,
-    TransportProfile, WITHDRAWAL_COUNTER_SECONDS, WithdrawalKey, discovery_epoch,
+    TransportProfile, WITHDRAWAL_COUNTER_SECONDS, WithdrawalKey, X25519_KEY_SIZE, discovery_epoch,
     noise::x25519_public_key, route_session,
 };
 use serde::Deserialize;
 
-const CORPUS: &str =
-    include_str!("../../../Documentation/protocols/vectors/rapp-routing-v26.11.8.json");
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-routing-v26.11.8.json";
 
 #[derive(Deserialize)]
 struct Corpus {
@@ -116,14 +117,16 @@ struct LookupVector {
 /// The fixed endpoint keys of the corpus.
 struct Endpoints {
     pair_id: PairId,
-    custodian_private: [u8; 32],
-    custodian_public: [u8; 32],
-    requester_private: [u8; 32],
-    requester_public: [u8; 32],
+    custodian_private: [u8; X25519_KEY_SIZE],
+    custodian_public: [u8; X25519_KEY_SIZE],
+    requester_private: [u8; X25519_KEY_SIZE],
+    requester_public: [u8; X25519_KEY_SIZE],
 }
 
 fn corpus() -> Corpus {
-    serde_json::from_str(CORPUS).expect("the checked-in routing corpus must be valid JSON")
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(CORPUS_REL_PATH);
+    let raw = fs::read_to_string(path).expect("read the checked-in routing corpus");
+    serde_json::from_str(&raw).expect("the checked-in routing corpus must be valid JSON")
 }
 
 fn bytes(text: &str) -> Vec<u8> {
@@ -270,16 +273,17 @@ fn preambles_match_golden_bytes() {
         let encoded = bytes(&vector.encoded_hex);
         let decoded = RoutingPreamble::decode(profile, &encoded).expect("golden preamble decodes");
         let expected = match vector.purpose.as_str() {
-            "pairing" => RoutingPreamble::Pairing,
+            "pairing" => Some(RoutingPreamble::Pairing),
             "session" => {
                 let mut routing = bytes(vector.nonce_hex.as_deref().expect("nonce"));
                 routing.extend(bytes(vector.routing_tag_hex.as_deref().expect("tag")));
-                RoutingPreamble::Session(
+                Some(RoutingPreamble::Session(
                     SessionRouting::from_bytes(&routing).expect("routing length"),
-                )
+                ))
             }
-            other => panic!("unregistered purpose {other}"),
-        };
+            _ => None,
+        }
+        .expect("registered preamble purpose");
         assert_eq!(decoded, expected, "{}", vector.name);
         assert_eq!(
             decoded.encode(profile).expect("re-encode"),

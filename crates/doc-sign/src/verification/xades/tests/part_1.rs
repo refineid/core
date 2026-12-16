@@ -1,7 +1,20 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    CANONICALIZATION_20, CANONICALIZATION_EXCLUSIVE, CANONICALIZATION_EXCLUSIVE_COMMENTS,
+    Canonicalization, Comments, DIGEST_METHOD_SHA1, DataObject, FIRST_TOKEN, NAMESPACE_ASIC,
+    NAMESPACE_DSIG, NAMESPACE_XADES, NAMESPACE_XADES_141, OwnedCert, SECOND_TOKEN,
+    SIGNATURE_METHOD_RSA_SHA1, SignaturePlan, TRANSFORM_ENVELOPED, UNSIGNED_VALUE,
+    ValidationMaterial, XadesReadError, XadesUnsupported, XadesVerdict, XmlDocument, XmlError,
+    base64, certificate_der, container, digest, document, document_with, element, exactly, judged,
+    objects, read, redigest, respell, signature_plan, signatures, supported,
+};
+
+const TEST_YEAR: u16 = 2026;
+const TEST_MONTH: u8 = 6;
+const TEST_DAY: u8 = 15;
+const TEST_NOON_HOUR: u8 = 12;
 
 #[test]
 fn an_xml_date_time_reads_as_utc() {
@@ -13,7 +26,9 @@ fn an_xml_date_time_reads_as_utc() {
     const WEST: &str = "2026-06-15T09:00:00-03:00";
     /// No time zone: no instant.
     const FLOATING: &str = "2026-06-15T12:00:00";
-    let noon = refineid_cms::x509::DateTime::new(2026, 6, 15, 12, 0, 0).expect("noon");
+    let noon =
+        refineid_cms::x509::DateTime::new(TEST_YEAR, TEST_MONTH, TEST_DAY, TEST_NOON_HOUR, 0, 0)
+            .expect("noon");
     assert_eq!(super::super::xml_date_time(UTC), Some(noon));
     assert_eq!(super::super::xml_date_time(EAST), Some(noon));
     assert_eq!(super::super::xml_date_time(WEST), Some(noon));
@@ -75,7 +90,9 @@ fn more_than_one_signing_time_claims_none() {
     /// Noon UTC, and an hour later.
     const NOON: &str = "2026-06-15T12:00:00Z";
     const ONE: &str = "2026-06-15T13:00:00Z";
-    let noon = refineid_cms::x509::DateTime::new(2026, 6, 15, 12, 0, 0).expect("noon");
+    let noon =
+        refineid_cms::x509::DateTime::new(TEST_YEAR, TEST_MONTH, TEST_DAY, TEST_NOON_HOUR, 0, 0)
+            .expect("noon");
     assert_eq!(read(&[NOON]), Some(noon));
     assert_eq!(read(&[NOON, ONE]), None);
     assert_eq!(read(&[NOON, NOON]), None);
@@ -84,13 +101,14 @@ fn more_than_one_signing_time_claims_none() {
 
 #[test]
 fn the_writers_signature_reads_and_its_references_resolve() {
+    let cert_der = certificate_der();
     let (container, signature) = read(&objects(), &document());
     assert_eq!(signature.unsupported(), None);
     assert_eq!(
         signature.signer_certificate().map(OwnedCert::as_der),
-        Some(CERTIFICATE_DER)
+        Some(cert_der.as_slice())
     );
-    assert_eq!(signature.embedded_certificates(), [CERTIFICATE_DER]);
+    assert_eq!(signature.embedded_certificates(), [cert_der.as_slice()]);
     assert!(signature.embedded_material().is_empty());
     assert!(signature.signature_timestamps().is_empty());
     let judgement = supported(signature.verify(&container));
@@ -333,7 +351,10 @@ fn validation_material_is_read_from_the_unsigned_properties() {
     assert_eq!(signature.embedded_material(), &material);
     assert_eq!(
         signature.embedded_certificates(),
-        [CERTIFICATE_DER, b"issuer certificate".as_slice()]
+        [
+            certificate_der().as_slice(),
+            b"issuer certificate".as_slice()
+        ]
     );
 }
 
@@ -399,7 +420,7 @@ fn a_repeated_id_is_refused() {
 #[test]
 fn a_certificate_digest_of_the_wrong_length_is_malformed() {
     let document = document();
-    let certificate_digest = digest(CERTIFICATE_DER);
+    let certificate_digest = digest(&certificate_der());
     let truncated = document.replace(&certificate_digest, &base64::encode(b"short"));
     assert!(truncated.as_str() != document);
     let container = container(&objects(), &truncated);

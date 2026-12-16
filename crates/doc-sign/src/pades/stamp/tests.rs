@@ -95,29 +95,58 @@ fn the_message_locale_is_the_first_variable_set_and_non_empty() {
     }
 }
 
-/// The reference renderer's streams, tilt line left out; see the
-/// header of each file for its origin.
-const REFERENCE_FINNISH: &str =
-    include_str!("../../../test-vectors/verification-stamp-finnish.txt");
-const REFERENCE_SWEDISH: &str =
-    include_str!("../../../test-vectors/verification-stamp-swedish.txt");
-const REFERENCE_ENGLISH: &str =
-    include_str!("../../../test-vectors/verification-stamp-english.txt");
-const REFERENCE_ESTONIAN: &str =
-    include_str!("../../../test-vectors/verification-stamp-estonian.txt");
+/// Read a reference renderer stream fixture from `test-vectors/`.
+fn reference_fixture(name: &str) -> String {
+    std::fs::read_to_string(format!(
+        "{}/test-vectors/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("read verification stamp fixture")
+}
+
 /// A fixture's header lines are PDF comments.
 const FIXTURE_COMMENT: char = '%';
 /// The tilt's rotation is the third operator line.
 const TILT_LINE: usize = 2;
+const MIDDLE_TEXT_BLOCK_INDEX: usize = 2;
+const EXPECTED_TEXT_BLOCK_COUNT: usize = 3;
+const EXPECTED_RING_COUNT: usize = 2;
+const EXPECTED_BULLET_COUNT: usize = 2;
+const EXPECTED_BEZIER_SEGMENTS: usize = 16;
+const LATIN_A_DIAERESIS: &str = "\u{00C4}";
+const LATIN_O_DIAERESIS: &str = "\u{00D6}";
+const LATIN_A_DIAERESIS_CHAR: char = '\u{00C4}';
+const LATIN_O_DIAERESIS_CHAR: char = '\u{00D6}';
+const LATIN_LOWER_A_DIAERESIS: &str = "\u{00E4}";
+const EM_DASH: &str = "\u{2014}";
+const GRINNING_FACE: &str = "\u{1F600}";
+const MIXED_NON_REPRESENTABLE: &str = "A\u{00C4}\u{2014}";
+const OCTAL_A_DIAERESIS: &str = "\\304";
+const OCTAL_O_DIAERESIS: &str = "\\326";
+const ZERO_F64: f64 = 0.0;
+const HALF_F64: f64 = 0.5;
+const ONE_F64: f64 = 1.0;
+const TWO_F64: f64 = 2.0;
+const MID_TILT_DEGREES: f64 = 10.0;
+const ANGLE_TOLERANCE: f64 = 0.001;
+const LAYOUT_TOLERANCE: f64 = 0.01;
+const PAIR_WINDOW: usize = 2;
+const LAST_CENTRE_LINE_INDEX: usize = 3;
+const TARKASTA_MIN_X: f64 = 16.1;
+const TARKASTA_MAX_X: f64 = 5484.3;
+const TARKASTA_MAX_X_TOLERANCE: f64 = 0.5;
+const TARKASTA_MIN_Y: f64 = -18.6;
+const TARKASTA_MAX_Y: f64 = 740.7;
 
 #[test]
 fn the_operators_match_the_reference_renderer_but_for_the_tilt() {
-    for (language, reference) in [
-        (StampLanguage::Finnish, REFERENCE_FINNISH),
-        (StampLanguage::Swedish, REFERENCE_SWEDISH),
-        (StampLanguage::English, REFERENCE_ENGLISH),
-        (StampLanguage::Estonian, REFERENCE_ESTONIAN),
+    for (language, fixture_name) in [
+        (StampLanguage::Finnish, "verification-stamp-finnish.txt"),
+        (StampLanguage::Swedish, "verification-stamp-swedish.txt"),
+        (StampLanguage::English, "verification-stamp-english.txt"),
+        (StampLanguage::Estonian, "verification-stamp-estonian.txt"),
     ] {
+        let reference = reference_fixture(fixture_name);
         let expected: Vec<&str> = reference
             .lines()
             .filter(|line| !line.starts_with(FIXTURE_COMMENT))
@@ -134,7 +163,7 @@ fn the_operators_match_the_reference_renderer_but_for_the_tilt() {
 fn the_english_mark_carries_the_english_advice_and_no_holder_name() {
     let mark = text(StampLanguage::English);
     let blocks = text_blocks(&mark);
-    assert_eq!(blocks[2], ENGLISH_WORDS.concat());
+    assert_eq!(blocks[MIDDLE_TEXT_BLOCK_INDEX], ENGLISH_WORDS.concat());
     for word in ENGLISH_WORDS {
         assert!(mark.contains(&format!("({word}) Tj")), "{word}");
     }
@@ -161,8 +190,8 @@ fn text_blocks(mark: &str) -> Vec<String> {
                 .filter_map(|line| line.strip_prefix('('))
                 .map(|glyph| {
                     glyph
-                        .replace(A_DIAERESIS_LITERAL, "\u{00C4}")
-                        .replace(O_DIAERESIS_LITERAL, "\u{00D6}")
+                        .replace(A_DIAERESIS_LITERAL, LATIN_A_DIAERESIS)
+                        .replace(O_DIAERESIS_LITERAL, LATIN_O_DIAERESIS)
                 })
                 .collect::<String>()
         })
@@ -182,12 +211,12 @@ fn the_mark_has_two_closed_rings_and_two_bullets_in_their_own_states() {
     );
     assert_eq!(
         mark.matches("h\nS\n").count(),
-        2,
+        EXPECTED_RING_COUNT,
         "two closed, stroked rings"
     );
     assert_eq!(
         mark.matches("h\nf\nQ\n").count(),
-        2,
+        EXPECTED_BULLET_COUNT,
         "two closed, filled bullets"
     );
     assert_eq!(
@@ -195,7 +224,11 @@ fn the_mark_has_two_closed_rings_and_two_bullets_in_their_own_states() {
             .count(),
         1
     );
-    assert_eq!(mark.matches(" c\n").count(), 16, "four quarters per circle");
+    assert_eq!(
+        mark.matches(" c\n").count(),
+        EXPECTED_BEZIER_SEGMENTS,
+        "four quarters per circle"
+    );
 }
 
 #[test]
@@ -227,38 +260,46 @@ fn the_band_carries_the_other_two_languages_and_the_middle_the_readers() {
         ),
     ] {
         let blocks = text_blocks(&text(language));
-        assert_eq!(blocks.len(), 3, "two arcs and the middle");
+        assert_eq!(
+            blocks.len(),
+            EXPECTED_TEXT_BLOCK_COUNT,
+            "two arcs and the middle"
+        );
         assert_eq!(blocks[0], top, "top arc, glyph by glyph");
         assert_eq!(blocks[1], bottom, "bottom arc, glyph by glyph");
-        assert_eq!(blocks[2], middle.concat(), "middle lines in order");
+        assert_eq!(
+            blocks[MIDDLE_TEXT_BLOCK_INDEX],
+            middle.concat(),
+            "middle lines in order"
+        );
     }
 }
 
 #[test]
 fn the_tilt_spans_its_range_counterclockwise() {
-    assert_eq!(tilt_degrees(0.0), LEAST_TILT_DEGREES);
-    assert_eq!(tilt_degrees(1.0), MOST_TILT_DEGREES);
-    assert_eq!(tilt_degrees(0.5), 10.0);
-    for degrees in [LEAST_TILT_DEGREES, 10.0, MOST_TILT_DEGREES] {
+    assert_eq!(tilt_degrees(ZERO_F64), LEAST_TILT_DEGREES);
+    assert_eq!(tilt_degrees(ONE_F64), MOST_TILT_DEGREES);
+    assert_eq!(tilt_degrees(HALF_F64), MID_TILT_DEGREES);
+    for degrees in [LEAST_TILT_DEGREES, MID_TILT_DEGREES, MOST_TILT_DEGREES] {
         let mark = String::from_utf8(operators_tilted(StampLanguage::English, degrees))
             .expect("ASCII operators");
-        let matrix = mark.lines().nth(2).expect("tilt line");
+        let matrix = mark.lines().nth(TILT_LINE).expect("tilt line");
         let parts: Vec<&str> = matrix.split_whitespace().collect();
         assert_eq!(parts.last(), Some(&"cm"));
         let cosine: f64 = parts[0].parse().expect("cosine");
         let sine: f64 = parts[1].parse().expect("sine");
-        assert!((sine.atan2(cosine).to_degrees() - degrees).abs() < 0.001);
+        assert!((sine.atan2(cosine).to_degrees() - degrees).abs() < ANGLE_TOLERANCE);
         let placed = mark.lines().nth(1).expect("centring line");
         assert_eq!(
             placed,
-            format!("1 0 0 1 {:.4} {:.4} cm", SIDE / 2.0, SIDE / 2.0)
+            format!("1 0 0 1 {:.4} {:.4} cm", SIDE / TWO_F64, SIDE / TWO_F64)
         );
     }
 }
 
 #[test]
 fn the_middle_lines_fit_the_inner_ring_and_are_centred() {
-    let room = BORDER_INNER_RADIUS * 2.0 * CENTRE_WIDTH_SHARE;
+    let room = BORDER_INNER_RADIUS * TWO_F64 * CENTRE_WIDTH_SHARE;
     for words in [FINNISH_WORDS, SWEDISH_WORDS, ENGLISH_WORDS, ESTONIAN_WORDS] {
         let placed = centre_layout(&words);
         assert_eq!(
@@ -267,19 +308,29 @@ fn the_middle_lines_fit_the_inner_ring_and_are_centred() {
         );
         let boxes = words.map(|word| Bounds::of(word).scaled(placed[0].size));
         let top = placed[0].y + boxes[0].max_y;
-        let bottom = placed[3].y + boxes[3].min_y;
-        assert!((top + bottom).abs() < 0.01, "block centred on the axis");
+        let bottom = placed[LAST_CENTRE_LINE_INDEX].y + boxes[LAST_CENTRE_LINE_INDEX].min_y;
+        assert!(
+            (top + bottom).abs() < LAYOUT_TOLERANCE,
+            "block centred on the axis"
+        );
         for (line, bounds) in placed.iter().zip(boxes) {
-            assert!((line.x + bounds.mid_x()).abs() < 0.01, "line centred");
+            assert!(
+                (line.x + bounds.mid_x()).abs() < LAYOUT_TOLERANCE,
+                "line centred"
+            );
             assert!(bounds.width() <= room);
         }
-        assert!(placed.windows(2).all(|pair| pair[0].y > pair[1].y));
+        assert!(
+            placed
+                .windows(PAIR_WINDOW)
+                .all(|pair| pair[0].y > pair[1].y)
+        );
     }
 }
 
 #[test]
 fn an_over_long_line_shrinks_every_line_to_the_room() {
-    let room = BORDER_INNER_RADIUS * 2.0 * CENTRE_WIDTH_SHARE;
+    let room = BORDER_INNER_RADIUS * TWO_F64 * CENTRE_WIDTH_SHARE;
     let words = ["MMMMMMMMMMMMMMMM", "CHECK", "DOCUMENT", "SIGNATURE"];
     let placed = centre_layout(&words);
     let size = placed[0].size;
@@ -292,9 +343,9 @@ fn an_over_long_line_shrinks_every_line_to_the_room() {
     let widest = words
         .map(|word| Bounds::of(word).scaled(size).width())
         .into_iter()
-        .fold(0.0_f64, f64::max);
+        .fold(ZERO_F64, f64::max);
     assert!(
-        (widest - room).abs() < 0.01,
+        (widest - room).abs() < LAYOUT_TOLERANCE,
         "the widest line fills the room"
     );
 }
@@ -302,25 +353,25 @@ fn an_over_long_line_shrinks_every_line_to_the_room() {
 #[test]
 fn a_box_runs_from_the_first_left_edge_to_the_last_right_edge() {
     let bounds = Bounds::of("TARKASTA");
-    assert!((bounds.min_x - 16.1).abs() < 0.01);
-    assert!((bounds.max_x - 5484.3).abs() < 0.5);
-    assert!((bounds.min_y - -18.6).abs() < 0.01);
-    assert!((bounds.max_y - 740.7).abs() < 0.01);
+    assert!((bounds.min_x - TARKASTA_MIN_X).abs() < LAYOUT_TOLERANCE);
+    assert!((bounds.max_x - TARKASTA_MAX_X).abs() < TARKASTA_MAX_X_TOLERANCE);
+    assert!((bounds.min_y - TARKASTA_MIN_Y).abs() < LAYOUT_TOLERANCE);
+    assert!((bounds.max_y - TARKASTA_MAX_Y).abs() < LAYOUT_TOLERANCE);
 }
 
 #[test]
 fn only_the_texts_characters_are_representable_and_the_diaereses_are_escaped() {
     assert!(representable(FINNISH_BAND));
     assert!(!representable("Z"));
-    assert!(!representable("\u{00E4}"));
-    assert!(!representable("\u{2014}"), "a three-byte sequence");
-    assert!(!representable("\u{1F600}"), "a four-byte sequence");
+    assert!(!representable(LATIN_LOWER_A_DIAERESIS));
+    assert!(!representable(EM_DASH), "a three-byte sequence");
+    assert!(!representable(GRINNING_FACE), "a four-byte sequence");
     assert!(
-        !representable("A\u{00C4}\u{2014}"),
+        !representable(MIXED_NON_REPRESENTABLE),
         "refused where the lead is wrong"
     );
-    assert_eq!(literal('\u{00C4}'), "\\304");
-    assert_eq!(literal('\u{00D6}'), "\\326");
+    assert_eq!(literal(LATIN_A_DIAERESIS_CHAR), OCTAL_A_DIAERESIS);
+    assert_eq!(literal(LATIN_O_DIAERESIS_CHAR), OCTAL_O_DIAERESIS);
     assert_eq!(literal('('), "\\(");
     assert_eq!(literal('A'), "A");
 }

@@ -1,7 +1,35 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    DateTime, GoodEvidence, MAX_DEPTH, MaterialError, OwnedCert, REFERENCE_HOUR, REFERENCE_MONTH,
+    REFERENCE_YEAR, TestResult, WalkGuard, aped_ocsp_der, check, check_crl_times, check_ocsp_times,
+    check_true, collect_chains_seeded_with, dvv_intermediate_der, dvv_root_ecc_der, ocsp, oids,
+    reference_time, replace_extension_oid_last_arc, start, validate_direct_issuer_for_path,
+    validate_issuing_certificate,
+};
+
+const LEAF_AND_INTERMEDIATE_STATUS_COUNT: usize = 2;
+const AFTER_EXPIRY_YEAR: u16 = 2050;
+const OLD_OCSP_MONTH: u8 = 7;
+const OLD_OCSP_DAY: u8 = 20;
+const TWO_DAYS_BEFORE_DAY: u8 = 2;
+const YESTERDAY_DAY: u8 = 3;
+const TOMORROW_DAY: u8 = 5;
+const SECTIGO_SIGNER_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/test-vectors/sectigo-qualified-tsa-signer-3.der"
+);
+const SECTIGO_CA_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/test-vectors/sectigo-qualified-tsa-ca-r35.der"
+);
+const SECTIGO_VALID_YEAR: u16 = 2023;
+const SECTIGO_VALID_MONTH: u8 = 11;
+const SECTIGO_VALID_DAY: u8 = 14;
+const SECTIGO_VALID_HOUR: u8 = 22;
+const SECTIGO_VALID_MINUTE: u8 = 13;
+const SECTIGO_VALID_SECOND: u8 = 20;
 
 #[test]
 fn chain_builder_backtracks_past_unanchored_duplicate_issuer() -> TestResult {
@@ -91,7 +119,7 @@ fn chain_builder_backtracks_past_unanchored_duplicate_issuer() -> TestResult {
     let material = collect_chains_seeded_with(&[chain], &candidates, check_time, &provider)?;
     check(
         &provider.statuses.get(),
-        &2,
+        &LEAF_AND_INTERMEDIATE_STATUS_COUNT,
         "anchored path collects revocation status for leaf and intermediate",
     )?;
     check(
@@ -103,13 +131,13 @@ fn chain_builder_backtracks_past_unanchored_duplicate_issuer() -> TestResult {
 
 #[test]
 fn child_signature_is_verified_before_issuer_acceptance() -> TestResult {
-    let mut tampered = DVV_INTERMEDIATE_DER.to_vec();
+    let mut tampered = dvv_intermediate_der().to_vec();
     let last = tampered
         .last_mut()
         .ok_or("intermediate fixture unexpectedly empty")?;
     *last ^= 1;
     let child = OwnedCert::from_der(&tampered)?;
-    let issuer = OwnedCert::from_der(DVV_ROOT_ECC_DER)?;
+    let issuer = OwnedCert::from_der(dvv_root_ecc_der())?;
     let error =
         validate_direct_issuer_for_path(&child.view(), &issuer.view(), reference_time()?, 0, false)
             .err()
@@ -122,7 +150,7 @@ fn child_signature_is_verified_before_issuer_acceptance() -> TestResult {
 
 #[test]
 fn non_ca_ocsp_responder_cannot_issue_path_certificates() -> TestResult {
-    let response = ocsp::OwnedOcspResponse::from_der(APED_OCSP_DER)?;
+    let response = ocsp::OwnedOcspResponse::from_der(aped_ocsp_der())?;
     let response_view = response.view();
     let basic = response_view
         .basic
@@ -144,8 +172,8 @@ fn non_ca_ocsp_responder_cannot_issue_path_certificates() -> TestResult {
 
 #[test]
 fn issuer_must_be_valid_at_the_chain_reference_time() -> TestResult {
-    let root = OwnedCert::from_der(DVV_ROOT_ECC_DER)?;
-    let after_expiry = DateTime::new(2050, 1, 1, 0, 0, 0)?;
+    let root = OwnedCert::from_der(dvv_root_ecc_der())?;
+    let after_expiry = DateTime::new(AFTER_EXPIRY_YEAR, 1, 1, 0, 0, 0)?;
     let error = validate_issuing_certificate(&root.view(), after_expiry, 0)
         .err()
         .ok_or("expired issuer unexpectedly accepted")?;
@@ -164,7 +192,14 @@ fn ocsp_freshness_is_bounded_even_without_next_update() -> TestResult {
         "fresh response without nextUpdate",
     )?;
 
-    let old = DateTime::new(2026, 7, 20, 12, 0, 0)?;
+    let old = DateTime::new(
+        REFERENCE_YEAR,
+        OLD_OCSP_MONTH,
+        OLD_OCSP_DAY,
+        REFERENCE_HOUR,
+        0,
+        0,
+    )?;
     let error = check_ocsp_times(now, old, None, now)
         .err()
         .ok_or("old response without nextUpdate unexpectedly accepted")?;
@@ -173,8 +208,22 @@ fn ocsp_freshness_is_bounded_even_without_next_update() -> TestResult {
         "unbounded old OCSP response rejected",
     )?;
 
-    let issued = DateTime::new(2026, 8, 2, 12, 0, 0)?;
-    let expired = DateTime::new(2026, 8, 3, 12, 0, 0)?;
+    let issued = DateTime::new(
+        REFERENCE_YEAR,
+        REFERENCE_MONTH,
+        TWO_DAYS_BEFORE_DAY,
+        REFERENCE_HOUR,
+        0,
+        0,
+    )?;
+    let expired = DateTime::new(
+        REFERENCE_YEAR,
+        REFERENCE_MONTH,
+        YESTERDAY_DAY,
+        REFERENCE_HOUR,
+        0,
+        0,
+    )?;
     let error = check_ocsp_times(issued, issued, Some(expired), now)
         .err()
         .ok_or("expired OCSP response unexpectedly accepted")?;
@@ -187,8 +236,22 @@ fn ocsp_freshness_is_bounded_even_without_next_update() -> TestResult {
 #[test]
 fn crl_requires_a_current_ordered_next_update() -> TestResult {
     let now = reference_time()?;
-    let yesterday = DateTime::new(2026, 8, 3, 12, 0, 0)?;
-    let tomorrow = DateTime::new(2026, 8, 5, 12, 0, 0)?;
+    let yesterday = DateTime::new(
+        REFERENCE_YEAR,
+        REFERENCE_MONTH,
+        YESTERDAY_DAY,
+        REFERENCE_HOUR,
+        0,
+        0,
+    )?;
+    let tomorrow = DateTime::new(
+        REFERENCE_YEAR,
+        REFERENCE_MONTH,
+        TOMORROW_DAY,
+        REFERENCE_HOUR,
+        0,
+        0,
+    )?;
     check(
         &check_crl_times(yesterday, Some(tomorrow), now),
         &Ok(()),
@@ -204,7 +267,14 @@ fn crl_requires_a_current_ordered_next_update() -> TestResult {
         &Err("CRL nextUpdate is not after thisUpdate"),
         "unordered CRL validity",
     )?;
-    let two_days_ago = DateTime::new(2026, 8, 2, 12, 0, 0)?;
+    let two_days_ago = DateTime::new(
+        REFERENCE_YEAR,
+        REFERENCE_MONTH,
+        TWO_DAYS_BEFORE_DAY,
+        REFERENCE_HOUR,
+        0,
+        0,
+    )?;
     check(
         &check_crl_times(two_days_ago, Some(yesterday), tomorrow),
         &Err("CRL is past nextUpdate"),
@@ -235,12 +305,18 @@ fn walk_guard_rejects_cycles_and_excessive_depth() -> TestResult {
 
 #[test]
 fn time_stamping_ca_requires_child_to_assert_time_stamping_eku() -> TestResult {
-    let signer_der =
-        include_bytes!("../../../test-vectors/sectigo-qualified-tsa-signer-3.der").to_vec();
-    let ca_der = include_bytes!("../../../test-vectors/sectigo-qualified-tsa-ca-r35.der").to_vec();
+    let signer_der = std::fs::read(SECTIGO_SIGNER_PATH)?;
+    let ca_der = std::fs::read(SECTIGO_CA_PATH)?;
     let signer = OwnedCert::from_der(&signer_der)?;
     let ca = OwnedCert::from_der(&ca_der)?;
-    let valid_instant = DateTime::new(2023, 11, 14, 22, 13, 20)?;
+    let valid_instant = DateTime::new(
+        SECTIGO_VALID_YEAR,
+        SECTIGO_VALID_MONTH,
+        SECTIGO_VALID_DAY,
+        SECTIGO_VALID_HOUR,
+        SECTIGO_VALID_MINUTE,
+        SECTIGO_VALID_SECOND,
+    )?;
 
     check(
         &validate_direct_issuer_for_path(&signer.view(), &ca.view(), valid_instant, 0, false),

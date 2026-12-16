@@ -452,6 +452,26 @@ fn policy_exemption_covers_only_the_admitted_subtrees() {
         root,
         Path::new("/workspace/crates/apdu/src/lib.rs")
     ));
+    assert!(!is_policy_exempt_path(
+        root,
+        Path::new("/workspace/crates/rapp/src/wire/tests.rs")
+    ));
+    assert!(!is_policy_exempt_path(
+        root,
+        Path::new("/workspace/crates/doc-sign/tests/dss_gate.rs")
+    ));
+    assert!(!is_policy_exempt_path(
+        root,
+        Path::new("/workspace/crates/pcsc/src/tests.rs")
+    ));
+    assert!(!is_policy_exempt_path(
+        root,
+        Path::new("/workspace/crates/pkcs11/src/token/tests/part_1.rs")
+    ));
+    assert!(!is_policy_exempt_path(
+        root,
+        Path::new("/workspace/crates/ccid/src/codec/tests.rs")
+    ));
 }
 
 #[test]

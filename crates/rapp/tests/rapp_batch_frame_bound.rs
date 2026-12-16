@@ -13,18 +13,22 @@
 use std::collections::BTreeMap;
 
 use refineid_rapp::{
-    CardKeyProfile, CardOperation, CardOperationError, CardOperationResult, Envelope, GrantsHash,
-    HandshakeRole, MAX_FRAME_PLAINTEXT, MessageType, OPERATION_ID_SIZE, OperationId,
-    OperationRequest, OperationResultMessage, PAIR_ID_SIZE, PairId, ProfileName, ProxyDispatch,
-    ProxyOperationEngine, RequestError, RequesterEngineError, RequesterOperationEngine,
-    ResultError, SESSION_ID_SIZE, SecureChannel, SessionHandshakeParameters, SessionId,
-    SignatureAlgorithm, TypedMessage, UserApproval, WireValue, generate_pair_key_material,
+    CardKeyProfile, CardOperation, CardOperationError, CardOperationResult, Envelope,
+    GRANTS_HASH_SIZE, GrantsHash, HandshakeRole, MAX_FRAME_PLAINTEXT, MessageType,
+    OPERATION_ID_SIZE, OperationId, OperationRequest, OperationResultMessage, PAIR_ID_SIZE, PairId,
+    ProfileName, ProxyDispatch, ProxyOperationEngine, RequestError, RequesterEngineError,
+    RequesterOperationEngine, ResultError, SESSION_ID_SIZE, SecureChannel,
+    SessionHandshakeParameters, SessionId, SignatureAlgorithm, TypedMessage, UserApproval,
+    WireValue, generate_pair_key_material,
 };
 
 const START_MS: u64 = 1_000;
 const LIFETIME_MS: u64 = 60_000;
 const MAXIMUM_LIFETIME_MS: u64 = 300_000;
 const SHA256_DIGEST_SIZE: usize = 32;
+const BISECT_DIVISOR: usize = 2;
+const SESSION_GRANTS_HASH_FILL: u8 = 2;
+const DOUBLE_ENVELOPE_MULTIPLIER: u64 = 2;
 /// Every signature of a sealed batch is `u8::MAX`; its length is what the
 /// frame bound sees.
 const SIGNATURE_BYTE: u8 = u8::MAX;
@@ -113,7 +117,7 @@ fn first_refused_count(key_profile: CardKeyProfile) -> usize {
     assert!(admitted(low, key_profile));
     assert!(!admitted(high, key_profile));
     while high - low > 1 {
-        let middle = low + (high - low) / 2;
+        let middle = low + (high - low) / BISECT_DIVISOR;
         if admitted(middle, key_profile) {
             low = middle;
         } else {
@@ -129,7 +133,7 @@ fn session_channels() -> (SecureChannel, SecureChannel) {
     let requester_keys = generate_pair_key_material().expect("requester keys");
     let custodian_keys = generate_pair_key_material().expect("custodian keys");
     let pair_id = PairId::from_array([1; PAIR_ID_SIZE]);
-    let grants_hash = GrantsHash::from_array([2; 32]);
+    let grants_hash = GrantsHash::from_array([SESSION_GRANTS_HASH_FILL; GRANTS_HASH_SIZE]);
     let mut requester = refineid_rapp::HandshakeChannel::session(&SessionHandshakeParameters {
         role: HandshakeRole::Initiator,
         local_keys: &requester_keys,
@@ -166,9 +170,10 @@ fn session_channels() -> (SecureChannel, SecureChannel) {
 
 fn sent(dispatch: ProxyDispatch) -> TypedMessage {
     match dispatch {
-        ProxyDispatch::Send(message) => message,
-        other => panic!("expected a message to send, got {other:?}"),
+        ProxyDispatch::Send(message) => Some(message),
+        _ => None,
     }
+    .expect("expected a message to send")
 }
 
 #[test]
@@ -325,7 +330,9 @@ fn a_refused_seal_leaves_the_send_sequence_unchanged() {
                 .is_err()
         );
     }
-    for sequence in ENVELOPES_BEFORE_THE_REFUSAL..ENVELOPES_BEFORE_THE_REFUSAL * 2 {
+    for sequence in
+        ENVELOPES_BEFORE_THE_REFUSAL..ENVELOPES_BEFORE_THE_REFUSAL * DOUBLE_ENVELOPE_MULTIPLIER
+    {
         let frame = custodian_channel
             .seal(
                 MessageType::OperationResult,

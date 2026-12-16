@@ -1,7 +1,13 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{OcspResponse, testkit};
+
+const SHA256_HASH_LEN: usize = 32;
+const SHA1_HASH_LEN: usize = 20;
+const SHA256_NAME_HASH_FILL: [u8; SHA256_HASH_LEN] = [1_u8; SHA256_HASH_LEN];
+const SHA256_KEY_HASH_FILL: [u8; SHA256_HASH_LEN] = [2_u8; SHA256_HASH_LEN];
+const SHA1_KEY_HASH_ZERO: [u8; SHA1_HASH_LEN] = [0_u8; SHA1_HASH_LEN];
 
 #[test]
 fn single_response_rejects_duplicate_next_update_and_critical_single_extensions() {
@@ -19,8 +25,8 @@ fn single_response_rejects_duplicate_next_update_and_critical_single_extensions(
                 ]
                 .concat(),
             ),
-            testkit::tlv(testkit::OCTET_STRING, [1_u8; 32]),
-            testkit::tlv(testkit::OCTET_STRING, [2_u8; 32]),
+            testkit::tlv(testkit::OCTET_STRING, SHA256_NAME_HASH_FILL),
+            testkit::tlv(testkit::OCTET_STRING, SHA256_KEY_HASH_FILL),
             testkit::tlv(testkit::INTEGER, [1_u8]),
         ]
         .concat(),
@@ -191,7 +197,7 @@ fn trailing_fields_and_duplicate_response_extensions_are_refused() {
         [
             testkit::tlv(
                 super::super::TAG_CONTEXT_2,
-                testkit::tlv(testkit::OCTET_STRING, [0_u8; 20]),
+                testkit::tlv(testkit::OCTET_STRING, SHA1_KEY_HASH_ZERO),
             ),
             testkit::tlv(super::super::TAG_GENERALIZED_TIME, b"20260401000000Z"),
             testkit::tlv(testkit::SEQUENCE, []),

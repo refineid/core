@@ -1,11 +1,31 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    OwnedCert, PathBuf, RsaVerifyError, VerifyErrorKind, VerifyOptions, VerifyReport,
+    decode_cert_pem_or_der, verify_offline,
+};
 use crate::test_util::{TempDir, TestResult, check, check_true};
 
-const ICAO_CSCA_PEM: &[u8] = include_bytes!("../../test-vectors/icao-pkd-un-csca-2.pem");
-const DVV_ROOT_ECC_DER: &[u8] = include_bytes!("../../test-vectors/dvv-gov-root-ca-g3-ecc.der");
+const BIT_FLIP_MASK: u8 = 0xFF;
+const SAMPLE_MESSAGE_LEN: u64 = 5;
+const SAMPLE_RSA_3072_SIG_LEN: usize = 384;
+
+fn icao_csca_pem() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-vectors/icao-pkd-un-csca-2.pem"
+    ))
+    .expect("read ICAO CSCA test vector")
+}
+
+fn dvv_root_ecc_der() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-vectors/dvv-gov-root-ca-g3-ecc.der"
+    ))
+    .expect("read DVV root ECC test vector")
+}
 
 /// The TBS bytes + signature of the bundled CSCA. A
 /// self-signed `sha256WithRSAEncryption` cert IS a valid
@@ -13,7 +33,8 @@ const DVV_ROOT_ECC_DER: &[u8] = include_bytes!("../../test-vectors/dvv-gov-root-
 /// TBS, so feeding (cert, tbs, signature) to `verify_offline`
 /// is a genuine accept case -- no private key needed.
 fn csca_tbs_and_signature() -> Result<(Vec<u8>, Vec<u8>), Box<dyn core::error::Error>> {
-    let der = decode_cert_pem_or_der(ICAO_CSCA_PEM).ok_or("decode pem")?;
+    let pem = icao_csca_pem();
+    let der = decode_cert_pem_or_der(&pem).ok_or("decode pem")?;
     let cert = OwnedCert::from_der(&der).map_err(|e| format!("parse: {e}"))?;
     let view = cert.view();
     Ok((
@@ -27,7 +48,7 @@ fn valid_self_signature_verifies_ok() -> TestResult {
     let (tbs, sig) = csca_tbs_and_signature()?;
     let dir = TempDir::new("verify-ok")?;
     let opts = VerifyOptions {
-        cert: dir.write("c.pem", ICAO_CSCA_PEM)?,
+        cert: dir.write("c.pem", &icao_csca_pem())?,
         message: dir.write("m.bin", &tbs)?,
         signature: dir.write("s.bin", &sig)?,
     };
@@ -49,10 +70,10 @@ fn tampered_signature_reports_not_ok_without_erroring() -> TestResult {
     // Flip a byte: length is unchanged (still the modulus
     // octet count), so it passes the length gate and fails the
     // digest/padding check inside lib-core.
-    *sig.first_mut().ok_or("empty signature")? ^= 0xFF;
+    *sig.first_mut().ok_or("empty signature")? ^= BIT_FLIP_MASK;
     let dir = TempDir::new("verify-bad")?;
     let opts = VerifyOptions {
-        cert: dir.write("c.pem", ICAO_CSCA_PEM)?,
+        cert: dir.write("c.pem", &icao_csca_pem())?,
         message: dir.write("m.bin", &tbs)?,
         signature: dir.write("s.bin", &sig)?,
     };
@@ -69,7 +90,7 @@ fn ec_cert_is_rejected_as_not_rsa() -> TestResult {
     // message/signature are even read.
     let dir = TempDir::new("verify-ec")?;
     let opts = VerifyOptions {
-        cert: dir.write("c.der", DVV_ROOT_ECC_DER)?,
+        cert: dir.write("c.der", &dvv_root_ecc_der())?,
         message: dir.path().join("missing-msg"),
         signature: dir.path().join("missing-sig"),
     };
@@ -115,7 +136,7 @@ fn missing_message_and_signature_files_map_to_their_errors() -> TestResult {
     // Valid RSA cert, but the message file is missing: the
     // read order is cert -> message -> signature.
     let dir = TempDir::new("verify-readorder")?;
-    let cert_path = dir.write("c.pem", ICAO_CSCA_PEM)?;
+    let cert_path = dir.write("c.pem", &icao_csca_pem())?;
     let opts_no_msg = VerifyOptions {
         cert: cert_path.clone(),
         message: dir.path().join("missing-msg"),
@@ -169,9 +190,9 @@ fn report_display_ok_and_failed_branches() -> TestResult {
         cert_path: PathBuf::from("/c.pem"),
         cert_subject_cn: None,
         message_path: PathBuf::from("/m"),
-        message_len: 5,
+        message_len: SAMPLE_MESSAGE_LEN,
         signature_path: PathBuf::from("/s"),
-        signature_len: 384,
+        signature_len: SAMPLE_RSA_3072_SIG_LEN,
         ok: true,
         failure_reason: None,
     };
@@ -181,9 +202,9 @@ fn report_display_ok_and_failed_branches() -> TestResult {
         cert_path: PathBuf::from("/c.pem"),
         cert_subject_cn: None,
         message_path: PathBuf::from("/m"),
-        message_len: 5,
+        message_len: SAMPLE_MESSAGE_LEN,
         signature_path: PathBuf::from("/s"),
-        signature_len: 384,
+        signature_len: SAMPLE_RSA_3072_SIG_LEN,
         ok: false,
         failure_reason: Some(RsaVerifyError::BadDigest),
     };

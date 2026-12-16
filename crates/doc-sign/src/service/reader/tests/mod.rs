@@ -1,7 +1,10 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-pub(super) use super::*;
+pub(super) use super::{
+    CertSlot, ChipSerial, EcCurve, KeyRef, ReaderSignError, SignError, SignSlot, StatusWord,
+    VerifyOutcome, ensure_expected_serial, sign_err_to_kind,
+};
 
 pub(super) use crate::test_util::{TestResult, check, check_true};
 

@@ -235,7 +235,7 @@ fn each_dial_carries_a_different_preamble() {
     let second = requester()
         .session_preamble(BLE_PROFILE.to_owned())
         .expect("preamble");
-    assert_ne!(first, second);
+    assert!(first != second);
 }
 
 #[test]

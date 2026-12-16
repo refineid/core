@@ -5,18 +5,24 @@ use super::{
     DisplayName, EncodedPairRecord, EndpointRole, GrantsHash, PairId, PairRecord, ProfileName,
     RecordStoreError, decode_pair_record, encode_pair_record,
 };
+use crate::{GRANTS_HASH_SIZE, PAIR_ID_SIZE, X25519_KEY_SIZE};
 use core::convert::Infallible;
 
 const CREATED_AT_MS: u64 = 1_700_000_000_000;
+const TEST_RECORD_ID_BYTE: u8 = 0x42;
+const LOCAL_PRIVATE_OFFSET: u8 = 2;
+const LOCAL_PUBLIC_OFFSET: u8 = 3;
+const REMOTE_PUBLIC_OFFSET: u8 = 4;
+const GRANTS_HASH_OFFSET: u8 = 5;
 
 fn test_record(id_byte: u8) -> PairRecord {
     PairRecord::new(
-        PairId::from_array([id_byte; 16]),
+        PairId::from_array([id_byte; PAIR_ID_SIZE]),
         EndpointRole::Proxy,
-        [id_byte.wrapping_add(2); 32],
-        [id_byte.wrapping_add(3); 32],
-        [id_byte.wrapping_add(4); 32],
-        GrantsHash::from_array([id_byte.wrapping_add(5); 32]),
+        [id_byte.wrapping_add(LOCAL_PRIVATE_OFFSET); X25519_KEY_SIZE],
+        [id_byte.wrapping_add(LOCAL_PUBLIC_OFFSET); X25519_KEY_SIZE],
+        [id_byte.wrapping_add(REMOTE_PUBLIC_OFFSET); X25519_KEY_SIZE],
+        GrantsHash::from_array([id_byte.wrapping_add(GRANTS_HASH_OFFSET); GRANTS_HASH_SIZE]),
         vec![ProfileName::Authentication, ProfileName::CardStatus],
         name(PEER_NAME),
         CREATED_AT_MS,
@@ -33,25 +39,29 @@ fn name(text: &str) -> DisplayName {
 
 #[test]
 fn the_peer_name_round_trips_with_the_record() {
-    let decoded = decode_pair_record(&encode_pair_record(&test_record(0x42)).expect("encode"))
-        .expect("decode");
+    let decoded =
+        decode_pair_record(&encode_pair_record(&test_record(TEST_RECORD_ID_BYTE)).expect("encode"))
+            .expect("decode");
     assert_eq!(decoded.peer_display_name(), &name(PEER_NAME));
 }
 
 #[test]
 fn an_equal_name_stores_nothing() {
-    let mut record = test_record(0x42);
+    let mut record = test_record(TEST_RECORD_ID_BYTE);
+    let mut called = false;
     assert_eq!(
         record.record_peer_display_name(&name(PEER_NAME), |_| -> Result<(), Infallible> {
-            unreachable!("an equal name stores nothing")
+            called = true;
+            Ok(())
         }),
         Ok(false)
     );
+    assert!(!called, "an equal name stores nothing");
 }
 
 #[test]
 fn a_new_name_is_stored_before_it_replaces_the_old_one() {
-    let mut record = test_record(0x42);
+    let mut record = test_record(TEST_RECORD_ID_BYTE);
     let mut stored = None;
     assert_eq!(
         record.record_peer_display_name(&name(RENAMED_PEER), |encoded| {
@@ -70,7 +80,7 @@ fn a_new_name_is_stored_before_it_replaces_the_old_one() {
 
 #[test]
 fn a_refused_store_keeps_the_old_name() {
-    let mut record = test_record(0x42);
+    let mut record = test_record(TEST_RECORD_ID_BYTE);
     assert_eq!(
         record.record_peer_display_name(&name(RENAMED_PEER), |_| Err("store unavailable")),
         Err(RecordStoreError::Store("store unavailable"))
@@ -80,7 +90,7 @@ fn a_refused_store_keeps_the_old_name() {
 
 #[test]
 fn single_pair_record_round_trips() {
-    let original = test_record(0x42);
+    let original = test_record(TEST_RECORD_ID_BYTE);
     let encoded = encode_pair_record(&original).expect("encode succeeds");
     let decoded = decode_pair_record(&encoded).expect("decode succeeds");
 
@@ -106,7 +116,7 @@ fn single_pair_record_round_trips() {
 
 #[test]
 fn an_unconfirmed_record_round_trips_unconfirmed() {
-    let original = test_record(0x42).awaiting_storage_confirmation();
+    let original = test_record(TEST_RECORD_ID_BYTE).awaiting_storage_confirmation();
     assert!(!original.is_storage_confirmed());
     let encoded = encode_pair_record(&original).expect("encode succeeds");
     let decoded = decode_pair_record(&encoded).expect("decode succeeds");
@@ -117,21 +127,24 @@ fn an_unconfirmed_record_round_trips_unconfirmed() {
 #[test]
 fn the_codec_keeps_the_stored_form_in_custody() {
     let encoded: EncodedPairRecord =
-        encode_pair_record(&test_record(0x42)).expect("encode succeeds");
+        encode_pair_record(&test_record(TEST_RECORD_ID_BYTE)).expect("encode succeeds");
     assert_eq!(format!("{encoded:?}"), "EncodedPairRecord([redacted])");
     let reread = EncodedPairRecord::from_stored(encoded.as_bytes().to_vec());
     let decoded = decode_pair_record(&reread).expect("decode succeeds");
-    assert_eq!(decoded.pair_id(), test_record(0x42).pair_id());
+    assert_eq!(
+        decoded.pair_id(),
+        test_record(TEST_RECORD_ID_BYTE).pair_id()
+    );
 }
 
 #[test]
 fn a_record_of_another_format_is_refused() {
-    let encoded = encode_pair_record(&test_record(0x42)).expect("encode succeeds");
-    let crate::WireValue::Map(mut map) =
-        crate::decode_deterministic_cbor(encoded.as_bytes()).expect("decodes")
-    else {
-        panic!("a pair record is a map");
-    };
+    let encoded = encode_pair_record(&test_record(TEST_RECORD_ID_BYTE)).expect("encode succeeds");
+    let mut map = match crate::decode_deterministic_cbor(encoded.as_bytes()).expect("decodes") {
+        crate::WireValue::Map(map) => Some(map),
+        _ => None,
+    }
+    .expect("a pair record is a map");
     let (year, month, _) = super::PAIR_RECORD_FORMAT_VERSION;
     map.insert(
         "format_version".to_owned(),
@@ -149,15 +162,15 @@ fn a_record_of_another_format_is_refused() {
 
 #[test]
 fn a_private_key_of_the_wrong_length_is_refused() {
-    let encoded = encode_pair_record(&test_record(0x42)).expect("encode succeeds");
-    let crate::WireValue::Map(mut map) =
-        crate::decode_deterministic_cbor(encoded.as_bytes()).expect("decodes")
-    else {
-        panic!("a pair record is a map");
-    };
+    let encoded = encode_pair_record(&test_record(TEST_RECORD_ID_BYTE)).expect("encode succeeds");
+    let mut map = match crate::decode_deterministic_cbor(encoded.as_bytes()).expect("decodes") {
+        crate::WireValue::Map(map) => Some(map),
+        _ => None,
+    }
+    .expect("a pair record is a map");
     map.insert(
         super::LOCAL_STATIC_PRIVATE_KEY.to_owned(),
-        crate::WireValue::Bytes(vec![0x42; super::X25519_KEY_SIZE - 1]),
+        crate::WireValue::Bytes(vec![TEST_RECORD_ID_BYTE; super::X25519_KEY_SIZE - 1]),
     );
     let short = crate::encode_deterministic_cbor(&crate::WireValue::Map(map)).expect("encodes");
     assert_eq!(

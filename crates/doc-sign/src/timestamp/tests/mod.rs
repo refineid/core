@@ -52,10 +52,31 @@ const TIMESTAMP_CERTIFICATE_HEX: &str = "\
     4fd26fd9709a44d78b9b300c0603551d130101ff04023000300e0603551d0f0101ff0404030206c030160603551d250101ff040c300a06082b06010505070308300a06082a8648ce3d0403020349003046022100c2fc9f9a589bc7a3dff0a9ab\
     63b55f818c316ebe7a03cd110736bf27870f625102210098b22e62a20207d43ac51840c10eb52b8da6a77cc397a7c1a2b618c833dee886";
 
-const INTERMEDIATE_CERTIFICATE_DER: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/test-vectors/fineid-intermediate-01-citizen-g4e.der"
-));
+const TAG_INTEGER: u8 = 0x02;
+const TAG_OID: u8 = 0x06;
+const TAG_GENERALIZED_TIME: u8 = 0x18;
+const TAG_CONTEXT_0_EXPLICIT: u8 = 0xA0;
+const TAG_SEQUENCE_U16: u16 = 0x30;
+const TAG_CONTEXT_0_U16: u16 = 0xA0;
+const PKI_STATUS_GRANTED: &[u8] = &[0x00];
+const TST_INFO_VERSION_V1: &[u8] = &[0x01];
+const TST_INFO_SERIAL_ONE: &[u8] = &[0x01];
+const CONTENT_INFO_FIELD_COUNT: usize = 2;
+
+const FIXTURE_YEAR: u16 = 2026;
+const FIXTURE_MONTH: u8 = 8;
+const FIXTURE_DAY: u8 = 4;
+const FIXTURE_HOUR: u8 = 7;
+const FIXTURE_MINUTE: u8 = 53;
+const FIXTURE_SECOND: u8 = 25;
+
+fn intermediate_certificate_der() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-vectors/fineid-intermediate-01-citizen-g4e.der"
+    ))
+    .expect("read intermediate certificate test vector")
+}
 
 const EMPTY_SHA384_HEX: &str = "\
     38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da\
@@ -72,10 +93,10 @@ fn unhex(hex_fixture: &str) -> Vec<u8> {
 }
 
 fn granted_response(token_der: &[u8]) -> Vec<u8> {
-    let status = tlv(0x30, &tlv(0x02, &[0x00_u8]));
+    let status = tlv(TAG_SEQUENCE, &tlv(TAG_INTEGER, PKI_STATUS_GRANTED));
     let mut body = status;
     body.extend_from_slice(token_der);
-    tlv(0x30, &body)
+    tlv(TAG_SEQUENCE, &body)
 }
 
 fn certificate_extension(oid: const_oid::ObjectIdentifier, critical: bool) -> Vec<u8> {
@@ -103,15 +124,15 @@ fn split_tlvs(mut encoded: &[u8]) -> Vec<&[u8]> {
 /// Add two copies of a certificate without changing any signed CMS data.
 fn token_with_extra_certificate(token_der: &[u8], extra_der: &[u8]) -> Vec<u8> {
     let content_info = BerTlvAny::parse(token_der).expect("ContentInfo parses");
-    assert_eq!(content_info.tag(), 0x30);
+    assert_eq!(content_info.tag(), TAG_SEQUENCE_U16);
     assert_eq!(content_info.size(), token_der.len());
     let content_info_fields = split_tlvs(content_info.value());
-    assert_eq!(content_info_fields.len(), 2);
+    assert_eq!(content_info_fields.len(), CONTENT_INFO_FIELD_COUNT);
 
     let explicit = BerTlvAny::parse(content_info_fields[1]).expect("[0] content parses");
-    assert_eq!(explicit.tag(), 0xA0);
+    assert_eq!(explicit.tag(), TAG_CONTEXT_0_U16);
     let signed_data = BerTlvAny::parse(explicit.value()).expect("SignedData parses");
-    assert_eq!(signed_data.tag(), 0x30);
+    assert_eq!(signed_data.tag(), TAG_SEQUENCE_U16);
     assert_eq!(signed_data.size(), explicit.value().len());
 
     let mut replaced_certificates = false;
@@ -127,7 +148,7 @@ fn token_with_extra_certificate(token_der: &[u8], extra_der: &[u8]) -> Vec<u8> {
             for certificate_der in certificates {
                 certificate_body.extend_from_slice(certificate_der);
             }
-            signed_data_body.extend_from_slice(&tlv(0xA0, &certificate_body));
+            signed_data_body.extend_from_slice(&tlv(TAG_CONTEXT_0_EXPLICIT, &certificate_body));
             replaced_certificates = true;
         } else {
             signed_data_body.extend_from_slice(field_der);
@@ -136,12 +157,23 @@ fn token_with_extra_certificate(token_der: &[u8], extra_der: &[u8]) -> Vec<u8> {
     assert!(replaced_certificates, "fixture carries certificates");
 
     let mut content_info_body = content_info_fields[0].to_vec();
-    content_info_body.extend_from_slice(&tlv(0xA0, &tlv(0x30, &signed_data_body)));
-    tlv(0x30, &content_info_body)
+    content_info_body.extend_from_slice(&tlv(
+        TAG_CONTEXT_0_EXPLICIT,
+        &tlv(TAG_SEQUENCE, &signed_data_body),
+    ));
+    tlv(TAG_SEQUENCE, &content_info_body)
 }
 
 fn fixture_time() -> DateTime {
-    DateTime::new(2026, 8, 4, 7, 53, 25).expect("valid fixture time")
+    DateTime::new(
+        FIXTURE_YEAR,
+        FIXTURE_MONTH,
+        FIXTURE_DAY,
+        FIXTURE_HOUR,
+        FIXTURE_MINUTE,
+        FIXTURE_SECOND,
+    )
+    .expect("valid fixture time")
 }
 
 /// A self-issued kit certificate for `key` named `common_name`.
@@ -171,17 +203,17 @@ fn tst_info_with_tsa(
     tsa: Option<&[u8]>,
 ) -> Vec<u8> {
     let mut imprint = algorithm.algorithm_identifier();
-    imprint.extend_from_slice(&tlv(0x04, digest));
-    let mut body = tlv(0x02, &[0x01]);
-    body.extend_from_slice(&tlv(0x06, crate::oids::TST_INFO.as_bytes()));
-    body.extend_from_slice(&tlv(0x30, &imprint));
-    body.extend_from_slice(&tlv(0x02, &[0x01]));
-    body.extend_from_slice(&tlv(0x18, b"20260803120000Z"));
+    imprint.extend_from_slice(&tlv(TAG_OCTET_STRING, digest));
+    let mut body = tlv(TAG_INTEGER, TST_INFO_VERSION_V1);
+    body.extend_from_slice(&tlv(TAG_OID, crate::oids::TST_INFO.as_bytes()));
+    body.extend_from_slice(&tlv(TAG_SEQUENCE, &imprint));
+    body.extend_from_slice(&tlv(TAG_INTEGER, TST_INFO_SERIAL_ONE));
+    body.extend_from_slice(&tlv(TAG_GENERALIZED_TIME, b"20260803120000Z"));
     if let Some(nonce) = nonce {
-        body.extend_from_slice(&tlv(0x02, &positive_integer(nonce)));
+        body.extend_from_slice(&tlv(TAG_INTEGER, &positive_integer(nonce)));
     }
     if let Some(tsa) = tsa {
-        body.extend_from_slice(&tlv(0xA0, tsa));
+        body.extend_from_slice(&tlv(TAG_CONTEXT_0_EXPLICIT, tsa));
     }
-    tlv(0x30, &body)
+    tlv(TAG_SEQUENCE, &body)
 }

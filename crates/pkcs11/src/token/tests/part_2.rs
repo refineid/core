@@ -1,8 +1,8 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::helpers::*;
-use super::*;
+use super::helpers::apdu_response;
+use super::{ObjectKind, OwnedCert, StatusWord};
 
 #[test]
 fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps_cka_trusted_false()
@@ -136,11 +136,16 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
             const FID_ROOT_CA: u16 = 0x4334;
             const CHUNK_LIMIT: usize = 256;
             const SW_INS_NOT_SUPPORTED: u16 = 0x6D00;
+            const APDU_P1_INDEX: usize = 2;
+            const APDU_P2_INDEX: usize = 3;
+            const APDU_LC_OR_LE_INDEX: usize = 4;
+            const APDU_DATA_START: usize = 5;
+            const FID_BYTE_LEN: usize = 2;
 
             let raw = command.as_bytes();
             let ins = raw.get(1).copied().unwrap_or(0);
-            let p1 = raw.get(2).copied().unwrap_or(0);
-            let p2 = raw.get(3).copied().unwrap_or(0);
+            let p1 = raw.get(APDU_P1_INDEX).copied().unwrap_or(0);
+            let p2 = raw.get(APDU_P2_INDEX).copied().unwrap_or(0);
 
             if ins == INS_SELECT {
                 if p1 == P1_SELECT_BY_NAME {
@@ -150,9 +155,11 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
                         StatusWord::Success,
                     )));
                 }
-                let lc = usize::from(raw.get(4).copied().unwrap_or(0));
-                let data = raw.get(5..5 + lc).unwrap_or(&[]);
-                if data.len() == 2 {
+                let lc = usize::from(raw.get(APDU_LC_OR_LE_INDEX).copied().unwrap_or(0));
+                let data = raw
+                    .get(APDU_DATA_START..APDU_DATA_START + lc)
+                    .unwrap_or(&[]);
+                if data.len() == FID_BYTE_LEN {
                     let fid = u16::from_be_bytes([data[0], data[1]]);
                     if fid == FID_ISSUING_CA || fid == FID_ROOT_CA {
                         self.ca_slot_reads = self.ca_slot_reads.saturating_add(1);
@@ -197,7 +204,7 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
                         StatusWord::EndOfFile,
                     )));
                 }
-                let le_byte = raw.get(4).copied().unwrap_or(0);
+                let le_byte = raw.get(APDU_LC_OR_LE_INDEX).copied().unwrap_or(0);
                 let wanted = if le_byte == 0 {
                     CHUNK_LIMIT
                 } else {
@@ -244,13 +251,15 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
     let objects = super::super::build_token_objects_from_card(&mut card, &[old_ca])
         .expect("token discovery succeeds");
 
+    const ON_CARD_CA_COUNT: usize = 2;
+
     assert!(
-        card.ca_slot_reads >= 2,
+        card.ca_slot_reads >= ON_CARD_CA_COUNT,
         "on-card CAs are read in memory for chain building"
     );
     assert!(objects.object_exists(ObjectKind::Ca(0)));
     assert!(objects.object_exists(ObjectKind::Ca(1)));
-    assert!(!objects.object_exists(ObjectKind::Ca(2)));
+    assert!(!objects.object_exists(ObjectKind::Ca(ON_CARD_CA_COUNT)));
     assert_eq!(
         objects
             .ca_attribute(ObjectKind::Ca(0), crate::ck::CKA_VALUE)
@@ -266,7 +275,7 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
 
     // Neither on-card CA is in the EU TL set, so both stay MustVerifyTrust
     // on every NSS purpose (an inserted card never creates a trust anchor).
-    for index in 0..2 {
+    for index in 0..ON_CARD_CA_COUNT {
         assert_eq!(
             objects
                 .ca_attribute(ObjectKind::Ca(index), crate::ck::CKA_TRUSTED)
@@ -432,9 +441,10 @@ fn cross_signed_ca_pair_selects_the_ca_that_signed_the_leaf() {
     .expect("valid leaf");
 
     // Even with CA A placed first, signature verification selects CA B -> Root B.
+    const EXPECTED_CHAIN_LEN: usize = 2;
     let chain =
         super::super::ca_chain_for_leaf(&leaf, &[ca_a, root_a, ca_b.clone(), root_b.clone()]);
-    assert_eq!(chain.len(), 2);
+    assert_eq!(chain.len(), EXPECTED_CHAIN_LEN);
     assert_eq!(chain[0].as_der(), ca_b.as_der());
     assert_eq!(chain[1].as_der(), root_b.as_der());
 }

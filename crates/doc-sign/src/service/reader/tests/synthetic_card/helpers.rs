@@ -1,7 +1,11 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    Cell, MSE_INS, PSO_INS, PinSource, Prompt, PromptedPin, Rc, ReaderSignError, ResponseApdu,
+    SelectByAidNoFci, SignOptions, SignOutput, SignReport, SignSlot, StatusWord, SyntheticBackend,
+    TempDir, VERIFY_INS, sign,
+};
 
 /// Synthetic reader name.
 pub(super) const SYNTHETIC_READER: &str = "Synthetic Card Reader";
@@ -28,7 +32,7 @@ pub(super) const ANSWER_FILL: u8 = b'S';
 /// with the qualified key: SELECT MF, SELECT DF.ESIGN, the
 /// VERIFY's own counter probe, VERIFY PIN 2, MSE:Set and the one
 /// inline PSO:CDS.
-pub(super) const ORGANIZATIONAL_TAIL: [u8; 6] = [
+pub(super) const ORGANIZATIONAL_TAIL: &[u8] = &[
     SelectByAidNoFci::INS,
     SelectByAidNoFci::INS,
     VERIFY_INS,
@@ -40,7 +44,7 @@ pub(super) const ORGANIZATIONAL_TAIL: [u8; 6] = [
 /// The instructions a citizen card sees last when it signs with
 /// the qualified key: the VERIFY's own counter probe, VERIFY
 /// PIN 2, MSE:Set, PSO:HASH and the empty PSO:CDS.
-pub(super) const CITIZEN_TAIL: [u8; 5] = [VERIFY_INS, VERIFY_INS, MSE_INS, PSO_INS, PSO_INS];
+pub(super) const CITIZEN_TAIL: &[u8] = &[VERIFY_INS, VERIFY_INS, MSE_INS, PSO_INS, PSO_INS];
 
 /// A PIN counter the retry floor serves (five, four, three or two).
 pub(super) const TRIES_SERVED: u8 = 5;
@@ -71,8 +75,13 @@ pub(super) const TRIES_AFTER_WRONG: u8 = 4;
 
 /// The certificate the card holds in every slot: a public root
 /// standing in for the card's own.
-pub(super) const CERTIFICATE: &[u8] =
-    include_bytes!("../../../../../test-vectors/dvv-gov-root-ca-g3-rsa.der");
+pub(super) fn certificate_der() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-vectors/dvv-gov-root-ca-g3-rsa.der"
+    ))
+    .expect("read dvv RSA root test vector")
+}
 
 /// `TokenInfo.version` of the synthetic card.
 pub(super) const TOKEN_INFO_VERSION: u8 = 0;

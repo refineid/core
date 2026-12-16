@@ -7,6 +7,8 @@ use super::{
 };
 
 const CHALLENGE: PingChallenge = PingChallenge::reconstruct([7; LIVENESS_CHALLENGE_SIZE]);
+const UNMATCHED_CHALLENGE: PingChallenge = PingChallenge::reconstruct([8; LIVENESS_CHALLENGE_SIZE]);
+const SECOND_PING_SILENCE_MS: u64 = 2 * LIVENESS_PING_AFTER_SILENCE_MS;
 
 #[test]
 fn silence_brings_a_ping_and_then_the_end() {
@@ -24,7 +26,7 @@ fn silence_brings_a_ping_and_then_the_end() {
         LivenessDecision::NoAction
     );
     assert_eq!(
-        tracker.poll(2 * LIVENESS_PING_AFTER_SILENCE_MS, CHALLENGE),
+        tracker.poll(SECOND_PING_SILENCE_MS, CHALLENGE),
         LivenessDecision::SendPing(CHALLENGE)
     );
     assert_eq!(
@@ -41,9 +43,8 @@ fn silence_brings_a_ping_and_then_the_end() {
 fn a_matching_pong_resets_the_silence() {
     let mut tracker = LivenessTracker::new(0);
     tracker.poll(LIVENESS_PING_AFTER_SILENCE_MS, CHALLENGE);
-    let other = PingChallenge::reconstruct([8; LIVENESS_CHALLENGE_SIZE]);
     assert_eq!(
-        tracker.receive_pong(LIVENESS_PING_AFTER_SILENCE_MS, other),
+        tracker.receive_pong(LIVENESS_PING_AFTER_SILENCE_MS, UNMATCHED_CHALLENGE),
         PongDisposition::IgnoredUnmatched
     );
     let answered = SESSION_SILENCE_LIMIT_MS - 1;

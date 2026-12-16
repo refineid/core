@@ -8,29 +8,48 @@
     reason = "integration test helpers panic on setup failure"
 )]
 
+mod rapp_noise_kk_vectors;
+
 use std::collections::BTreeMap;
 
 use refineid_rapp::{
-    GrantsHash, HandshakeRole, MANDATORY_SESSION_SUITE, MessageType, PairId,
-    SessionHandshakeParameters, WIRE_VERSION, WireValue, X25519_KEY_SIZE,
-    generate_pair_key_material,
+    GRANTS_HASH_SIZE, GrantsHash, HandshakeRole, MANDATORY_SESSION_SUITE, MessageType,
+    PAIR_ID_SIZE, PairId, SESSION_ID_SIZE, SessionHandshakeParameters, WIRE_VERSION, WireValue,
+    X25519_KEY_SIZE, generate_pair_key_material,
     noise::{KK_HANDSHAKE_MESSAGE_SIZE, KkHandshakeState},
 };
 
+const PROLOGUE_GRANTS_HASH_FILL: u8 = 0x77;
+const EXPECTED_KK_HANDSHAKE_MESSAGE_SIZE: usize = 48;
+const INITIATOR_STATIC_FILL: u8 = 0x11;
+const RESPONDER_STATIC_FILL: u8 = 0x22;
+const INITIATOR_EPHEMERAL_FILL: u8 = 0x33;
+const RESPONDER_EPHEMERAL_FILL: u8 = 0x44;
+const KK_SCRATCH_BUFFER_SIZE: usize = 64;
+const ROUND_TRIP_GRANTS_HASH_FILL: u8 = 2;
+const CHALLENGE_FILL_BYTE: u8 = 0xAA;
+const CHALLENGE_SIZE: usize = 32;
+const TAMPER_PAIR_ID_FILL: u8 = 3;
+const TAMPER_GRANTS_HASH_FILL: u8 = 4;
+const SINGLE_BIT_FLIP_MASK: u8 = 0x01;
+const SHA512_DIGEST_SIZE: usize = 64;
+const SAMPLE_HANDSHAKE_HASH_FILL: u8 = 0x42;
+
 /// The wire version as the prologue carries it.
 fn wire_version_value() -> WireValue {
+    let (major, minor, patch) = WIRE_VERSION;
     WireValue::Array(vec![
-        WireValue::Unsigned(u64::from(WIRE_VERSION.0)),
-        WireValue::Unsigned(u64::from(WIRE_VERSION.1)),
-        WireValue::Unsigned(u64::from(WIRE_VERSION.2)),
+        WireValue::Unsigned(u64::from(major)),
+        WireValue::Unsigned(u64::from(minor)),
+        WireValue::Unsigned(u64::from(patch)),
     ])
 }
 
 /// The session prologue of the fixed transcript (RAPP v26.11.8 section 4.3):
-/// the corpus pair identifier, an all-0x77 grants hash, and the BLE profile.
+/// the corpus pair identifier, a constant-fill grants hash, and the BLE profile.
 fn session_prologue_ble() -> Vec<u8> {
     let pair_id = hex::decode("8ab9b8bcde5c6eec845d9b1ca0d3a7be").expect("valid pair_id hex");
-    let grants_hash = [0x77_u8; 32];
+    let grants_hash = [PROLOGUE_GRANTS_HASH_FILL; GRANTS_HASH_SIZE];
     refineid_rapp::encode_deterministic_cbor(&WireValue::Array(vec![
         WireValue::Text("rapp-session".to_string()),
         wire_version_value(),
@@ -44,15 +63,18 @@ fn session_prologue_ble() -> Vec<u8> {
 
 #[test]
 fn kk_constants_conform_to_the_specification() {
-    assert_eq!(KK_HANDSHAKE_MESSAGE_SIZE, 48);
+    assert_eq!(
+        KK_HANDSHAKE_MESSAGE_SIZE,
+        EXPECTED_KK_HANDSHAKE_MESSAGE_SIZE
+    );
     assert_eq!(MANDATORY_SESSION_SUITE, "Noise_KK_25519_ChaChaPoly_SHA512");
 }
 
 #[test]
 fn native_kk_replays_the_fixed_transcript() {
     let prologue = session_prologue_ble();
-    let initiator_static = [0x11_u8; 32];
-    let responder_static = [0x22_u8; 32];
+    let initiator_static = [INITIATOR_STATIC_FILL; X25519_KEY_SIZE];
+    let responder_static = [RESPONDER_STATIC_FILL; X25519_KEY_SIZE];
     let mut initiator = KkHandshakeState::new(
         HandshakeRole::Initiator,
         &initiator_static,
@@ -60,7 +82,7 @@ fn native_kk_replays_the_fixed_transcript() {
         &prologue,
     )
     .expect("initiator");
-    initiator.set_fixed_ephemeral_for_testing([0x33_u8; 32]);
+    initiator.set_fixed_ephemeral_for_testing([INITIATOR_EPHEMERAL_FILL; X25519_KEY_SIZE]);
     let mut responder = KkHandshakeState::new(
         HandshakeRole::Responder,
         &responder_static,
@@ -68,10 +90,10 @@ fn native_kk_replays_the_fixed_transcript() {
         &prologue,
     )
     .expect("responder");
-    responder.set_fixed_ephemeral_for_testing([0x44_u8; 32]);
+    responder.set_fixed_ephemeral_for_testing([RESPONDER_EPHEMERAL_FILL; X25519_KEY_SIZE]);
 
-    let mut message = [0_u8; 64];
-    let mut payload = [0_u8; 64];
+    let mut message = [0_u8; KK_SCRATCH_BUFFER_SIZE];
+    let mut payload = [0_u8; KK_SCRATCH_BUFFER_SIZE];
     let length = initiator
         .write_message(&[], &mut message)
         .expect("message 1");
@@ -108,8 +130,8 @@ fn native_kk_replays_the_fixed_transcript() {
 
     let mut initiator_transport = initiator.into_transport().expect("initiator transport");
     let mut responder_transport = responder.into_transport().expect("responder transport");
-    let mut sealed = [0_u8; 64];
-    let mut opened = [0_u8; 64];
+    let mut sealed = [0_u8; KK_SCRATCH_BUFFER_SIZE];
+    let mut opened = [0_u8; KK_SCRATCH_BUFFER_SIZE];
     let length = initiator_transport
         .write_message(b"RAPP", &mut sealed)
         .expect("seal");
@@ -122,8 +144,9 @@ fn native_kk_replays_the_fixed_transcript() {
 #[test]
 fn kk_handshake_draws_fresh_ephemerals() {
     let prologue = session_prologue_ble();
-    let initiator_static = [0x11_u8; X25519_KEY_SIZE];
-    let responder_public = refineid_rapp::noise::x25519_public_key(&[0x22_u8; X25519_KEY_SIZE]);
+    let initiator_static = [INITIATOR_STATIC_FILL; X25519_KEY_SIZE];
+    let responder_public =
+        refineid_rapp::noise::x25519_public_key(&[RESPONDER_STATIC_FILL; X25519_KEY_SIZE]);
     let mut first_message = [0_u8; KK_HANDSHAKE_MESSAGE_SIZE];
     let mut second_message = [0_u8; KK_HANDSHAKE_MESSAGE_SIZE];
     for message in [&mut first_message, &mut second_message] {
@@ -137,22 +160,19 @@ fn kk_handshake_draws_fresh_ephemerals() {
         let length = initiator.write_message(&[], message).expect("message 1");
         assert_eq!(length, KK_HANDSHAKE_MESSAGE_SIZE);
     }
-    assert_ne!(
-        first_message[..X25519_KEY_SIZE],
-        second_message[..X25519_KEY_SIZE]
-    );
+    assert!(first_message[..X25519_KEY_SIZE] != second_message[..X25519_KEY_SIZE]);
 }
 
 #[test]
 fn kk_rejects_a_low_order_ephemeral() {
     let mut responder = KkHandshakeState::new(
         HandshakeRole::Responder,
-        &[0x22_u8; 32],
-        &refineid_rapp::noise::x25519_public_key(&[0x11_u8; 32]),
+        &[RESPONDER_STATIC_FILL; X25519_KEY_SIZE],
+        &refineid_rapp::noise::x25519_public_key(&[INITIATOR_STATIC_FILL; X25519_KEY_SIZE]),
         &[],
     )
     .expect("responder");
-    let mut payload = [0_u8; 64];
+    let mut payload = [0_u8; KK_SCRATCH_BUFFER_SIZE];
     assert!(
         responder
             .read_message(&[0_u8; KK_HANDSHAKE_MESSAGE_SIZE], &mut payload)
@@ -164,8 +184,8 @@ fn kk_rejects_a_low_order_ephemeral() {
 fn kk_handshake_and_transport_round_trip() {
     let requester_keys = generate_pair_key_material().expect("requester keys");
     let proxy_keys = generate_pair_key_material().expect("proxy keys");
-    let pair_id = PairId::from_array([1_u8; 16]);
-    let grants_hash = GrantsHash::from_array([2_u8; 32]);
+    let pair_id = PairId::from_array([1_u8; PAIR_ID_SIZE]);
+    let grants_hash = GrantsHash::from_array([ROUND_TRIP_GRANTS_HASH_FILL; GRANTS_HASH_SIZE]);
     let transport_profile = "relay-websocket-v1";
 
     let mut requester = refineid_rapp::HandshakeChannel::session(&SessionHandshakeParameters {
@@ -225,7 +245,10 @@ fn kk_handshake_and_transport_round_trip() {
 
     // Requester -> Proxy
     let mut req_body = BTreeMap::new();
-    req_body.insert("challenge".to_owned(), WireValue::Bytes(vec![0xAA; 32]));
+    req_body.insert(
+        "challenge".to_owned(),
+        WireValue::Bytes(vec![CHALLENGE_FILL_BYTE; CHALLENGE_SIZE]),
+    );
     let frame1 = requester_channel
         .seal(MessageType::LivenessPing, req_body.clone())
         .expect("seal frame 1");
@@ -235,7 +258,10 @@ fn kk_handshake_and_transport_round_trip() {
 
     // Proxy -> Requester
     let mut resp_body = BTreeMap::new();
-    resp_body.insert("challenge".to_owned(), WireValue::Bytes(vec![0xAA; 32]));
+    resp_body.insert(
+        "challenge".to_owned(),
+        WireValue::Bytes(vec![CHALLENGE_FILL_BYTE; CHALLENGE_SIZE]),
+    );
     let frame2 = proxy_channel
         .seal(MessageType::LivenessPong, resp_body)
         .expect("seal frame 2");
@@ -255,8 +281,8 @@ fn kk_handshake_and_transport_round_trip() {
 fn kk_rejects_tampered_handshake_frame() {
     let requester_keys = generate_pair_key_material().expect("requester keys");
     let proxy_keys = generate_pair_key_material().expect("proxy keys");
-    let pair_id = PairId::from_array([3_u8; 16]);
-    let grants_hash = GrantsHash::from_array([4_u8; 32]);
+    let pair_id = PairId::from_array([TAMPER_PAIR_ID_FILL; PAIR_ID_SIZE]);
+    let grants_hash = GrantsHash::from_array([TAMPER_GRANTS_HASH_FILL; GRANTS_HASH_SIZE]);
     let transport_profile = "relay-websocket-v1";
 
     let mut requester = refineid_rapp::HandshakeChannel::session(&SessionHandshakeParameters {
@@ -283,7 +309,7 @@ fn kk_rejects_tampered_handshake_frame() {
     let mut tampered_bytes = msg1.as_bytes().to_vec();
     // Tamper with the ciphertext body
     let len = tampered_bytes.len();
-    tampered_bytes[len - 1] ^= 0x01;
+    tampered_bytes[len - 1] ^= SINGLE_BIT_FLIP_MASK;
     let tampered_frame = refineid_rapp::BinaryFrame::reconstruct(tampered_bytes)
         .expect("reconstruct tampered frame");
 
@@ -291,378 +317,12 @@ fn kk_rejects_tampered_handshake_frame() {
 }
 
 #[test]
-fn test_snow_supports_xxpsk3_sha512() {
-    let params: Result<snow::params::NoiseParams, _> =
-        "Noise_XXpsk3_25519_ChaChaPoly_SHA512".parse();
-    assert!(params.is_ok(), "NoiseParams should parse SHA512");
-    let builder = refineid_rapp::snow_builder_for_testing(params.expect("valid params"));
-    let static_key = [7u8; 32];
-    let hs = builder
-        .local_private_key(&static_key)
-        .expect("local key")
-        .psk(3, &[9u8; 32])
-        .expect("psk")
-        .build_initiator();
-    assert!(
-        hs.is_ok(),
-        "Snow should build Noise_XXpsk3_25519_ChaChaPoly_SHA512: {:?}",
-        hs.err()
-    );
-}
-
-#[test]
-fn test_snow_supports_kk_sha512() {
-    let params: Result<snow::params::NoiseParams, _> = "Noise_KK_25519_ChaChaPoly_SHA512".parse();
-    assert!(params.is_ok(), "NoiseParams should parse KK SHA512");
-    let init_builder = refineid_rapp::snow_builder_for_testing(
-        params
-            .as_ref()
-            .expect("NoiseParams should parse KK SHA512")
-            .clone(),
-    );
-    let resp_builder = refineid_rapp::snow_builder_for_testing(
-        params
-            .as_ref()
-            .expect("NoiseParams should parse KK SHA512")
-            .clone(),
-    );
-
-    let init_keypair = init_builder.generate_keypair().expect("init keypair");
-    let resp_keypair = resp_builder.generate_keypair().expect("resp keypair");
-
-    let mut init = init_builder
-        .local_private_key(&init_keypair.private)
-        .expect("init local priv")
-        .remote_public_key(&resp_keypair.public)
-        .expect("init remote pub")
-        .build_initiator()
-        .expect("build init");
-
-    let mut resp = resp_builder
-        .local_private_key(&resp_keypair.private)
-        .expect("resp local priv")
-        .remote_public_key(&init_keypair.public)
-        .expect("resp remote pub")
-        .build_responder()
-        .expect("build resp");
-
-    let mut msg1 = vec![0u8; 128];
-    let len1 = init.write_message(&[], &mut msg1).expect("init write msg1");
-    assert_eq!(len1, 48);
-
-    let mut payload1 = vec![0u8; 128];
-    let len_p1 = resp
-        .read_message(&msg1[..len1], &mut payload1)
-        .expect("resp read msg1");
-    assert_eq!(len_p1, 0);
-
-    let mut msg2 = vec![0u8; 128];
-    let len2 = resp.write_message(&[], &mut msg2).expect("resp write msg2");
-    assert_eq!(len2, 48);
-
-    let mut payload2 = vec![0u8; 128];
-    let len_p2 = init
-        .read_message(&msg2[..len2], &mut payload2)
-        .expect("init read msg2");
-    assert_eq!(len_p2, 0);
-
-    assert!(init.is_handshake_finished());
-    assert!(resp.is_handshake_finished());
-
-    let mut init_transport = init.into_transport_mode().expect("init transport");
-    let mut resp_transport = resp.into_transport_mode().expect("resp transport");
-
-    let mut buf = vec![0u8; 128];
-    let len = init_transport
-        .write_message(b"hello", &mut buf)
-        .expect("write transport");
-    let mut out = vec![0u8; 128];
-    let plen = resp_transport
-        .read_message(&buf[..len], &mut out)
-        .expect("read transport");
-    assert_eq!(&out[..plen], b"hello");
-}
-
-#[test]
-fn test_generate_standard_noise_kk_vector() {
-    use refineid_rapp::noise::{CipherKey, NoiseSymmetricState, ProtocolName, X25519PrivateKey};
-
-    // Test fixed keys:
-    let init_s_priv = X25519PrivateKey::from_bytes([0x11_u8; 32]);
-    let init_s_pub = init_s_priv.public_key();
-
-    let resp_s_priv = X25519PrivateKey::from_bytes([0x22_u8; 32]);
-    let resp_s_pub = resp_s_priv.public_key();
-
-    let init_e_priv = X25519PrivateKey::from_bytes([0x33_u8; 32]);
-    let init_e_pub = init_e_priv.public_key();
-
-    let resp_e_priv = X25519PrivateKey::from_bytes([0x44_u8; 32]);
-    let resp_e_pub = resp_e_priv.public_key();
-
-    let pair_id = hex::decode("8ab9b8bcde5c6eec845d9b1ca0d3a7be").expect("valid pair_id hex");
-    let grants_hash = [0x77_u8; 32];
-
-    // Normative RAPP session prologue (Section 4.3):
-    let prologue_val = WireValue::Array(vec![
-        WireValue::Text("rapp-session".to_string()),
-        wire_version_value(),
-        WireValue::Text("Noise_KK_25519_ChaChaPoly_SHA512".to_string()),
-        WireValue::Bytes(pair_id),
-        WireValue::Bytes(grants_hash.to_vec()),
-        WireValue::Text("fi.refineid.rapp.ble".to_string()),
-    ]);
-    let prologue =
-        refineid_rapp::encode_deterministic_cbor(&prologue_val).expect("encode prologue");
-
-    // 1. Initialize symmetric state
-    let protocol_name = ProtocolName::new("Noise_KK_25519_ChaChaPoly_SHA512");
-    let mut init_state = NoiseSymmetricState::new(protocol_name);
-    let mut resp_state = NoiseSymmetricState::new(protocol_name);
-
-    assert_eq!(init_state.handshake_hash(), resp_state.handshake_hash());
-
-    // Mix prologue
-    init_state.mix_hash(&prologue);
-    resp_state.mix_hash(&prologue);
-
-    // Pre-message static keys
-    // -> s
-    init_state.mix_public_key(&init_s_pub);
-    resp_state.mix_public_key(&init_s_pub);
-    // <- s
-    init_state.mix_public_key(&resp_s_pub);
-    resp_state.mix_public_key(&resp_s_pub);
-
-    assert_eq!(init_state.handshake_hash(), resp_state.handshake_hash());
-
-    // Message 1: -> e, es, ss
-    // e:
-    init_state.mix_public_key(&init_e_pub);
-    // es: DH(init_e_priv, resp_s_pub)
-    let es_dh = init_e_priv.diffie_hellman(&resp_s_pub).expect("es dh");
-    init_state.mix_key(&es_dh);
-    // ss: DH(init_s_priv, resp_s_pub)
-    let ss_dh = init_s_priv.diffie_hellman(&resp_s_pub).expect("ss dh");
-    init_state.mix_key(&ss_dh);
-    // encrypt payload ("")
-    let msg1_payload = init_state.encrypt_and_hash(&[]).expect("msg1 encrypt");
-    assert_eq!(msg1_payload.len(), 16);
-    let mut msg1_wire = Vec::new();
-    msg1_wire.extend_from_slice(init_e_pub.as_bytes());
-    msg1_wire.extend_from_slice(&msg1_payload);
-    assert_eq!(msg1_wire.len(), 48);
-
-    // Responder reads Message 1
-    resp_state.mix_public_key(&init_e_pub);
-    let resp_es_dh = resp_s_priv.diffie_hellman(&init_e_pub).expect("resp es dh");
-    assert_eq!(es_dh, resp_es_dh);
-    resp_state.mix_key(&resp_es_dh);
-    let resp_ss_dh = resp_s_priv.diffie_hellman(&init_s_pub).expect("resp ss dh");
-    assert_eq!(ss_dh, resp_ss_dh);
-    resp_state.mix_key(&resp_ss_dh);
-    let decrypted_p1 = resp_state
-        .decrypt_and_hash(&msg1_payload)
-        .expect("msg1 decrypt");
-    assert!(decrypted_p1.is_empty());
-    assert_eq!(init_state.handshake_hash(), resp_state.handshake_hash());
-
-    // Message 2: <- e, ee, se
-    // e:
-    resp_state.mix_public_key(&resp_e_pub);
-    // ee: DH(resp_e_priv, init_e_pub)
-    let ee_dh = resp_e_priv.diffie_hellman(&init_e_pub).expect("ee dh");
-    resp_state.mix_key(&ee_dh);
-    // se: DH(resp_e_priv, init_s_pub)
-    let se_dh = resp_e_priv.diffie_hellman(&init_s_pub).expect("se dh");
-    resp_state.mix_key(&se_dh);
-    // encrypt payload ("")
-    let msg2_payload = resp_state.encrypt_and_hash(&[]).expect("msg2 encrypt");
-    assert_eq!(msg2_payload.len(), 16);
-    let mut msg2_wire = Vec::new();
-    msg2_wire.extend_from_slice(resp_e_pub.as_bytes());
-    msg2_wire.extend_from_slice(&msg2_payload);
-    assert_eq!(msg2_wire.len(), 48);
-
-    // Initiator reads Message 2
-    init_state.mix_public_key(&resp_e_pub);
-    let init_ee_dh = init_e_priv.diffie_hellman(&resp_e_pub).expect("init ee dh");
-    assert_eq!(ee_dh, init_ee_dh);
-    init_state.mix_key(&init_ee_dh);
-    let init_se_dh = init_s_priv.diffie_hellman(&resp_e_pub).expect("init se dh");
-    assert_eq!(se_dh, init_se_dh);
-    init_state.mix_key(&init_se_dh);
-    let decrypted_p2 = init_state
-        .decrypt_and_hash(&msg2_payload)
-        .expect("msg2 decrypt");
-    assert!(decrypted_p2.is_empty());
-    assert_eq!(init_state.handshake_hash(), resp_state.handshake_hash());
-
-    // Split
-    let (init_c1, init_c2) = init_state.split();
-    let (resp_c1, resp_c2) = resp_state.split();
-    assert_eq!(init_c1, resp_c1);
-    assert_eq!(init_c2, resp_c2);
-
-    let final_h = init_state.handshake_hash().to_bytes();
-    let session_id = refineid_rapp::derive_session_id(&final_h);
-
-    assert_eq!(
-        hex::encode(msg1_wire),
-        "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14df94b1233e17f3c5672c310712bfab2f"
-    );
-    assert_eq!(
-        hex::encode(msg2_wire),
-        "ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b1b589e2259efbe1e1a2b73a201b332fc"
-    );
-    assert_eq!(
-        hex::encode(final_h),
-        "63c75b0a9e2c85eeff82cc2ce87ab0cd0c9f38b4a17b8939daad28d33b8c3db4607b76f930b3c13da18dbd72dd6ed2b6ffc7fd400dcb37f096b8a001165d8ea8"
-    );
-    let expected_c1: [u8; 32] =
-        hex::decode("271245e9b5ffc357a6d442e04a376531bd3a0f81d69d7b97eaa132cc81d209ab")
-            .expect("valid c1 hex")
-            .try_into()
-            .expect("32-byte c1");
-    let expected_c2: [u8; 32] =
-        hex::decode("f3364ea960fcb3b95518b6029e2fbac8d1f259e630fa53beb63cf647e672ca40")
-            .expect("valid c2 hex")
-            .try_into()
-            .expect("32-byte c2");
-    assert_eq!(init_c1, CipherKey::from_bytes(expected_c1));
-    assert_eq!(init_c2, CipherKey::from_bytes(expected_c2));
-    assert_eq!(
-        hex::encode(session_id.as_bytes()),
-        "6c409ec46516280c062baede297595ce"
-    );
-}
-
-#[test]
-fn test_standard_noise_kk_vector_matches_snow_implementation() {
-    use chacha20poly1305::{KeyInit, aead::AeadInOut};
-
-    let p: snow::params::NoiseParams = "Noise_KK_25519_ChaChaPoly_SHA512"
-        .parse()
-        .expect("parse Noise_KK");
-
-    let pair_id = hex::decode("8ab9b8bcde5c6eec845d9b1ca0d3a7be").expect("valid pair_id hex");
-    let grants_hash = [0x77_u8; 32];
-    let prologue_val = WireValue::Array(vec![
-        WireValue::Text("rapp-session".to_string()),
-        wire_version_value(),
-        WireValue::Text("Noise_KK_25519_ChaChaPoly_SHA512".to_string()),
-        WireValue::Bytes(pair_id),
-        WireValue::Bytes(grants_hash.to_vec()),
-        WireValue::Text("fi.refineid.rapp.ble".to_string()),
-    ]);
-    let prologue =
-        refineid_rapp::encode_deterministic_cbor(&prologue_val).expect("encode prologue");
-
-    let si = [0x11_u8; 32];
-    let sr = [0x22_u8; 32];
-    let ei = [0x33_u8; 32];
-    let er = [0x44_u8; 32];
-    let spi = hex::decode("7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13")
-        .expect("decode spi");
-    let spr = hex::decode("0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20")
-        .expect("decode spr");
-
-    let mut init = refineid_rapp::snow_builder_for_testing(p.clone())
-        .local_private_key(&si)
-        .expect("init priv")
-        .remote_public_key(&spr)
-        .expect("init pub")
-        .fixed_ephemeral_key_for_testing_only(&ei)
-        .prologue(&prologue)
-        .expect("init prologue")
-        .build_initiator()
-        .expect("init build");
-
-    let mut resp = refineid_rapp::snow_builder_for_testing(p)
-        .local_private_key(&sr)
-        .expect("resp priv")
-        .remote_public_key(&spi)
-        .expect("resp pub")
-        .fixed_ephemeral_key_for_testing_only(&er)
-        .prologue(&prologue)
-        .expect("resp prologue")
-        .build_responder()
-        .expect("resp build");
-
-    let mut buf = [0u8; 128];
-    let mut payload = [0u8; 128];
-
-    // Message 1
-    let len1 = init
-        .write_message(&[], &mut buf)
-        .expect("snow init write msg1");
-    assert_eq!(len1, 48);
-    assert_eq!(
-        hex::encode(&buf[..len1]),
-        "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14df94b1233e17f3c5672c310712bfab2f"
-    );
-    let plen1 = resp
-        .read_message(&buf[..len1], &mut payload)
-        .expect("snow resp read msg1");
-    assert_eq!(plen1, 0);
-
-    // Message 2
-    let len2 = resp
-        .write_message(&[], &mut buf)
-        .expect("snow resp write msg2");
-    assert_eq!(len2, 48);
-    assert_eq!(
-        hex::encode(&buf[..len2]),
-        "ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b1b589e2259efbe1e1a2b73a201b332fc"
-    );
-    let plen2 = init
-        .read_message(&buf[..len2], &mut payload)
-        .expect("snow init read msg2");
-    assert_eq!(plen2, 0);
-
-    // Handshake hash
-    let snow_hash = init.get_handshake_hash();
-    assert_eq!(
-        hex::encode(snow_hash),
-        "63c75b0a9e2c85eeff82cc2ce87ab0cd0c9f38b4a17b8939daad28d33b8c3db4607b76f930b3c13da18dbd72dd6ed2b6ffc7fd400dcb37f096b8a001165d8ea8"
-    );
-    assert_eq!(resp.get_handshake_hash(), snow_hash);
-
-    // Transition snow initiator and responder to transport mode
-    let mut snow_init_transport = init.into_transport_mode().expect("init transport");
-    let mut transport_msg = [0u8; 128];
-    let tlen = snow_init_transport
-        .write_message(b"RAPP-TEST", &mut transport_msg)
-        .expect("snow transport write");
-    assert_eq!(tlen, 9 + 16);
-
-    // Decrypt transport message with our derived c1
-    let c1_bytes = hex::decode("271245e9b5ffc357a6d442e04a376531bd3a0f81d69d7b97eaa132cc81d209ab")
-        .expect("decode c1");
-    let cipher =
-        chacha20poly1305::ChaCha20Poly1305::new_from_slice(&c1_bytes).expect("cipher from c1");
-    let mut nonce_bytes = [0u8; 12];
-    nonce_bytes[4..12].copy_from_slice(&0_u64.to_le_bytes());
-    let mut ciphertext = transport_msg[..tlen - 16].to_vec();
-    let tag = chacha20poly1305::Tag::try_from(&transport_msg[tlen - 16..tlen]).expect("valid tag");
-    cipher
-        .decrypt_inout_detached(
-            (&nonce_bytes).into(),
-            &[],
-            ciphertext.as_mut_slice().into(),
-            &tag,
-        )
-        .expect("decrypt with derived c1");
-    assert_eq!(&ciphertext, b"RAPP-TEST");
-}
-
-#[test]
 fn identifier_derivations_use_sha512_over_64_byte_handshake_hash() {
-    let handshake_hash = [0x42_u8; 64];
+    let handshake_hash = [SAMPLE_HANDSHAKE_HASH_FILL; SHA512_DIGEST_SIZE];
     let session_id = refineid_rapp::derive_session_id(&handshake_hash);
     let pair_id = refineid_rapp::derive_pair_id(&handshake_hash);
 
-    assert_eq!(session_id.as_bytes().len(), 16);
-    assert_eq!(pair_id.as_bytes().len(), 16);
-    assert_ne!(session_id.as_bytes(), pair_id.as_bytes());
+    assert_eq!(session_id.as_bytes().len(), SESSION_ID_SIZE);
+    assert_eq!(pair_id.as_bytes().len(), PAIR_ID_SIZE);
+    assert!(session_id.as_bytes() != pair_id.as_bytes());
 }

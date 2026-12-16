@@ -1,11 +1,16 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-pub(super) use super::*;
+pub(super) use super::{
+    ContainedFiles, DocumentName, DocumentRequest, MAX_DOCUMENT_NAME_BYTES, PhoneCertificateError,
+    PhoneRefusal, PhoneSignOptions, PhoneSignatureCertificate, PhoneSigningBatch, RemoteKeyProfile,
+    RemoteSignatureAlgorithm, RemoteSigner, SignErrorKind, SignOutput, UnvalidatedPhoneCertificate,
+    UnvalidatedPhoneSignature, prepare_document, sign_on_phone,
+};
 
 pub(super) use crate::cades::SigningTime;
 
-pub(super) use crate::document::Format;
+pub(super) use crate::document::{self, Format};
 
 pub(super) use crate::material::MaterialError;
 
@@ -14,9 +19,11 @@ pub(super) use crate::pades::SignatureMetadata;
 #[cfg(debug_assertions)]
 pub(super) use crate::service::BaselineLevel;
 
-pub(super) use crate::service::{MaterialPath, SigningBuild};
+pub(super) use crate::service::{MaterialPath, SigningBuild, SigningDevice};
 
 pub(super) use crate::signed_name::PendingSignedName;
+
+pub(super) use std::path::PathBuf;
 
 pub(super) use crate::test_util::{TempDir, TestResult, check, check_true};
 
@@ -283,15 +290,16 @@ fn pdf_batch(dir: &TempDir) -> Result<Vec<PhoneSignOptions>, Box<dyn core::error
 /// long-term material cannot be collected. Two authorities, so a
 /// refused timestamp is not retried.
 fn unreachable_lta(build: SigningBuild) -> DocumentRequest {
+    const DVV_ROOT_CA_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-vectors/dvv-gov-root-ca-g3-rsa.der"
+    );
+    let anchor = std::fs::read(DVV_ROOT_CA_PATH).expect("read DVV root CA fixture");
     DocumentRequest {
         archive: true,
         long_term: true,
-        signer_anchors: vec![
-            include_bytes!("../../../test-vectors/dvv-gov-root-ca-g3-rsa.der").to_vec(),
-        ],
-        timestamp_anchors: vec![
-            include_bytes!("../../../test-vectors/dvv-gov-root-ca-g3-rsa.der").to_vec(),
-        ],
+        signer_anchors: vec![anchor.clone()],
+        timestamp_anchors: vec![anchor],
         timestamp_authorities: vec![
             "https://tsa.invalid/first".to_owned(),
             "https://tsa.invalid/second".to_owned(),

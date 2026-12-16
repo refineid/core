@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{decode, decode_wrapped, encode};
 
 /// Encoded character count for all 256 byte values (`ceil(256 / 3) * 4`).
 const ALL_OCTETS_ENCODED_LEN: usize = 344;

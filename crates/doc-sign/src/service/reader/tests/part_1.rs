@@ -1,7 +1,21 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    CertSlot, ChipSerial, EcCurve, KeyRef, ReaderSignError, SignError, SignSlot, StatusWord,
+    TestResult, VerifyOutcome, check, check_true, ensure_expected_serial, pin_retries,
+    sign_err_to_kind,
+};
+
+const TWO_RETRIES_LEFT: u8 = 2;
+const SW_REFERENCED_DATA_NOT_FOUND: u16 = 0x6A88;
+const EXPECTED_SW_OTHER_STR: &str = "0x6A88";
+const SW_WRONG_DATA: u16 = 0x6A80;
+const EXPECTED_PSO_HASH_SW_STR: &str = "PSO:HASH: SW=0x6A80";
+const SHORT_SIG_LEN: usize = 256;
+const SW_SECURITY_STATUS_NOT_SATISFIED: u16 = 0x6982;
+const TRUNCATED_SIG_LEN: usize = 48;
+const EXPECTED_RSA_SIG_LEN: usize = 384;
 
 #[test]
 fn signing_is_bound_to_the_displayed_card() -> TestResult {
@@ -24,7 +38,7 @@ fn pin_rejected_display_renders_the_pin_and_outcome() -> TestResult {
     let wrong = ReaderSignError::PinRejected {
         slot: SignSlot::Qualified,
         outcome: VerifyOutcome::WrongPin {
-            retries_left: pin_retries(2)?,
+            retries_left: pin_retries(TWO_RETRIES_LEFT)?,
         },
     }
     .to_string();
@@ -42,10 +56,10 @@ fn pin_rejected_display_renders_the_pin_and_outcome() -> TestResult {
 
     let other = ReaderSignError::PinRejected {
         slot: SignSlot::Qualified,
-        outcome: VerifyOutcome::Other(StatusWord::Other(0x6A88)),
+        outcome: VerifyOutcome::Other(StatusWord::Other(SW_REFERENCED_DATA_NOT_FOUND)),
     }
     .to_string();
-    check_true(other.contains("0x6A88"), "other sw rendered")?;
+    check_true(other.contains(EXPECTED_SW_OTHER_STR), "other sw rendered")?;
 
     // The internal "can't happen" arm still renders a line
     // rather than panicking.
@@ -62,14 +76,14 @@ fn sign_chain_and_crypto_error_display() -> TestResult {
     check_true(
         ReaderSignError::SignSw {
             stage: "PSO:HASH",
-            sw: 0x6A80,
+            sw: SW_WRONG_DATA,
         }
         .to_string()
-        .contains("PSO:HASH: SW=0x6A80"),
+        .contains(EXPECTED_PSO_HASH_SW_STR),
         "sign sw stage + sw",
     )?;
     check_true(
-        ReaderSignError::UnexpectedSignatureLength(256)
+        ReaderSignError::UnexpectedSignatureLength(SHORT_SIG_LEN)
             .to_string()
             .contains("256-byte signature; expected 384"),
         "bad sig length",
@@ -128,11 +142,11 @@ fn sign_err_to_kind_maps_each_variant() -> TestResult {
         matches!(
             sign_err_to_kind(SignError::<&str>::Status(
                 "PSO:CDS",
-                StatusWord::from_u16(0x6982)
+                StatusWord::from_u16(SW_SECURITY_STATUS_NOT_SATISFIED)
             )),
             ReaderSignError::SignSw {
                 stage: "PSO:CDS",
-                sw: 0x6982
+                sw: SW_SECURITY_STATUS_NOT_SATISFIED
             }
         ),
         "sw",
@@ -140,10 +154,10 @@ fn sign_err_to_kind_maps_each_variant() -> TestResult {
     check_true(
         matches!(
             sign_err_to_kind(SignError::<&str>::UnexpectedSignatureLength {
-                got: 48,
-                expected: 384
+                got: TRUNCATED_SIG_LEN,
+                expected: EXPECTED_RSA_SIG_LEN
             }),
-            ReaderSignError::UnexpectedSignatureLength(48)
+            ReaderSignError::UnexpectedSignatureLength(TRUNCATED_SIG_LEN)
         ),
         "unexpected length",
     )

@@ -115,7 +115,10 @@ fn fault(kind: TransportErrorKind) -> ScriptedFault {
     ScriptedFault(kind)
 }
 
-fn unanswered_verifies() -> [VerifyAnswer; 5] {
+const UNANSWERED_VERIFY_COUNT: usize = 5;
+const CARD_LEFT_VERIFY_COUNT: usize = 4;
+
+fn unanswered_verifies() -> [VerifyAnswer; UNANSWERED_VERIFY_COUNT] {
     [
         Err(AuthError::Transport(fault(TransportErrorKind::Backend))),
         Err(AuthError::Transport(fault(
@@ -127,7 +130,7 @@ fn unanswered_verifies() -> [VerifyAnswer; 5] {
     ]
 }
 
-fn card_left_verifies() -> [VerifyAnswer; 4] {
+fn card_left_verifies() -> [VerifyAnswer; CARD_LEFT_VERIFY_COUNT] {
     [
         Err(AuthError::Outcome(TransportOutcome::NoCard)),
         Err(AuthError::Outcome(TransportOutcome::ReaderRemoved)),

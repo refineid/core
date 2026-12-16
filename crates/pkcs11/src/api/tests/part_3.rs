@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{MODULE_TESTS, PhoneScript, install_test_phone, script_phone};
 
 #[test]
 fn panic_inside_ffi_entry_point_returns_general_error() {

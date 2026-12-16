@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::super::{RandomUnavailable, RoutingKey, X25519_KEY_SIZE};
-use super::*;
+use super::{
+    MAX_ROUTING_PREAMBLE_FRAME, PURPOSE_PAIRING, PURPOSE_SESSION, PreambleError, RoutingPreamble,
+    SessionRouting, TransportProfile, WireValue, encode_deterministic_cbor,
+};
 
 const PRIVATE_BYTE: u8 = 0x11;
 const PEER_BYTE: u8 = 0x22;

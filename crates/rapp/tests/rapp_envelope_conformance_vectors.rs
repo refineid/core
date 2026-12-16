@@ -15,6 +15,8 @@ use serde::Deserialize;
 
 /// Number of rejected-envelope conformance vectors in the pinned corpus.
 const EXPECTED_REJECTED_ENVELOPE_COUNT: usize = 14;
+const HEX_CHARS_PER_BYTE: usize = 2;
+const HEX_RADIX: u32 = 16;
 
 #[derive(Deserialize)]
 struct Corpus {
@@ -66,15 +68,15 @@ fn malformed_or_unsupported_envelopes_match_the_versioned_corpus() {
 
 fn decode_hex(value: &str) -> Vec<u8> {
     assert!(
-        value.len().is_multiple_of(2),
+        value.len().is_multiple_of(HEX_CHARS_PER_BYTE),
         "hex input must have complete bytes"
     );
-    let (pairs, _) = value.as_bytes().as_chunks::<2>();
+    let (pairs, _) = value.as_bytes().as_chunks::<HEX_CHARS_PER_BYTE>();
     pairs
         .iter()
         .map(|pair| {
             let digits = std::str::from_utf8(pair).expect("ASCII hex");
-            u8::from_str_radix(digits, 16).expect("valid hex")
+            u8::from_str_radix(digits, HEX_RADIX).expect("valid hex")
         })
         .collect()
 }

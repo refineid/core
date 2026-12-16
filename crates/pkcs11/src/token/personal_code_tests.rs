@@ -12,9 +12,11 @@ fn the_code_is_the_last_segment_of_the_common_name() {
         ("TESTI MATTI TAPIO 12345678X", "12345678X"),
         ("TESTI MATTI TAPIO 12345678X ", "12345678X"),
     ] {
-        let code = PersonalCode::from_subject_common_name(common_name)
-            .unwrap_or_else(|| panic!("{common_name:?} names a code"));
-        assert_eq!(code.into_string(), expected);
+        assert_eq!(
+            PersonalCode::from_subject_common_name(common_name).map(PersonalCode::into_string),
+            Some(expected.to_owned()),
+            "{common_name:?} names a code"
+        );
     }
 }
 
@@ -26,9 +28,11 @@ fn the_serial_number_carries_the_code_and_the_estonian_prefix_is_stripped() {
         ("12345678X", "12345678X"),
         (" 12345678X ", "12345678X"),
     ] {
-        let code = PersonalCode::from_serial_number(value)
-            .unwrap_or_else(|| panic!("{value:?} names a code"));
-        assert_eq!(code.into_string(), expected);
+        assert_eq!(
+            PersonalCode::from_serial_number(value).map(PersonalCode::into_string),
+            Some(expected.to_owned()),
+            "{value:?} names a code"
+        );
     }
 }
 

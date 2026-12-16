@@ -2,31 +2,61 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::validation::ValidationMaterial;
+
+const SHA256_LEN: usize = 32;
+const RSA_3072_SIG_LEN: usize = 384;
+const SAMPLE_DIGEST_11: [u8; SHA256_LEN] = [0x11; SHA256_LEN];
+const SAMPLE_DIGEST_22: [u8; SHA256_LEN] = [0x22; SHA256_LEN];
+const SAMPLE_DIGEST_33: [u8; SHA256_LEN] = [0x33; SHA256_LEN];
+const SAMPLE_DIGEST_44: [u8; SHA256_LEN] = [0x44; SHA256_LEN];
+const SAMPLE_SIG_AA: [u8; RSA_3072_SIG_LEN] = [0xAA; RSA_3072_SIG_LEN];
+const SAMPLE_SIG_BB: [u8; RSA_3072_SIG_LEN] = [0xBB; RSA_3072_SIG_LEN];
+const STAND_IN_TS_FIRST: &[u8] = &[0x30, 0x01, 0x01];
+const STAND_IN_TS_SECOND: &[u8] = &[0x30, 0x01, 0x02];
+const STAND_IN_OCSP_RESPONSE: &[u8] = &[0x30, 0x03, 0x02, 0x01, 0x07];
+const RFC_5940_OCSP_OID_TLV: &[u8] = &[0x06, 0x08, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x10, 0x02];
+const TAG_CONTEXT_1_CONSTRUCTED: u8 = 0xA1;
+const TAG_AND_LENGTH_OFFSET: usize = 2;
+const CMS_VERSION_FIVE_TLV: &[u8] = &[0x02, 0x01, 0x05];
+const RAW_ECDSA_SAMPLE: &[u8] = &[0xFF, 0x01, 0x02, 0x03, 0x00, 0x00, 0x0A, 0x0B];
+const EXPECTED_ECDSA_DER: &[u8] = &[
+    0x30, 0x0B, 0x02, 0x05, 0x00, 0xFF, 0x01, 0x02, 0x03, 0x02, 0x02, 0x0A, 0x0B,
+];
+const RAW_ECDSA_ZERO_PAIR: &[u8] = &[0x00, 0x00];
+const EXPECTED_ZERO_PAIR_DER: &[u8] = &[0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00];
+const RAW_ECDSA_ODD_LEN: &[u8] = &[0x01, 0x02, 0x03];
+const HALF_DIVISOR: usize = 2;
+const SHORT_TLV_HEADER_LEN: usize = 2;
+const BITS_PER_OCTET: u32 = 8;
+const SIGNED_ATTR_COUNT_WITH_TIME: usize = 4;
+const SIGNED_ATTR_COUNT_WITHOUT_TIME: usize = 3;
+
 /// The `ats-hash-index-v3` lists the signature timestamps in the
 /// DER order `unsignedAttrs` holds them, so the archive input does
 /// not depend on the order the authorities answered in.
 #[test]
 fn the_hash_index_follows_the_der_order_of_the_timestamps() {
-    let certificate = crate::test_support::parse_certificate_for_test(fixture_certificate());
+    let cert_der = fixture_certificate();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = SignerParameters {
         certificate: &certificate,
         digest_algorithm: DigestAlgorithm::Sha256,
         signature_algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
         signing_time: None,
     };
-    let attributes = signed_attributes(&parameters, &[0x11; 32]);
+    let attributes = signed_attributes(&parameters, &SAMPLE_DIGEST_11);
     let material = ValidationMaterial {
         certificates: Vec::new(),
         ocsp_responses: Vec::new(),
         crls: Vec::new(),
     };
-    let first = vec![0x30, 0x01, 0x01];
-    let second = vec![0x30, 0x01, 0x02];
+    let first = STAND_IN_TS_FIRST.to_vec();
+    let second = STAND_IN_TS_SECOND.to_vec();
     let input = |timestamps: &[Vec<u8>]| {
         archive_input_v3(
             &parameters,
             &attributes,
-            &[0xAA_u8; 384],
+            &SAMPLE_SIG_AA,
             b"document",
             &material,
             timestamps,
@@ -61,17 +91,18 @@ fn the_hash_index_follows_the_der_order_of_the_timestamps() {
 /// answered HTTP 500 before this was right.
 #[test]
 fn an_ocsp_response_is_tagged_implicitly_not_wrapped() {
-    let certificate = crate::test_support::parse_certificate_for_test(fixture_certificate());
+    let cert_der = fixture_certificate();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = SignerParameters {
         certificate: &certificate,
         digest_algorithm: DigestAlgorithm::Sha256,
         signature_algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
         signing_time: None,
     };
-    let attributes = signed_attributes(&parameters, &[0x11; 32]);
+    let attributes = signed_attributes(&parameters, &SAMPLE_DIGEST_11);
     // A stand-in response: a SEQUENCE the encoder must not add a
     // second SEQUENCE in front of.
-    let response = vec![0x30, 0x03, 0x02, 0x01, 0x07];
+    let response = STAND_IN_OCSP_RESPONSE.to_vec();
     let material = ValidationMaterial {
         certificates: Vec::new(),
         ocsp_responses: vec![response],
@@ -80,7 +111,7 @@ fn an_ocsp_response_is_tagged_implicitly_not_wrapped() {
     let cms = signed_data(
         &parameters,
         &attributes,
-        &[0xAA_u8; 384],
+        &SAMPLE_SIG_AA,
         Encapsulation::Detached,
         &[],
         &material,
@@ -88,21 +119,21 @@ fn an_ocsp_response_is_tagged_implicitly_not_wrapped() {
     );
 
     // `A1` then the OID, with no `30` in between.
-    let oid = [0x06, 0x08, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x10, 0x02];
     let at = cms
-        .windows(oid.len())
-        .position(|window| window == oid)
+        .windows(RFC_5940_OCSP_OID_TLV.len())
+        .position(|window| window == RFC_5940_OCSP_OID_TLV)
         .expect("the RFC 5940 OID must be present");
     assert_eq!(
-        cms[at - 2],
-        0xA1,
+        cms[at - TAG_AND_LENGTH_OFFSET],
+        TAG_CONTEXT_1_CONSTRUCTED,
         "the OID must sit directly inside the [1] tag, not behind a SEQUENCE"
     );
 
     // And the version rises to 5, as RFC 5652 sec.5.1 requires once
     // anything of the `other` choice is present.
     assert!(
-        cms.windows(3).any(|w| w == [0x02, 0x01, 0x05]),
+        cms.windows(CMS_VERSION_FIVE_TLV.len())
+            .any(|w| w == CMS_VERSION_FIVE_TLV),
         "CMS version must be 5 when crls carries an OCSP response"
     );
 }
@@ -117,28 +148,20 @@ fn raw_ecdsa_becomes_der_and_back() {
 
     // r has its top bit set, so DER must prepend a zero octet; s
     // has leading zeros, which DER must strip.
-    let raw = [0xFF, 0x01, 0x02, 0x03, 0x00, 0x00, 0x0A, 0x0B];
-    let der = super::ecdsa_signature_to_cms(&raw).expect("der");
-    assert_eq!(
-        der,
-        vec![
-            0x30, 0x0B, // SEQUENCE, 11 bytes: a 7-byte r and a 4-byte s
-            0x02, 0x05, 0x00, 0xFF, 0x01, 0x02, 0x03, // r, sign byte added
-            0x02, 0x02, 0x0A, 0x0B, // s, leading zeros stripped
-        ]
-    );
+    let der = super::ecdsa_signature_to_cms(RAW_ECDSA_SAMPLE).expect("der");
+    assert_eq!(der, EXPECTED_ECDSA_DER);
     // Back to the fixed-width form the card produced.
     assert_eq!(
-        ecdsa_signature_to_xml(&der, raw.len() / 2).expect("raw"),
-        raw.to_vec()
+        ecdsa_signature_to_xml(&der, RAW_ECDSA_SAMPLE.len() / HALF_DIVISOR).expect("raw"),
+        RAW_ECDSA_SAMPLE
     );
 
     // A zero coordinate still needs one content octet.
-    let zero = super::ecdsa_signature_to_cms(&[0x00, 0x00]).expect("der");
-    assert_eq!(zero, vec![0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00]);
+    let zero = super::ecdsa_signature_to_cms(RAW_ECDSA_ZERO_PAIR).expect("der");
+    assert_eq!(zero, EXPECTED_ZERO_PAIR_DER);
 
     // An odd length cannot be split into two coordinates.
-    assert_eq!(super::ecdsa_signature_to_cms(&[0x01, 0x02, 0x03]), None);
+    assert_eq!(super::ecdsa_signature_to_cms(RAW_ECDSA_ODD_LEN), None);
     assert_eq!(super::ecdsa_signature_to_cms(&[]), None);
 }
 
@@ -162,7 +185,7 @@ fn a_raw_pair_that_starts_like_a_der_sequence_is_still_split() {
     const DER_ONE_BYTE_LENGTH_OF_REMAINDER: u8 = (P384_RAW_SIGNATURE_LEN - 3) as u8;
     /// Bytes after a tag, a long-form marker and two length octets,
     /// as the high and low octet of a two-octet length.
-    const DER_TWO_BYTE_LENGTH_OF_REMAINDER: [u8; 2] = [0, (P384_RAW_SIGNATURE_LEN - 4) as u8];
+    const DER_TWO_BYTE_LENGTH_OF_REMAINDER: &[u8] = &[0, (P384_RAW_SIGNATURE_LEN - 4) as u8];
 
     let short_form = [super::TAG_SEQUENCE, DER_SHORT_LENGTH_OF_REMAINDER];
     let one_byte_form = [
@@ -183,10 +206,10 @@ fn a_raw_pair_that_starts_like_a_der_sequence_is_still_split() {
         raw[P384_RAW_SIGNATURE_LEN - 1] = 1;
 
         let der = super::ecdsa_signature_to_cms(&raw).expect("der");
-        assert_ne!(der, raw, "header {header:?} was passed through as DER");
+        assert!(der != raw, "header {header:?} was passed through as DER");
         assert_eq!(der.first(), Some(&super::TAG_SEQUENCE));
         assert_eq!(
-            ecdsa_signature_to_xml(&der, P384_RAW_SIGNATURE_LEN / 2).expect("raw"),
+            ecdsa_signature_to_xml(&der, P384_RAW_SIGNATURE_LEN / HALF_DIVISOR).expect("raw"),
             raw,
             "header {header:?} did not survive the round trip"
         );
@@ -218,8 +241,12 @@ const FIXED_TIME: SigningTime = SigningTime {
 /// A committed FINEID intermediate, used only as a well-formed
 /// certificate to encode issuer/serial and hash. Nothing here
 /// verifies against its key.
-fn fixture_certificate() -> &'static [u8] {
-    include_bytes!("../../test-vectors/fineid-intermediate-01-citizen-g4e.der")
+fn fixture_certificate() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-vectors/fineid-intermediate-01-citizen-g4e.der"
+    ))
+    .expect("read fineid intermediate test vector")
 }
 
 /// Walk consecutive TLVs, returning each element's whole encoding.
@@ -242,27 +269,27 @@ fn length_at(der: &[u8]) -> (usize, usize) {
     const COUNT_MASK: u8 = 0x7F;
     let first = der[1];
     if first & LONG_FORM == 0 {
-        return (2, usize::from(first));
+        return (SHORT_TLV_HEADER_LEN, usize::from(first));
     }
     let count = usize::from(first & COUNT_MASK);
     let mut length = 0_usize;
-    for byte in &der[2..2 + count] {
-        length = (length << 8) | usize::from(*byte);
+    for byte in &der[SHORT_TLV_HEADER_LEN..SHORT_TLV_HEADER_LEN + count] {
+        length = (length << BITS_PER_OCTET) | usize::from(*byte);
     }
-    (2 + count, length)
+    (SHORT_TLV_HEADER_LEN + count, length)
 }
 
 #[test]
 fn signs_the_set_form_not_the_context_form() {
     let der = fixture_certificate();
-    let certificate = crate::test_support::parse_certificate_for_test(der);
+    let certificate = crate::test_support::parse_certificate_for_test(&der);
     let parameters = SignerParameters {
         certificate: &certificate,
         digest_algorithm: DigestAlgorithm::Sha256,
         signature_algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
         signing_time: Some(FIXED_TIME),
     };
-    let attributes = signed_attributes(&parameters, &[0x11_u8; 32]);
+    let attributes = signed_attributes(&parameters, &SAMPLE_DIGEST_11);
 
     // What the card signs must be the universal SET.
     assert_eq!(attributes.as_bytes()[0], TAG_SET);
@@ -272,7 +299,7 @@ fn signs_the_set_form_not_the_context_form() {
     let assembled = signed_data(
         &parameters,
         &attributes,
-        &[0xAA_u8; 384],
+        &SAMPLE_SIG_AA,
         Encapsulation::Detached,
         &[],
         &ValidationMaterial::default(),
@@ -298,18 +325,22 @@ fn signs_the_set_form_not_the_context_form() {
 #[test]
 fn attributes_are_in_der_set_order() {
     let der = fixture_certificate();
-    let certificate = crate::test_support::parse_certificate_for_test(der);
+    let certificate = crate::test_support::parse_certificate_for_test(&der);
     let parameters = SignerParameters {
         certificate: &certificate,
         digest_algorithm: DigestAlgorithm::Sha256,
         signature_algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
         signing_time: Some(FIXED_TIME),
     };
-    let attributes = signed_attributes(&parameters, &[0x22_u8; 32]);
+    let attributes = signed_attributes(&parameters, &SAMPLE_DIGEST_22);
 
     let (header, _) = length_at(attributes.as_bytes());
     let members = elements(&attributes.as_bytes()[header..]);
-    assert_eq!(members.len(), 4, "content-type, digest, time, cert-v2");
+    assert_eq!(
+        members.len(),
+        SIGNED_ATTR_COUNT_WITH_TIME,
+        "content-type, digest, time, cert-v2"
+    );
 
     // X.690 sec.11.6: a DER SET OF is sorted by encoded octets.
     let mut sorted = members.clone();
@@ -320,35 +351,38 @@ fn attributes_are_in_der_set_order() {
 #[test]
 fn omitting_signing_time_drops_the_attribute() {
     let der = fixture_certificate();
-    let certificate = crate::test_support::parse_certificate_for_test(der);
+    let certificate = crate::test_support::parse_certificate_for_test(&der);
     let parameters = SignerParameters {
         certificate: &certificate,
         digest_algorithm: DigestAlgorithm::Sha256,
         signature_algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
         signing_time: None,
     };
-    let attributes = signed_attributes(&parameters, &[0x33_u8; 32]);
+    let attributes = signed_attributes(&parameters, &SAMPLE_DIGEST_33);
     let (header, _) = length_at(attributes.as_bytes());
-    assert_eq!(elements(&attributes.as_bytes()[header..]).len(), 3);
+    assert_eq!(
+        elements(&attributes.as_bytes()[header..]).len(),
+        SIGNED_ATTR_COUNT_WITHOUT_TIME
+    );
 }
 
 #[test]
 fn detached_omits_econtent_and_attached_carries_it() {
     let der = fixture_certificate();
-    let certificate = crate::test_support::parse_certificate_for_test(der);
+    let certificate = crate::test_support::parse_certificate_for_test(&der);
     let parameters = SignerParameters {
         certificate: &certificate,
         digest_algorithm: DigestAlgorithm::Sha256,
         signature_algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
         signing_time: Some(FIXED_TIME),
     };
-    let attributes = signed_attributes(&parameters, &[0x44_u8; 32]);
+    let attributes = signed_attributes(&parameters, &SAMPLE_DIGEST_44);
     let document = b"declaration of a means of cryptology";
 
     let detached = signed_data(
         &parameters,
         &attributes,
-        &[0xBB_u8; 384],
+        &SAMPLE_SIG_BB,
         Encapsulation::Detached,
         document,
         &ValidationMaterial::default(),
@@ -357,7 +391,7 @@ fn detached_omits_econtent_and_attached_carries_it() {
     let attached = signed_data(
         &parameters,
         &attributes,
-        &[0xBB_u8; 384],
+        &SAMPLE_SIG_BB,
         Encapsulation::Attached,
         document,
         &ValidationMaterial::default(),

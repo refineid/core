@@ -8,28 +8,42 @@
     reason = "integration test helpers panic on setup failure"
 )]
 
+mod rapp_interoperability_cases;
+
 use refineid_rapp::{
-    AuthenticatedViolation, BinaryFrame, BootstrapAnswer, CardOperation, CloseReason,
-    CpaceKc2Initiator, CpaceKc2Responder, DisplayName, EndpointError, EndpointRole,
-    EstablishedEndpoint, EstablishedSessionRuntime, ExplicitUserIntent, HandshakeChannel,
-    HandshakeRole, MessageType, OfferId, OperationId, OperationRequest, PairRecord, PairingCode,
-    PairingHandshake, PairingOffer, PairingSecret, PairingState, ProfileName, RappState,
-    ReadyOutcome, ReceiveOutcome, RuntimeReceive, SecureChannel, SessionAuthentication,
-    SessionCloseMessage, SessionError, SessionHandshake, SessionHandshakeParameters,
-    SessionHelloMessage, SessionParameters, SessionReadyMessage, SessionState, TransportProfile,
-    TypedMessage, compute_grants_hash, encode_kc2_step1_frame, generate_pair_key_material,
-    standard_pairing_context_v2,
+    BootstrapAnswer, DisplayName, EndpointRole, EstablishedEndpoint, EstablishedSessionRuntime,
+    ExplicitUserIntent, HandshakeChannel, HandshakeRole, OFFER_ID_SIZE, OfferId, PAIR_ID_SIZE,
+    PairRecord, PairingHandshake, PairingOffer, PairingSecret, PairingState, ProfileName,
+    RappState, ReceiveOutcome, SecureChannel, SessionAuthentication, SessionHandshake,
+    SessionHandshakeParameters, SessionHelloMessage, SessionState, TransportProfile, TypedMessage,
+    compute_grants_hash, generate_pair_key_material,
 };
 
 /// The name the requester sends for itself.
 const REQUESTER_NAME: &str = "macOS - example-host";
 /// The name the custodian sends for itself.
 const CUSTODIAN_NAME: &str = "iPhone 16";
-/// The custodian's name after its holder renamed the phone.
-const RENAMED_CUSTODIAN: &str = "Kitchen iPhone";
+const PAIRING_OFFER_ID_FILL: u8 = 0x10;
+const PAIRING_SECRET_FILL: u8 = 0x20;
+const PAIRING_SECRET_SIZE: usize = 32;
+const HELLO_AT_MS: u64 = 100;
+const CONFIRMATION_AT_MS: u64 = 101;
+const STORAGE_CREATED_AT_MS: u64 = 200;
+const STORED_AT_MS: u64 = 201;
+const RAW_PAIR_ID_FILL: u8 = 0x81;
+/// Monotonic instant the sessions start at.
+const SESSION_START_MS: u64 = 1_000;
 
 fn name(text: &str) -> DisplayName {
     DisplayName::parse(text.to_owned()).expect("a valid name")
+}
+
+fn decode_offer(bootstrap: &[u8], profile: TransportProfile) -> PairingOffer {
+    match BootstrapAnswer::from_bootstrap(bootstrap, profile) {
+        Ok(BootstrapAnswer::Offer(offer)) => Some(offer),
+        _ => None,
+    }
+    .expect("bootstrap decodes as offer")
 }
 
 #[allow(
@@ -39,19 +53,16 @@ fn name(text: &str) -> DisplayName {
 fn paired_records() -> (PairRecord, PairRecord) {
     let profiles = vec![ProfileName::CardStatus, ProfileName::Authentication];
     let proxy_offer = PairingOffer::create(
-        OfferId::from_array([0x10; 32]),
+        OfferId::from_array([PAIRING_OFFER_ID_FILL; OFFER_ID_SIZE]),
         profiles,
         &[TransportProfile::Stream],
     )
     .expect("the pairing offer fixture is valid");
     let bootstrap = proxy_offer.to_cbor().expect("the offer encodes");
-    let Ok(BootstrapAnswer::Offer(offer)) =
-        BootstrapAnswer::from_bootstrap(&bootstrap, TransportProfile::Stream)
-    else {
-        panic!("the bootstrap decodes as the offer");
-    };
+    let offer = decode_offer(&bootstrap, TransportProfile::Stream);
 
-    let pairing_secret = PairingSecret::from_random_bytes([0x20; 32]);
+    let pairing_secret =
+        PairingSecret::from_random_bytes([PAIRING_SECRET_FILL; PAIRING_SECRET_SIZE]);
 
     let mut requester = PairingHandshake::begin(
         EndpointRole::Requester,
@@ -100,7 +111,7 @@ fn paired_records() -> (PairRecord, PairRecord) {
         )
         .expect("requester hello seals");
     proxy
-        .receive_hello(&requester_hello, 100)
+        .receive_hello(&requester_hello, HELLO_AT_MS)
         .expect("proxy verifies requester hello");
     let proxy_hello = proxy
         .send_hello(
@@ -109,7 +120,7 @@ fn paired_records() -> (PairRecord, PairRecord) {
         )
         .expect("proxy hello seals");
     requester
-        .receive_hello(&proxy_hello, 100)
+        .receive_hello(&proxy_hello, HELLO_AT_MS)
         .expect("requester verifies proxy hello");
 
     let grants = vec![ProfileName::Authentication, ProfileName::CardStatus];
@@ -117,30 +128,30 @@ fn paired_records() -> (PairRecord, PairRecord) {
         .send_confirmation(grants.clone())
         .expect("requester confirms grants");
     proxy
-        .receive_confirmation(&requester_confirmation, 101)
+        .receive_confirmation(&requester_confirmation, CONFIRMATION_AT_MS)
         .expect("proxy verifies requester grants");
     let proxy_confirmation = proxy
         .send_confirmation(grants)
         .expect("proxy confirms equal grants");
     requester
-        .receive_confirmation(&proxy_confirmation, 101)
+        .receive_confirmation(&proxy_confirmation, CONFIRMATION_AT_MS)
         .expect("requester verifies equal grants");
 
     let (requester_record, mut requester_storage) = requester
-        .into_storage(200)
+        .into_storage(STORAGE_CREATED_AT_MS)
         .expect("requester record becomes persistable after both confirmations");
     let (proxy_record, mut proxy_storage) = proxy
-        .into_storage(200)
+        .into_storage(STORAGE_CREATED_AT_MS)
         .expect("proxy record becomes persistable after both confirmations");
     let requester_stored = requester_storage
         .send_stored()
         .expect("requester confirms storage");
     let proxy_stored = proxy_storage.send_stored().expect("proxy confirms storage");
     proxy_storage
-        .receive_stored(&requester_stored, 201)
+        .receive_stored(&requester_stored, STORED_AT_MS)
         .expect("proxy verifies the requester's confirmation");
     requester_storage
-        .receive_stored(&proxy_stored, 201)
+        .receive_stored(&proxy_stored, STORED_AT_MS)
         .expect("requester verifies the proxy's confirmation");
     assert!(!requester_record.is_storage_confirmed());
     assert!(!proxy_record.is_storage_confirmed());
@@ -182,7 +193,7 @@ fn raw_established_channels() -> (
     SecureChannel,
     refineid_rapp::GrantsHash,
 ) {
-    let pair_id = refineid_rapp::PairId::from_array([0x81; 16]);
+    let pair_id = refineid_rapp::PairId::from_array([RAW_PAIR_ID_FILL; PAIR_ID_SIZE]);
     let grants_hash =
         compute_grants_hash(&[ProfileName::CardStatus]).expect("the fixed grant set hashes");
     let requester_keys = generate_pair_key_material().expect("requester key generation succeeds");
@@ -275,171 +286,6 @@ fn authenticating_sessions(
     (requester, proxy)
 }
 
-/// Monotonic instant the custodian's first message arrives.
-const READY_AT_MS: u64 = 300;
-
-fn ready_nonce() -> [u8; 32] {
-    let mut nonce = [0_u8; 32];
-    getrandom::fill(&mut nonce).expect("random ready nonce");
-    nonce
-}
-
-#[test]
-fn pairing_and_fresh_session_interoperate_end_to_end() {
-    let (requester_record, proxy_record) = paired_records();
-    let (mut requester, mut proxy) = authenticating_sessions(&requester_record, &proxy_record);
-
-    assert!(matches!(
-        requester.send_ready(ready_nonce(), &name(REQUESTER_NAME)),
-        Err(SessionError::RoleViolation)
-    ));
-    assert!(matches!(
-        proxy.send_hello(&name(CUSTODIAN_NAME)),
-        Err(SessionError::RoleViolation)
-    ));
-    let proxy_ready = proxy
-        .send_ready(ready_nonce(), &name(RENAMED_CUSTODIAN))
-        .expect("custodian session.ready seals");
-    match requester
-        .receive_ready(&proxy_ready, READY_AT_MS)
-        .expect("requester reads the custodian's first message")
-    {
-        ReadyOutcome::Verified { custodian_name } => {
-            assert_eq!(custodian_name, name(RENAMED_CUSTODIAN));
-        }
-        other => panic!("session.ready was not verified: {other:?}"),
-    }
-    let hello = requester
-        .send_hello(&name(REQUESTER_NAME))
-        .expect("requester session.hello seals");
-    assert!(matches!(
-        requester.send_hello(&name(REQUESTER_NAME)),
-        Err(SessionError::DuplicateHello)
-    ));
-
-    let mut requester = requester
-        .into_established()
-        .expect("requester becomes healthy once it verified ready and sent its hello");
-    let mut proxy = proxy
-        .into_established()
-        .expect("custodian becomes healthy once it sent ready");
-    match proxy
-        .receive(&hello, READY_AT_MS)
-        .expect("custodian reads the hello")
-    {
-        ReceiveOutcome::Message(TypedMessage::SessionHello(received)) => {
-            assert_eq!(received.display_name, name(REQUESTER_NAME));
-        }
-        other => panic!("the hello was not admitted: {other:?}"),
-    }
-    assert!(requester.state().operation_admission_permitted());
-    assert!(proxy.state().operation_admission_permitted());
-
-    let request = OperationRequest::reconstruct(
-        OperationId::from_array([0x70; 16]),
-        ProfileName::CardStatus,
-        400,
-        5_000,
-        CardOperation::ReadIdentity,
-    )
-    .expect("the typed read request is valid");
-    let frame = requester
-        .send(&TypedMessage::OperationRequest(request.clone()))
-        .expect("established requester seals typed traffic");
-    match proxy
-        .receive(&frame, 401)
-        .expect("proxy authenticates typed traffic")
-    {
-        ReceiveOutcome::Message(TypedMessage::OperationRequest(received)) => {
-            let expected = OperationRequest::reconstruct(
-                request.operation_id,
-                request.profile,
-                401,
-                request.expires_after_ms,
-                request.operation.clone(),
-            )
-            .expect("the receiver-local request is valid");
-            assert_eq!(received, expected);
-        }
-        other => panic!("unexpected established-session outcome: {other:?}"),
-    }
-
-    let wrong_phase = TypedMessage::SessionReady(SessionReadyMessage {
-        parameters: SessionParameters {
-            transport_profile: TransportProfile::Stream.name().to_owned(),
-            candidate_id: TransportProfile::Stream.candidate_id().to_owned(),
-            grants_hash: requester_record.grants_hash(),
-        },
-        nonce: [0x71; 32],
-        display_name: name(CUSTODIAN_NAME),
-    });
-    assert!(matches!(
-        requester.send(&wrong_phase),
-        Err(EndpointError::UnexpectedPhase(_))
-    ));
-}
-
-#[test]
-fn an_authenticated_wrong_phase_message_closes_the_session_and_keeps_the_pairing() {
-    let (pair_id, mut sender, receiver, grants_hash) = raw_established_channels();
-    let mut receiver = healthy_proxy(pair_id, receiver);
-    let wrong_phase = TypedMessage::SessionReady(SessionReadyMessage {
-        parameters: SessionParameters {
-            transport_profile: refineid_rapp::STREAM_PROFILE.into(),
-            candidate_id: refineid_rapp::STREAM_CANDIDATE_ID.into(),
-            grants_hash,
-        },
-        nonce: [0x82; 32],
-        display_name: name(CUSTODIAN_NAME),
-    });
-    let frame = sender
-        .seal(
-            wrong_phase.message_type(),
-            wrong_phase.to_wire_body().expect("session.ready encodes"),
-        )
-        .expect("the paired peer authenticates the wrong-phase message");
-
-    let notice = match receiver.receive(&frame, 10_000).expect("receive") {
-        ReceiveOutcome::ViolationClosed {
-            violation: AuthenticatedViolation::UnexpectedPhase(MessageType::SessionReady),
-            outcome,
-            notice,
-        } => {
-            assert!(
-                !outcome
-                    .actions
-                    .contains(&refineid_rapp::Action::DestroyPairKeys)
-            );
-            notice.expect("the violation close is sealed")
-        }
-        other => panic!("wrong-phase traffic did not close the session: {other:?}"),
-    };
-    let envelope = sender.open(&notice).expect("the sender opens the close");
-    assert_eq!(
-        TypedMessage::from_envelope(envelope, 10_000).expect("the close decodes"),
-        TypedMessage::SessionClose(SessionCloseMessage {
-            reason: CloseReason::ProtocolViolation
-        })
-    );
-    assert_eq!(receiver.state().pairing, PairingState::PairedConnected);
-    assert_eq!(receiver.state().session, SessionState::Closing);
-    assert!(
-        receiver.awaits_close_echo(),
-        "the violation close awaits its echo"
-    );
-    assert!(matches!(
-        receiver.receive(&frame, 10_001),
-        Ok(ReceiveOutcome::SessionClosed(_))
-    ));
-    assert!(matches!(
-        receiver.receive(&frame, 10_002),
-        Err(EndpointError::SessionClosed)
-    ));
-}
-
-/// Monotonic instant the sessions start at.
-const SESSION_START_MS: u64 = 1_000;
-
 /// The requester's `session.hello`, sealed on its raw channel and read by
 /// the custodian, as every session starts (RAPP section 7.1 item 6).
 fn greet(requester: &mut SecureChannel, proxy: &mut EstablishedEndpoint) {
@@ -477,434 +323,4 @@ fn established_runtimes() -> (EstablishedSessionRuntime, EstablishedSessionRunti
         EstablishedSessionRuntime::new(requester, SESSION_START_MS),
         EstablishedSessionRuntime::new(proxy, SESSION_START_MS),
     )
-}
-
-/// `sender` closes with `reason`; `receiver` answers with the echo, which
-/// `sender` reads as the acknowledgement of its close (RAPP section 7.1
-/// item 7).
-fn close_is_acknowledged(
-    sender: &mut EstablishedSessionRuntime,
-    receiver: &mut EstablishedSessionRuntime,
-    reason: CloseReason,
-) {
-    let frame = sender
-        .close_with_reason(reason)
-        .expect("close notice seals");
-    assert!(sender.awaits_close_echo());
-    let echo = match receiver
-        .receive(&frame, SESSION_START_MS)
-        .expect("close notice opens")
-    {
-        RuntimeReceive::PeerClosed {
-            reason: received,
-            echo: Some(echo),
-        } if received == reason => echo,
-        other => panic!("{reason:?} was not answered with its echo: {other:?}"),
-    };
-    assert!(matches!(
-        sender.receive(&echo, SESSION_START_MS).expect("the echo opens"),
-        RuntimeReceive::CloseAcknowledged {
-            reason: acknowledged,
-            crossing: false,
-        } if acknowledged == reason
-    ));
-    assert!(!sender.awaits_close_echo());
-}
-
-#[test]
-fn custodian_withdrawal_close_reaches_the_requester_and_is_echoed() {
-    let (mut requester, mut proxy) = established_runtimes();
-    close_is_acknowledged(&mut proxy, &mut requester, CloseReason::ServiceWithdrawn);
-    assert!(proxy.close_with_reason(CloseReason::Normal).is_err());
-}
-
-#[test]
-fn requester_withdrawal_close_reaches_the_custodian_and_is_echoed() {
-    let (mut requester, mut proxy) = established_runtimes();
-    close_is_acknowledged(&mut requester, &mut proxy, CloseReason::ServiceWithdrawn);
-    assert!(requester.close_with_reason(CloseReason::Normal).is_err());
-}
-
-#[test]
-fn a_revocation_notice_is_echoed() {
-    let (mut requester, mut proxy) = established_runtimes();
-    close_is_acknowledged(&mut requester, &mut proxy, CloseReason::PairingRevoked);
-}
-
-#[test]
-fn every_close_reason_is_echoed_and_the_echo_is_never_answered() {
-    for reason in [
-        CloseReason::Normal,
-        CloseReason::Complete,
-        CloseReason::UserDisconnect,
-        CloseReason::Policy,
-        CloseReason::ProtocolViolation,
-        CloseReason::PairingRevoked,
-        CloseReason::Shutdown,
-        CloseReason::CardUnavailable,
-        CloseReason::ServiceWithdrawn,
-    ] {
-        let (mut requester, mut proxy) = established_runtimes();
-        close_is_acknowledged(&mut proxy, &mut requester, reason);
-        assert!(
-            proxy.close_with_reason(reason).is_err(),
-            "nothing more is sent once the echo arrived"
-        );
-    }
-}
-
-#[test]
-fn closes_that_cross_acknowledge_each_other() {
-    let (mut requester, mut proxy) = established_runtimes();
-    let from_requester = requester
-        .close_with_reason(CloseReason::ServiceWithdrawn)
-        .expect("requester close seals");
-    let from_proxy = proxy
-        .close_with_reason(CloseReason::PairingRevoked)
-        .expect("custodian close seals");
-    assert!(matches!(
-        requester
-            .receive(&from_proxy, SESSION_START_MS)
-            .expect("opens"),
-        RuntimeReceive::CloseAcknowledged {
-            reason: CloseReason::PairingRevoked,
-            crossing: true,
-        }
-    ));
-    assert!(matches!(
-        proxy
-            .receive(&from_requester, SESSION_START_MS)
-            .expect("opens"),
-        RuntimeReceive::CloseAcknowledged {
-            reason: CloseReason::ServiceWithdrawn,
-            crossing: true,
-        }
-    ));
-}
-
-#[test]
-fn a_closing_endpoint_ignores_everything_but_the_echo() {
-    let (mut requester, mut proxy) = established_runtimes();
-    let close = requester
-        .close_with_reason(CloseReason::ServiceWithdrawn)
-        .expect("requester close seals");
-    let status = proxy
-        .endpoint_mut()
-        .send(&TypedMessage::CardStatus(
-            refineid_rapp::CardStatusMessage {
-                card: refineid_rapp::CardPresence::Absent,
-                reader: refineid_rapp::CardReader::Absent,
-            },
-        ))
-        .expect("card status seals");
-    assert!(matches!(
-        requester.receive(&status, SESSION_START_MS).expect("opens"),
-        RuntimeReceive::IgnoredWhileClosing
-    ));
-    let RuntimeReceive::PeerClosed {
-        echo: Some(echo), ..
-    } = proxy.receive(&close, SESSION_START_MS).expect("opens")
-    else {
-        panic!("the close was not echoed");
-    };
-    assert!(matches!(
-        requester.receive(&echo, SESSION_START_MS).expect("opens"),
-        RuntimeReceive::CloseAcknowledged {
-            reason: CloseReason::ServiceWithdrawn,
-            crossing: false,
-        }
-    ));
-}
-
-#[test]
-fn requester_close_reaches_the_custodian_with_its_reason() {
-    let (mut requester, mut proxy) = established_runtimes();
-    close_is_acknowledged(&mut requester, &mut proxy, CloseReason::UserDisconnect);
-}
-
-/// A requester whose first message is not `session.hello` or a
-/// `pairing_revoked` close.
-fn first_message_without_hello(message: &TypedMessage) -> ReceiveOutcome {
-    let (pair_id, mut requester, proxy, _) = raw_established_channels();
-    let mut proxy = healthy_proxy(pair_id, proxy);
-    let frame = requester
-        .seal(
-            message.message_type(),
-            message.to_wire_body().expect("the message encodes"),
-        )
-        .expect("the message seals");
-    proxy.receive(&frame, SESSION_START_MS).expect("receive")
-}
-
-#[test]
-fn the_custodian_admits_no_request_before_session_hello() {
-    let request = OperationRequest::reconstruct(
-        OperationId::from_array([0x70; 16]),
-        ProfileName::CardStatus,
-        400,
-        5_000,
-        CardOperation::ReadIdentity,
-    )
-    .expect("the typed read request is valid");
-    for first in [
-        TypedMessage::OperationRequest(request),
-        TypedMessage::SessionClose(SessionCloseMessage {
-            reason: CloseReason::ServiceWithdrawn,
-        }),
-        TypedMessage::LivenessPing(refineid_rapp::LivenessMessage {
-            challenge: refineid_rapp::PingChallenge::reconstruct([0x72; 32]),
-        }),
-    ] {
-        let expected = first.message_type();
-        match first_message_without_hello(&first) {
-            ReceiveOutcome::ViolationClosed {
-                violation: AuthenticatedViolation::UnexpectedPhase(message_type),
-                notice,
-                ..
-            } => {
-                assert_eq!(message_type, expected);
-                assert!(notice.is_some(), "the protocol_violation close is sealed");
-            }
-            other => panic!("{expected:?} first was admitted: {other:?}"),
-        }
-    }
-    assert!(matches!(
-        first_message_without_hello(&TypedMessage::SessionClose(SessionCloseMessage {
-            reason: CloseReason::PairingRevoked,
-        })),
-        ReceiveOutcome::PeerClosed {
-            reason: CloseReason::PairingRevoked,
-            echo: Some(_),
-        }
-    ));
-}
-
-#[test]
-fn a_second_session_hello_closes_the_session() {
-    let (pair_id, mut requester, proxy, _) = raw_established_channels();
-    let mut proxy = healthy_proxy(pair_id, proxy);
-    greet(&mut requester, &mut proxy);
-    let hello = TypedMessage::SessionHello(SessionHelloMessage {
-        display_name: name(REQUESTER_NAME),
-    });
-    let frame = requester
-        .seal(
-            hello.message_type(),
-            hello.to_wire_body().expect("session.hello encodes"),
-        )
-        .expect("session.hello seals");
-    assert!(matches!(
-        proxy.receive(&frame, SESSION_START_MS).expect("receive"),
-        ReceiveOutcome::ViolationClosed {
-            violation: AuthenticatedViolation::UnexpectedPhase(MessageType::SessionHello),
-            ..
-        }
-    ));
-}
-
-#[test]
-fn unauthenticated_ciphertext_failure_closes_only_session() {
-    let (pair_id, mut sender, receiver, _) = raw_established_channels();
-    let mut receiver = healthy_proxy(pair_id, receiver);
-    let message = TypedMessage::CardStatus(refineid_rapp::CardStatusMessage {
-        card: refineid_rapp::CardPresence::Absent,
-        reader: refineid_rapp::CardReader::Absent,
-    });
-    let valid = sender
-        .seal(
-            message.message_type(),
-            message.to_wire_body().expect("card status encodes"),
-        )
-        .expect("card status encrypts");
-    let mut tampered = valid.as_bytes().to_vec();
-    let last = tampered.last_mut().expect("Noise frame is nonempty");
-    *last ^= 0x01;
-    let tampered = BinaryFrame::reconstruct(tampered).expect("frame remains bounded");
-
-    assert!(matches!(
-        receiver
-            .receive(&tampered, 20_000)
-            .expect("integrity failure has a fail-closed outcome"),
-        ReceiveOutcome::SessionClosed(_)
-    ));
-    assert_eq!(receiver.state().pairing, PairingState::PairedConnected);
-}
-
-#[test]
-fn cpace_bootstrap_pairing_and_fresh_session_interoperate_end_to_end() {
-    let pairing_code = PairingCode::parse("7KX4M9").expect("a valid pairing code");
-
-    let profiles = vec![ProfileName::CardStatus, ProfileName::Authentication];
-    let proxy_offer = PairingOffer::create(
-        OfferId::from_array([0x21; 32]),
-        profiles,
-        &[TransportProfile::Ble, TransportProfile::Stream],
-    )
-    .expect("custodian offer is valid");
-    let bootstrap = proxy_offer.to_cbor().expect("the offer encodes");
-    let Ok(BootstrapAnswer::Offer(requester_offer)) =
-        BootstrapAnswer::from_bootstrap(&bootstrap, TransportProfile::Stream)
-    else {
-        panic!("the stream bootstrap decodes as the offer");
-    };
-    let offer_id = requester_offer.offer_id;
-
-    let offer_hash = requester_offer.offer_hash().expect("offer hash succeeds");
-    let context = standard_pairing_context_v2(
-        &offer_hash,
-        TransportProfile::Stream.name(),
-        TransportProfile::Stream.candidate_id(),
-    )
-    .expect("context succeeds");
-
-    // Phase 1: CPace KC2 3-step mutual confirmation exchange
-    let (initiator, ya) = CpaceKc2Initiator::new(&pairing_code, &context, &offer_id, &[0x33; 64])
-        .expect("alice cpace init succeeds");
-    let step1_frame = encode_kc2_step1_frame(&ya).expect("alice writes step 1 frame");
-
-    let (step2_frame, bob_waiting) = CpaceKc2Responder::process_step1_frame(
-        &pairing_code,
-        &context,
-        &offer_id,
-        &step1_frame,
-        &[0x44; 64],
-    )
-    .expect("bob processes step 1 frame");
-
-    let (step3_frame, alice_secret) = initiator
-        .process_step2_frame(&step2_frame)
-        .expect("alice processes step 2 frame");
-
-    let bob_secret = bob_waiting
-        .process_step3_frame(&step3_frame)
-        .expect("bob processes step 3 frame");
-
-    assert_eq!(alice_secret, bob_secret);
-
-    // Phase 2: Noise XXpsk3 Handshake
-    let mut requester = PairingHandshake::begin(
-        EndpointRole::Requester,
-        requester_offer,
-        refineid_rapp::STREAM_CANDIDATE_ID,
-        generate_pair_key_material().expect("requester key generation succeeds"),
-        &alice_secret,
-    )
-    .expect("requester pairing starts");
-    let mut proxy = PairingHandshake::begin(
-        EndpointRole::Proxy,
-        proxy_offer,
-        refineid_rapp::STREAM_CANDIDATE_ID,
-        generate_pair_key_material().expect("proxy key generation succeeds"),
-        &bob_secret,
-    )
-    .expect("proxy pairing starts");
-
-    let msg1 = requester.write_message().expect("msg1 writes");
-    proxy.read_message(&msg1).expect("msg1 reads");
-
-    let msg2 = proxy.write_message().expect("msg2 writes");
-    requester.read_message(&msg2).expect("msg2 reads");
-
-    let msg3 = requester.write_message().expect("msg3 writes");
-    proxy.read_message(&msg3).expect("msg3 reads");
-
-    assert!(requester.is_complete());
-    assert!(proxy.is_complete());
-
-    // Phase 3: Confirmation
-    let mut requester_confirm = requester.into_confirmation().expect("requester confirms");
-    let mut proxy_confirm = proxy.into_confirmation().expect("proxy confirms");
-
-    let req_hello = requester_confirm
-        .send_hello(
-            name(REQUESTER_NAME),
-            refineid_rapp::DisplayText::reconstruct("macOS".to_owned()).expect("valid platform"),
-        )
-        .expect("requester hello sends");
-    proxy_confirm
-        .receive_hello(&req_hello, 100)
-        .expect("proxy receives hello");
-
-    let proxy_hello = proxy_confirm
-        .send_hello(
-            name(CUSTODIAN_NAME),
-            refineid_rapp::DisplayText::reconstruct("iOS".to_owned()).expect("valid platform"),
-        )
-        .expect("proxy hello sends");
-    requester_confirm
-        .receive_hello(&proxy_hello, 100)
-        .expect("requester receives hello");
-
-    let grants = vec![ProfileName::Authentication];
-    let proxy_confirm_msg = proxy_confirm
-        .send_confirmation(grants.clone())
-        .expect("proxy confirms");
-    requester_confirm
-        .receive_confirmation(&proxy_confirm_msg, 101)
-        .expect("requester receives confirm");
-
-    let req_confirm_msg = requester_confirm
-        .send_confirmation(grants)
-        .expect("requester confirms");
-    proxy_confirm
-        .receive_confirmation(&req_confirm_msg, 101)
-        .expect("proxy receives confirm");
-
-    let (requester_record, mut requester_storage) = requester_confirm
-        .into_storage(200)
-        .expect("requester builds its record");
-    let (proxy_record, mut proxy_storage) = proxy_confirm
-        .into_storage(200)
-        .expect("proxy builds its record");
-    let proxy_stored = proxy_storage.send_stored().expect("proxy confirms storage");
-    requester_storage
-        .receive_stored(&proxy_stored, 201)
-        .expect("requester verifies the proxy's confirmation");
-    let requester_stored = requester_storage
-        .send_stored()
-        .expect("requester confirms storage");
-    proxy_storage
-        .receive_stored(&requester_stored, 201)
-        .expect("proxy verifies the requester's confirmation");
-    let requester_record = requester_storage
-        .into_active()
-        .expect("requester pairing is active")
-        .confirm(requester_record)
-        .expect("the requester's record is confirmed");
-    let proxy_record = proxy_storage
-        .into_active()
-        .expect("proxy pairing is active")
-        .confirm(proxy_record)
-        .expect("the proxy's record is confirmed");
-
-    assert_eq!(requester_record.pair_id(), proxy_record.pair_id());
-
-    // Phase 4: Fresh Session Handshake
-    let mut requester_session = SessionHandshake::begin_requester(
-        &requester_record,
-        TransportProfile::Stream,
-        ExplicitUserIntent::record(),
-    )
-    .expect("explicit requester session starts");
-    let mut proxy_session = SessionHandshake::begin_proxy(&proxy_record, TransportProfile::Stream)
-        .expect("proxy session starts");
-
-    let s_msg1 = requester_session.write_message().expect("KK message one");
-    proxy_session
-        .read_message(&s_msg1)
-        .expect("proxy reads KK message one");
-    let s_msg2 = proxy_session.write_message().expect("KK message two");
-    requester_session
-        .read_message(&s_msg2)
-        .expect("requester reads KK message two");
-    assert!(requester_session.is_complete());
-    assert!(proxy_session.is_complete());
-
-    let requester_session = requester_session
-        .into_authentication()
-        .expect("requester derives session");
-    let proxy_session = proxy_session
-        .into_authentication()
-        .expect("proxy derives session");
-    assert_eq!(requester_session.session_id(), proxy_session.session_id());
 }

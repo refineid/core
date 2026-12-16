@@ -1,7 +1,15 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    CANONICALIZATION_EXCLUSIVE, CANONICALIZATION_EXCLUSIVE_COMMENTS, DigestAlgorithm, FIRST_TOKEN,
+    KIT_FIRST_DAY, KIT_LAST_DAY, KIT_PSS_SALT, KIT_SIGNED_DAY, KIT_SIGNING_TIME, KIT_TSA_SERIAL,
+    NAMESPACE_ASIC, NAMESPACE_DSIG, NAMESPACE_XADES_141, OwnedCert, SIGNATURE_METHOD_RSA_SHA256,
+    SignaturePlan, SignerParameters, TestCurve, TestKey, UNSIGNED_VALUE, ValidationMaterial,
+    WRAP_COLUMN, XadesReadError, base64, certificate_der, container, digest, document,
+    document_with, ecdsa_signer, element, exactly, flipped, judged, kit, kit_certificate, objects,
+    plan, read, redigest, resign, respell, rsa_signer, signatures, signed_document, supported,
+};
 
 /// One malformed signature leaves the others in the same file
 /// readable.
@@ -11,7 +19,7 @@ fn a_malformed_signature_does_not_hide_its_neighbours() {
     let signature = element(&document, "<ds:Signature", "</ds:Signature>");
     let neighbour = signature
         .replace("SIG-1", "SIG-2")
-        .replace(&digest(CERTIFICATE_DER), &base64::encode(b"short"));
+        .replace(&digest(&certificate_der()), &base64::encode(b"short"));
     let file = document.replacen(signature, &format!("{signature}{neighbour}"), 1);
     let container = container(&objects(), &file);
     let read = signatures(&container).expect("the file reads");
@@ -311,7 +319,7 @@ fn duplicate_singleton_dsig_and_xades_elements_are_refused() {
         &format!("{signed_info}{second_signed_info}"),
         1,
     );
-    assert_ne!(dup_signed_info, document);
+    assert!(dup_signed_info != document);
     let container_si = container(&objects(), &dup_signed_info);
     let sigs_si = signatures(&container_si).expect("XML container parses");
     let [sig_si] = exactly(&sigs_si, "one signature");
@@ -323,7 +331,7 @@ fn duplicate_singleton_dsig_and_xades_elements_are_refused() {
     // Duplicate <ds:DigestValue> inside a <ds:Reference> is rejected.
     let digest_value = element(&document, "<ds:DigestValue", "</ds:DigestValue>").to_owned();
     let dup_digest = document.replacen(&digest_value, &format!("{digest_value}{digest_value}"), 1);
-    assert_ne!(dup_digest, document);
+    assert!(dup_digest != document);
     let container_dv = container(&objects(), &dup_digest);
     let sigs_dv = signatures(&container_dv).expect("XML container parses");
     let [sig_dv] = exactly(&sigs_dv, "one signature");

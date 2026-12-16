@@ -1,7 +1,33 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    ARCHIVE_TIMESTAMP_WITHOUT_EVIDENCE, ArchiveTimestampRefusal, BaselineLevel,
+    DEFAULT_TIMESTAMP_AUTHORITY, DateTime, DigestAlgorithm, DocumentRequest, Format, MaterialError,
+    MaterialPath, NO_ARCHIVE_TIMESTAMP, NO_SIGNATURE_TIMESTAMP, OwnedCert, PathBuf, PinRole,
+    SIGNATURE_TIMESTAMP_WITHOUT_EVIDENCE, SignErrorKind, SignSlot, TestResult,
+    TimestampEvidenceError, ValidationMaterial, VerifiedTimestampToken,
+    authenticate_archive_timestamp_with, check, check_true, embedded_timestamp_path,
+    merge_material, pades_request, reported_timestamp_tokens, request_token,
+    require_archive_path_covered, require_live_timestamp_time, root_ecc_der, root_rsa_der,
+    sample_report, self_anchored_token_fixture, self_issued_tsa_der, timestamp_validation_material,
+};
+
+const TWO_TIMESTAMPS: usize = 2;
+const THREE_TIMESTAMPS: usize = 3;
+const OCSP_FIRST_BYTE: u8 = 2;
+const CRL_FIRST_BYTE: u8 = 3;
+const CERT_SECOND_BYTE: u8 = 4;
+const OCSP_SECOND_BYTE: u8 = 5;
+const CRL_SECOND_BYTE: u8 = 6;
+const EXCHANGE_START_SECS: u64 = 1_700_000_000;
+const EXCHANGE_END_SECS: u64 = 1_700_000_030;
+const LOWER_TOLERANCE_SECS: u64 = 1_699_999_700;
+const UPPER_TOLERANCE_SECS: u64 = 1_700_000_330;
+const TOO_EARLY_SECS: u64 = 1_699_999_699;
+const TOO_LATE_SECS: u64 = 1_700_000_331;
+const MIN_TSA_CHAIN_LEN: usize = 2;
+const SHA256_LEN: usize = 32;
 
 /// A release build signs every format at `B-LTA` and refuses any
 /// lower request before the card is asked.
@@ -18,12 +44,8 @@ fn a_release_build_signs_every_format_only_at_lta() -> TestResult {
         format,
         archive: true,
         long_term: true,
-        signer_anchors: vec![
-            include_bytes!("../../../test-vectors/dvv-gov-root-ca-g3-ecc.der").to_vec(),
-        ],
-        timestamp_anchors: vec![
-            include_bytes!("../../../test-vectors/dvv-gov-root-ca-g3-ecc.der").to_vec(),
-        ],
+        signer_anchors: vec![root_ecc_der()],
+        timestamp_anchors: vec![root_ecc_der()],
         timestamp_authorities: vec!["https://tsa.example/qualified".to_owned()],
         ..pades_request()
     };
@@ -64,13 +86,13 @@ fn a_release_build_signs_every_format_only_at_lta() -> TestResult {
 #[test]
 fn successful_archive_timestamp_is_included_in_reported_token_count() -> TestResult {
     check(
-        &reported_timestamp_tokens(2, true),
-        &3_usize,
+        &reported_timestamp_tokens(TWO_TIMESTAMPS, true),
+        &THREE_TIMESTAMPS,
         "two signature timestamps and one archive timestamp",
     )?;
     check(
-        &reported_timestamp_tokens(2, false),
-        &2_usize,
+        &reported_timestamp_tokens(TWO_TIMESTAMPS, false),
+        &TWO_TIMESTAMPS,
         "signature timestamps without archive",
     )
 }
@@ -78,7 +100,8 @@ fn successful_archive_timestamp_is_included_in_reported_token_count() -> TestRes
 #[test]
 fn embedded_path_terminates_at_approved_timestamp_anchor() -> TestResult {
     let token = self_anchored_token_fixture()?;
-    let anchors = [SELF_ISSUED_TSA_DER];
+    let self_issued = self_issued_tsa_der();
+    let anchors = [self_issued.as_slice()];
     let path = embedded_timestamp_path(&token, &anchors)?;
     check(
         &path,
@@ -99,13 +122,18 @@ fn embedded_path_terminates_at_approved_timestamp_anchor() -> TestResult {
 #[test]
 fn sectigo_timestamp_path_runs_to_approved_anchor() -> TestResult {
     const SECTIGO_TEST_VALIDITY_INSTANT: u64 = 1_700_000_000;
-    let signer_der =
-        include_bytes!("../../../test-vectors/sectigo-qualified-tsa-signer-3.der").to_vec();
-    let ca_der = include_bytes!("../../../test-vectors/sectigo-qualified-tsa-ca-r35.der").to_vec();
-    let root_der = SELF_ISSUED_TSA_DER;
+    let signer_der = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-vectors/sectigo-qualified-tsa-signer-3.der"
+    ))?;
+    let ca_der = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-vectors/sectigo-qualified-tsa-ca-r35.der"
+    ))?;
+    let root_der = self_issued_tsa_der();
     let signer = OwnedCert::from_der(&signer_der)?;
     let ca = OwnedCert::from_der(&ca_der)?;
-    let root = OwnedCert::from_der(root_der)?;
+    let root = OwnedCert::from_der(&root_der)?;
     let generated_at = DateTime::from_unix_duration(core::time::Duration::from_secs(
         SECTIGO_TEST_VALIDITY_INSTANT,
     ))?;
@@ -127,8 +155,8 @@ fn sectigo_timestamp_path_runs_to_approved_anchor() -> TestResult {
         generated_at,
     );
     check(
-        &embedded_timestamp_path(&token, &[root_der])?,
-        &vec![signer_der, ca_der, root_der.to_vec()],
+        &embedded_timestamp_path(&token, &[root_der.as_slice()])?,
+        &vec![signer_der, ca_der, root_der],
         "with the root approved as anchor, the path reaches the root",
     )
 }
@@ -140,7 +168,8 @@ fn archive_rejects_a_token_without_current_complete_evidence() -> TestResult {
         certificates: vec![token.signer_certificate().as_der().to_vec()],
         ..ValidationMaterial::default()
     };
-    let anchors = [SELF_ISSUED_TSA_DER];
+    let self_issued = self_issued_tsa_der();
+    let anchors = [self_issued.as_slice()];
     let unavailable =
         MaterialError::Revocation("current validation evidence unavailable".to_owned());
     let error = authenticate_archive_timestamp_with(
@@ -187,23 +216,23 @@ fn archive_path_must_be_frozen_in_the_covered_lt_store() -> TestResult {
 fn validation_material_merge_deduplicates_each_der_collection() -> TestResult {
     let mut material = ValidationMaterial {
         certificates: vec![vec![1]],
-        ocsp_responses: vec![vec![2]],
-        crls: vec![vec![3]],
+        ocsp_responses: vec![vec![OCSP_FIRST_BYTE]],
+        crls: vec![vec![CRL_FIRST_BYTE]],
     };
     merge_material(
         &mut material,
         ValidationMaterial {
-            certificates: vec![vec![1], vec![4]],
-            ocsp_responses: vec![vec![2], vec![5]],
-            crls: vec![vec![3], vec![6]],
+            certificates: vec![vec![1], vec![CERT_SECOND_BYTE]],
+            ocsp_responses: vec![vec![OCSP_FIRST_BYTE], vec![OCSP_SECOND_BYTE]],
+            crls: vec![vec![CRL_FIRST_BYTE], vec![CRL_SECOND_BYTE]],
         },
     );
     check(
         &material,
         &ValidationMaterial {
-            certificates: vec![vec![1], vec![4]],
-            ocsp_responses: vec![vec![2], vec![5]],
-            crls: vec![vec![3], vec![6]],
+            certificates: vec![vec![1], vec![CERT_SECOND_BYTE]],
+            ocsp_responses: vec![vec![OCSP_FIRST_BYTE], vec![OCSP_SECOND_BYTE]],
+            crls: vec![vec![CRL_FIRST_BYTE], vec![CRL_SECOND_BYTE]],
         },
         "merged material",
     )
@@ -212,8 +241,9 @@ fn validation_material_merge_deduplicates_each_der_collection() -> TestResult {
 #[test]
 fn live_timestamp_time_is_bounded_by_the_exchange() -> TestResult {
     let requested_at =
-        DateTime::from_unix_duration(core::time::Duration::from_secs(1_700_000_000))?;
-    let received_at = DateTime::from_unix_duration(core::time::Duration::from_secs(1_700_000_030))?;
+        DateTime::from_unix_duration(core::time::Duration::from_secs(EXCHANGE_START_SECS))?;
+    let received_at =
+        DateTime::from_unix_duration(core::time::Duration::from_secs(EXCHANGE_END_SECS))?;
     let signer = self_anchored_token_fixture()?.signer_certificate().clone();
     let token_at = |seconds| -> Result<VerifiedTimestampToken, Box<dyn core::error::Error>> {
         Ok(VerifiedTimestampToken::from_parts_for_test(
@@ -224,14 +254,14 @@ fn live_timestamp_time_is_bounded_by_the_exchange() -> TestResult {
         ))
     };
 
-    require_live_timestamp_time(&token_at(1_699_999_700)?, requested_at, received_at)?;
-    require_live_timestamp_time(&token_at(1_700_000_330)?, requested_at, received_at)?;
+    require_live_timestamp_time(&token_at(LOWER_TOLERANCE_SECS)?, requested_at, received_at)?;
+    require_live_timestamp_time(&token_at(UPPER_TOLERANCE_SECS)?, requested_at, received_at)?;
     check_true(
-        require_live_timestamp_time(&token_at(1_699_999_699)?, requested_at, received_at).is_err(),
+        require_live_timestamp_time(&token_at(TOO_EARLY_SECS)?, requested_at, received_at).is_err(),
         "materially backdated token rejected",
     )?;
     check_true(
-        require_live_timestamp_time(&token_at(1_700_000_331)?, requested_at, received_at).is_err(),
+        require_live_timestamp_time(&token_at(TOO_LATE_SECS)?, requested_at, received_at).is_err(),
         "future token rejected",
     )
 }
@@ -253,10 +283,11 @@ fn live_sectigo_timestamp_response_verifies_directly() -> TestResult {
         "timestamp signer certificate authenticated",
     )?;
     check_true(
-        token.embedded_certificates().len() >= 2,
+        token.embedded_certificates().len() >= MIN_TSA_CHAIN_LEN,
         "timestamp signer chain retained",
     )?;
-    let anchors = [SELF_ISSUED_TSA_DER];
+    let self_issued = self_issued_tsa_der();
+    let anchors = [self_issued.as_slice()];
     let path = embedded_timestamp_path(&token, &anchors)?;
     check_true(!path.is_empty(), "timestamp path verified")?;
     let material = timestamp_validation_material(&token, &anchors)?;
@@ -269,8 +300,9 @@ fn live_sectigo_timestamp_response_verifies_directly() -> TestResult {
 #[test]
 #[ignore = "needs live timestamp authorities and revocation services"]
 fn live_qualified_timestamp_and_lt_evidence_probe() -> TestResult {
-    let digest = [0_u8; 32];
-    let anchors = [SELF_ISSUED_TSA_DER];
+    let digest = [0_u8; SHA256_LEN];
+    let self_issued = self_issued_tsa_der();
+    let anchors = [self_issued.as_slice()];
     let mut successes = 0_usize;
     let mut failures = Vec::new();
     for url in [DEFAULT_TIMESTAMP_AUTHORITY] {
@@ -352,10 +384,7 @@ fn io_error_display_includes_path() -> TestResult {
 fn sign_report_display_renders_all_present_fields() -> TestResult {
     // Pull a real CommonName off a fixture certificate rather than
     // constructing one (the field is private to lib-core).
-    let cert = OwnedCert::from_der(
-        include_bytes!("../../../test-vectors/dvv-gov-root-ca-g3-rsa.der").as_slice(),
-    )
-    .map_err(|e| format!("parse fixture: {e}"))?;
+    let cert = OwnedCert::from_der(&root_rsa_der()).map_err(|e| format!("parse fixture: {e}"))?;
     let cn = cert.view().subject.common_name();
     check_true(cn.is_some(), "fixture has a CN")?;
 
@@ -383,7 +412,7 @@ fn sign_report_display_renders_all_present_fields() -> TestResult {
 #[test]
 fn sign_report_labels_timestamp_tokens_without_calling_them_authorities() -> TestResult {
     let mut report = sample_report(None);
-    report.timestamps = 2;
+    report.timestamps = TWO_TIMESTAMPS;
     let rendered = report.to_string();
     check_true(
         rendered.contains("timestamp tokens obtained: 2"),

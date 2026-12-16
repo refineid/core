@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::super::txt::AnnouncementCandidate;
-use super::*;
+use super::{
+    DiscoveryKey, DiscoveryRecord, DiscoveryRecordError, PairId, ROUTING_NONCE_SIZE,
+    ROUTING_REPLAY_WINDOW, RandomUnavailable, RoutingKey, RoutingReplayCache, SessionRouting,
+    TransportProfile, X25519_KEY_SIZE, route_session,
+};
 
 const FIRST_PRIVATE: u8 = 0x11;
 const SECOND_PRIVATE: u8 = 0x22;

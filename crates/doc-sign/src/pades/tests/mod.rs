@@ -29,8 +29,20 @@ mod part_2;
 
 mod part_3;
 
-const CERTIFICATE_DER: &[u8] =
-    include_bytes!("../../../test-vectors/fineid-intermediate-01-citizen-g4e.der");
+const XREF_TYPE_COMPRESSED: u8 = 2;
+const OBJ_STM_OBJECT_NUMBER: u16 = 4;
+const XREF_ROW_BYTES: usize = 5;
+const ZLIB_COMPRESSION_LEVEL: u8 = 6;
+const PNG_FILTER_UP: u8 = 2;
+const FRAGMENT_SCAN_OBJECT_LIMIT: u32 = 32;
+
+fn certificate_der() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-vectors/fineid-intermediate-01-citizen-g4e.der"
+    ))
+    .expect("read fineid intermediate test vector")
+}
 
 /// A minimal but structurally complete PDF: catalog, page tree, one
 /// page, a classic cross-reference table and a trailer.
@@ -110,10 +122,7 @@ fn stream_pdf(encoded: bool) -> Vec<u8> {
     let mut header = String::new();
     let mut contents = String::new();
     for (index, body) in bodies.iter().enumerate() {
-        let _ignored = core::fmt::Write::write_fmt(
-            &mut header,
-            format_args!("{} {} ", index + 1, contents.len()),
-        );
+        header.push_str(&format!("{} {} ", index + 1, contents.len()));
         contents.push_str(body);
         contents.push('\n');
     }
@@ -132,10 +141,10 @@ fn stream_pdf(encoded: bool) -> Vec<u8> {
     );
     let xref_at = pdf.len();
     // One row per object: type, two offset bytes, two more bytes.
-    let mut rows: Vec<u8> = vec![0, 0, 0, 0, 0];
+    let mut rows: Vec<u8> = vec![0; XREF_ROW_BYTES];
     for position in 0..bodies.len() {
-        rows.push(2);
-        rows.extend_from_slice(&4_u16.to_be_bytes());
+        rows.push(XREF_TYPE_COMPRESSED);
+        rows.extend_from_slice(&OBJ_STM_OBJECT_NUMBER.to_be_bytes());
         rows.extend_from_slice(
             &u16::try_from(position)
                 .expect("small fixture")
@@ -148,7 +157,10 @@ fn stream_pdf(encoded: bool) -> Vec<u8> {
         rows.extend_from_slice(&0_u16.to_be_bytes());
     }
     let parameters = if encoded {
-        rows = miniz_oxide::deflate::compress_to_vec_zlib(&up_predicted(&rows, 5), 6);
+        rows = miniz_oxide::deflate::compress_to_vec_zlib(
+            &up_predicted(&rows, XREF_ROW_BYTES),
+            ZLIB_COMPRESSION_LEVEL,
+        );
         " /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 5 >>"
     } else {
         ""
@@ -171,7 +183,7 @@ fn up_predicted(rows: &[u8], columns: usize) -> Vec<u8> {
     let mut out = Vec::new();
     let mut above = vec![0_u8; columns];
     for row in rows.chunks_exact(columns) {
-        out.push(2);
+        out.push(PNG_FILTER_UP);
         for (column, byte) in row.iter().enumerate() {
             out.push(byte.wrapping_sub(above[column]));
         }
@@ -201,7 +213,7 @@ fn classic_table_sized(subsections: &[(usize, usize, usize)], size: usize) -> Ve
 
 fn fragment_index(pdf: &[u8]) -> PdfIndex<'_> {
     let mut objects = HashMap::new();
-    for number in 1..32 {
+    for number in 1..FRAGMENT_SCAN_OBJECT_LIMIT {
         let header = format!("{number} 0 obj");
         if let Some(offset) = last_object_header(pdf, header.as_bytes()) {
             objects.insert(

@@ -15,8 +15,20 @@ mod part_1;
 
 mod part_2;
 
-const CERTIFICATE_DER: &[u8] =
-    include_bytes!("../../../test-vectors/fineid-intermediate-01-citizen-g4e.der");
+const SIGNING_YEAR: u16 = 2026;
+const SIGNING_MONTH: u8 = 8;
+const SIGNING_DAY: u8 = 3;
+const SIGNING_HOUR: u8 = 12;
+const SIGNING_MINUTE: u8 = 34;
+const SIGNING_SECOND: u8 = 56;
+
+fn certificate_der() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-vectors/fineid-intermediate-01-citizen-g4e.der"
+    ))
+    .expect("read fineid intermediate test vector")
+}
 
 /// The smallest thing `pades::prepare` accepts, so the format can
 /// be exercised without a fixture file.
@@ -54,12 +66,12 @@ fn signer<'a>(certificate: &'a Certificate<'a>) -> SignerParameters<'a> {
         digest_algorithm: DigestAlgorithm::Sha256,
         signature_algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
         signing_time: Some(SigningTime {
-            year: 2026,
-            month: 8,
-            day: 3,
-            hour: 12,
-            minute: 34,
-            second: 56,
+            year: SIGNING_YEAR,
+            month: SIGNING_MONTH,
+            day: SIGNING_DAY,
+            hour: SIGNING_HOUR,
+            minute: SIGNING_MINUTE,
+            second: SIGNING_SECOND,
         }),
     }
 }

@@ -22,12 +22,14 @@ fn offer(id: u8) -> PairingOffer {
 const NOW_MS: u64 = 10_000;
 /// A custodian's busy wait.
 const RETRY_AFTER_MS: u64 = 400;
+const SECOND_OFFER_ID_BYTE: u8 = 2;
 
 fn open_at(ledger: &mut PairingCandidates<&'static str>, now_ms: u64) -> &'static str {
     match ledger.next_endpoint(now_ms).expect("no connection is open") {
-        NextEndpoint::Open(endpoint) => endpoint,
-        other => panic!("an endpoint is left to open now, got {other:?}"),
+        NextEndpoint::Open(endpoint) => Some(endpoint),
+        _ => None,
     }
+    .expect("an endpoint is left to open now")
 }
 
 fn open(ledger: &mut PairingCandidates<&'static str>) -> &'static str {
@@ -43,7 +45,9 @@ fn a_refusal_moves_on_to_the_custodian_that_shows_the_code() {
     ledger.begin_try(&offer(1)).expect("first offer");
     assert_eq!(ledger.closed(), Ok(NextCandidate::Try));
     assert_eq!(open(&mut ledger), "iphone");
-    ledger.begin_try(&offer(2)).expect("second offer");
+    ledger
+        .begin_try(&offer(SECOND_OFFER_ID_BYTE))
+        .expect("second offer");
     assert_eq!(ledger.accepted(), Ok(()));
     assert_eq!(ledger.next_endpoint(NOW_MS), Err(CandidateError::Settled));
 }
@@ -57,7 +61,9 @@ fn the_code_is_refused_only_after_every_custodian_refused_it() {
     ledger.begin_try(&offer(1)).expect("first offer");
     assert_eq!(ledger.closed(), Ok(NextCandidate::Try));
     open(&mut ledger);
-    ledger.begin_try(&offer(2)).expect("second offer");
+    ledger
+        .begin_try(&offer(SECOND_OFFER_ID_BYTE))
+        .expect("second offer");
     assert_eq!(ledger.closed(), Ok(NextCandidate::NotAccepted));
     ledger.found("late");
     assert_eq!(ledger.next_endpoint(NOW_MS), Err(CandidateError::Settled));
@@ -107,7 +113,7 @@ fn one_pairing_connection_at_a_time() {
         Err(CandidateError::ConnectionOpen)
     );
     assert_eq!(
-        ledger.begin_try(&offer(2)),
+        ledger.begin_try(&offer(SECOND_OFFER_ID_BYTE)),
         Err(CandidateError::NoConnection)
     );
 }
@@ -164,7 +170,7 @@ fn a_busy_endpoint_is_reopened_after_the_others_and_after_its_wait() {
     );
     assert_eq!(open_at(&mut ledger, NOW_MS + RETRY_AFTER_MS), "busy");
     ledger
-        .begin_try(&offer(2))
+        .begin_try(&offer(SECOND_OFFER_ID_BYTE))
         .expect("the busy custodian's offer");
     assert_eq!(ledger.accepted(), Ok(()));
 }

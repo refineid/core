@@ -1,7 +1,13 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    CKA_ID, CKF_USER_PIN_COUNT_LOW, CKR_OK, CkBytePtr, CkRv, CkSessionHandle, CkUlong, CkUlongPtr,
+    CkVersion, FUNCTION_LIST, KeyGate, PHONE_ANSWERS_AFTER, PHONE_SIGNATURE_BYTE, PhoneScript,
+    PinRetries, PinStatus, SCHEDULING_SLACK, c_sign, describe_template, granted_waits,
+    installed_module, padded_field, phone_cert_der, phone_offer, phone_requests,
+    phone_slot_present, script_phone, test_pair_id, token_info_value, ulong_of,
+};
 
 /// The diagnostic rendering of a find template names each
 /// attribute type and its value length; the value bytes themselves
@@ -26,11 +32,14 @@ fn describe_template_of_an_empty_template_is_empty() {
 
 #[test]
 fn versions_are_calver_and_v240() {
+    const PKCS11_MAJOR_VERSION: u8 = 2;
+    const PKCS11_MINOR_VERSION: u8 = 40;
+
     assert_eq!(
         FUNCTION_LIST.version,
         CkVersion {
-            major: 2,
-            minor: 40
+            major: PKCS11_MAJOR_VERSION,
+            minor: PKCS11_MINOR_VERSION
         }
     );
 }
@@ -66,15 +75,20 @@ fn login_on_a_remote_slot_reads_no_pin() {
     use crate::slot_kind::{PAIR_ID_SIZE, RemoteSlotId};
     use crate::state::{ModuleState, SlotRecord};
 
+    const ABSENT_SLOT_ID: crate::ck::CkSlotId = 2;
+    const NEXT_SLOT_ID: crate::ck::CkSlotId = 3;
+
     let pair_id = RemoteSlotId::parse(&"a5".repeat(PAIR_ID_SIZE)).expect("valid pair id");
     let present = SlotRecord::remote_for_test(1, pair_id, "Alpha Phone", "alpha-desk", true);
-    let absent = SlotRecord::remote_for_test(2, pair_id, "Alpha Phone", "alpha-desk", false);
-    let mut state = ModuleState::from_parts_for_test(vec![present, absent], 3);
+    let absent =
+        SlotRecord::remote_for_test(ABSENT_SLOT_ID, pair_id, "Alpha Phone", "alpha-desk", false);
+    let mut state = ModuleState::from_parts_for_test(vec![present, absent], NEXT_SLOT_ID);
     let with_token = state.open_session(1, CKF_SERIAL_SESSION);
-    let without_token = state.open_session(2, CKF_SERIAL_SESSION);
+    let without_token = state.open_session(ABSENT_SLOT_ID, CKF_SERIAL_SESSION);
     let _module = installed_module(state);
+    let cert_der = phone_cert_der();
     script_phone(PhoneScript {
-        offer: Some(phone_offer(Some(PHONE_CERT_DER))),
+        offer: Some(phone_offer(Some(&cert_der))),
         ..PhoneScript::default()
     });
 
@@ -113,8 +127,13 @@ fn the_token_flags_follow_the_key_gate() {
         CKF_LOGIN_REQUIRED, CKF_PROTECTED_AUTHENTICATION_PATH, CKF_TOKEN_INITIALIZED,
         CKF_USER_PIN_INITIALIZED, CKF_WRITE_PROTECTED,
     };
+    const FINNISH_PRISTINE_RETRIES: u8 = 5;
+    const CUSTOM_PIN_MIN_LEN: u8 = 5;
+    const CUSTOM_PIN_MAX_LEN: u8 = 8;
+
     let pristine = PinStatus::Remaining(
-        PinRetries::from_nibble(5).expect("test retry count fits the status-word nibble"),
+        PinRetries::from_nibble(FINNISH_PRISTINE_RETRIES)
+            .expect("test retry count fits the status-word nibble"),
     );
     let phone = token_info_value(
         "REMOTE-a5a5a5a5",
@@ -132,7 +151,7 @@ fn the_token_flags_follow_the_key_gate() {
     );
     assert_eq!(phone.label, padded_field(super::super::TOKEN_LABEL_PHONE));
     let card = token_info_value("TEST123", pristine, KeyGate::Login, None, None);
-    assert_ne!(card.flags & CKF_LOGIN_REQUIRED, 0);
+    assert!(card.flags & CKF_LOGIN_REQUIRED != 0);
     assert_eq!(card.flags & CKF_PROTECTED_AUTHENTICATION_PATH, 0);
     assert_eq!(card.label, padded_field(super::super::TOKEN_LABEL_IDENTIFY));
     assert_eq!(card.label, padded_field("PIN1"));
@@ -142,7 +161,9 @@ fn the_token_flags_follow_the_key_gate() {
         PinRetries::from_nibble(estonian_limit)
             .expect("test retry count fits the status-word nibble"),
     );
-    let custom_range = refineid_auth::PasswordLengthRange::new(5, 8).expect("valid range");
+    let custom_range =
+        refineid_auth::PasswordLengthRange::new(CUSTOM_PIN_MIN_LEN, CUSTOM_PIN_MAX_LEN)
+            .expect("valid range");
     let estonian = token_info_value(
         "TEST123",
         estonian_pin,
@@ -155,8 +176,8 @@ fn the_token_flags_follow_the_key_gate() {
         padded_field(super::super::TOKEN_MODEL_ESTONIAN)
     );
     assert_eq!(estonian.flags & CKF_USER_PIN_COUNT_LOW, 0);
-    assert_eq!(estonian.ul_min_pin_len, 5);
-    assert_eq!(estonian.ul_max_pin_len, 8);
+    assert_eq!(estonian.ul_min_pin_len, CkUlong::from(CUSTOM_PIN_MIN_LEN));
+    assert_eq!(estonian.ul_max_pin_len, CkUlong::from(CUSTOM_PIN_MAX_LEN));
 }
 
 /// A phone-served token signs in a public session and in a user
@@ -174,18 +195,19 @@ fn a_remote_slot_signs_with_or_without_login() {
     use crate::state::{ModuleState, SlotRecord};
     use crate::token::ObjectKind;
 
+    const NEXT_SLOT_ID: crate::ck::CkSlotId = 2;
+
     let pair_id = RemoteSlotId::parse(&"a5".repeat(PAIR_ID_SIZE)).expect("valid pair id");
     let slot = SlotRecord::remote_for_test(1, pair_id, "Alpha Phone", "alpha-desk", true);
-    let mut state = ModuleState::from_parts_for_test(vec![slot], 2);
-    let token = state.raise_remote_token_for_test(
-        1,
-        &crate::remote::SessionCertificate::new(PHONE_CERT_DER.to_vec()),
-    );
+    let mut state = ModuleState::from_parts_for_test(vec![slot], NEXT_SLOT_ID);
+    let cert_der = phone_cert_der();
+    let token = state
+        .raise_remote_token_for_test(1, &crate::remote::SessionCertificate::new(cert_der.clone()));
     let key = token.handle(ObjectKind::PrivateKey);
     let session = state.open_session(1, CKF_SERIAL_SESSION);
     let _module = installed_module(state);
     script_phone(PhoneScript {
-        offer: Some(phone_offer(Some(PHONE_CERT_DER))),
+        offer: Some(phone_offer(Some(&cert_der))),
         ..PhoneScript::default()
     });
 
@@ -229,7 +251,7 @@ fn a_remote_slot_signs_with_or_without_login() {
     let mut class = CKO_PRIVATE_KEY;
     let mut find = CkAttribute {
         attr_type: CKA_CLASS,
-        p_value: core::ptr::addr_of_mut!(class).cast(),
+        p_value: (&raw mut class).cast(),
         ul_value_len: ulong_of(core::mem::size_of_val(&class)),
     };
     assert_eq!(
@@ -250,7 +272,7 @@ fn a_remote_slot_signs_with_or_without_login() {
     let mut private: CkBbool = CK_TRUE;
     let mut read = CkAttribute {
         attr_type: CKA_PRIVATE,
-        p_value: core::ptr::addr_of_mut!(private).cast(),
+        p_value: (&raw mut private).cast(),
         ul_value_len: ulong_of(core::mem::size_of_val(&private)),
     };
     assert_eq!(
@@ -294,11 +316,14 @@ fn a_handshake_without_a_slot_listing_raises_the_phone_token_within_the_bound() 
     use crate::remote::REMOTE_WAKE_WAIT;
     use crate::state::{ModuleState, SlotRecord};
 
+    const NEXT_SLOT_ID: crate::ck::CkSlotId = 2;
+
     let slot = SlotRecord::remote_for_test(1, test_pair_id(), "Alpha Phone", "alpha-desk", false);
-    let _module = installed_module(ModuleState::from_parts_for_test(vec![slot], 2));
+    let _module = installed_module(ModuleState::from_parts_for_test(vec![slot], NEXT_SLOT_ID));
+    let cert_der = phone_cert_der();
     script_phone(PhoneScript {
         offer: Some(phone_offer(None)),
-        answer: Some((PHONE_ANSWERS_AFTER, phone_offer(Some(PHONE_CERT_DER)))),
+        answer: Some((PHONE_ANSWERS_AFTER, phone_offer(Some(&cert_der)))),
         ..PhoneScript::default()
     });
     let started = std::time::Instant::now();
@@ -331,7 +356,7 @@ fn a_handshake_without_a_slot_listing_raises_the_phone_token_within_the_bound() 
     let mut class = CKO_CERTIFICATE;
     let mut find = CkAttribute {
         attr_type: CKA_CLASS,
-        p_value: core::ptr::addr_of_mut!(class).cast(),
+        p_value: (&raw mut class).cast(),
         ul_value_len: ulong_of(core::mem::size_of_val(&class)),
     };
     assert_eq!(
@@ -348,8 +373,8 @@ fn a_handshake_without_a_slot_listing_raises_the_phone_token_within_the_bound() 
         unsafe { super::super::c_find_objects_final(session) },
         CKR_OK
     );
-    assert_ne!(count, 0, "the certificate is found");
-    let mut der = vec![0_u8; PHONE_CERT_DER.len()];
+    assert!(count != 0, "the certificate is found");
+    let mut der = vec![0_u8; cert_der.len()];
     let mut read = CkAttribute {
         attr_type: CKA_VALUE,
         p_value: der.as_mut_ptr().cast(),
@@ -359,7 +384,7 @@ fn a_handshake_without_a_slot_listing_raises_the_phone_token_within_the_bound() 
         unsafe { super::super::c_get_attribute_value(session, found, &mut read, 1) },
         CKR_OK
     );
-    assert_eq!(der, PHONE_CERT_DER, "the certificate the phone confirmed");
+    assert_eq!(der, cert_der, "the certificate the phone confirmed");
 
     assert!(started.elapsed() < REMOTE_WAKE_WAIT);
     let granted = granted_waits();
@@ -377,8 +402,10 @@ fn an_absent_phone_holds_one_call_and_that_one_within_the_bound() {
     use crate::remote::REMOTE_WAKE_WAIT;
     use crate::state::{ModuleState, SlotRecord};
 
+    const NEXT_SLOT_ID: crate::ck::CkSlotId = 2;
+
     let slot = SlotRecord::remote_for_test(1, test_pair_id(), "Alpha Phone", "alpha-desk", false);
-    let _module = installed_module(ModuleState::from_parts_for_test(vec![slot], 2));
+    let _module = installed_module(ModuleState::from_parts_for_test(vec![slot], NEXT_SLOT_ID));
     script_phone(PhoneScript {
         offer: Some(phone_offer(None)),
         ..PhoneScript::default()

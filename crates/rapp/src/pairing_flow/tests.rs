@@ -3,8 +3,8 @@
 
 use super::{PairingConfirmation, PairingError, PairingHandshake, PairingStorage};
 use crate::{
-    BootstrapAnswer, EndpointRole, OfferId, PairId, PairingOffer, PairingSecret, ProfileName,
-    STREAM_CANDIDATE_ID, TransportProfile, generate_pair_key_material,
+    BootstrapAnswer, EndpointRole, OFFER_ID_SIZE, OfferId, PAIR_ID_SIZE, PairId, PairingOffer,
+    PairingSecret, ProfileName, STREAM_CANDIDATE_ID, TransportProfile, generate_pair_key_material,
 };
 
 fn display_name(text: &str) -> crate::DisplayName {
@@ -21,22 +21,25 @@ const FOREIGN_PAIR_ID_BYTE: u8 = b'x';
 const CONFIRMATION_AT_MS: u64 = 100;
 /// Platform time recorded as the record's creation.
 const CREATED_AT_MS: u64 = 200;
+/// Pairing secret length in bytes.
+const PAIRING_SECRET_SIZE: usize = 32;
 
 fn confirmed_pair() -> (PairingConfirmation, PairingConfirmation) {
     let profiles = vec![ProfileName::Authentication];
     let proxy_offer = PairingOffer::create(
-        OfferId::from_array([OFFER_ID_BYTE; 32]),
+        OfferId::from_array([OFFER_ID_BYTE; OFFER_ID_SIZE]),
         profiles,
         &[TransportProfile::Stream],
     )
     .expect("the offer fixture is valid");
     let bootstrap = proxy_offer.to_cbor().expect("the offer encodes");
-    let Ok(BootstrapAnswer::Offer(offer)) =
-        BootstrapAnswer::from_bootstrap(&bootstrap, TransportProfile::Stream)
-    else {
-        panic!("the bootstrap decodes as the offer");
-    };
-    let pairing_secret = PairingSecret::from_random_bytes([PAIRING_SECRET_BYTE; 32]);
+    let offer = match BootstrapAnswer::from_bootstrap(&bootstrap, TransportProfile::Stream) {
+        Ok(BootstrapAnswer::Offer(offer)) => Some(offer),
+        _ => None,
+    }
+    .expect("the bootstrap decodes as the offer");
+    let pairing_secret =
+        PairingSecret::from_random_bytes([PAIRING_SECRET_BYTE; PAIRING_SECRET_SIZE]);
     let mut requester = PairingHandshake::begin(
         EndpointRole::Requester,
         offer,
@@ -152,7 +155,7 @@ fn an_active_pairing_confirms_only_its_own_record() {
     let (other_record, _) = other_requester
         .into_storage(CREATED_AT_MS)
         .expect("another pairing's record");
-    assert_ne!(other_record.pair_id(), requester_record.pair_id());
+    assert!(other_record.pair_id() != requester_record.pair_id());
     let active = requester.into_active().expect("active");
     assert!(matches!(
         active.confirm(other_record),
@@ -187,7 +190,7 @@ fn a_pairing_without_the_local_confirmation_is_not_active() {
 fn a_confirmation_naming_another_pairing_is_a_violation() {
     let (mut requester, mut proxy) = storages();
     let foreign = proxy
-        .send_stored_as(PairId::from_array([FOREIGN_PAIR_ID_BYTE; 16]))
+        .send_stored_as(PairId::from_array([FOREIGN_PAIR_ID_BYTE; PAIR_ID_SIZE]))
         .expect("the frame seals");
     assert!(matches!(
         requester.receive_stored(&foreign, CONFIRMATION_AT_MS),

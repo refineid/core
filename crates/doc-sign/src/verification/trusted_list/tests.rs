@@ -27,35 +27,21 @@ use crate::xades::{
 use refineid_cms::x509::{DateTime, OwnedCert};
 use refineid_digest::Sha256;
 
-/// Where the synthetic national list is published.
 const NATIONAL_LOCATION: &str = "https://trusted-list.example/national.xml";
-/// Where a national list nobody serves is published.
 const UNSERVED_LOCATION: &str = "https://trusted-list.example/unserved.xml";
-/// Where the human-readable form of the national list is published.
 const NATIONAL_PDF_LOCATION: &str = "https://trusted-list.example/national.pdf";
-/// A location that is not an HTTP URL.
 const UNFETCHABLE_LOCATION: &str = "ldap://trusted-list.example/national";
-/// The territory of the list of the lists.
 const EU: &str = "EU";
-/// The territory of the national list.
 const TERRITORY: &str = "XX";
-/// The territory of the list nobody serves.
 const UNSERVED_TERRITORY: &str = "XY";
-/// The territory of the list at an unfetchable location.
 const UNFETCHABLE_TERRITORY: &str = "XZ";
 /// The scheme operator of the list of the lists.
 const LOTL_OPERATOR: &str = "Synthetic Commission";
-/// The scheme operator of the national list.
 const NATIONAL_OPERATOR: &str = "Synthetic Supervisory Body";
-/// The listed provider.
 const PROVIDER: &str = "Synthetic Trust Service Provider";
-/// The listed certificate service.
 const CA: &str = "Synthetic Listed Qualified CA";
-/// The listed time-stamping service.
 const TSU: &str = "Synthetic Listed Time Stamping Unit";
-/// The signer the listed CA issues.
 const SIGNER: &str = "Synthetic Signer";
-/// A service type no anchor is taken from.
 const OTHER_TYPE: &str = "http://uri.etsi.org/TrstSvc/Svctype/QESValidation/Q";
 /// The media type of a machine-processable list.
 const MIME_XML: &str = "application/vnd.etsi.tsl+xml";
@@ -302,15 +288,23 @@ fn stamp(time: DateTime) -> String {
     )
 }
 
-/// The identifier of `status`.
+const LOTL_POINTER_COUNT: usize = 5;
+const NATIONAL_LIST_POINTER_COUNT: usize = 3;
+const NATIONAL_SERVICE_COUNT: usize = 3;
+const OTHER_SERVICE_INDEX: usize = 2;
+const NO_LOCATION_NATIONAL_INDEX: usize = 2;
+const CACHED_LIST_COUNT: usize = 2;
+const ANCHORED_SERVICE_COUNT: usize = 2;
+
 fn status_uri(status: ServiceStatus) -> String {
     let name = match status {
-        ServiceStatus::Granted => "granted",
-        ServiceStatus::Withdrawn => "withdrawn",
-        ServiceStatus::UnderSupervision => "undersupervision",
-        ServiceStatus::Accredited => "accredited",
-        _ => unreachable!("the fixtures use four statuses"),
-    };
+        ServiceStatus::Granted => Some("granted"),
+        ServiceStatus::Withdrawn => Some("withdrawn"),
+        ServiceStatus::UnderSupervision => Some("undersupervision"),
+        ServiceStatus::Accredited => Some("accredited"),
+        _ => None,
+    }
+    .expect("the fixtures use four statuses");
     format!("{}{name}", super::STATUS_PREFIX)
 }
 
@@ -606,23 +600,23 @@ fn a_synthetic_list_of_the_lists_reads_with_its_national_list() {
     assert_eq!(lotl.issued_at(), day(ISSUED));
     assert_eq!(lotl.next_update(), Some(day(NEXT_UPDATE)));
     assert_eq!(lotl.signer().as_der(), world.lotl.as_slice());
-    assert_eq!(lotl.pointers().len(), 5);
+    assert_eq!(lotl.pointers().len(), LOTL_POINTER_COUNT);
     assert_eq!(
         lotl.pointers()
             .iter()
             .filter(|pointer| pointer.names_national_list())
             .count(),
-        3,
+        NATIONAL_LIST_POINTER_COUNT,
         "the pointers to the list itself and to the PDF are not followed"
     );
 
     let national = lists.national();
-    assert_eq!(national.len(), 3);
+    assert_eq!(national.len(), NATIONAL_LIST_POINTER_COUNT);
     let list = national[0].outcome().expect("the national list reads");
     assert_eq!(national[0].territory(), TERRITORY);
     assert_eq!(list.list_type(), ListType::EuGeneric);
     assert_eq!(list.operator(), NATIONAL_OPERATOR);
-    assert_eq!(list.services().len(), 3);
+    assert_eq!(list.services().len(), NATIONAL_SERVICE_COUNT);
     let ca = &list.services()[0];
     assert_eq!(ca.provider(), PROVIDER);
     assert_eq!(ca.name(), CA);
@@ -633,19 +627,26 @@ fn a_synthetic_list_of_the_lists_reads_with_its_national_list() {
     assert_eq!(ca.history()[0].status(), ServiceStatus::UnderSupervision);
     assert_eq!(ca.certificates()[0].as_der(), world.ca.as_slice());
     assert_eq!(
-        *list.services()[2].service_type(),
+        *list.services()[OTHER_SERVICE_INDEX].service_type(),
         ServiceType::Other(OTHER_TYPE.to_owned())
     );
     assert_eq!(national[1].outcome(), Err(ListFailure::NotFetched));
     assert_eq!(national[1].territory(), UNSERVED_TERRITORY);
-    assert_eq!(national[2].outcome(), Err(ListFailure::NoLocation));
-    assert!(national[2].location().is_none());
+    assert_eq!(
+        national[NO_LOCATION_NATIONAL_INDEX].outcome(),
+        Err(ListFailure::NoLocation)
+    );
+    assert!(national[NO_LOCATION_NATIONAL_INDEX].location().is_none());
 
     assert_eq!(lists.fetched_at(), day(FETCHED));
     assert_eq!(lists.valid_until(), Some(day(NEXT_UPDATE)));
     assert!(!lists.is_stale(day(FETCHED)));
 
-    assert_eq!(cache.len(), 2, "one record per list that read");
+    assert_eq!(
+        cache.len(),
+        CACHED_LIST_COUNT,
+        "one record per list that read"
+    );
     assert_eq!(cache[0].location().to_string(), LOTL_LOCATION);
     assert_eq!(cache[0].next_update(), Some(day(NEXT_UPDATE)));
     assert_eq!(cache[1].location().to_string(), NATIONAL_LOCATION);
@@ -659,9 +660,7 @@ fn granted_periods_follow_the_status_history() {
     let world = World::new();
     let (lists, _cache) = world.lists();
     let list = lists.national()[0].outcome().expect("reads");
-    let [ca, tsu, other] = list.services() else {
-        panic!("three services");
-    };
+    let [ca, tsu, other] = crate::verification::exactly(list.services(), "three services");
     assert_eq!(
         ca.granted_periods(),
         vec![GrantedPeriod::new(day(GRANTED), None).expect("a period")],
@@ -680,7 +679,7 @@ fn granted_periods_follow_the_status_history() {
     let anchors = listed_anchors(&lists);
     assert_eq!(
         anchors.anchors().len(),
-        2,
+        ANCHORED_SERVICE_COUNT,
         "the two granted services anchor and nothing else does"
     );
     assert_eq!(anchors.fetched_at(), Some(day(FETCHED)));
@@ -814,7 +813,7 @@ fn a_changed_list_fails_its_signature() {
     let withdrawn = status_uri(ServiceStatus::Withdrawn);
     let granted = status_uri(ServiceStatus::Granted);
     let tampered = signed.replacen(&granted, &withdrawn, 1);
-    assert_ne!(tampered, signed);
+    assert!(tampered != signed);
     let national = OwnedCert::from_der(&world.national).expect("parses");
     assert_eq!(
         TrustedList::read(tampered.into_bytes(), core::slice::from_ref(&national)).err(),
@@ -837,7 +836,7 @@ fn a_stale_list_still_anchors_and_says_so() {
     let anchors = listed_anchors(&lists);
     assert_eq!(
         anchors.anchors().len(),
-        2,
+        ANCHORED_SERVICE_COUNT,
         "anchors from a stale list still count"
     );
     assert_eq!(anchors.lists_valid_until(), Some(day(NEXT_UPDATE)));
@@ -923,9 +922,7 @@ fn a_certificate_this_core_does_not_read_is_counted_and_anchors_nothing() {
     );
     let national = OwnedCert::from_der(&world.national).expect("parses");
     let list = TrustedList::read(world.signed_national(&services), &[national]).expect("reads");
-    let [ca, tsu] = list.services() else {
-        panic!("two services");
-    };
+    let [ca, tsu] = crate::verification::exactly(list.services(), "two services");
     assert!(ca.certificates().is_empty());
     assert_eq!(ca.unreadable_certificates(), 1);
     assert_eq!(tsu.unreadable_certificates(), 0);
@@ -1036,7 +1033,7 @@ fn of_statuses_at_one_instant_the_most_recent_counts() {
 fn edited_national(world: &World, edit: impl Fn(&str) -> String) -> Vec<u8> {
     let signed = String::from_utf8(world.signed_national(&world.services())).expect("UTF-8");
     let edited = edit(&signed);
-    assert_ne!(edited, signed);
+    assert!(edited != signed);
     edited.into_bytes()
 }
 

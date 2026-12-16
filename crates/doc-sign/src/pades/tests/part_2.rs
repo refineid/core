@@ -1,7 +1,35 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    DEFAULT_SIGNATURE_CAPACITY, DataObject, DigestAlgorithm, Format, MAX_FIELD_NAME_BYTES,
+    MAX_PDF_VALUE_DEPTH, PdfDictionary, PdfError, PdfIndex, SignatureAlgorithm, SignatureMetadata,
+    SignerParameters, ValidationMaterial, append_validation_store, certificate_der,
+    existing_field_names, fragment_index, minimal_pdf, object_body, pdf_with_existing_field,
+    pdf_with_indirect_dss_store, plan_document, prepare, prepare_document_timestamp,
+    validation_object_bodies,
+};
+
+const RSA_3072_SIG_LEN: usize = 384;
+const EXPECTED_TWO_OBJECTS: usize = 2;
+const ARCHIVE_TS_CAPACITY: usize = 128;
+const SMALL_PLACEHOLDER_CAPACITY: usize = 32;
+const SECOND_SIG_BYTE: u8 = 2;
+const FIRST_TS_BYTE: u8 = 3;
+const SECOND_TS_BYTE: u8 = 4;
+const RAW_PDF_STRING_BYTE: u8 = 233;
+const DSS_OBJECT_NUMBER: u32 = 4;
+const STANDARD_TEST_CAPACITY: usize = 1024;
+const HEX_CHARS_PER_BYTE: usize = 2;
+const HEX_BRACKET_OVERHEAD: usize = 2;
+const MEDIUM_TEST_CAPACITY: usize = 4096;
+const TINY_TEST_CAPACITY: usize = 16;
+const OVERSIZED_SIG_LEN: usize = 32;
+const SAMPLE_SIG_BYTE: u8 = 0xAB;
+const SAMPLE_SIG_LEN: usize = 100;
+const HEX_PREFIX_END_OFFSET: usize = 5;
+const FIRST_PAGE_OBJECT_NUMBER: u32 = 3;
+const LAST_PAGE_OBJECT_NUMBER: u32 = 4;
 
 /// LT evidence is written after the signature and before the
 /// document timestamp. The archive timestamp must therefore cover
@@ -18,7 +46,8 @@ fn lt_evidence_precedes_and_is_covered_by_the_archive_timestamp() {
     const SIGNER_STATUS: &[u8] = b"SIGNER-OCSP-RESPONSE";
     const TSA_STATUS: &[u8] = b"TSA-OCSP-RESPONSE";
 
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let cert_der = certificate_der();
+    let certificate = crate::test_support::parse_certificate_for_test(&cert_der);
     let parameters = SignerParameters {
         certificate: &certificate,
         digest_algorithm: DigestAlgorithm::Sha256,
@@ -42,7 +71,12 @@ fn lt_evidence_precedes_and_is_covered_by_the_archive_timestamp() {
         &SignatureMetadata::default(),
     )
     .expect("PAdES plan")
-    .finish(&parameters, &[b'S'; 384], &[signature_timestamp], &material)
+    .finish(
+        &parameters,
+        &[b'S'; RSA_3072_SIG_LEN],
+        &[signature_timestamp],
+        &material,
+    )
     .expect("PAdES-LT document");
 
     let certificate_objects = validation_object_bodies(&signed_lt, b"Certs");
@@ -54,10 +88,10 @@ fn lt_evidence_precedes_and_is_covered_by_the_archive_timestamp() {
                 .any(|window| window == expected)
         })
     };
-    assert_eq!(certificate_objects.len(), 2);
+    assert_eq!(certificate_objects.len(), EXPECTED_TWO_OBJECTS);
     assert!(carries(&certificate_objects, SIGNER_CHAIN_CERTIFICATE));
     assert!(carries(&certificate_objects, TSA_CERTIFICATE));
-    assert_eq!(status_objects.len(), 2);
+    assert_eq!(status_objects.len(), EXPECTED_TWO_OBJECTS);
     assert!(carries(&status_objects, SIGNER_STATUS));
     assert!(carries(&status_objects, TSA_STATUS));
 
@@ -75,8 +109,8 @@ fn lt_evidence_precedes_and_is_covered_by_the_archive_timestamp() {
         })
         .expect("end of DSS object");
 
-    let archive =
-        prepare_document_timestamp(&signed_lt, 128).expect("archive timestamp placeholder");
+    let archive = prepare_document_timestamp(&signed_lt, ARCHIVE_TS_CAPACITY)
+        .expect("archive timestamp placeholder");
     let [first_start, first_length, second_start, second_length] = archive.byte_range;
     assert_eq!(first_start, 0);
     assert!(
@@ -119,22 +153,33 @@ fn lt_evidence_precedes_and_is_covered_by_the_archive_timestamp() {
 /// dictionary.
 #[test]
 fn repeated_signatures_and_timestamps_have_unique_field_names() {
-    let first_signature = prepare(&minimal_pdf(), &SignatureMetadata::default(), 32)
-        .expect("first signature prepares");
+    let first_signature = prepare(
+        &minimal_pdf(),
+        &SignatureMetadata::default(),
+        SMALL_PLACEHOLDER_CAPACITY,
+    )
+    .expect("first signature prepares");
     let once_signed = first_signature.finish(&[1]).expect("first signature fits");
-    let second_signature = prepare(&once_signed, &SignatureMetadata::default(), 32)
-        .expect("second signature prepares");
+    let second_signature = prepare(
+        &once_signed,
+        &SignatureMetadata::default(),
+        SMALL_PLACEHOLDER_CAPACITY,
+    )
+    .expect("second signature prepares");
     let twice_signed = second_signature
-        .finish(&[2])
+        .finish(&[SECOND_SIG_BYTE])
         .expect("second signature fits");
 
-    let first_timestamp =
-        prepare_document_timestamp(&twice_signed, 32).expect("first timestamp prepares");
-    let once_timestamped = first_timestamp.finish(&[3]).expect("first timestamp fits");
+    let first_timestamp = prepare_document_timestamp(&twice_signed, SMALL_PLACEHOLDER_CAPACITY)
+        .expect("first timestamp prepares");
+    let once_timestamped = first_timestamp
+        .finish(&[FIRST_TS_BYTE])
+        .expect("first timestamp fits");
     let second_timestamp =
-        prepare_document_timestamp(&once_timestamped, 32).expect("second timestamp prepares");
+        prepare_document_timestamp(&once_timestamped, SMALL_PLACEHOLDER_CAPACITY)
+            .expect("second timestamp prepares");
     let finished = second_timestamp
-        .finish(&[4])
+        .finish(&[SECOND_TS_BYTE])
         .expect("second timestamp fits");
     let text = String::from_utf8_lossy(&finished);
 
@@ -158,9 +203,13 @@ fn a_preexisting_field_name_collision_is_disambiguated() {
     for (existing, timestamp) in [("Signature5", false), ("Timestamp5", true)] {
         let pdf = pdf_with_existing_field(existing);
         let placeholder = if timestamp {
-            prepare_document_timestamp(&pdf, 32)
+            prepare_document_timestamp(&pdf, SMALL_PLACEHOLDER_CAPACITY)
         } else {
-            prepare(&pdf, &SignatureMetadata::default(), 32)
+            prepare(
+                &pdf,
+                &SignatureMetadata::default(),
+                SMALL_PLACEHOLDER_CAPACITY,
+            )
         }
         .expect("field-name collision is resolved");
         let text = String::from_utf8_lossy(&placeholder.document);
@@ -217,7 +266,7 @@ fn dss_merge_is_token_aware_deduplicated_and_retains_extensions() {
         .position(|window| window == marker)
         .expect("raw marker")
         .saturating_add(b"raw-".len());
-    store[raw_at] = 233;
+    store[raw_at] = RAW_PDF_STRING_BYTE;
     let original = pdf_with_indirect_dss_store(store);
 
     let updated = append_validation_store(
@@ -228,7 +277,9 @@ fn dss_merge_is_token_aware_deduplicated_and_retains_extensions() {
     )
     .expect("validation store appends");
     let index = PdfIndex::parse(&updated).expect("updated PDF indexes");
-    let latest_store = index.object_body(4).expect("DSS object is reissued");
+    let latest_store = index
+        .object_body(DSS_OBJECT_NUMBER)
+        .expect("DSS object is reissued");
     let text = String::from_utf8_lossy(&latest_store);
 
     assert!(
@@ -257,7 +308,7 @@ fn dss_merge_is_token_aware_deduplicated_and_retains_extensions() {
     );
     assert!(text.contains("/Extension 10 0 R"));
     assert!(
-        latest_store.contains(&233),
+        latest_store.contains(&RAW_PDF_STRING_BYTE),
         "raw PDF string byte is retained"
     );
     assert_eq!(
@@ -297,7 +348,11 @@ fn retained_pdf_values_have_a_nesting_limit() {
 #[test]
 fn refuses_what_is_not_a_pdf() {
     assert!(matches!(
-        prepare(b"not a pdf", &SignatureMetadata::default(), 1024),
+        prepare(
+            b"not a pdf",
+            &SignatureMetadata::default(),
+            STANDARD_TEST_CAPACITY
+        ),
         Err(PdfError::NotAPdf)
     ));
 }
@@ -326,14 +381,19 @@ fn byte_range_covers_everything_except_the_signature() {
     // Nothing outside the two spans except the hole itself.
     assert_eq!(
         document.len() - (len1 + len2),
-        DEFAULT_SIGNATURE_CAPACITY * 2 + 2
+        DEFAULT_SIGNATURE_CAPACITY * HEX_CHARS_PER_BYTE + HEX_BRACKET_OVERHEAD
     );
 }
 
 #[test]
 fn the_original_bytes_are_untouched() {
     let original = minimal_pdf();
-    let placeholder = prepare(&original, &SignatureMetadata::default(), 4096).expect("prepares");
+    let placeholder = prepare(
+        &original,
+        &SignatureMetadata::default(),
+        MEDIUM_TEST_CAPACITY,
+    )
+    .expect("prepares");
     assert_eq!(
         &placeholder.document[..original.len()],
         original.as_slice(),
@@ -343,26 +403,40 @@ fn the_original_bytes_are_untouched() {
 
 #[test]
 fn a_signature_that_does_not_fit_is_refused() {
-    let placeholder = prepare(&minimal_pdf(), &SignatureMetadata::default(), 16).expect("prepares");
+    let placeholder = prepare(
+        &minimal_pdf(),
+        &SignatureMetadata::default(),
+        TINY_TEST_CAPACITY,
+    )
+    .expect("prepares");
     assert_eq!(
-        placeholder.finish(&[0_u8; 32]),
+        placeholder.finish(&[0_u8; OVERSIZED_SIG_LEN]),
         Err(PdfError::SignatureTooLarge {
-            needed: 32,
-            capacity: 16
+            needed: u32::try_from(OVERSIZED_SIG_LEN).expect("u32"),
+            capacity: u32::try_from(TINY_TEST_CAPACITY).expect("u32"),
         })
     );
 }
 
 #[test]
 fn finishing_moves_nothing() {
-    let placeholder =
-        prepare(&minimal_pdf(), &SignatureMetadata::default(), 4096).expect("prepares");
+    let placeholder = prepare(
+        &minimal_pdf(),
+        &SignatureMetadata::default(),
+        MEDIUM_TEST_CAPACITY,
+    )
+    .expect("prepares");
     let before = placeholder.document.len();
     let contents_open = placeholder.contents_open;
-    let signed = placeholder.finish(&[0xAB_u8; 100]).expect("fits");
+    let signed = placeholder
+        .finish(&[SAMPLE_SIG_BYTE; SAMPLE_SIG_LEN])
+        .expect("fits");
     assert_eq!(signed.len(), before, "splicing must not resize the file");
     assert_eq!(signed[contents_open], b'<');
-    assert_eq!(&signed[contents_open + 1..contents_open + 5], b"ABAB");
+    assert_eq!(
+        &signed[contents_open + 1..contents_open + HEX_PREFIX_END_OFFSET],
+        b"ABAB"
+    );
 }
 
 #[test]
@@ -371,7 +445,7 @@ fn metadata_strings_are_escaped() {
         reason: Some("a (parenthesised) reason".to_owned()),
         ..SignatureMetadata::default()
     };
-    let placeholder = prepare(&minimal_pdf(), &metadata, 1024).expect("prepares");
+    let placeholder = prepare(&minimal_pdf(), &metadata, STANDARD_TEST_CAPACITY).expect("prepares");
     let text = String::from_utf8_lossy(&placeholder.document);
     assert!(
         text.contains(r"/Reason (a \(parenthesised\) reason)"),
@@ -392,8 +466,14 @@ fn the_page_tree_walk_reads_kids_through_the_grammar() {
 4 0 obj\n<< /Type /Page /Parent 2 0 R /Kidsx [7 0 R] >>\nendobj\n";
     let index = fragment_index(pdf);
     let catalog = object_body(pdf, 1).expect("catalog");
-    assert_eq!(super::super::first_page_number(&index, &catalog), Ok(3));
-    assert_eq!(super::super::last_page_number(&index, &catalog), Ok(4));
+    assert_eq!(
+        super::super::first_page_number(&index, &catalog),
+        Ok(FIRST_PAGE_OBJECT_NUMBER)
+    );
+    assert_eq!(
+        super::super::last_page_number(&index, &catalog),
+        Ok(LAST_PAGE_OBJECT_NUMBER)
+    );
 }
 
 /// `/ID` is carried forward only when it is the trailer's own key:

@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{CredentialInputError, PinEntryError, PinRole, PinSource, PromptedPin};
 
 /// A synthetic PIN in the shape every PIN role accepts.
 const SYNTHETIC_PIN: &[u8] = b"123456";
@@ -37,7 +37,12 @@ fn a_forgotten_pin_is_asked_again() {
     assert!(source.pin(PinRole::Pin2).is_ok());
     source.forget();
     assert!(source.pin(PinRole::Pin2).is_ok());
-    assert_eq!(asked.get(), 2, "asked again after the card refused it");
+    const EXPECTED_PROMPTS_AFTER_FORGET: usize = 2;
+    assert_eq!(
+        asked.get(),
+        EXPECTED_PROMPTS_AFTER_FORGET,
+        "asked again after the card refused it"
+    );
 }
 
 #[test]
@@ -69,12 +74,13 @@ fn a_held_pin_is_never_given_for_the_other_role() {
 
 #[test]
 fn a_failed_or_invalid_prompt_is_not_remembered() {
+    const INVALID_PIN_ATTEMPT: usize = 2;
     let mut attempts = 0;
     let mut source = PromptedPin::new(move |_role| {
         attempts += 1;
         match attempts {
             1 => Err(PinEntryError::Cancelled),
-            2 => Ok(b"12".to_vec()),
+            INVALID_PIN_ATTEMPT => Ok(b"12".to_vec()),
             _ => Ok(SYNTHETIC_PIN.to_vec()),
         }
     });

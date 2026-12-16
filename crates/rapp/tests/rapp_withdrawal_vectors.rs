@@ -8,15 +8,16 @@
     reason = "integration test helpers panic on setup failure"
 )]
 
+use std::{fs, path::PathBuf};
+
 use refineid_rapp::{
     AnnouncementCandidate, CloseReason, InstanceName, PairId, SessionCloseMessage, TypedMessage,
-    WireValue, WithdrawalKey, WithdrawnRecord, encode_deterministic_cbor, noise::x25519_public_key,
-    withdrawal_counter,
+    WireValue, WithdrawalKey, WithdrawnRecord, X25519_KEY_SIZE, encode_deterministic_cbor,
+    noise::x25519_public_key, withdrawal_counter,
 };
 use serde::Deserialize;
 
-const CORPUS: &str =
-    include_str!("../../../Documentation/protocols/vectors/rapp-withdrawal-v26.11.8.json");
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-withdrawal-v26.11.8.json";
 
 #[derive(Deserialize)]
 struct Corpus {
@@ -95,7 +96,9 @@ struct CloseVector {
 }
 
 fn corpus() -> Corpus {
-    serde_json::from_str(CORPUS).expect("withdrawal corpus parses")
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(CORPUS_REL_PATH);
+    let raw = fs::read_to_string(path).expect("read withdrawal corpus");
+    serde_json::from_str(&raw).expect("withdrawal corpus parses")
 }
 
 fn array<const N: usize>(text: &str) -> [u8; N] {
@@ -111,8 +114,8 @@ fn pair_id(text: &str) -> PairId {
 
 /// The custodian's and the requester's keys for `pair`.
 fn keys(vector: &KeyVector, pair: &str) -> (WithdrawalKey, WithdrawalKey) {
-    let custodian: [u8; 32] = array(&vector.custodian_static_private_hex);
-    let requester: [u8; 32] = array(&vector.requester_static_private_hex);
+    let custodian: [u8; X25519_KEY_SIZE] = array(&vector.custodian_static_private_hex);
+    let requester: [u8; X25519_KEY_SIZE] = array(&vector.requester_static_private_hex);
     (
         WithdrawalKey::from_parts(pair_id(pair), &custodian, &x25519_public_key(&requester))
             .expect("custodian key"),
@@ -134,8 +137,8 @@ fn pairs(txt: &[(String, String)]) -> Vec<(&str, &str)> {
 #[test]
 fn static_keys_match_the_corpus() {
     for vector in corpus().withdrawal_key {
-        let custodian: [u8; 32] = array(&vector.custodian_static_private_hex);
-        let requester: [u8; 32] = array(&vector.requester_static_private_hex);
+        let custodian: [u8; X25519_KEY_SIZE] = array(&vector.custodian_static_private_hex);
+        let requester: [u8; X25519_KEY_SIZE] = array(&vector.requester_static_private_hex);
         assert_eq!(
             hex::encode(x25519_public_key(&custodian)),
             vector.custodian_static_public_hex,

@@ -1,7 +1,15 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-pub(super) use super::*;
+pub(super) use super::{
+    ChainAnchor, ChainStart, Collection, CrlReason, EvidenceProvider, MAX_DEPTH, MaterialError,
+    NoncePolicy, StatusEvidence, ValidationMaterial, WalkGuard, bounded_certificate_addresses,
+    check_crl_times, check_ocsp_times, check_path_reachable, collect_chains_seeded_with,
+    collect_chains_with, ocsp, validate_direct_issuer_for_path, validate_issuing_certificate,
+    verify_chain_with,
+};
+
+pub(super) use crate::uri::Uri;
 
 pub(super) use crate::oids;
 
@@ -11,25 +19,70 @@ pub(super) use core::cell::Cell;
 
 pub(super) use refineid_cms::oid::{Oid, known};
 
+pub(super) use refineid_cms::x509::{Certificate, DateTime, OwnedCert};
+
+use std::sync::OnceLock;
+
 mod part_1;
 
 mod part_2;
 
 /// A real directly verified path: this intermediate is signed by
 /// the G3 ECC root below.
-const DVV_INTERMEDIATE_DER: &[u8] =
-    include_bytes!("../../../test-vectors/fineid-intermediate-01-citizen-g4e.der");
+const DVV_INTERMEDIATE_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/test-vectors/fineid-intermediate-01-citizen-g4e.der"
+);
+const DVV_ROOT_ECC_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/test-vectors/dvv-gov-root-ca-g3-ecc.der"
+);
+const DVV_ROOT_RSA_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/test-vectors/dvv-gov-root-ca-g3-rsa.der"
+);
+const APED_OCSP_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/test-vectors/aped-ocsp-response.der"
+);
 
-const DVV_ROOT_ECC_DER: &[u8] = include_bytes!("../../../test-vectors/dvv-gov-root-ca-g3-ecc.der");
+fn dvv_intermediate_der() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| std::fs::read(DVV_INTERMEDIATE_PATH).expect("read DVV intermediate"))
+}
 
-const DVV_ROOT_RSA_DER: &[u8] = include_bytes!("../../../test-vectors/dvv-gov-root-ca-g3-rsa.der");
+fn dvv_root_ecc_der() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| std::fs::read(DVV_ROOT_ECC_PATH).expect("read DVV ECC root"))
+}
 
-const APED_OCSP_DER: &[u8] = include_bytes!("../../../test-vectors/aped-ocsp-response.der");
+fn dvv_root_rsa_der() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| std::fs::read(DVV_ROOT_RSA_PATH).expect("read DVV RSA root"))
+}
+
+fn aped_ocsp_der() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| std::fs::read(APED_OCSP_PATH).expect("read APED OCSP fixture"))
+}
 
 const TEST_STATUS: &[u8] = b"authenticated-status-test-sentinel";
 
+const REFERENCE_YEAR: u16 = 2026;
+const REFERENCE_MONTH: u8 = 8;
+const REFERENCE_DAY: u8 = 4;
+const REFERENCE_HOUR: u8 = 12;
+
 fn reference_time() -> Result<DateTime, Box<dyn core::error::Error>> {
-    DateTime::new(2026, 8, 4, 12, 0, 0).map_err(Into::into)
+    DateTime::new(
+        REFERENCE_YEAR,
+        REFERENCE_MONTH,
+        REFERENCE_DAY,
+        REFERENCE_HOUR,
+        0,
+        0,
+    )
+    .map_err(Into::into)
 }
 
 fn start<'a>(

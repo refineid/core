@@ -72,11 +72,11 @@ fn check_magic_numbers(root: &Path) -> Result<(), String> {
 
     let mut all_violations = Vec::new();
     for entry in WalkDir::new(root).into_iter().filter_entry(|entry| {
-        is_source_tree_entry(root, entry) && !is_policy_exempt_path(root, entry.path())
+        is_source_tree_entry(root, entry) && !is_fully_exempt_subtree(root, entry.path())
     }) {
         let entry = entry.map_err(|error| format!("cannot walk source tree: {error}"))?;
         reject_source_tree_symlink(&entry)?;
-        if !entry.file_type().is_file() {
+        if !entry.file_type().is_file() || is_policy_exempt_path(root, entry.path()) {
             continue;
         }
         let bytes = fs::read(entry.path())
@@ -284,22 +284,72 @@ const FUZZ_GENERATED_PATHS: &[&str] = &[
 /// - `Documentation/protocols`: Protocol specification documents.
 ///
 /// Remove an entry when its subtree is brought under policy or replaced.
-const POLICY_EXEMPT_SUBTREES: &[&str] = &[
+const POLICY_EXEMPT_SUBTREES: &[&str] = &["Documentation/protocols"];
+
+/// Subtrees whose production files remain temporarily exempt while their
+/// test files are strictly enforced under the numeric and source-indirection
+/// policy.
+const POLICY_EXEMPT_PROD_ONLY_SUBTREES: &[&str] = &[
     "crates/ccid",
     "crates/doc-sign",
     "crates/pcsc",
     "crates/pkcs11",
     "crates/rapp",
-    "Documentation/protocols",
 ];
 
-fn is_policy_exempt_path(root: &Path, path: &Path) -> bool {
+fn is_test_source_path(relative: &Path) -> bool {
+    if let Some(name) = relative.file_name().and_then(OsStr::to_str)
+        && (matches!(
+            name,
+            "tests.rs"
+                | "test.rs"
+                | "interop.rs"
+                | "fixtures.rs"
+                | "testkit.rs"
+                | "test_support.rs"
+                | "test_util.rs"
+        ) || name.ends_with("_tests.rs")
+            || name.ends_with("_test.rs")
+            || name.ends_with("_interop.rs"))
+    {
+        return true;
+    }
+    relative
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .filter_map(|component| match component {
+            std::path::Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .any(|part| {
+            part == "tests"
+                || part == "authorization_tests"
+                || part.ends_with("_tests")
+                || part.ends_with("_interop")
+        })
+}
+
+fn is_fully_exempt_subtree(root: &Path, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
     POLICY_EXEMPT_SUBTREES
         .iter()
         .any(|subtree| relative.starts_with(subtree))
+}
+
+fn is_policy_exempt_path(root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    if is_fully_exempt_subtree(root, path) {
+        return true;
+    }
+    !is_test_source_path(relative)
+        && POLICY_EXEMPT_PROD_ONLY_SUBTREES
+            .iter()
+            .any(|subtree| relative.starts_with(subtree))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -943,7 +993,7 @@ fn is_trusted_qualified_path(path: &syn::Path, trusted: &[&[&str]]) -> bool {
 
 fn is_trusted_inert_attribute(path: &syn::Path) -> bool {
     [
-        "allow", "cfg", "doc", "expect", "must_use", "no_main", "test",
+        "allow", "cfg", "doc", "expect", "ignore", "must_use", "no_main", "serde", "test",
     ]
     .iter()
     .any(|name| path_is_ident(path, name))
@@ -963,6 +1013,7 @@ fn is_trusted_derive(path: &syn::Path) -> bool {
             | "Copy"
             | "Debug"
             | "Default"
+            | "Deserialize"
             | "Eq"
             | "Hash"
             | "PartialEq"

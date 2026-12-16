@@ -1,7 +1,11 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    CardPresence, CardReader, CardStatusMessage, CertificateFingerprint, CloseReason,
+    RappBridgeActionKind, RappCardReader, RappCloseReason, RappProgressEvent, RequesterDispatch,
+    requester_dispatch,
+};
 use crate::ProgressEvent;
 
 #[test]

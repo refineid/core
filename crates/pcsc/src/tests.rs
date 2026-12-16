@@ -13,6 +13,28 @@ use refineid_apdu::{
     ApduClass, CommandHeader, CredentialBody, CredentialCommand, UnvalidatedCredentialBlock,
 };
 
+/// Synthetic response payload bytes for a single-exchange test.
+const SINGLE_RESPONSE_PAYLOAD: &[u8] = &[0x01, 0x02];
+/// ISO 7816-4 success status word bytes (`90 00`).
+const SW_SUCCESS_HI: u8 = 0x90;
+const SW_SUCCESS_LO: u8 = 0x00;
+/// ISO 7816-4 `SELECT` case-1 command APDU (`00 A4 00 00`).
+const SELECT_CASE1_APDU: &[u8] = &[0x00, 0xA4, 0x00, 0x00];
+/// ISO 7816-4 `GET RESPONSE` case-1 command APDU (`00 C0 00 00`).
+const GET_RESPONSE_CASE1_APDU: &[u8] = &[0x00, 0xC0, 0x00, 0x00];
+/// Synthetic first-chunk response byte for `61xx` chaining tests.
+const CHAIN_BYTE_0: u8 = 0xAA;
+/// Synthetic second-chunk response bytes for `61xx` chaining tests.
+const CHAIN_BYTE_1: u8 = 0xBB;
+const CHAIN_BYTE_2: u8 = 0xCC;
+/// Remaining bytes advertised in `61 02` chaining responses.
+const CHAIN_REMAINING_BYTES: u8 = 0x02;
+/// Expected number of APDUs sent in a two-step exchange (`61xx` or `6Cxx`).
+const TWO_APDU_EXCHANGES: usize = 2;
+/// Short case-4 `PSO` APDU (`00 2A 90 A0 02 AA BB 00`) and its T=0 case-3 form.
+const SHORT_CASE4_APDU: &[u8] = &[0x00, 0x2A, 0x90, 0xA0, 0x02, 0xAA, 0xBB, 0x00];
+const SHORT_CASE3_APDU: &[u8] = &[0x00, 0x2A, 0x90, 0xA0, 0x02, 0xAA, 0xBB];
+
 /// Le the scripted card asks for in its `6Cxx` answer.
 const CORRECTED_LE: u8 = 0x05;
 /// Le the scripted `GET RESPONSE` starts with.
@@ -64,41 +86,52 @@ impl T0Transmitter for ScriptedCard {
     }
 }
 
+fn expect_response(outcome: TransportOutcome) -> refineid_apdu::ResponseApdu {
+    match outcome {
+        TransportOutcome::Response(resp) => Some(resp),
+        _ => None,
+    }
+    .expect("expected response outcome")
+}
+
 #[test]
 fn single_exchange_returns_response() {
-    let mut card = ScriptedCard::new(vec![Step::Reply(vec![0x01, 0x02, 0x90, 0x00])]);
-    let outcome = run_t0_exchange(&mut card, &[0x00, 0xA4, 0x00, 0x00]).expect("exchange succeeds");
-    match outcome {
-        TransportOutcome::Response(resp) => {
-            assert_eq!(resp.body, vec![0x01, 0x02]);
-            assert_eq!(resp.sw1, 0x90);
-            assert_eq!(resp.sw2, 0x00);
-        }
-        other => panic!("expected response, got {other:?}"),
-    }
+    let mut reply = SINGLE_RESPONSE_PAYLOAD.to_vec();
+    reply.extend_from_slice(&[SW_SUCCESS_HI, SW_SUCCESS_LO]);
+    let mut card = ScriptedCard::new(vec![Step::Reply(reply)]);
+    let outcome = run_t0_exchange(&mut card, SELECT_CASE1_APDU).expect("exchange succeeds");
+    let resp = expect_response(outcome);
+    assert_eq!(resp.body, SINGLE_RESPONSE_PAYLOAD);
+    assert_eq!(resp.sw1, SW_SUCCESS_HI);
+    assert_eq!(resp.sw2, SW_SUCCESS_LO);
     assert_eq!(card.sent.len(), 1);
 }
 
 #[test]
 fn response_chaining_61xx_collects_body() {
     let mut card = ScriptedCard::new(vec![
-        Step::Reply(vec![0xAA, 0x61, 0x02]),
-        Step::Reply(vec![0xBB, 0xCC, 0x90, 0x00]),
+        Step::Reply(vec![
+            CHAIN_BYTE_0,
+            super::SW1_BYTES_AVAILABLE,
+            CHAIN_REMAINING_BYTES,
+        ]),
+        Step::Reply(vec![
+            CHAIN_BYTE_1,
+            CHAIN_BYTE_2,
+            SW_SUCCESS_HI,
+            SW_SUCCESS_LO,
+        ]),
     ]);
     let outcome =
-        run_t0_exchange(&mut card, &[0x00, 0xC0, 0x00, 0x00]).expect("chaining exchange succeeds");
-    match outcome {
-        TransportOutcome::Response(resp) => {
-            assert_eq!(resp.body, vec![0xAA, 0xBB, 0xCC]);
-            assert_eq!(resp.sw1, 0x90);
-            assert_eq!(resp.sw2, 0x00);
-        }
-        other => panic!("expected response, got {other:?}"),
-    }
-    assert_eq!(card.sent.len(), 2);
+        run_t0_exchange(&mut card, GET_RESPONSE_CASE1_APDU).expect("chaining exchange succeeds");
+    let resp = expect_response(outcome);
+    assert_eq!(resp.body, vec![CHAIN_BYTE_0, CHAIN_BYTE_1, CHAIN_BYTE_2]);
+    assert_eq!(resp.sw1, SW_SUCCESS_HI);
+    assert_eq!(resp.sw2, SW_SUCCESS_LO);
+    assert_eq!(card.sent.len(), TWO_APDU_EXCHANGES);
     let get_resp = GetResponse {
         class: ApduClass::Plain,
-        le: 0x02,
+        le: CHAIN_REMAINING_BYTES,
     }
     .into_apdu();
     assert_eq!(card.sent[1], get_resp.as_bytes());
@@ -106,20 +139,20 @@ fn response_chaining_61xx_collects_body() {
 
 #[test]
 fn stalled_61xx_chain_fails() {
+    let stalled_reply = vec![super::SW1_BYTES_AVAILABLE, CHAIN_REMAINING_BYTES];
     let mut card = ScriptedCard::new(vec![
-        Step::Reply(vec![0x61, 0x02]),
-        Step::Reply(vec![0x61, 0x02]),
+        Step::Reply(stalled_reply.clone()),
+        Step::Reply(stalled_reply),
     ]);
-    let err = run_t0_exchange(&mut card, &[0x00, 0xC0, 0x00, 0x00])
+    let err = run_t0_exchange(&mut card, GET_RESPONSE_CASE1_APDU)
         .expect_err("stalled exchange must fail");
     assert!(matches!(err, PcscError::Transport(_)));
 }
 
 #[test]
 fn short_case4_to_case3_conversion() {
-    let case4 = vec![0x00, 0x2A, 0x90, 0xA0, 0x02, 0xAA, 0xBB, 0x00];
-    let case3 = t0_case3_from_short_case4(&case4).expect("valid short case 4 APDU");
-    assert_eq!(case3, vec![0x00, 0x2A, 0x90, 0xA0, 0x02, 0xAA, 0xBB]);
+    let case3 = t0_case3_from_short_case4(SHORT_CASE4_APDU).expect("valid short case 4 APDU");
+    assert_eq!(case3, SHORT_CASE3_APDU);
 }
 
 fn success_bytes() -> Vec<u8> {
@@ -152,14 +185,12 @@ fn plain_exchange_corrects_wrong_le_once_for_an_opted_in_read() {
         Step::Reply(success_bytes()),
     ]);
     let outcome = exchange_plain(&mut card, Protocol::T1, &command).expect("exchange succeeds");
-    match outcome {
-        TransportOutcome::Response(resp) => assert!(resp.is_ok()),
-        other => panic!("expected response, got {other:?}"),
-    }
+    let resp = expect_response(outcome);
+    assert!(resp.is_ok());
     let corrected = command
         .corrected_wrong_le(CORRECTED_LE)
         .expect("GET RESPONSE opts into the correction");
-    assert_eq!(card.sent.len(), 2);
+    assert_eq!(card.sent.len(), TWO_APDU_EXCHANGES);
     assert_eq!(card.sent[0], command.as_bytes());
     assert_eq!(card.sent[1], corrected.as_bytes());
 }
@@ -169,13 +200,9 @@ fn credential_exchange_sends_once_and_never_corrects_wrong_le() {
     let mut card = ScriptedCard::new(vec![Step::Reply(vec![SW1_WRONG_LE, CORRECTED_LE])]);
     let outcome = exchange_credential(&mut card, Protocol::T1, scripted_credential())
         .expect("exchange succeeds");
-    match outcome {
-        TransportOutcome::Response(resp) => {
-            assert_eq!(resp.sw1, SW1_WRONG_LE);
-            assert_eq!(resp.sw2, CORRECTED_LE);
-        }
-        other => panic!("expected response, got {other:?}"),
-    }
+    let resp = expect_response(outcome);
+    assert_eq!(resp.sw1, SW1_WRONG_LE);
+    assert_eq!(resp.sw2, CORRECTED_LE);
     assert_eq!(card.sent.len(), 1);
 }
 
@@ -228,13 +255,9 @@ fn extended_response_buffer_holds_full_64kib_plus_status_word() {
     });
     let outcome =
         exchange_plain(&mut card, Protocol::T1, &command).expect("64 KiB + SW fits buffer");
-    match outcome {
-        TransportOutcome::Response(resp) => {
-            assert!(resp.is_ok());
-            assert_eq!(resp.body.len(), super::EXTENDED_RESPONSE_DATA_MAX_BYTES);
-        }
-        other => panic!("expected response, got {other:?}"),
-    }
+    let resp = expect_response(outcome);
+    assert!(resp.is_ok());
+    assert_eq!(resp.body.len(), super::EXTENDED_RESPONSE_DATA_MAX_BYTES);
 }
 
 #[test]

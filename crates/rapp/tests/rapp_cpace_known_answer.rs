@@ -30,14 +30,28 @@ use curve25519_dalek::ristretto::RistrettoPoint;
 use refineid_rapp::cpace::{calculate_generator_kc2, standard_pairing_context_v2};
 use sha2::{Digest, Sha512};
 
+const HEX_CHARS_PER_BYTE: usize = 2;
+const HEX_RADIX: u32 = 16;
+const LEB128_VALUE_MASK: usize = 0x7f;
+const LEB128_VALUE_BITS: usize = 7;
+const LEB128_CONTINUATION_BIT: u8 = 0x80;
+const DRAFT_B31_PADDING_LEN: usize = 100;
+const DRAFT_B31_GEN_STR_LEN: usize = 170;
+const SHA512_DIGEST_SIZE: usize = 64;
+const OFFER_HASH_SIZE: usize = 32;
+
 /// Unambiguous lowercase hex, avoiding a dependency on the `hex` crate.
 fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn from_hex(text: &str) -> Vec<u8> {
-    (0..text.len() / 2)
-        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).expect("valid hex"))
+    (0..text.len() / HEX_CHARS_PER_BYTE)
+        .map(|i| {
+            let start = HEX_CHARS_PER_BYTE * i;
+            u8::from_str_radix(&text[start..start + HEX_CHARS_PER_BYTE], HEX_RADIX)
+                .expect("valid hex")
+        })
         .collect()
 }
 
@@ -46,10 +60,10 @@ fn length_prefixed(part: &[u8]) -> Vec<u8> {
     let mut encoded = Vec::new();
     let mut length = part.len();
     loop {
-        let mut byte = (length & 0x7f) as u8;
-        length >>= 7;
+        let mut byte = (length & LEB128_VALUE_MASK) as u8;
+        length >>= LEB128_VALUE_BITS;
         if length != 0 {
-            byte |= 0x80;
+            byte |= LEB128_CONTINUATION_BIT;
         }
         encoded.push(byte);
         if length == 0 {
@@ -67,7 +81,7 @@ fn length_prefixed(part: &[u8]) -> Vec<u8> {
 fn dalek_from_uniform_bytes_matches_draft21_b31_vector() {
     let context = from_hex("0b415f696e69746961746f720b425f726573706f6e646572");
     let sid = from_hex("7e4b4791d6a8ef019b936c79fb7f2c57");
-    let padding = [0_u8; 100];
+    let padding = [0_u8; DRAFT_B31_PADDING_LEN];
 
     let mut gen_str = Vec::new();
     for part in [
@@ -80,9 +94,13 @@ fn dalek_from_uniform_bytes_matches_draft21_b31_vector() {
         gen_str.extend_from_slice(&length_prefixed(part));
     }
 
-    assert_eq!(gen_str.len(), 170, "draft vector generator string length");
+    assert_eq!(
+        gen_str.len(),
+        DRAFT_B31_GEN_STR_LEN,
+        "draft vector generator string length"
+    );
 
-    let hash: [u8; 64] = Sha512::digest(&gen_str).into();
+    let hash: [u8; SHA512_DIGEST_SIZE] = Sha512::digest(&gen_str).into();
     assert_eq!(
         to_hex(&hash),
         "da6d3ddc8802fca9058755ffd3ebde08a9c2c74945901a258482a288b6663af06\
@@ -103,7 +121,7 @@ fn dalek_from_uniform_bytes_matches_draft21_b31_vector() {
 /// value is a checked-in expectation rather than an unfalsifiable constant.
 #[test]
 fn kc2_generator_reproduces_pinned_synthetic_vector() {
-    let offer_hash: [u8; 32] =
+    let offer_hash: [u8; OFFER_HASH_SIZE] =
         from_hex("303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f")
             .try_into()
             .expect("32-byte offer hash");

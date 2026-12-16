@@ -7,12 +7,22 @@ use super::{
     Envelope, MessageType, SequenceGuard, WireError, WireValue, decode_deterministic_cbor,
     encode_deterministic_cbor,
 };
-use crate::SessionId;
+use crate::{SESSION_ID_SIZE, SessionId};
+
+const SAMPLE_LONGER_KEY_VALUE: u64 = 2;
+const NONCANONICAL_UINT_ONE_CBOR: &[u8] = &[0x18, 0x01];
+const SEQUENCE_TEST_SESSION_ID_BYTE: u8 = 7;
+const VERSION_TEST_SESSION_ID_BYTE: u8 = 0x55;
+const OFFER_HASH_SIZE: usize = 32;
+const OFFER_HASH_FILL: u8 = 0xaa;
 
 #[test]
 fn deterministic_map_round_trips() {
     let mut map = BTreeMap::new();
-    map.insert("longer".to_owned(), WireValue::Unsigned(2));
+    map.insert(
+        "longer".to_owned(),
+        WireValue::Unsigned(SAMPLE_LONGER_KEY_VALUE),
+    );
     map.insert("a".to_owned(), WireValue::Unsigned(1));
     let value = WireValue::Map(map);
     let encoded = encode_deterministic_cbor(&value).expect("valid value");
@@ -22,14 +32,14 @@ fn deterministic_map_round_trips() {
 #[test]
 fn noncanonical_integer_is_rejected() {
     assert_eq!(
-        decode_deterministic_cbor(&[0x18, 0x01]),
+        decode_deterministic_cbor(NONCANONICAL_UINT_ONE_CBOR),
         Err(WireError::NonCanonical)
     );
 }
 
 #[test]
 fn a_failed_seal_leaves_the_send_sequence_where_it_was() {
-    let session = SessionId::from_array([7; 16]);
+    let session = SessionId::from_array([SEQUENCE_TEST_SESSION_ID_BYTE; SESSION_ID_SIZE]);
     let mut guard = SequenceGuard::new(session);
     let body = || BTreeMap::from([("reason".to_owned(), WireValue::Text("cancelled".to_owned()))]);
     assert_eq!(
@@ -54,7 +64,7 @@ fn a_failed_seal_leaves_the_send_sequence_where_it_was() {
 
 #[test]
 fn sequence_mismatch_is_attributable_after_decryption() {
-    let session = SessionId::from_array([7; 16]);
+    let session = SessionId::from_array([SEQUENCE_TEST_SESSION_ID_BYTE; SESSION_ID_SIZE]);
     let mut guard = SequenceGuard::new(session);
     let envelope = Envelope::reconstruct(
         MessageType::PairingAbort,
@@ -78,40 +88,40 @@ fn sequence_mismatch_is_attributable_after_decryption() {
 fn envelope_wire_version_matches_cpace_pairing_context_version() {
     let envelope = Envelope::reconstruct(
         MessageType::PairingAbort,
-        SessionId::from_array([0x55; 16]),
+        SessionId::from_array([VERSION_TEST_SESSION_ID_BYTE; SESSION_ID_SIZE]),
         0,
         BTreeMap::from([("reason".to_owned(), WireValue::Text("cancelled".to_owned()))]),
     )
     .expect("valid envelope");
     let encoded_envelope = envelope.encode().expect("envelope encodes");
-    let WireValue::Map(map) = decode_deterministic_cbor(&encoded_envelope).expect("valid CBOR")
-    else {
-        panic!("expected map");
-    };
-    let Some(envelope_version) = map.get("version") else {
-        panic!("missing version in envelope");
-    };
+    let map = match decode_deterministic_cbor(&encoded_envelope).expect("valid CBOR") {
+        WireValue::Map(map) => Some(map),
+        _ => None,
+    }
+    .expect("expected map");
+    let envelope_version = map.get("version").expect("missing version in envelope");
 
     let context_bytes = crate::cpace::standard_pairing_context_v2(
-        &[0xaa; 32],
+        &[OFFER_HASH_FILL; OFFER_HASH_SIZE],
         crate::BLE_PROFILE,
         crate::BLE_CANDIDATE_ID,
     )
     .expect("pairing context encodes");
-    let WireValue::Array(context_array) =
-        decode_deterministic_cbor(&context_bytes).expect("valid CBOR")
-    else {
-        panic!("expected array");
-    };
+    let context_array = match decode_deterministic_cbor(&context_bytes).expect("valid CBOR") {
+        WireValue::Array(array) => Some(array),
+        _ => None,
+    }
+    .expect("expected array");
     let context_version = &context_array[1];
 
+    let (major, minor, patch) = crate::WIRE_VERSION;
     assert_eq!(envelope_version, context_version);
     assert_eq!(
         envelope_version,
         &WireValue::Array(vec![
-            WireValue::Unsigned(u64::from(crate::WIRE_VERSION.0)),
-            WireValue::Unsigned(u64::from(crate::WIRE_VERSION.1)),
-            WireValue::Unsigned(u64::from(crate::WIRE_VERSION.2)),
+            WireValue::Unsigned(u64::from(major)),
+            WireValue::Unsigned(u64::from(minor)),
+            WireValue::Unsigned(u64::from(patch)),
         ])
     );
 }

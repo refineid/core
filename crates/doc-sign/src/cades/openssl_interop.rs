@@ -9,12 +9,27 @@ use super::{
     signed_attributes, signed_data,
 };
 
+const INTEROP_YEAR: u16 = 2026;
+const INTEROP_MONTH: u8 = 8;
+const INTEROP_DAY: u8 = 3;
+const INTEROP_HOUR: u8 = 12;
+
+const UNIX_EPOCH_YEAR: u16 = 1970;
+const UNIX_2026_START_SECS: u64 = 1_767_225_600;
+const UNIX_2024_LEAP_DAY_SECS: u64 = 1_709_210_096;
+const LEAP_YEAR: u16 = 2024;
+const LEAP_MONTH: u8 = 2;
+const LEAP_DAY: u8 = 29;
+const LEAP_HOUR: u8 = 12;
+const LEAP_MINUTE: u8 = 34;
+const LEAP_SECOND: u8 = 56;
+
 /// Runs a command, returning stdout and failing loudly otherwise.
 fn run(program: &str, args: &[&str]) -> Vec<u8> {
     let output = Command::new(program)
         .args(args)
         .output()
-        .unwrap_or_else(|error| panic!("{program} not runnable: {error}"));
+        .expect("external command runnable");
     assert!(
         output.status.success(),
         "{program} {args:?} failed: {}",
@@ -72,10 +87,10 @@ fn openssl_verifies_an_attached_signature() {
         digest_algorithm: DigestAlgorithm::Sha256,
         signature_algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
         signing_time: Some(SigningTime {
-            year: 2026,
-            month: 8,
-            day: 3,
-            hour: 12,
+            year: INTEROP_YEAR,
+            month: INTEROP_MONTH,
+            day: INTEROP_DAY,
+            hour: INTEROP_HOUR,
             minute: 0,
             second: 0,
         }),
@@ -244,14 +259,14 @@ fn unix_epoch_is_1970_01_01() {
             time.minute,
             time.second
         ),
-        (1970, 1, 1, 0, 0, 0)
+        (UNIX_EPOCH_YEAR, 1, 1, 0, 0, 0)
     );
 }
 
 #[test]
 fn known_dates_round_trip_through_civil() {
     // 2026-01-01 00:00:00 UTC.
-    let time = SigningTime::from_unix_secs(1_767_225_600);
+    let time = SigningTime::from_unix_secs(UNIX_2026_START_SECS);
     assert_eq!(
         (
             time.year,
@@ -261,10 +276,10 @@ fn known_dates_round_trip_through_civil() {
             time.minute,
             time.second
         ),
-        (2026, 1, 1, 0, 0, 0)
+        (INTEROP_YEAR, 1, 1, 0, 0, 0)
     );
     // 2024-02-29 12:34:56 UTC: leap day plus a time of day.
-    let time = SigningTime::from_unix_secs(1_709_210_096);
+    let time = SigningTime::from_unix_secs(UNIX_2024_LEAP_DAY_SECS);
     assert_eq!(
         (
             time.year,
@@ -274,6 +289,13 @@ fn known_dates_round_trip_through_civil() {
             time.minute,
             time.second
         ),
-        (2024, 2, 29, 12, 34, 56)
+        (
+            LEAP_YEAR,
+            LEAP_MONTH,
+            LEAP_DAY,
+            LEAP_HOUR,
+            LEAP_MINUTE,
+            LEAP_SECOND
+        )
     );
 }

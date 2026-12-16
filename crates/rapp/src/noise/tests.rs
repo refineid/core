@@ -1,7 +1,10 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    AssociatedData, CipherKey, CryptoError, NOISE_KEY_SIZE, NOISE_TAG_SIZE, NoiseCipherState,
+    NoiseNonce, NoiseTransport,
+};
 
 const TEST_KEY_A_BYTES: [u8; NOISE_KEY_SIZE] = [0x5A; NOISE_KEY_SIZE];
 const TEST_KEY_TX_BYTES: [u8; NOISE_KEY_SIZE] = [0x33; NOISE_KEY_SIZE];

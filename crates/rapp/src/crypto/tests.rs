@@ -12,12 +12,27 @@ use super::{
     SHA512_HASH_LEN, X25519_KEY_SIZE,
 };
 
+const PROLOGUE_OFFER_HASH_SIZE: usize = 32;
+const PROLOGUE_OFFER_HASH_FILL: u8 = 0xaa;
+const TEST_DH_PRIVATE_BYTE: u8 = 0x11;
+const TEST_DH_PEER_BYTE: u8 = 0x22;
+const TEST_CIPHER_KEY_BYTE: u8 = 0x33;
+const TEST_NOISE_KEY_BYTE: u8 = 0x42;
+const TAMPER_FLIP_MASK: u8 = 0x01;
+const SCRATCH_FILL_BYTE: u8 = 0xff;
+const PEER_PAD_BYTE: u8 = 0xee;
+const X25519_HIGH_BIT_MASK: u8 = 0x80;
+const TEST_NONCE_COUNTER: u64 = 0x0102_0304_0506_0708;
+
 /// RAPP v26.11.8 section 4.3 item 1: the pairing prologue on BLE is 145 bytes.
 #[test]
 fn pairing_prologue_matches_the_specified_length() {
     const BLE_PAIRING_PROLOGUE_LENGTH: usize = 145;
-    let prologue = super::pairing_prologue([0xaa; 32], "fi.refineid.rapp.ble")
-        .expect("pairing prologue encodes");
+    let prologue = super::pairing_prologue(
+        [PROLOGUE_OFFER_HASH_FILL; PROLOGUE_OFFER_HASH_SIZE],
+        "fi.refineid.rapp.ble",
+    )
+    .expect("pairing prologue encodes");
     assert_eq!(prologue.len(), BLE_PAIRING_PROLOGUE_LENGTH);
 }
 
@@ -38,24 +53,24 @@ fn resolver_admits_only_mandatory_rapp_primitives() {
 #[test]
 fn resolver_dh_rejects_low_order_and_short_buffers() {
     let mut dh = Dh25519::default();
-    snow::types::Dh::set(&mut dh, &[0x11_u8; X25519_KEY_SIZE]);
+    snow::types::Dh::set(&mut dh, &[TEST_DH_PRIVATE_BYTE; X25519_KEY_SIZE]);
 
     let mut out = [0_u8; X25519_KEY_SIZE];
     let low_order = [0_u8; X25519_KEY_SIZE];
     assert!(snow::types::Dh::dh(&dh, &low_order, &mut out).is_err());
 
-    let short_pub = [0x22_u8; X25519_KEY_SIZE - 1];
+    let short_pub = [TEST_DH_PEER_BYTE; X25519_KEY_SIZE - 1];
     assert!(snow::types::Dh::dh(&dh, &short_pub, &mut out).is_err());
 
     let mut short_out = [0_u8; X25519_KEY_SIZE - 1];
-    let valid_pub = crate::noise::x25519_public_key(&[0x22_u8; X25519_KEY_SIZE]);
+    let valid_pub = crate::noise::x25519_public_key(&[TEST_DH_PEER_BYTE; X25519_KEY_SIZE]);
     assert!(snow::types::Dh::dh(&dh, &valid_pub, &mut short_out).is_err());
 }
 
 #[test]
 fn resolver_cipher_rejects_tampered_and_short_ciphertext_and_wipes_output() {
     let mut cipher = CipherChaChaPoly::default();
-    cipher.set(&[0x33_u8; CHACHA20_KEY_SIZE]);
+    cipher.set(&[TEST_CIPHER_KEY_BYTE; CHACHA20_KEY_SIZE]);
 
     let plaintext = b"rapp-resolver-check";
     let mut sealed = vec![0_u8; plaintext.len() + NOISE_TAG_SIZE];
@@ -71,8 +86,8 @@ fn resolver_cipher_rejects_tampered_and_short_ciphertext_and_wipes_output() {
     assert_eq!(&opened[..opened_len], plaintext);
 
     let mut tampered = sealed.clone();
-    tampered[0] ^= 0x01;
-    opened.fill(0xff);
+    tampered[0] ^= TAMPER_FLIP_MASK;
+    opened.fill(SCRATCH_FILL_BYTE);
     // codeql[rust/hard-coded-cryptographic-value]: Deterministic unit-test nonce counter.
     assert!(cipher.decrypt(0, b"aad", &tampered, &mut opened).is_err());
     assert!(
@@ -115,7 +130,7 @@ fn resolver_dh_matches_rfc7748_kat_with_snow_sized_buffers() {
     // snow allocates MAXDHLEN = 56 byte scratch buffers for peer keys and output.
     const SNOW_MAX_DH_LEN: usize = 56;
     const SENTINEL: u8 = 0xa5;
-    let mut padded_peer = [0xee_u8; SNOW_MAX_DH_LEN];
+    let mut padded_peer = [PEER_PAD_BYTE; SNOW_MAX_DH_LEN];
     padded_peer[..X25519_KEY_SIZE].copy_from_slice(&bob_public);
     let mut out = [SENTINEL; SNOW_MAX_DH_LEN];
 
@@ -127,7 +142,7 @@ fn resolver_dh_matches_rfc7748_kat_with_snow_sized_buffers() {
     );
 
     // RFC 7748 section 5: the most significant bit of u-coordinate byte 31 is masked.
-    padded_peer[X25519_KEY_SIZE - 1] |= 0x80;
+    padded_peer[X25519_KEY_SIZE - 1] |= X25519_HIGH_BIT_MASK;
     let mut masked_out = [0_u8; X25519_KEY_SIZE];
     snow::types::Dh::dh(&dh, &padded_peer, &mut masked_out).expect("masked high-bit DH succeeds");
     assert_eq!(masked_out.as_slice(), expected_shared.as_slice());
@@ -139,13 +154,13 @@ fn resolver_dh_generate_preserves_existing_key_on_rng_failure() {
     impl snow::types::Random for FailingRng {
         fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), snow::Error> {
             if let Some(first) = dest.first_mut() {
-                *first = 0xff;
+                *first = SCRATCH_FILL_BYTE;
             }
             Err(snow::Error::Rng)
         }
     }
 
-    let initial_private = [0x11_u8; X25519_KEY_SIZE];
+    let initial_private = [TEST_DH_PRIVATE_BYTE; X25519_KEY_SIZE];
     let mut dh = Dh25519::default();
     snow::types::Dh::set(&mut dh, &initial_private);
     let initial_public = snow::types::Dh::pubkey(&dh).to_vec();
@@ -163,12 +178,12 @@ fn resolver_cipher_matches_noise_asymmetric_nonce_and_rekey() {
     };
 
     // codeql[rust/hard-coded-cryptographic-value]: Deterministic unit-test key fixture.
-    let key = [0x42_u8; CHACHA20_KEY_SIZE];
+    let key = [TEST_NOISE_KEY_BYTE; CHACHA20_KEY_SIZE];
     let mut cipher = CipherChaChaPoly::default();
     cipher.set(&key);
 
     // codeql[rust/hard-coded-cryptographic-value]: Deterministic unit-test nonce counter.
-    let nonce_counter: u64 = 0x0102_0304_0506_0708;
+    let nonce_counter: u64 = TEST_NONCE_COUNTER;
     let aad = b"noise-aad";
     let plaintext = b"noise-asymmetric-nonce";
     let mut actual = vec![0_u8; plaintext.len() + NOISE_TAG_SIZE];

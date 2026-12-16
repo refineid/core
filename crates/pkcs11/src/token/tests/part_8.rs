@@ -1,8 +1,16 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::helpers::*;
-use super::*;
+use super::helpers::{
+    LOGIN_READER_EVENTS, apdu_response, held_login_cache, login_cache, random_pin,
+    read_token_info_wire, retries, select_pkcs15_wire, select_token_info_wire,
+};
+#[cfg(feature = "pin-change")]
+use super::select_aid_wire;
+use super::{
+    CKR_DEVICE_ERROR, PinStatus, ScriptedLoginCard, StatusWord, build_aod_record,
+    parsed_directory_profile, probe_ref_wire, read_binary_wire, select_abs_path_no_fci_wire,
+};
 
 #[test]
 fn estonian_auto_detected_login_falls_back_to_document_number_when_token_info_is_absent() {
@@ -173,16 +181,31 @@ fn estonian_login_does_not_fall_back_to_document_number_on_token_info_transport_
 fn directory_change_pin1_honors_live_aod_parameters_and_fails_closed_on_drift() {
     const CUSTOM_AID: &[u8] = &[0xD2, 0x33, 0x00, 0x00, 0x00, 0x45, 0x45, 0x32];
     const CUSTOM_AOD_EF: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0x5203);
+    const CUSTOM_AUTH_ID: u8 = 0x11;
+    const CUSTOM_KEY_REF: u8 = 0x01;
     const CUSTOM_PIN1_REF: u8 = 0x84;
+    const CUSTOM_MIN: u8 = 5;
     const CUSTOM_STORED: u8 = 8;
+    const CUSTOM_MAX: u8 = 8;
     const CUSTOM_PAD: u8 = 0xFF;
+    const TWO_PIN_BLOCKS: u8 = 2;
+    const APDU_P2_INDEX: usize = 3;
+    const APDU_LC_INDEX: usize = 4;
+    const APDU_DATA_START: usize = 5;
 
-    let ef_aod = build_aod_record(0x11, CUSTOM_PIN1_REF, 5, CUSTOM_STORED, 8, Some(CUSTOM_PAD));
+    let ef_aod = build_aod_record(
+        CUSTOM_AUTH_ID,
+        CUSTOM_PIN1_REF,
+        CUSTOM_MIN,
+        CUSTOM_STORED,
+        CUSTOM_MAX,
+        Some(CUSTOM_PAD),
+    );
     let profile = super::super::CardSessionProfile::Directory(parsed_directory_profile(
         CUSTOM_AID,
         CUSTOM_AOD_EF,
-        0x01,
-        0x11,
+        CUSTOM_KEY_REF,
+        CUSTOM_AUTH_ID,
         &ef_aod,
         CUSTOM_PIN1_REF,
     ));
@@ -221,13 +244,107 @@ fn directory_change_pin1_honors_live_aod_parameters_and_fails_closed_on_drift() 
         .as_ref()
         .expect("CHANGE REFERENCE DATA wire recorded");
     assert_eq!(wire[1], refineid_auth::manage::CHANGE_REFERENCE_DATA_INS);
-    assert_eq!(wire[3], CUSTOM_PIN1_REF);
-    assert_eq!(wire[4], CUSTOM_STORED * 2);
+    assert_eq!(wire[APDU_P2_INDEX], CUSTOM_PIN1_REF);
+    assert_eq!(wire[APDU_LC_INDEX], CUSTOM_STORED * TWO_PIN_BLOCKS);
     assert_eq!(
-        &wire[5..],
+        &wire[APDU_DATA_START..],
         &[
             b'5', b'4', b'3', b'2', b'1', CUSTOM_PAD, CUSTOM_PAD, CUSTOM_PAD, b'6', b'7', b'8',
             b'9', b'0', CUSTOM_PAD, CUSTOM_PAD, CUSTOM_PAD,
         ]
     );
+}
+
+#[test]
+fn directory_login_and_sign_fail_closed_with_zero_credentials_when_live_aod_drifts_or_omits_pad() {
+    const CUSTOM_AID: &[u8] = &[0xD2, 0x33, 0x00, 0x00, 0x00, 0x45, 0x45, 0x32];
+    const CUSTOM_AOD_EF: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0x5203);
+    const AUTH_ID: u8 = 0x11;
+    const PIN_REF: u8 = 0x84;
+    const KEY_REF: u8 = 0x01;
+    const MIN_LEN: u8 = 4;
+    const STORED_LEN: u8 = 12;
+    const ORIGINAL_PAD: u8 = 0x00;
+    const DRIFTED_PAD: u8 = 0xFF;
+
+    let original_aod = build_aod_record(
+        AUTH_ID,
+        PIN_REF,
+        MIN_LEN,
+        STORED_LEN,
+        STORED_LEN,
+        Some(ORIGINAL_PAD),
+    );
+    let profile = super::super::CardSessionProfile::Directory(parsed_directory_profile(
+        CUSTOM_AID,
+        CUSTOM_AOD_EF,
+        KEY_REF,
+        AUTH_ID,
+        &original_aod,
+        PIN_REF,
+    ));
+
+    let drifted_pad = build_aod_record(
+        AUTH_ID,
+        PIN_REF,
+        MIN_LEN,
+        STORED_LEN,
+        STORED_LEN,
+        Some(DRIFTED_PAD),
+    );
+    let omitted_pad = build_aod_record(AUTH_ID, PIN_REF, MIN_LEN, STORED_LEN, STORED_LEN, None);
+    let digest = refineid_digest::Sha384::of(b"drifted aod sign must send zero credentials");
+
+    for bad_aod in [drifted_pad, omitted_pad] {
+        let login_steps = vec![
+            (
+                select_abs_path_no_fci_wire(&[CUSTOM_AOD_EF]),
+                Ok(apdu_response(&[], StatusWord::Success)),
+            ),
+            (
+                read_binary_wire(0),
+                Ok(apdu_response(&bad_aod, StatusWord::EndOfFile)),
+            ),
+        ];
+        let mut login_card = ScriptedLoginCard::new(login_steps.clone(), None);
+        let login_cache_arc = std::sync::Arc::new(std::sync::Mutex::new(held_login_cache()));
+        let login_res = super::super::run_card_login_with_profile(
+            &mut login_card,
+            || Ok(LOGIN_READER_EVENTS),
+            &login_cache_arc,
+            random_pin(),
+            &profile,
+        );
+        assert_eq!(login_res, Err(CKR_DEVICE_ERROR));
+        login_card.assert_drained();
+        assert_eq!(login_card.credentials_sent, 0);
+        assert!(
+            !login_cache_arc
+                .lock()
+                .expect("cache mutex is unpoisoned")
+                .holds_pin1()
+        );
+
+        let mut sign_card = ScriptedLoginCard::new(login_steps, None);
+        let sign_cache = std::sync::Arc::new(std::sync::Mutex::new(held_login_cache()));
+        let request =
+            crate::sign::CardSignInput::parse(crate::sign::Mechanism::Ecdsa, digest.as_bytes())
+                .expect("SHA-384 ECDSA digest parses");
+        let sign_res = super::super::run_card_sign_with_profile(
+            &mut sign_card,
+            || Ok(LOGIN_READER_EVENTS),
+            &sign_cache,
+            &profile,
+            request,
+        );
+        assert_eq!(sign_res, Err(CKR_DEVICE_ERROR));
+        sign_card.assert_drained();
+        assert_eq!(sign_card.credentials_sent, 0);
+        assert!(
+            !sign_cache
+                .lock()
+                .expect("cache mutex is unpoisoned")
+                .holds_pin1()
+        );
+    }
 }

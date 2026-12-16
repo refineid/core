@@ -1,8 +1,19 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::helpers::*;
-use super::*;
+use super::helpers::{
+    ANSWERED, ELSEWHERE_SERIAL, ENDED_EARLY, ENDS, INTERMEDIATE, ISSUED, JUNK_CERTIFICATES,
+    JUNK_CRLS, JUNK_RESPONDER, JUNK_RESPONSES, REVOKED, SIGNER_SERIAL, VALIDATED, at, chain,
+};
+use super::{
+    MAX_REVOCATION_VERIFICATIONS, OwnedCert, ResponderIndex, ResponderName, Revocation,
+    RevocationBudget, TestCurve, TestKey, ValidationMaterial, day, junk_certificates, junk_crls,
+    junk_responses, second,
+};
+
+const UNRELATED_JUNK_CRLS: usize = 10;
+const ABSENCE_CHECK_CRLS: usize = 3;
+const LATEST_ABSENCE_SECOND: u64 = 2;
 
 #[test]
 fn answers_about_another_certificate_cost_no_verification() {
@@ -92,7 +103,7 @@ fn crls_from_the_judged_issuer_are_budgeted_and_others_are_free() {
             SIGNER_SERIAL,
             ANSWERED,
             Some(ENDS),
-            10,
+            UNRELATED_JUNK_CRLS,
         ),
     });
     let mut budget = RevocationBudget::new();
@@ -123,7 +134,7 @@ fn crls_from_the_judged_issuer_are_budgeted_and_others_are_free() {
             ELSEWHERE_SERIAL,
             ISSUED,
             Some(ENDED_EARLY),
-            10,
+            UNRELATED_JUNK_CRLS,
         ),
     });
     let mut budget = RevocationBudget::new();
@@ -154,7 +165,7 @@ fn crls_from_the_judged_issuer_are_budgeted_and_others_are_free() {
             ELSEWHERE_SERIAL,
             ANSWERED,
             Some(ENDS),
-            3,
+            ABSENCE_CHECK_CRLS,
         ),
     });
     let mut budget = RevocationBudget::new();
@@ -169,10 +180,14 @@ fn crls_from_the_judged_issuer_are_budgeted_and_others_are_free() {
     assert_eq!(
         revocation,
         Revocation::Good {
-            at: second(ANSWERED, 2)
+            at: second(ANSWERED, LATEST_ABSENCE_SECOND)
         }
     );
-    assert_eq!(budget.spent(), 3, "each absence is checked");
+    assert_eq!(
+        budget.spent(),
+        ABSENCE_CHECK_CRLS,
+        "each absence is checked"
+    );
 }
 
 #[test]

@@ -9,11 +9,12 @@
     reason = "integration test helpers panic on setup failure"
 )]
 
+use std::{fs, path::PathBuf};
+
 use refineid_rapp::ble_sar::{BleSarError, BleSarReassembler, payload_capacity, segment};
 use serde::Deserialize;
 
-const CORPUS: &str =
-    include_str!("../../../Documentation/protocols/vectors/rapp-ble-sar-v26.11.8.json");
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-ble-sar-v26.11.8.json";
 
 #[derive(Deserialize)]
 struct Corpus {
@@ -59,7 +60,9 @@ struct ReceiveVector {
 }
 
 fn corpus() -> Corpus {
-    serde_json::from_str(CORPUS).expect("the checked-in SAR corpus must be valid JSON")
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(CORPUS_REL_PATH);
+    let raw = fs::read_to_string(path).expect("read the checked-in SAR corpus");
+    serde_json::from_str(&raw).expect("the checked-in SAR corpus must be valid JSON")
 }
 
 /// The corpus's snake-case name for a receive rule.
@@ -108,12 +111,14 @@ fn corpus_names_this_profile() {
 fn capacities_follow_the_formula() {
     for vector in corpus().capacity {
         let actual = payload_capacity(vector.negotiated_att_mtu, vector.platform_value_limit);
-        match (vector.capacity, vector.error.as_deref()) {
-            (Some(expected), None) => assert_eq!(actual, Ok(expected)),
-            (None, Some(name)) => {
-                assert_eq!(actual.map_err(error_name), Err(name));
-            }
-            _ => panic!("capacity vector names neither a capacity nor an error"),
+        assert!(
+            vector.capacity.is_some() != vector.error.is_some(),
+            "capacity vector must name either a capacity or an error"
+        );
+        if let Some(expected) = vector.capacity {
+            assert_eq!(actual, Ok(expected));
+        } else if let Some(name) = vector.error.as_deref() {
+            assert_eq!(actual.map_err(error_name), Err(name));
         }
     }
 }
@@ -123,7 +128,7 @@ fn segmentation_is_byte_exact() {
     for vector in corpus().segmentation {
         let message = hex::decode(&vector.message_hex).expect("valid hex");
         let fragments: Vec<String> = segment(&message, vector.capacity)
-            .unwrap_or_else(|error| panic!("{} fails: {error:?}", vector.name))
+            .expect("segmentation vector succeeds")
             .iter()
             .map(hex::encode)
             .collect();

@@ -1,7 +1,14 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    Algorithm, C14N_3_1_COMMENTED, C14N_3_1_INPUT, C14N_3_1_UNCOMMENTED, C14N_3_2,
+    C14N_3_3_CANONICAL, C14N_3_3_INPUT, C14N_3_4_CANONICAL, C14N_3_4_INPUT, C14N_3_6_INPUT,
+    C14N_3_7_E1, C14N_3_7_INPUT, C14N10_3_8_E3, C14N11_3_8_E1, C14N11_3_8_E3, C14N11_3_8_INPUT,
+    COPYRIGHT_SIGN, Canonicalization, Comments, EXCLUSIVE_3_8_E3, InclusivePrefixes, MAX_DEPTH,
+    MAX_NODES, XmlDocument, XmlError, canonical, exactly, join_uri_references, named, parse,
+    refuse, under,
+};
 
 #[test]
 fn prefixes_resolve_through_declarations_in_scope() {

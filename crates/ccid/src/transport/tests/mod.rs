@@ -1,34 +1,39 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-pub(super) use super::*;
-
-pub(super) use crate::codec::{
+use super::{
+    CardProtocol, CardTransport, CcidCardTransport, CcidError, CcidExchangeLevel,
+    CcidFunctionalDescriptor, GetResponse, Operation, TransportOutcome, UsbHostTransport, VecDeque,
+};
+use crate::codec::{
     CARD_STATUS_ACTIVE, CHAIN_COMPLETE, PC_TO_RDR_ABORT, PC_TO_RDR_ICC_POWER_ON,
     PC_TO_RDR_XFR_BLOCK, RDR_TO_PC_DATA_BLOCK, RDR_TO_PC_SLOT_STATUS,
 };
-
-pub(super) use crate::descriptor::{
+use crate::descriptor::{
     AUTOMATIC_ACTIVATION, AUTOMATIC_PARAMETER_CONFIGURATION, SHORT_APDU_EXCHANGE, TPDU_EXCHANGE,
 };
-
-pub(super) use crate::error::CcidIoError;
-
-pub(super) use refineid_apdu::command::{
+use crate::error::CcidIoError;
+use refineid_apdu::command::{
     ApduClass, CommandApdu, CommandHeader, CredentialBody, CredentialCommand,
     UnvalidatedCredentialBlock,
 };
 
 mod part_1;
 
-struct MockUsbHost {
-    bulk_out_records: Vec<Vec<u8>>,
-    bulk_in_replies: VecDeque<Result<Vec<u8>, CcidError>>,
-    control_transfers: Vec<(u8, u8, u16, u16)>,
+const TEST_MAX_MSG_LEN: usize = 271;
+const TEST_PROTOCOLS_T0_AND_T1: u32 = 3;
+const TEST_HEADER_INS: u8 = 0xEE;
+const TEST_HEADER_P1: u8 = 0x01;
+const TEST_HEADER_P2: u8 = 0x02;
+
+pub(super) struct MockUsbHost {
+    pub(super) bulk_out_records: Vec<Vec<u8>>,
+    pub(super) bulk_in_replies: VecDeque<Result<Vec<u8>, CcidError>>,
+    pub(super) control_transfers: Vec<(u8, u8, u16, u16)>,
 }
 
 impl MockUsbHost {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             bulk_out_records: Vec::new(),
             bulk_in_replies: VecDeque::new(),
@@ -36,7 +41,7 @@ impl MockUsbHost {
         }
     }
 
-    fn push_reply(&mut self, reply: Result<Vec<u8>, CcidError>) {
+    pub(super) fn push_reply(&mut self, reply: Result<Vec<u8>, CcidError>) {
         self.bulk_in_replies.push_back(reply);
     }
 }
@@ -84,27 +89,27 @@ impl UsbHostTransport for MockUsbHost {
     }
 }
 
-fn test_descriptor() -> CcidFunctionalDescriptor {
+pub(super) fn test_descriptor() -> CcidFunctionalDescriptor {
     CcidFunctionalDescriptor::from_parts_unchecked(
         CcidExchangeLevel::ShortApdu,
-        271,
+        TEST_MAX_MSG_LEN,
         0,
         SHORT_APDU_EXCHANGE | AUTOMATIC_ACTIVATION | AUTOMATIC_PARAMETER_CONFIGURATION,
-        3,
+        TEST_PROTOCOLS_T0_AND_T1,
     )
 }
 
-fn tpdu_descriptor() -> CcidFunctionalDescriptor {
+pub(super) fn tpdu_descriptor() -> CcidFunctionalDescriptor {
     CcidFunctionalDescriptor::from_parts_unchecked(
         CcidExchangeLevel::Tpdu,
-        271,
+        TEST_MAX_MSG_LEN,
         0,
         TPDU_EXCHANGE | AUTOMATIC_ACTIVATION | AUTOMATIC_PARAMETER_CONFIGURATION,
-        3,
+        TEST_PROTOCOLS_T0_AND_T1,
     )
 }
 
-fn mock_data_block_response(seq: u8, payload: &[u8]) -> Vec<u8> {
+pub(super) fn mock_data_block_response(seq: u8, payload: &[u8]) -> Vec<u8> {
     let mut f = Vec::new();
     f.push(RDR_TO_PC_DATA_BLOCK);
     f.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -117,7 +122,7 @@ fn mock_data_block_response(seq: u8, payload: &[u8]) -> Vec<u8> {
     f
 }
 
-fn mock_slot_status_response(seq: u8) -> Vec<u8> {
+pub(super) fn mock_slot_status_response(seq: u8) -> Vec<u8> {
     let mut f = Vec::new();
     f.push(RDR_TO_PC_SLOT_STATUS);
     f.extend_from_slice(&0_u32.to_le_bytes());
@@ -129,11 +134,11 @@ fn mock_slot_status_response(seq: u8) -> Vec<u8> {
     f
 }
 
-fn test_header() -> CommandHeader {
+pub(super) fn test_header() -> CommandHeader {
     CommandHeader {
         class: ApduClass::Plain,
-        instruction: 0xEE,
-        p1: 0x01,
-        p2: 0x02,
+        instruction: TEST_HEADER_INS,
+        p1: TEST_HEADER_P1,
+        p2: TEST_HEADER_P2,
     }
 }

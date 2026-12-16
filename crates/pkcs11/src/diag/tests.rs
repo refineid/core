@@ -59,7 +59,7 @@ fn log_file_is_created_owner_only() {
 
     let log_path = temp_dir.join(LOG_PATH);
     let mut file = super::open_log_file(&log_path).expect("open new log file");
-    writeln!(file, "line").expect("write log line");
+    file.write_all(b"line\n").expect("write log line");
     drop(file);
 
     let mode = std::fs::metadata(&log_path)
@@ -71,7 +71,7 @@ fn log_file_is_created_owner_only() {
 
     // Reopening appends to the existing file.
     let mut file = super::open_log_file(&log_path).expect("reopen log file");
-    writeln!(file, "line").expect("append log line");
+    file.write_all(b"line\n").expect("append log line");
     drop(file);
     let contents = std::fs::read_to_string(&log_path).expect("read log file");
     assert_eq!(contents, "line\nline\n");

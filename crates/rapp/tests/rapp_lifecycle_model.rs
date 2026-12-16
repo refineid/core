@@ -12,12 +12,14 @@
 )]
 
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+};
 
-const MODEL: &str =
-    include_str!("../../../Documentation/protocols/rapp-state-machine-v26.11.8.yaml");
-const CORPUS: &str =
-    include_str!("../../../Documentation/protocols/vectors/rapp-lifecycle-v26.11.8.json");
+const MODEL_REL_PATH: &str = "../../Documentation/protocols/rapp-state-machine-v26.11.8.yaml";
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-lifecycle-v26.11.8.json";
 
 /// The three lifecycle machines, each with its one role.
 const LIFECYCLE_MACHINES: &[(&str, &str)] = &[
@@ -123,19 +125,22 @@ struct Step {
 }
 
 fn model() -> Model {
-    serde_saphyr::from_str(MODEL).expect("normative RAPP state model must parse")
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MODEL_REL_PATH);
+    let raw = fs::read_to_string(path).expect("read normative RAPP state model");
+    serde_saphyr::from_str(&raw).expect("normative RAPP state model must parse")
 }
 
 impl Model {
     fn machine(&self, name: &str) -> &Machine {
         match name {
-            "pairing" => &self.pairing,
-            "session" => &self.session,
-            "requester_remote_use" => &self.requester_remote_use,
-            "requester_view_of_custodian" => &self.requester_view_of_custodian,
-            "custodian_service" => &self.custodian_service,
-            other => panic!("unknown machine {other}"),
+            "pairing" => Some(&self.pairing),
+            "session" => Some(&self.session),
+            "requester_remote_use" => Some(&self.requester_remote_use),
+            "requester_view_of_custodian" => Some(&self.requester_view_of_custodian),
+            "custodian_service" => Some(&self.custodian_service),
+            _ => None,
         }
+        .expect("known machine name")
     }
 }
 
@@ -256,7 +261,7 @@ fn the_requester_shows_no_state_of_the_custodian() {
         let shown = view
             .presentation
             .get(state)
-            .unwrap_or_else(|| panic!("{state} has a presentation"));
+            .expect("state has a presentation");
         let remote_card = state == "connected";
         assert_eq!(shown.starts_with("the remote card"), remote_card, "{state}");
         if !remote_card && state != "ended" {
@@ -345,7 +350,9 @@ fn lifecycle_constants_agree_with_the_stamped_ones() {
 #[test]
 fn every_lifecycle_scenario_walks_the_model() {
     let model = model();
-    let corpus: Corpus = serde_json::from_str(CORPUS).expect("lifecycle corpus must parse");
+    let corpus_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(CORPUS_REL_PATH);
+    let corpus_raw = fs::read_to_string(corpus_path).expect("read lifecycle corpus");
+    let corpus: Corpus = serde_json::from_str(&corpus_raw).expect("lifecycle corpus must parse");
     assert_eq!(corpus.format, "fi.refineid.rapp.lifecycle-vectors");
     assert_eq!(corpus.protocol_document_version, model.document_version);
     assert!(!corpus.scenarios.is_empty());
@@ -393,7 +400,7 @@ fn every_lifecycle_scenario_walks_the_model() {
                         || (machine.cannot_happen.is_empty() && machine.ignored.is_empty());
                     assert!(matching.is_empty() && impossible, "{label}");
                 }
-                other => panic!("{label}: unknown outcome {other}"),
+                other => assert_eq!(other, "transition", "{label}: unknown outcome {other}"),
             }
         }
     }

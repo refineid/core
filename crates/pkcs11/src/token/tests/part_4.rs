@@ -1,15 +1,27 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::helpers::*;
-use super::*;
+use super::helpers::{
+    LOGIN_READER_EVENTS, REPEATED_SIGN_USES, RETRIES_FLOOR, RETRIES_ONE_SPENT, RETRIES_PRISTINE,
+    apdu_response, context, held_login_cache, login_cache, login_serial, pair_id, pin_from,
+    pin1_probe_wire, pre_verify_steps_with_probe, random_digits, random_pin, read_test_cert,
+    remaining, retries, sha384_digest, use_once,
+};
+use super::{
+    AnsweringSource, CKR_DEVICE_ERROR, CKR_PIN_LOCKED, ObjectKind, ScriptedLoginCard, StatusWord,
+};
 
 #[test]
 fn each_sha2_length_carries_its_ecdsa_raw_length_without_inferring_a_hash() {
+    const SHA256_LEN: usize = 32;
+    const SHA384_LEN: usize = 48;
+    const SHA512_LEN: usize = 64;
+    const ODD_DIGEST_LEN: u8 = 20;
+
     for (len, digest_length) in [
-        (32, refineid_remote::DigestLength::Bytes32),
-        (48, refineid_remote::DigestLength::Bytes48),
-        (64, refineid_remote::DigestLength::Bytes64),
+        (SHA256_LEN, refineid_remote::DigestLength::Bytes32),
+        (SHA384_LEN, refineid_remote::DigestLength::Bytes48),
+        (SHA512_LEN, refineid_remote::DigestLength::Bytes64),
     ] {
         let digest: Vec<u8> = (1..=len).map(|byte| byte as u8).collect();
         let request = super::super::remote_signature_request(
@@ -25,7 +37,7 @@ fn each_sha2_length_carries_its_ecdsa_raw_length_without_inferring_a_hash() {
         assert_eq!(request.hash(), None);
         assert_eq!(request.digest_length(), digest_length);
     }
-    let odd: Vec<u8> = (1_u8..=20_u8).collect();
+    let odd: Vec<u8> = (1_u8..=ODD_DIGEST_LEN).collect();
     assert_eq!(
         super::super::remote_signature_request(
             super::super::RemoteKey::EcdsaP384,
@@ -38,7 +50,7 @@ fn each_sha2_length_carries_its_ecdsa_raw_length_without_inferring_a_hash() {
         super::super::remote_signature_request(
             super::super::RemoteKey::EcdsaP384,
             crate::sign::Mechanism::Ecdsa,
-            &[0_u8; 48],
+            &[0_u8; SHA384_LEN],
         ),
         Err(crate::ck::CKR_DATA_INVALID)
     );
@@ -99,7 +111,10 @@ fn a_mechanism_that_does_not_fit_the_key_is_refused() {
 
 #[test]
 fn a_signature_of_the_wrong_length_is_refused() {
-    let source = AnsweringSource::answering(Ok(vec![7_u8; 10]));
+    const SAMPLE_SIGNATURE_BYTE: u8 = 7;
+    const SHORT_SIGNATURE_LEN: usize = 10;
+
+    let source = AnsweringSource::answering(Ok(vec![SAMPLE_SIGNATURE_BYTE; SHORT_SIGNATURE_LEN]));
     let res = super::super::remote_card_sign(
         &source,
         &pair_id(),
@@ -130,8 +145,11 @@ fn the_sources_errors_reach_the_caller_as_the_table_says() {
 /// A bad digest never reaches the source.
 #[test]
 fn a_bad_digest_is_refused_before_the_phone_is_asked() {
-    let source =
-        AnsweringSource::answering(Ok(vec![7_u8; super::super::ECDSA_P384_SIGNATURE_BYTES]));
+    const SAMPLE_SIGNATURE_BYTE: u8 = 7;
+    let source = AnsweringSource::answering(Ok(vec![
+        SAMPLE_SIGNATURE_BYTE;
+        super::super::ECDSA_P384_SIGNATURE_BYTES
+    ]));
     let res = super::super::remote_card_sign(
         &source,
         &pair_id(),
@@ -149,14 +167,13 @@ fn a_bad_digest_is_refused_before_the_phone_is_asked() {
 /// certificate and the public key are public on both.
 #[test]
 fn the_key_gate_decides_whether_the_private_key_is_private() {
-    const CERT_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
+    let cert_der = read_test_cert("fineid-intermediate-01-citizen-g4e.der");
     let card =
-        super::super::TokenObjects::from_cert_der(CERT_DER.to_vec(), super::super::KeyGate::Login)
+        super::super::TokenObjects::from_cert_der(cert_der.clone(), super::super::KeyGate::Login)
             .expect("parses");
     let phone = super::super::remote_token_objects(
         &pair_id(),
-        &crate::remote::SessionCertificate::new(CERT_DER.to_vec()),
+        &crate::remote::SessionCertificate::new(cert_der),
     )
     .expect("served");
     assert_eq!(card.key_gate(), super::super::KeyGate::Login);
@@ -184,34 +201,32 @@ fn the_key_gate_decides_whether_the_private_key_is_private() {
 /// discovery.
 #[test]
 fn the_remote_key_follows_the_certificate() {
-    const EC_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
-    const RSA_4096_DER: &[u8] =
-        include_bytes!("../../../test-certs/fineid-intermediate-02-citizen-g4r.der");
-    const P256_DER: &[u8] = include_bytes!("../../../test-certs/p256-alpha.der");
+    let ec_der = read_test_cert("fineid-intermediate-01-citizen-g4e.der");
+    let rsa_4096_der = read_test_cert("fineid-intermediate-02-citizen-g4r.der");
+    let p256_der = read_test_cert("p256-alpha.der");
     let ec =
-        super::super::TokenObjects::from_cert_der(EC_DER.to_vec(), super::super::KeyGate::Device)
+        super::super::TokenObjects::from_cert_der(ec_der.clone(), super::super::KeyGate::Device)
             .expect("parses");
     assert_eq!(ec.remote_key(), Ok(super::super::RemoteKey::EcdsaP384));
     let rsa = super::super::TokenObjects::from_cert_der(
-        RSA_4096_DER.to_vec(),
+        rsa_4096_der.clone(),
         super::super::KeyGate::Device,
     )
     .expect("parses");
     assert_eq!(rsa.remote_key(), Err(crate::ck::CKR_DEVICE_ERROR));
     assert_eq!(
-        super::super::TokenObjects::from_cert_der(P256_DER.to_vec(), super::super::KeyGate::Device)
+        super::super::TokenObjects::from_cert_der(p256_der.clone(), super::super::KeyGate::Device)
             .map(|_| ()),
         Err(crate::ck::CKR_DEVICE_ERROR)
     );
-    for refused in [RSA_4096_DER, P256_DER] {
-        let certificate = crate::remote::SessionCertificate::new(refused.to_vec());
+    for refused in [rsa_4096_der, p256_der] {
+        let certificate = crate::remote::SessionCertificate::new(refused);
         assert_eq!(
             super::super::remote_token_objects(&pair_id(), &certificate).map(|_| ()),
             Err(crate::ck::CKR_DEVICE_ERROR)
         );
     }
-    let certificate = crate::remote::SessionCertificate::new(EC_DER.to_vec());
+    let certificate = crate::remote::SessionCertificate::new(ec_der);
     let objects = super::super::remote_token_objects(&pair_id(), &certificate).expect("served");
     assert_eq!(objects.token_serial(), "REMOTE-a5a5a5a5");
 }

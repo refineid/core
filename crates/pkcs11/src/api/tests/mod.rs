@@ -204,8 +204,13 @@ fn phone_offer(certificate: Option<&[u8]>) -> crate::remote::RemoteOffer {
 }
 
 /// A P-384 certificate as a phone's session would confirm it.
-const PHONE_CERT_DER: &[u8] =
-    include_bytes!("../../../test-certs/fineid-intermediate-01-citizen-g4e.der");
+fn phone_cert_der() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-certs/fineid-intermediate-01-citizen-g4e.der"
+    ))
+    .expect("read test certificate fixture")
+}
 
 /// How long into a wait the test phone's session confirms the
 /// card: well inside [`crate::remote::REMOTE_WAKE_WAIT`].

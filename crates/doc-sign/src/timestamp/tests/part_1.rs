@@ -1,7 +1,46 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    BER_FALSE, BerOid, DER_TRUE, DateTime, DigestAlgorithm, EMPTY_SHA384_HEX, FIXTURE_DAY,
+    FIXTURE_HOUR, FIXTURE_MINUTE, FIXTURE_MONTH, FIXTURE_YEAR, SignedData, SignerIdentifier,
+    TAG_BOOLEAN, TAG_OCTET_STRING, TAG_SEQUENCE, TIMESTAMP_CERTIFICATE_HEX, TIMESTAMP_NONCE_HEX,
+    TIMESTAMP_TOKEN_HEX, TimestampError, certificate_extension, fixture_time, granted_response,
+    intermediate_certificate_der, kit, kit_certificate, known, parse_basic_constraints,
+    parse_extensions, parse_timestamp_extensions, parse_tst_info, positive_integer, request,
+    select_signer_certificate, tlv, token, token_with_extra_certificate, tsa_certificate_is_usable,
+    tsa_name_matches_certificate, tst_info, tst_info_with_tsa, unhex, verified_token,
+    verify_signing_certificate_attribute,
+};
+
+const EXPECTED_EMBEDDED_CERT_COUNT: usize = 2;
+const TRAILING_ZERO_BYTE: u8 = 0x00;
+const SINGLE_BIT_FLIP: u8 = 0x01;
+const BEFORE_VALIDITY_SECOND: u8 = 24;
+const FIXTURE_KEY_USAGE_TLV: &[u8] = &[0x03, 0x02, 0x06, 0xC0];
+const KEY_USAGE_UNUSED_BITS_OFFSET: usize = 2;
+const KEY_USAGE_BITS_OFFSET: usize = 3;
+const KEY_CERT_SIGN_UNUSED_BITS: u8 = 0x01;
+const KEY_CERT_SIGN_BITS: u8 = 0x04;
+const EKU_TIME_STAMPING_OID_TLV: &[u8] =
+    &[0x06, 0x08, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x08];
+const EKU_LAST_ARC_OFFSET: usize = 9;
+const EKU_OCSP_SIGNING_LAST_ARC: u8 = 0x09;
+const SAMPLE_NONCE: &[u8] = &[0x01, 0x02];
+const DER_CERT_REQ_TRUE: &[u8] = &[0x01, 0x01, 0xFF];
+const ZERO_SHA256_DIGEST: &[u8] = &[0; 32];
+const HIGH_BIT_NONCE: &[u8] = &[0xFF, 0x01];
+const EXPECTED_POSITIVE_NONCE_TLV: &[u8] = &[0x02, 0x03, 0x00, 0xFF, 0x01];
+const PKI_STATUS_REJECTION: u64 = 2;
+const REJECTED_RESPONSE_DER: &[u8] = &[0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x02];
+const GRANTED_NO_TOKEN_DER: &[u8] = &[0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00];
+const MALFORMED_INTEGER_RESPONSE: &[u8] = &[0x02, 0x01, 0x00];
+const GRANTED_HEADER_WITH_STAND_IN_LEN: &[u8] = &[0x30, 0x0B, 0x30, 0x03, 0x02, 0x01, 0x00];
+const STAND_IN_TOKEN_TLV: &[u8] = &[0x30, 0x04, 0x04, 0x02, 0xAA, 0xBB];
+const STAND_IN_IMPRINT: &[u8] = &[0xAA, 0xBB];
+const PARSED_NONCE_BYTES: &[u8] = &[0x80, 0x01];
+const TAG_GENERAL_NAME_DIR_NAME: u8 = 0xA4;
+const TAG_GENERAL_NAME_URI: u8 = 0x86;
 
 #[test]
 fn returned_token_signature_sid_ess_profile_and_time_are_verified() {
@@ -36,8 +75,8 @@ fn returned_token_signature_sid_ess_profile_and_time_are_verified() {
 
 #[test]
 fn embedded_signer_and_intermediate_certificates_are_retained_once() {
-    let token_der =
-        token_with_extra_certificate(&unhex(TIMESTAMP_TOKEN_HEX), INTERMEDIATE_CERTIFICATE_DER);
+    let intermediate_der = intermediate_certificate_der();
+    let token_der = token_with_extra_certificate(&unhex(TIMESTAMP_TOKEN_HEX), &intermediate_der);
     let response = granted_response(&token_der);
     let verified = verified_token(
         &response,
@@ -49,7 +88,10 @@ fn embedded_signer_and_intermediate_certificates_are_retained_once() {
 
     let signer = unhex(TIMESTAMP_CERTIFICATE_HEX);
     assert_eq!(verified.signer_certificate.as_der(), signer);
-    assert_eq!(verified.embedded_certificates.len(), 2);
+    assert_eq!(
+        verified.embedded_certificates.len(),
+        EXPECTED_EMBEDDED_CERT_COUNT
+    );
     assert!(
         verified
             .embedded_certificates
@@ -61,7 +103,7 @@ fn embedded_signer_and_intermediate_certificates_are_retained_once() {
         verified
             .embedded_certificates
             .iter()
-            .any(|certificate| certificate.as_der() == INTERMEDIATE_CERTIFICATE_DER),
+            .any(|certificate| certificate.as_der() == intermediate_der.as_slice()),
         "intermediate certificate is retained"
     );
 }
@@ -70,7 +112,7 @@ fn embedded_signer_and_intermediate_certificates_are_retained_once() {
 fn response_and_tst_info_require_complete_der_consumption() {
     let token_der = unhex(TIMESTAMP_TOKEN_HEX);
     let mut response = granted_response(&token_der);
-    response.push(0x00);
+    response.push(TRAILING_ZERO_BYTE);
     assert!(matches!(
         verified_token(&response, &[], DigestAlgorithm::Sha384, None),
         Err(TimestampError::Malformed(
@@ -83,7 +125,7 @@ fn response_and_tst_info_require_complete_der_consumption() {
         .econtent()
         .expect("token carries TSTInfo")
         .to_vec();
-    tst_info.push(0x00);
+    tst_info.push(TRAILING_ZERO_BYTE);
     assert!(matches!(
         parse_tst_info(&tst_info),
         Err(TimestampError::Malformed("trailing bytes after TSTInfo"))
@@ -94,7 +136,7 @@ fn response_and_tst_info_require_complete_der_consumption() {
 fn tampered_timestamp_signature_is_rejected() {
     let mut token_der = unhex(TIMESTAMP_TOKEN_HEX);
     let last = token_der.last_mut().expect("signature byte exists");
-    *last ^= 0x01;
+    *last ^= SINGLE_BIT_FLIP;
     let response = granted_response(&token_der);
     assert_eq!(
         verified_token(
@@ -174,7 +216,7 @@ fn signed_ess_attribute_must_hash_the_selected_certificate() {
     let last = different_der
         .last_mut()
         .expect("certificate signature byte");
-    *last ^= 0x01;
+    *last ^= SINGLE_BIT_FLIP;
     let different = crate::test_support::parse_certificate_for_test(&different_der);
     assert_eq!(
         verify_signing_certificate_attribute(&signed_data, &different),
@@ -209,26 +251,33 @@ fn tsa_profile_enforces_end_entity_key_purpose_usage_and_gen_time() {
     let certificate = crate::test_support::parse_certificate_for_test(&certificate_der);
     tsa_certificate_is_usable(&certificate, fixture_time()).expect("fixture profile is valid");
 
-    let before_validity = DateTime::new(2026, 8, 4, 7, 53, 24).expect("valid time");
+    let before_validity = DateTime::new(
+        FIXTURE_YEAR,
+        FIXTURE_MONTH,
+        FIXTURE_DAY,
+        FIXTURE_HOUR,
+        FIXTURE_MINUTE,
+        BEFORE_VALIDITY_SECOND,
+    )
+    .expect("valid time");
     assert_eq!(
         tsa_certificate_is_usable(&certificate, before_validity),
         Err(TimestampError::NoUsableTsaCertificate)
     );
 
-    let ca_constraints = tlv(0x30, &tlv(0x01, &[0xFF_u8]));
+    let ca_constraints = tlv(TAG_SEQUENCE, &tlv(TAG_BOOLEAN, &[DER_TRUE]));
     assert!(parse_basic_constraints(&ca_constraints).expect("CA constraints parse"));
 
     // Replace digitalSignature|contentCommitment with keyCertSign,
     // retaining the same DER width so the surrounding certificate
     // remains parseable.
     let mut ca_usage_der = certificate_der.clone();
-    let usage = [0x03_u8, 0x02, 0x06, 0xC0];
     let usage_at = ca_usage_der
-        .windows(usage.len())
-        .position(|window| window == usage)
+        .windows(FIXTURE_KEY_USAGE_TLV.len())
+        .position(|window| window == FIXTURE_KEY_USAGE_TLV)
         .expect("fixture Key Usage found");
-    ca_usage_der[usage_at.saturating_add(2)] = 0x01;
-    ca_usage_der[usage_at.saturating_add(3)] = 0x04;
+    ca_usage_der[usage_at.saturating_add(KEY_USAGE_UNUSED_BITS_OFFSET)] = KEY_CERT_SIGN_UNUSED_BITS;
+    ca_usage_der[usage_at.saturating_add(KEY_USAGE_BITS_OFFSET)] = KEY_CERT_SIGN_BITS;
     let ca_usage = crate::test_support::parse_certificate_for_test(&ca_usage_der);
     assert_eq!(
         tsa_certificate_is_usable(&ca_usage, fixture_time()),
@@ -237,14 +286,11 @@ fn tsa_profile_enforces_end_entity_key_purpose_usage_and_gen_time() {
 
     // Change id-kp-timeStamping to the adjacent OCSP-signing OID.
     let mut wrong_eku_der = certificate_der;
-    let eku = [
-        0x06_u8, 0x08, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x08,
-    ];
     let eku_at = wrong_eku_der
-        .windows(eku.len())
-        .position(|window| window == eku)
+        .windows(EKU_TIME_STAMPING_OID_TLV.len())
+        .position(|window| window == EKU_TIME_STAMPING_OID_TLV)
         .expect("fixture EKU found");
-    wrong_eku_der[eku_at.saturating_add(9)] = 0x09;
+    wrong_eku_der[eku_at.saturating_add(EKU_LAST_ARC_OFFSET)] = EKU_OCSP_SIGNING_LAST_ARC;
     let wrong_eku = crate::test_support::parse_certificate_for_test(&wrong_eku_der);
     assert_eq!(
         tsa_certificate_is_usable(&wrong_eku, fixture_time()),
@@ -291,8 +337,12 @@ fn tst_info_accepts_sectigo_explicit_false_without_weakening_certificates() {
 #[test]
 fn a_request_carries_the_digest_and_asks_for_the_certificate() {
     let digest = DigestAlgorithm::Sha256.digest(b"a signature value");
-    let der = request(&digest, DigestAlgorithm::Sha256, Some(&[0x01, 0x02]), true);
-    assert_eq!(der.first(), Some(&0x30), "a TimeStampReq is a SEQUENCE");
+    let der = request(&digest, DigestAlgorithm::Sha256, Some(SAMPLE_NONCE), true);
+    assert_eq!(
+        der.first(),
+        Some(&TAG_SEQUENCE),
+        "a TimeStampReq is a SEQUENCE"
+    );
     // The digest travels verbatim inside the message imprint.
     assert!(
         der.windows(digest.len()).any(|window| window == digest),
@@ -300,15 +350,16 @@ fn a_request_carries_the_digest_and_asks_for_the_certificate() {
     );
     // certReq TRUE is DER 01 01 FF.
     assert!(
-        der.windows(3).any(|window| window == [0x01, 0x01, 0xFF]),
+        der.windows(DER_CERT_REQ_TRUE.len())
+            .any(|window| window == DER_CERT_REQ_TRUE),
         "certReq must be asserted"
     );
     // Omitting it entirely is also legal; DEFAULT FALSE is not written.
     let without = request(&digest, DigestAlgorithm::Sha256, None, false);
     assert!(
         !without
-            .windows(3)
-            .any(|window| window == [0x01, 0x01, 0xFF])
+            .windows(DER_CERT_REQ_TRUE.len())
+            .any(|window| window == DER_CERT_REQ_TRUE)
     );
 }
 
@@ -317,14 +368,14 @@ fn a_request_carries_the_digest_and_asks_for_the_certificate() {
 #[test]
 fn a_high_nonce_stays_positive() {
     let der = request(
-        &[0_u8; 32],
+        ZERO_SHA256_DIGEST,
         DigestAlgorithm::Sha256,
-        Some(&[0xFF, 0x01]),
+        Some(HIGH_BIT_NONCE),
         false,
     );
     assert!(
-        der.windows(5)
-            .any(|window| window == [0x02, 0x03, 0x00, 0xFF, 0x01]),
+        der.windows(EXPECTED_POSITIVE_NONCE_TLV.len())
+            .any(|window| window == EXPECTED_POSITIVE_NONCE_TLV),
         "a leading zero keeps the nonce non-negative"
     );
 }
@@ -332,21 +383,26 @@ fn a_high_nonce_stays_positive() {
 #[test]
 fn a_rejection_is_not_mistaken_for_a_token() {
     // TimeStampResp { PKIStatusInfo { status 2 } }, no token.
-    let rejected = [0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x02];
     assert_eq!(
-        token(&rejected, &[], DigestAlgorithm::Sha256, None),
-        Err(TimestampError::Rejected { status: 2 })
+        token(REJECTED_RESPONSE_DER, &[], DigestAlgorithm::Sha256, None),
+        Err(TimestampError::Rejected {
+            status: PKI_STATUS_REJECTION
+        })
     );
 
     // Granted, but nothing followed.
-    let empty = [0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00];
     assert_eq!(
-        token(&empty, &[], DigestAlgorithm::Sha256, None),
+        token(GRANTED_NO_TOKEN_DER, &[], DigestAlgorithm::Sha256, None),
         Err(TimestampError::NoToken)
     );
 
     assert!(matches!(
-        token(&[0x02, 0x01, 0x00], &[], DigestAlgorithm::Sha256, None),
+        token(
+            MALFORMED_INTEGER_RESPONSE,
+            &[],
+            DigestAlgorithm::Sha256,
+            None
+        ),
         Err(TimestampError::Malformed(_))
     ));
 }
@@ -354,11 +410,10 @@ fn a_rejection_is_not_mistaken_for_a_token() {
 #[test]
 fn a_granted_response_must_carry_a_real_token() {
     // Granted, followed by a stand-in token TLV.
-    let mut response = vec![0x30, 0x0B, 0x30, 0x03, 0x02, 0x01, 0x00];
-    let token_der = [0x30, 0x04, 0x04, 0x02, 0xAA, 0xBB];
-    response.extend_from_slice(&token_der);
+    let mut response = GRANTED_HEADER_WITH_STAND_IN_LEN.to_vec();
+    response.extend_from_slice(STAND_IN_TOKEN_TLV);
     assert!(matches!(
-        token(&response, &[0xAA, 0xBB], DigestAlgorithm::Sha256, None),
+        token(&response, STAND_IN_IMPRINT, DigestAlgorithm::Sha256, None),
         Err(TimestampError::Malformed(_))
     ));
 }
@@ -366,12 +421,11 @@ fn a_granted_response_must_carry_a_real_token() {
 #[test]
 fn tst_info_is_parsed_for_imprint_algorithm_and_nonce() {
     let digest = DigestAlgorithm::Sha256.digest(b"signature value");
-    let nonce = [0x80, 0x01];
-    let der = tst_info(&digest, DigestAlgorithm::Sha256, Some(&nonce));
+    let der = tst_info(&digest, DigestAlgorithm::Sha256, Some(PARSED_NONCE_BYTES));
     let parsed = parse_tst_info(&der).expect("TSTInfo parses");
     assert_eq!(parsed.imprint_algorithm_oid, known::SHA256.as_bytes());
     assert_eq!(parsed.message_imprint, digest);
-    let expected_nonce = positive_integer(&nonce);
+    let expected_nonce = positive_integer(PARSED_NONCE_BYTES);
     assert_eq!(parsed.nonce, Some(expected_nonce.as_slice()));
 }
 
@@ -380,7 +434,7 @@ fn tst_info_tsa_directory_name_is_exactly_bound_to_signer_subject() {
     let certificate_der = unhex(TIMESTAMP_CERTIFICATE_HEX);
     let certificate = crate::test_support::parse_certificate_for_test(&certificate_der);
     let digest = DigestAlgorithm::Sha256.digest(b"signature value");
-    let matching_name = tlv(0xA4, certificate.subject.as_der());
+    let matching_name = tlv(TAG_GENERAL_NAME_DIR_NAME, certificate.subject.as_der());
     let der = tst_info_with_tsa(&digest, DigestAlgorithm::Sha256, None, Some(&matching_name));
     let parsed = parse_tst_info(&der).expect("TSTInfo parses");
     assert!(
@@ -388,7 +442,7 @@ fn tst_info_tsa_directory_name_is_exactly_bound_to_signer_subject() {
             .expect("certificate extensions parse")
     );
 
-    let different_name = tlv(0xA4, &tlv(TAG_SEQUENCE, &[]));
+    let different_name = tlv(TAG_GENERAL_NAME_DIR_NAME, &tlv(TAG_SEQUENCE, &[]));
     let der = tst_info_with_tsa(
         &digest,
         DigestAlgorithm::Sha256,
@@ -406,7 +460,7 @@ fn tst_info_tsa_directory_name_is_exactly_bound_to_signer_subject() {
 #[test]
 fn unsupported_tst_info_tsa_general_name_fails_closed() {
     let digest = DigestAlgorithm::Sha256.digest(b"signature value");
-    let uri_name = tlv(0x86, b"https://tsa.invalid/");
+    let uri_name = tlv(TAG_GENERAL_NAME_URI, b"https://tsa.invalid/");
     let der = tst_info_with_tsa(&digest, DigestAlgorithm::Sha256, None, Some(&uri_name));
     assert!(matches!(
         parse_tst_info(&der),

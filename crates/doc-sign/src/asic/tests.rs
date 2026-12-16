@@ -19,10 +19,12 @@ fn sample() -> Vec<DataObject> {
     }]
 }
 
+/// Standard IEEE 802.3 CRC-32 check value for `"123456789"`.
+const CRC32_CHECK_VALUE: u32 = 0xCBF4_3926;
+
 #[test]
 fn crc32_matches_the_known_check_value() {
-    // The standard CRC-32 check value for "123456789".
-    assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    assert_eq!(crc32(b"123456789"), CRC32_CHECK_VALUE);
     assert_eq!(crc32(b""), 0);
 }
 

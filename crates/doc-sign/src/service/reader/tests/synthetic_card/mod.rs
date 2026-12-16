@@ -49,7 +49,13 @@ mod part_2;
 
 mod helpers;
 
-use helpers::*;
+use helpers::{
+    ANSWER_FILL, CERTIFICATE_SERIAL, DATA_INDEX, FIRST_DAY, GET_DATA_INS, GET_DATA_REF_OFFSET,
+    INS_INDEX, MESSAGE, OTHER_SERIAL, P1_INDEX, P2_INDEX, PIN_CHANGED_FLAG_CHANGED,
+    PIN_CHANGED_FLAG_UNCHANGED, PIN_CHANGED_TAG, PIN_CONTAINER_REF_TAG, PIN_CONTAINER_TEMPLATE_TAG,
+    SERIAL, SIGNER_NAME, SIGNING_SEED, SYNTHETIC_READER, TOKEN_INFO_VERSION, TRIES_SERVED,
+    certificate_der, respond,
+};
 
 /// What the card serves on READ BINARY.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +88,7 @@ struct SyntheticCard(Rc<State>);
 impl SyntheticCard {
     fn new(tries: u8, verify_answer: StatusWord) -> Result<Self, &'static str> {
         Self::holding(
-            CERTIFICATE.to_vec(),
+            certificate_der(),
             vec![ANSWER_FILL; RSA_3072_SIG_BYTES],
             tries,
             verify_answer,

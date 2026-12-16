@@ -1,7 +1,9 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::decode_cert_pem_or_der;
+
+const SAMPLE_DER: &[u8] = &[0x30, 0x05, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE];
 
 #[test]
 fn pem_with_matching_label_decodes() {
@@ -17,8 +19,6 @@ fn pem_with_wrong_label_rejected() {
 
 #[test]
 fn raw_der_passes_through() {
-    let der: Vec<u8> = vec![
-        0x30_u8, 0x05_u8, 0xAA_u8, 0xBB_u8, 0xCC_u8, 0xDD_u8, 0xEE_u8,
-    ];
+    let der = SAMPLE_DER.to_vec();
     assert_eq!(decode_cert_pem_or_der(&der), Some(der));
 }

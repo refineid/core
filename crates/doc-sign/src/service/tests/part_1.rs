@@ -1,7 +1,20 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+#[cfg(debug_assertions)]
+use super::level_below_failure;
+use super::{
+    BaselineLevel, BelowRequestedLevel, DocumentError, DocumentRequest, Format,
+    HTTP_SERVICE_UNAVAILABLE, LocalVerifyOutcome, MaterialError, MaterialPath, Path, PathBuf,
+    Sha256, SignErrorKind, SigningBuild, TIMESTAMP_RETRY_MAX_ATTEMPTS, TIMESTAMP_RETRY_MAX_DELAY,
+    TIMESTAMP_RETRY_TOTAL_BUDGET, TestResult, TimestampCredentials, check, check_true,
+    ensure_visible_signature_format, lta_request, pades_request, retry_timestamp_query,
+    retry_transient_authority_failures, root_ecc_der, service_unavailable, too_many_requests,
+};
+
+const TWO_AUTHORITIES: usize = 2;
+const EXPECTED_BACKOFF_SECS: &[u64] = &[1, 2, 4, 8, 16, 32, 60];
+const HTTP_UNAUTHORIZED: u16 = 401;
 
 #[test]
 fn this_build_signs_as_its_profile_says() -> TestResult {
@@ -19,7 +32,8 @@ fn this_build_signs_as_its_profile_says() -> TestResult {
 
 #[test]
 fn a_release_build_refuses_an_unreachable_signer_path_before_signing() -> TestResult {
-    let refused = lta_request(SigningBuild::Release).check_signer_path(ROOT_ECC);
+    let root_ecc = root_ecc_der();
+    let refused = lta_request(SigningBuild::Release).check_signer_path(&root_ecc);
     check_true(
         matches!(
             &refused,
@@ -39,7 +53,7 @@ fn a_release_build_refuses_an_unreachable_signer_path_before_signing() -> TestRe
     level_b.archive = false;
     level_b.long_term = false;
     check_true(
-        level_b.check_signer_path(ROOT_ECC).is_ok(),
+        level_b.check_signer_path(&root_ecc).is_ok(),
         "a level that needs no material checks no path",
     )
 }
@@ -89,7 +103,7 @@ fn a_marked_name_carries_the_reached_level_before_the_extension() -> TestResult 
 fn a_development_build_signs_on_without_an_anchor_or_a_reachable_path() -> TestResult {
     let mut request = lta_request(SigningBuild::Development);
     check_true(
-        request.check_signer_path(ROOT_ECC).is_ok(),
+        request.check_signer_path(&root_ecc_der()).is_ok(),
         "the path is left to the finish, which lowers the level",
     )?;
     request.signer_anchors.clear();
@@ -198,7 +212,7 @@ fn timestamp_credentials_are_encoded_and_redacted() -> TestResult {
 #[test]
 fn timestamp_retry_uses_capped_exponential_backoff_until_success() {
     assert!(retry_transient_authority_failures(1));
-    assert!(!retry_transient_authority_failures(2));
+    assert!(!retry_transient_authority_failures(TWO_AUTHORITIES));
     let mut attempts = 0_u32;
     let mut delays = Vec::new();
     let token = retry_timestamp_query(
@@ -215,8 +229,14 @@ fn timestamp_retry_uses_capped_exponential_backoff_until_success() {
     .expect("the last permitted attempt succeeds");
     assert_eq!(token, "timestamp");
     assert_eq!(attempts, TIMESTAMP_RETRY_MAX_ATTEMPTS);
-    let expected_delays = [1, 2, 4, 8, 16, 32, 60].map(core::time::Duration::from_secs);
-    let expected: Vec<_> = (1_u32..).zip(expected_delays).collect();
+    let expected: Vec<_> = (1_u32..)
+        .zip(
+            EXPECTED_BACKOFF_SECS
+                .iter()
+                .copied()
+                .map(core::time::Duration::from_secs),
+        )
+        .collect();
     assert_eq!(delays, expected);
 }
 
@@ -234,7 +254,10 @@ fn timestamp_retry_gives_up_after_the_attempt_bound() {
     .expect_err("an authority that never answers is reported");
     assert!(matches!(
         error,
-        crate::http::HttpError::HttpStatus { code: 503, .. }
+        crate::http::HttpError::HttpStatus {
+            code: HTTP_SERVICE_UNAVAILABLE,
+            ..
+        }
     ));
     assert_eq!(attempts, TIMESTAMP_RETRY_MAX_ATTEMPTS);
     assert_eq!(waits, TIMESTAMP_RETRY_MAX_ATTEMPTS - 1);
@@ -264,21 +287,26 @@ fn timestamp_retry_gives_up_when_the_budget_would_be_exceeded() {
 #[test]
 fn timestamp_retry_does_not_repeat_authentication_failure() {
     let mut attempts = 0_u8;
+    let mut waited = false;
     let error = retry_timestamp_query(
         || {
             attempts = attempts.saturating_add(1);
             Err::<(), _>(crate::http::HttpError::HttpStatus {
-                code: 401,
+                code: HTTP_UNAUTHORIZED,
                 reason: "Unauthorized".to_owned(),
                 location: None,
             })
         },
-        |_attempt, _delay, _error| panic!("permanent failure must not wait"),
+        |_attempt, _delay, _error| waited = true,
     )
     .expect_err("authentication failure is permanent");
+    assert!(!waited, "permanent failure must not wait");
     assert!(matches!(
         error,
-        crate::http::HttpError::HttpStatus { code: 401, .. }
+        crate::http::HttpError::HttpStatus {
+            code: HTTP_UNAUTHORIZED,
+            ..
+        }
     ));
     assert_eq!(attempts, 1);
 }
@@ -363,9 +391,7 @@ fn archive_request_implies_lt_material_for_direct_api_callers() -> TestResult {
         ),
         "long-term material without a signer anchor is refused before card access",
     )?;
-    request
-        .signer_anchors
-        .push(include_bytes!("../../../test-vectors/dvv-gov-root-ca-g3-ecc.der").to_vec());
+    request.signer_anchors.push(root_ecc_der());
     check_true(
         matches!(
             request.validate_signing_policy(),
@@ -376,9 +402,7 @@ fn archive_request_implies_lt_material_for_direct_api_callers() -> TestResult {
         ),
         "long-term material without a timestamp anchor is refused before card access",
     )?;
-    request
-        .timestamp_anchors
-        .push(include_bytes!("../../../test-vectors/dvv-gov-root-ca-g3-ecc.der").to_vec());
+    request.timestamp_anchors.push(root_ecc_der());
     check_true(
         request.validate_signing_policy().is_ok(),
         "archive with authority and anchors is normalized to LT",

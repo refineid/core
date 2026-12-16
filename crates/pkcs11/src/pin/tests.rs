@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{PinBytes, validate_digits};
 
 #[test]
 fn pin_role_error_debug_does_not_leak_candidate_length_or_offset() {

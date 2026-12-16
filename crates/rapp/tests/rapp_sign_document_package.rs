@@ -16,11 +16,12 @@ use std::collections::BTreeMap;
 
 use refineid_rapp::{
     CardKeyProfile, CardOperation, CardOperationError, ContainedFiles, DisplayText, Envelope,
-    GrantsHash, HandshakeRole, MAX_FRAME_PLAINTEXT, MessageType, OPERATION_ID_SIZE, OperationId,
-    OperationRequest, OperationRequestRefusal, PAIR_ID_SIZE, PairId, ProfileName, ProxyDispatch,
-    ProxyOperationEngine, RequestError, RequesterEngineError, RequesterOperationEngine,
-    ResultError, SESSION_ID_SIZE, SecureChannel, SessionHandshakeParameters, SessionId,
-    SignatureAlgorithm, TypedMessage, WireValue, generate_pair_key_material,
+    GRANTS_HASH_SIZE, GrantsHash, HandshakeRole, MAX_FRAME_PLAINTEXT, MessageType,
+    OPERATION_ID_SIZE, OperationId, OperationRequest, OperationRequestRefusal, PAIR_ID_SIZE,
+    PairId, ProfileName, ProxyDispatch, ProxyOperationEngine, RequestError, RequesterEngineError,
+    RequesterOperationEngine, ResultError, SESSION_ID_SIZE, SecureChannel,
+    SessionHandshakeParameters, SessionId, SignatureAlgorithm, TypedMessage, WireValue,
+    generate_pair_key_material,
 };
 
 const START_MS: u64 = 1_000;
@@ -28,6 +29,9 @@ const LIFETIME_MS: u64 = 60_000;
 const SHA256_DIGEST_SIZE: usize = 32;
 const DIGEST_BYTE: u8 = u8::MAX;
 const OPERATION_BYTE: u8 = 1;
+const NON_RESERVED_META_INF_ENTRY_COUNT: usize = 2;
+const BISECT_DIVISOR: usize = 2;
+const BIDI_OVERRIDE_DOCUMENT_NAME: &str = "invoice\u{202E}fdp.exe";
 /// The longest name the custodian shows (sections 9.2 and 9.3).
 const DISPLAY_NAME_LIMIT: usize = 256;
 /// The letter a synthetic name is made of.
@@ -175,7 +179,7 @@ fn contained_files_are_checked_at_their_border() {
             .expect("names that merely begin like the directory are files")
             .names()
             .len(),
-        2
+        NON_RESERVED_META_INF_ENTRY_COUNT
     );
 }
 
@@ -193,9 +197,11 @@ fn a_malformed_contained_files_field_is_refused_on_the_wire() {
         WireValue::Text("Contract.pdf".to_owned()),
     ] {
         let mut body = wire_body(&request);
-        let Some(WireValue::Map(context)) = body.get_mut("context") else {
-            panic!("the body carries a context");
-        };
+        let context = match body.get_mut("context") {
+            Some(WireValue::Map(context)) => Some(context),
+            _ => None,
+        }
+        .expect("the body carries a context");
         context.insert("contained_files".to_owned(), malformed);
         assert_eq!(admit(body), Err(refusal(&request)));
     }
@@ -227,7 +233,7 @@ fn sign_document_with_a_bidi_override_name_is_refused() {
     if let Some(WireValue::Map(context)) = body.get_mut("context") {
         context.insert(
             "document_name".into(),
-            WireValue::Text("invoice\u{202E}fdp.exe".to_owned()),
+            WireValue::Text(BIDI_OVERRIDE_DOCUMENT_NAME.to_owned()),
         );
     }
     assert!(matches!(
@@ -303,7 +309,7 @@ fn first_refused_count() -> usize {
     assert!(package(low).validate().is_ok());
     assert!(package(high).validate().is_err());
     while high - low > 1 {
-        let middle = low + (high - low) / 2;
+        let middle = low + (high - low) / BISECT_DIVISOR;
         if package(middle).validate().is_ok() {
             low = middle;
         } else {
@@ -319,7 +325,7 @@ fn session_channels() -> (SecureChannel, SecureChannel) {
     let requester_keys = generate_pair_key_material().expect("requester keys");
     let custodian_keys = generate_pair_key_material().expect("custodian keys");
     let pair_id = PairId::from_array([OPERATION_BYTE; PAIR_ID_SIZE]);
-    let grants_hash = GrantsHash::from_array([OPERATION_BYTE; 32]);
+    let grants_hash = GrantsHash::from_array([OPERATION_BYTE; GRANTS_HASH_SIZE]);
     let mut requester = refineid_rapp::HandshakeChannel::session(&SessionHandshakeParameters {
         role: HandshakeRole::Initiator,
         local_keys: &requester_keys,

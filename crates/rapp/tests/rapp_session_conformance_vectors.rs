@@ -5,17 +5,23 @@
     reason = "integration test helpers panic on setup failure"
 )]
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use refineid_rapp::{
-    CardOperation, Envelope, MessageType, OperationId, OperationRequest, OperationResultMessage,
-    ProfileName, ProxyDispatch, ProxyOperationEngine, ResultError, ResultStatus, SequenceGuard,
-    SessionId, TypedMessage, WireError, WireValue, decode_deterministic_cbor,
-    encode_deterministic_cbor,
+    CardOperation, Envelope, MessageType, OPERATION_ID_SIZE, OperationId, OperationRequest,
+    OperationResultMessage, ProfileName, ProxyDispatch, ProxyOperationEngine, ResultError,
+    ResultStatus, SESSION_ID_SIZE, SequenceGuard, SessionId, TypedMessage, WireError, WireValue,
+    decode_deterministic_cbor, encode_deterministic_cbor,
 };
 use serde::Deserialize;
 
-const CORPUS: &str = include_str!("../../../Documentation/protocols/vectors/rapp-v26.11.8.json");
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-v26.11.8.json";
+const GRANT_TEST_OPERATION_ID_BYTE: u8 = 0x11;
+const GRANT_TEST_START_MS: u64 = 1_000;
+const GRANT_TEST_LIFETIME_MS: u64 = 5_000;
+const VERSION_TEST_SESSION_ID_BYTE: u8 = 0x44;
+const HEX_CHARS_PER_BYTE: usize = 2;
+const HEX_RADIX: u32 = 16;
 
 #[derive(Deserialize)]
 struct Corpus {
@@ -51,7 +57,9 @@ struct GrantVector {
 }
 
 fn corpus() -> Corpus {
-    serde_json::from_str(CORPUS).expect("versioned RAPP session corpus must parse")
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(CORPUS_REL_PATH);
+    let raw = fs::read_to_string(path).expect("read versioned RAPP session corpus");
+    serde_json::from_str(&raw).expect("versioned RAPP session corpus must parse")
 }
 
 #[test]
@@ -62,12 +70,7 @@ fn exact_directional_sequence_and_session_binding_match_the_corpus() {
         for sequence in vector.accepted_sequences {
             guard
                 .accept_incoming(&envelope(guard_session, sequence))
-                .unwrap_or_else(|error| {
-                    panic!(
-                        "{} invalid accepted prefix at {sequence}: {error:?}",
-                        vector.name
-                    )
-                });
+                .expect("valid accepted prefix");
         }
 
         let incoming = envelope(
@@ -91,7 +94,11 @@ fn exact_directional_sequence_and_session_binding_match_the_corpus() {
                 "{}",
                 vector.name
             ),
-            expected => panic!("{} unknown sequence expectation {expected}", vector.name),
+            expected => assert_eq!(
+                expected, "accepted",
+                "{} unknown sequence expectation {expected}",
+                vector.name
+            ),
         }
 
         assert_eq!(
@@ -115,7 +122,11 @@ fn visible_wire_version_rejects_downgrades_and_unknown_upgrades() {
                 "{}",
                 vector.name
             ),
-            expected => panic!("{} unknown version expectation {expected}", vector.name),
+            expected => assert_eq!(
+                expected, "accepted",
+                "{} unknown version expectation {expected}",
+                vector.name
+            ),
         }
     }
 }
@@ -131,10 +142,10 @@ fn proxy_rejects_every_operation_outside_the_authenticated_grant_set() {
         let requested_profile =
             ProfileName::parse(&vector.requested_profile).expect("registered requested profile");
         let request = OperationRequest::reconstruct(
-            OperationId::from_array([0x11; 16]),
+            OperationId::from_array([GRANT_TEST_OPERATION_ID_BYTE; OPERATION_ID_SIZE]),
             requested_profile,
-            1_000,
-            5_000,
+            GRANT_TEST_START_MS,
+            GRANT_TEST_LIFETIME_MS,
             CardOperation::InspectCard,
         )
         .expect("corpus operation request must be internally valid");
@@ -163,7 +174,11 @@ fn proxy_rejects_every_operation_outside_the_authenticated_grant_set() {
                 "{}",
                 vector.name
             ),
-            expected => panic!("{} unknown grant expectation {expected}", vector.name),
+            expected => assert_eq!(
+                expected, "accepted",
+                "{} unknown grant expectation {expected}",
+                vector.name
+            ),
         }
     }
 }
@@ -179,13 +194,17 @@ fn envelope(session_id: SessionId, sequence: u64) -> Envelope {
 }
 
 fn envelope_with_version(version: &[u16]) -> Vec<u8> {
-    let encoded = envelope(SessionId::from_array([0x44; 16]), 0)
-        .encode()
-        .expect("valid envelope encodes");
-    let WireValue::Map(mut map) = decode_deterministic_cbor(&encoded).expect("valid envelope CBOR")
-    else {
-        panic!("envelope must encode as a map")
-    };
+    let encoded = envelope(
+        SessionId::from_array([VERSION_TEST_SESSION_ID_BYTE; SESSION_ID_SIZE]),
+        0,
+    )
+    .encode()
+    .expect("valid envelope encodes");
+    let mut map = match decode_deterministic_cbor(&encoded).expect("valid envelope CBOR") {
+        WireValue::Map(map) => Some(map),
+        _ => None,
+    }
+    .expect("envelope must encode as a map");
     map.insert(
         "version".to_owned(),
         WireValue::Array(
@@ -206,9 +225,16 @@ fn session_id(hex: &str) -> SessionId {
 }
 
 fn hex_bytes(value: &str) -> Vec<u8> {
-    assert_eq!(value.len() % 2, 0, "hex input must have complete bytes");
+    assert_eq!(
+        value.len() % HEX_CHARS_PER_BYTE,
+        0,
+        "hex input must have complete bytes"
+    );
     (0..value.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&value[index..index + 2], 16).expect("valid hex"))
+        .step_by(HEX_CHARS_PER_BYTE)
+        .map(|index| {
+            u8::from_str_radix(&value[index..index + HEX_CHARS_PER_BYTE], HEX_RADIX)
+                .expect("valid hex")
+        })
         .collect()
 }

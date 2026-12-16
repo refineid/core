@@ -1,8 +1,24 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::helpers::*;
-use super::*;
+use super::helpers::{
+    CITIZEN_TAIL, FIRST_DAY, MESSAGE, ORGANIZATIONAL_TAIL, SYNTHETIC_PIN, TRIES_AFTER_WRONG,
+    TRIES_BELOW_FLOOR, TRIES_SERVED, counting, passed_verify, sign_on,
+};
+use super::{
+    CARD_CHANGED_DURING_PROMPT, CardPin, PinReferenceScheme, PinRetries, PinRole, PinSlot, Rc,
+    ReaderPickError, ReaderSignError, SelectByAidNoFci, Sha256, SignOptions, SignOutput, SignSlot,
+    StatusWord, SyntheticBackend, SyntheticCard, TempDir, TestResult, UnvalidatedSecret,
+    VERIFY_INS, check, check_true, commit_in_transaction, prepare_on_card, sign,
+};
+
+const TWO_DOCUMENTS: usize = 2;
+const FOUR_TRIES: u8 = 4;
+const FIVE_TRIES: u8 = 5;
+const TWO_PROMPTS: usize = 2;
+const THREE_PROMPTS: usize = 3;
+const FOUR_PROMPTS: usize = 4;
+const FIVE_PROMPTS: usize = 5;
 
 #[test]
 fn no_reader_fails_before_the_pin_is_asked() -> TestResult {
@@ -45,9 +61,11 @@ fn a_release_build_refuses_an_unreachable_signer_path_before_the_pin() -> TestRe
     use crate::pades::SignatureMetadata;
     use crate::service::{DocumentRequest, MaterialPath, SignErrorKind, SigningBuild};
 
-    /// An anchor unrelated to the card's self-signed certificate.
-    const UNRELATED_ANCHOR: &[u8] =
-        include_bytes!("../../../../../test-vectors/dvv-gov-root-ca-g3-ecc.der");
+    // An anchor unrelated to the card's self-signed certificate.
+    let unrelated_anchor = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/test-vectors/dvv-gov-root-ca-g3-ecc.der"
+    ))?;
     /// A claimed signing time inside the certificate's validity.
     const SIGNING_YEAR: u16 = 2026;
     const SIGNING_MONTH: u8 = 1;
@@ -80,8 +98,8 @@ fn a_release_build_refuses_an_unreachable_signer_path_before_the_pin() -> TestRe
             metadata: SignatureMetadata::default(),
             archive: true,
             long_term: true,
-            signer_anchors: vec![UNRELATED_ANCHOR.to_vec()],
-            timestamp_anchors: vec![UNRELATED_ANCHOR.to_vec()],
+            signer_anchors: vec![unrelated_anchor.clone()],
+            timestamp_anchors: vec![unrelated_anchor],
             timestamp_authorities: vec!["https://tsa.invalid/".to_owned()],
             timestamp_credentials: None,
             build: SigningBuild::Release,
@@ -163,11 +181,7 @@ fn an_organization_card_verifies_pin2_in_esign_and_signs_there() -> TestResult {
     let tail = instructions
         .get(instructions.len().saturating_sub(ORGANIZATIONAL_TAIL.len())..)
         .ok_or("too few commands")?;
-    check(
-        &tail,
-        &ORGANIZATIONAL_TAIL.as_slice(),
-        "the qualified sequence",
-    )
+    check(&tail, &ORGANIZATIONAL_TAIL, "the qualified sequence")
 }
 
 #[test]
@@ -183,7 +197,7 @@ fn a_citizen_card_verifies_pin2_where_the_application_is_selected() -> TestResul
     let tail = instructions
         .get(instructions.len().saturating_sub(CITIZEN_TAIL.len())..)
         .ok_or("too few commands")?;
-    check(&tail, &CITIZEN_TAIL.as_slice(), "the citizen sequence")
+    check(&tail, &CITIZEN_TAIL, "the citizen sequence")
 }
 
 #[test]
@@ -210,14 +224,14 @@ fn one_source_asks_once_for_several_documents() -> TestResult {
     let card = SyntheticCard::signing()?;
     let backend = SyntheticBackend::one_reader(true, card.clone());
     let (mut pin, asked) = counting(|| {});
-    for _document in 0..2 {
+    for _document in 0..TWO_DOCUMENTS {
         let report = sign_on(&backend, SignSlot::Qualified, &mut pin)??;
         check_true(report.local_verify.is_ok(), "signed and verified")?;
     }
     check(&asked.get(), &1, "asked once")?;
     check(
         &card.credential_references().len(),
-        &2,
+        &TWO_DOCUMENTS,
         "VERIFY per document",
     )
 }
@@ -230,7 +244,7 @@ fn a_pin1_held_past_its_operation_requires_a_full_try_limit() -> TestResult {
 
     card.0
         .tries1
-        .set(PinRetries::from_nibble(4).expect("test literal"));
+        .set(PinRetries::from_nibble(FOUR_TRIES).expect("test literal"));
     let report = sign_on(&backend, SignSlot::Authentication, &mut pin)??;
     check_true(report.local_verify.is_ok(), "signed and verified")?;
     check(&asked.get(), &1, "asked once for PIN1 at tries=4")?;
@@ -239,47 +253,55 @@ fn a_pin1_held_past_its_operation_requires_a_full_try_limit() -> TestResult {
     check_true(report.local_verify.is_ok(), "signed and verified")?;
     check(
         &asked.get(),
-        &2,
+        &TWO_PROMPTS,
         "asked again because PIN1 was dropped at tries=4",
     )?;
 
     card.0
         .tries1
-        .set(PinRetries::from_nibble(5).expect("test literal"));
+        .set(PinRetries::from_nibble(FIVE_TRIES).expect("test literal"));
     let report = sign_on(&backend, SignSlot::Authentication, &mut pin)??;
     check_true(report.local_verify.is_ok(), "signed and verified")?;
-    check(&asked.get(), &3, "asked again for PIN1 at tries=5")?;
+    check(
+        &asked.get(),
+        &THREE_PROMPTS,
+        "asked again for PIN1 at tries=5",
+    )?;
 
     let report = sign_on(&backend, SignSlot::Authentication, &mut pin)??;
     check_true(report.local_verify.is_ok(), "signed and verified")?;
     check(
         &asked.get(),
-        &3,
+        &THREE_PROMPTS,
         "did not ask because PIN1 was retained at tries=5",
     )?;
 
     // Critical transition 5 -> 4
     card.0
         .tries1
-        .set(PinRetries::from_nibble(4).expect("test literal"));
+        .set(PinRetries::from_nibble(FOUR_TRIES).expect("test literal"));
     let report = sign_on(&backend, SignSlot::Authentication, &mut pin)??;
     check_true(report.local_verify.is_ok(), "signed and verified")?;
     check(
         &asked.get(),
-        &4,
+        &FOUR_PROMPTS,
         "asked again because PIN1 was dropped when reading 4 before prompt",
     )?;
 
     // PIN 2 batch behavior is unchanged
     card.0
         .tries2
-        .set(PinRetries::from_nibble(4).expect("test literal"));
+        .set(PinRetries::from_nibble(FOUR_TRIES).expect("test literal"));
     let report = sign_on(&backend, SignSlot::Qualified, &mut pin)??;
     check_true(report.local_verify.is_ok(), "signed and verified")?;
-    check(&asked.get(), &5, "asked once for PIN2")?;
+    check(&asked.get(), &FIVE_PROMPTS, "asked once for PIN2")?;
     let report = sign_on(&backend, SignSlot::Qualified, &mut pin)??;
     check_true(report.local_verify.is_ok(), "signed and verified")?;
-    check(&asked.get(), &5, "did not ask because PIN2 always held")
+    check(
+        &asked.get(),
+        &FIVE_PROMPTS,
+        "did not ask because PIN2 always held",
+    )
 }
 
 #[test]
@@ -295,7 +317,7 @@ fn a_pin_typed_for_a_swapped_card_is_never_presented() -> TestResult {
     )?;
     let second = sign_on(&backend, SignSlot::Qualified, &mut pin)?;
     check_true(passed_verify(&second), "the new card is signed with")?;
-    check(&asked.get(), &2, "asked again for the new card")?;
+    check(&asked.get(), &TWO_PROMPTS, "asked again for the new card")?;
     check(
         &card.credential_references().len(),
         &1,
@@ -312,7 +334,7 @@ fn a_pin_held_for_one_slot_is_not_given_to_the_other() -> TestResult {
         let report = sign_on(&backend, slot, &mut pin)??;
         check_true(report.local_verify.is_ok(), "signed and verified")?;
     }
-    check(&asked.get(), &2, "asked for each slot's PIN")?;
+    check(&asked.get(), &TWO_PROMPTS, "asked for each slot's PIN")?;
     check(
         &card.credential_references(),
         &vec![
@@ -381,12 +403,12 @@ fn a_refused_pin_is_asked_again_for_the_next_document() -> TestResult {
     let card = SyntheticCard::new(TRIES_SERVED, wrong)?;
     let backend = SyntheticBackend::one_reader(true, card);
     let (mut pin, asked) = counting(|| {});
-    for _document in 0..2 {
+    for _document in 0..TWO_DOCUMENTS {
         let result = sign_on(&backend, SignSlot::Qualified, &mut pin)?;
         check_true(
             matches!(result, Err(ReaderSignError::PinRejected { .. })),
             "PIN refused",
         )?;
     }
-    check(&asked.get(), &2, "asked again after the refusal")
+    check(&asked.get(), &TWO_PROMPTS, "asked again after the refusal")
 }

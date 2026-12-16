@@ -18,7 +18,7 @@ fn run(program: &str, args: &[&str]) -> Vec<u8> {
     let output = Command::new(program)
         .args(args)
         .output()
-        .unwrap_or_else(|error| panic!("{program} not runnable: {error}"));
+        .expect("external command runnable");
     assert!(
         output.status.success(),
         "{program} {args:?} failed: {}",

@@ -1,7 +1,30 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    Certificate, Crl, DateTime, OcspResponse, OcspResponseStatus, RevocationCache,
+    RevocationEvidence, RevocationSource, RevocationStatus, VerifiedCrl, after_window,
+    before_this_update, build_cert, build_crl, build_ocsp_response, check_against_crl,
+    check_against_ocsp_response, different_issuer, gen_time, good_cert_and_response, issuer_name,
+    now, unlisted_cert_and_crl, verified_for_test, wrap,
+};
+
+const THIS_UPDATE_YEAR: u16 = 2026;
+const THIS_UPDATE_MONTH: u8 = 5;
+const THIS_UPDATE_DAY: u8 = 20;
+const THIS_UPDATE_HOUR: u8 = 12;
+const SERIAL_ONE: &[u8] = &[0x01];
+const SERIAL_REVOKED: &[u8] = &[0x42];
+const SERIAL_UNKNOWN: &[u8] = &[0x07];
+const SERIAL_ABSENT: &[u8] = &[0x99];
+const SERIAL_MULTI_BYTE: &[u8] = &[0x01, 0x23];
+const SERIAL_CACHE_MISS: &[u8] = &[0xAB];
+const TAG_OCSP_GOOD: u8 = 0x80;
+const TAG_OCSP_REVOKED: u8 = 0xA1;
+const TAG_OCSP_UNKNOWN: u8 = 0x82;
+const TAG_REASON_EXPLICIT: u8 = 0xA0;
+const REASON_SUPERSEDED_ENUM: &[u8] = &[0x0A, 0x01, 0x04];
+const OCSP_STATUS_TRY_LATER: u8 = 3;
 
 #[test]
 fn crl_good_when_serial_not_present() {
@@ -27,7 +50,15 @@ fn crl_is_valid_from_its_this_update() {
     let (cert_der, crl_der) = unlisted_cert_and_crl();
     let cert = Certificate::from_der(&cert_der).expect("cert");
     let crl = VerifiedCrl::from_unverified_for_test(Crl::parse(&crl_der).expect("crl"));
-    let at_this_update = DateTime::new(2026, 5, 20, 12, 0, 0).expect("valid test instant");
+    let at_this_update = DateTime::new(
+        THIS_UPDATE_YEAR,
+        THIS_UPDATE_MONTH,
+        THIS_UPDATE_DAY,
+        THIS_UPDATE_HOUR,
+        0,
+        0,
+    )
+    .expect("valid test instant");
     assert_eq!(
         check_against_crl(cert, &crl, at_this_update),
         RevocationStatus::Good
@@ -36,9 +67,9 @@ fn crl_is_valid_from_its_this_update() {
 
 #[test]
 fn listed_serial_on_future_crl_is_not_yet_valid() {
-    let cert_der = build_cert(&[0x01], &issuer_name());
+    let cert_der = build_cert(SERIAL_ONE, &issuer_name());
     let cert = Certificate::from_der(&cert_der).expect("cert");
-    let crl_der = build_crl(Some(&[0x01]), &issuer_name(), Some("260620120000"));
+    let crl_der = build_crl(Some(SERIAL_ONE), &issuer_name(), Some("260620120000"));
     let crl = VerifiedCrl::from_unverified_for_test(Crl::parse(&crl_der).expect("crl"));
     assert_eq!(
         check_against_crl(cert, &crl, before_this_update()),
@@ -59,9 +90,9 @@ fn ocsp_not_yet_valid_when_this_update_in_future() {
 
 #[test]
 fn crl_revoked_when_serial_present() {
-    let cert_der = build_cert(&[0x01], &issuer_name());
+    let cert_der = build_cert(SERIAL_ONE, &issuer_name());
     let cert = Certificate::from_der(&cert_der).expect("cert");
-    let crl_der = build_crl(Some(&[0x01]), &issuer_name(), Some("260620120000"));
+    let crl_der = build_crl(Some(SERIAL_ONE), &issuer_name(), Some("260620120000"));
     let crl = VerifiedCrl::from_unverified_for_test(Crl::parse(&crl_der).expect("crl"));
     let status = check_against_crl(cert, &crl, now());
     assert!(matches!(status, RevocationStatus::Revoked { .. }));
@@ -69,7 +100,7 @@ fn crl_revoked_when_serial_present() {
 
 #[test]
 fn crl_inapplicable_when_issuer_mismatch() {
-    let cert_der = build_cert(&[0x01], &issuer_name());
+    let cert_der = build_cert(SERIAL_ONE, &issuer_name());
     let cert = Certificate::from_der(&cert_der).expect("cert");
     let crl_der = build_crl(None, &different_issuer(), Some("260620120000"));
     let crl = VerifiedCrl::from_unverified_for_test(Crl::parse(&crl_der).expect("crl"));
@@ -81,7 +112,7 @@ fn crl_inapplicable_when_issuer_mismatch() {
 
 #[test]
 fn crl_stale_when_now_past_next_update() {
-    let cert_der = build_cert(&[0x01], &issuer_name());
+    let cert_der = build_cert(SERIAL_ONE, &issuer_name());
     let cert = Certificate::from_der(&cert_der).expect("cert");
     // nextUpdate = 2026-05-22, now = 2026-05-23 -> stale.
     let crl_der = build_crl(None, &issuer_name(), Some("260522120000"));
@@ -105,37 +136,40 @@ fn ocsp_good_translates() {
 
 #[test]
 fn ocsp_revoked_translates() {
-    let cert_der = build_cert(&[0x42], &issuer_name());
+    let cert_der = build_cert(SERIAL_REVOKED, &issuer_name());
     let cert = Certificate::from_der(&cert_der).expect("cert");
     // RevokedInfo: SEQUENCE { revocationTime, [0] CRLReason }
     let revocation_time = gen_time("20260501080000");
-    let reason_explicit = {
-        let enum_body = vec![0x0A, 0x01, 0x04]; // superseded
-        wrap(0xA0, &enum_body)
-    };
+    let reason_explicit = wrap(TAG_REASON_EXPLICIT, REASON_SUPERSEDED_ENUM);
     let mut revoked_info = Vec::new();
     revoked_info.extend_from_slice(&revocation_time);
     revoked_info.extend_from_slice(&reason_explicit);
-    let resp_der = build_ocsp_response(&[0x42], 0xA1, &revoked_info, Some("20260622120000"), 0);
+    let resp_der = build_ocsp_response(
+        SERIAL_REVOKED,
+        TAG_OCSP_REVOKED,
+        &revoked_info,
+        Some("20260622120000"),
+        0,
+    );
     let verified = verified_for_test(OcspResponse::parse(&resp_der).expect("ocsp"));
     let status = check_against_ocsp_response(cert, &verified, now());
-    match status {
-        RevocationStatus::Revoked { reason, .. } => {
-            assert_eq!(reason, Some(crate::crl::CrlReason::Superseded));
-        }
+    let reason = match status {
+        RevocationStatus::Revoked { reason, .. } => Some(reason),
         RevocationStatus::Good
         | RevocationStatus::Inapplicable(_)
         | RevocationStatus::Stale
         | RevocationStatus::NotYetValid
-        | RevocationStatus::Unknown => panic!("expected Revoked, got {status:?}"),
+        | RevocationStatus::Unknown => None,
     }
+    .expect("expected Revoked status");
+    assert_eq!(reason, Some(crate::crl::CrlReason::Superseded));
 }
 
 #[test]
 fn ocsp_unknown_translates() {
-    let cert_der = build_cert(&[0x07], &issuer_name());
+    let cert_der = build_cert(SERIAL_UNKNOWN, &issuer_name());
     let cert = Certificate::from_der(&cert_der).expect("cert");
-    let resp_der = build_ocsp_response(&[0x07], 0x82, &[], None, 0);
+    let resp_der = build_ocsp_response(SERIAL_UNKNOWN, TAG_OCSP_UNKNOWN, &[], None, 0);
     let verified = verified_for_test(OcspResponse::parse(&resp_der).expect("ocsp"));
     assert_eq!(
         check_against_ocsp_response(cert, &verified, now()),
@@ -149,17 +183,17 @@ fn try_later_response_has_no_verifiable_body() {
     // never become a VerifiedOcspResponse -- the status is
     // unreadable by construction, which is stronger than the old
     // runtime Inapplicable check.
-    let resp_der = build_ocsp_response(&[0x01], 0x80, &[], None, 3);
+    let resp_der = build_ocsp_response(SERIAL_ONE, TAG_OCSP_GOOD, &[], None, OCSP_STATUS_TRY_LATER);
     let resp = OcspResponse::parse(&resp_der).expect("ocsp parse");
     assert!(resp.basic.is_none());
-    assert_ne!(resp.status, OcspResponseStatus::Successful);
+    assert!(resp.status != OcspResponseStatus::Successful);
 }
 
 #[test]
 fn ocsp_inapplicable_when_serial_not_in_response() {
-    let cert_der = build_cert(&[0x99], &issuer_name());
+    let cert_der = build_cert(SERIAL_ABSENT, &issuer_name());
     let cert = Certificate::from_der(&cert_der).expect("cert");
-    let resp_der = build_ocsp_response(&[0x01], 0x80, &[], None, 0);
+    let resp_der = build_ocsp_response(SERIAL_ONE, TAG_OCSP_GOOD, &[], None, 0);
     let verified = verified_for_test(OcspResponse::parse(&resp_der).expect("ocsp"));
     assert!(matches!(
         check_against_ocsp_response(cert, &verified, now()),
@@ -169,10 +203,10 @@ fn ocsp_inapplicable_when_serial_not_in_response() {
 
 #[test]
 fn ocsp_stale_when_now_past_next_update() {
-    let cert_der = build_cert(&[0x01], &issuer_name());
+    let cert_der = build_cert(SERIAL_ONE, &issuer_name());
     let cert = Certificate::from_der(&cert_der).expect("cert");
     // nextUpdate 2026-05-22; now 2026-05-23 -> stale.
-    let resp_der = build_ocsp_response(&[0x01], 0x80, &[], Some("20260522120000"), 0);
+    let resp_der = build_ocsp_response(SERIAL_ONE, TAG_OCSP_GOOD, &[], Some("20260522120000"), 0);
     let verified = verified_for_test(OcspResponse::parse(&resp_der).expect("ocsp"));
     assert_eq!(
         check_against_ocsp_response(cert, &verified, now()),
@@ -182,9 +216,15 @@ fn ocsp_stale_when_now_past_next_update() {
 
 #[test]
 fn evidence_from_verified_ocsp_carries_status_source_window() {
-    let cert_der = build_cert(&[0x01, 0x23], &issuer_name());
+    let cert_der = build_cert(SERIAL_MULTI_BYTE, &issuer_name());
     let cert = Certificate::from_der(&cert_der).expect("cert");
-    let resp_der = build_ocsp_response(&[0x01, 0x23], 0x80, &[], Some("20260622120000"), 0);
+    let resp_der = build_ocsp_response(
+        SERIAL_MULTI_BYTE,
+        TAG_OCSP_GOOD,
+        &[],
+        Some("20260622120000"),
+        0,
+    );
     let verified = verified_for_test(OcspResponse::parse(&resp_der).expect("ocsp"));
     let evidence = RevocationEvidence::from_ocsp(cert, &verified, now());
     assert_eq!(evidence.status(), RevocationStatus::Good);
@@ -195,7 +235,7 @@ fn evidence_from_verified_ocsp_carries_status_source_window() {
 
 #[test]
 fn evidence_from_verified_crl_carries_status_source() {
-    let cert_der = build_cert(&[0x01], &issuer_name());
+    let cert_der = build_cert(SERIAL_ONE, &issuer_name());
     let cert = Certificate::from_der(&cert_der).expect("cert");
     let crl_der = build_crl(None, &issuer_name(), Some("260620120000"));
     let crl = VerifiedCrl::from_unverified_for_test(Crl::parse(&crl_der).expect("crl"));
@@ -206,9 +246,15 @@ fn evidence_from_verified_crl_carries_status_source() {
 
 #[test]
 fn cache_serves_fresh_good_misses_stale_good() {
-    let cert_der = build_cert(&[0x01, 0x23], &issuer_name());
+    let cert_der = build_cert(SERIAL_MULTI_BYTE, &issuer_name());
     let cert = Certificate::from_der(&cert_der).expect("cert");
-    let resp_der = build_ocsp_response(&[0x01, 0x23], 0x80, &[], Some("20260622120000"), 0);
+    let resp_der = build_ocsp_response(
+        SERIAL_MULTI_BYTE,
+        TAG_OCSP_GOOD,
+        &[],
+        Some("20260622120000"),
+        0,
+    );
     let verified = verified_for_test(OcspResponse::parse(&resp_der).expect("ocsp"));
     let evidence = RevocationEvidence::from_ocsp(cert, &verified, now());
 
@@ -222,15 +268,21 @@ fn cache_serves_fresh_good_misses_stale_good() {
 
 #[test]
 fn cache_serves_revoked_even_when_stale() {
-    let cert_der = build_cert(&[0x42], &issuer_name());
+    let cert_der = build_cert(SERIAL_REVOKED, &issuer_name());
     let cert = Certificate::from_der(&cert_der).expect("cert");
     // RevokedInfo: SEQUENCE { revocationTime, [0] CRLReason }.
     let revocation_time = gen_time("20260501080000");
-    let reason_explicit = wrap(0xA0, &[0x0A, 0x01, 0x04]);
+    let reason_explicit = wrap(TAG_REASON_EXPLICIT, REASON_SUPERSEDED_ENUM);
     let mut revoked_info = Vec::new();
     revoked_info.extend_from_slice(&revocation_time);
     revoked_info.extend_from_slice(&reason_explicit);
-    let resp_der = build_ocsp_response(&[0x42], 0xA1, &revoked_info, Some("20260622120000"), 0);
+    let resp_der = build_ocsp_response(
+        SERIAL_REVOKED,
+        TAG_OCSP_REVOKED,
+        &revoked_info,
+        Some("20260622120000"),
+        0,
+    );
     let verified = verified_for_test(OcspResponse::parse(&resp_der).expect("ocsp"));
     // Checked while fresh -> verdict is Revoked, window 2026-06-22.
     let evidence = RevocationEvidence::from_ocsp(cert, &verified, now());
@@ -247,7 +299,7 @@ fn cache_serves_revoked_even_when_stale() {
 
 #[test]
 fn cache_misses_unknown_cert() {
-    let cert_der = build_cert(&[0xAB], &issuer_name());
+    let cert_der = build_cert(SERIAL_CACHE_MISS, &issuer_name());
     let cert = Certificate::from_der(&cert_der).expect("cert");
     let cache = RevocationCache::default();
     assert!(cache.get(cert, now()).is_none());

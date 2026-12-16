@@ -10,25 +10,36 @@ use super::{
 use crate::cades::{DigestAlgorithm, SignatureAlgorithm, SigningTime};
 use refineid_cms::x509::Certificate;
 
+use std::sync::OnceLock;
+
 /// A certificate to name as the signer. Its contents do not matter
 /// to these tests -- only that its bytes are hashed into
 /// `CertDigest` -- so a real one on hand serves.
-const CERTIFICATE_DER: &[u8] =
-    include_bytes!("../../test-vectors/fineid-intermediate-01-citizen-g4e.der");
+const CERTIFICATE_DER_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/test-vectors/fineid-intermediate-01-citizen-g4e.der"
+);
+
+fn certificate_der() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| std::fs::read(CERTIFICATE_DER_PATH).expect("read certificate fixture"))
+}
+
+const TEST_SIGNING_TIME: SigningTime = SigningTime {
+    year: 2026,
+    month: 8,
+    day: 3,
+    hour: 12,
+    minute: 34,
+    second: 56,
+};
 
 fn signer<'a>(certificate: &'a Certificate<'a>) -> SignerParameters<'a> {
     SignerParameters {
         certificate,
         digest_algorithm: DigestAlgorithm::Sha256,
         signature_algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
-        signing_time: Some(SigningTime {
-            year: 2026,
-            month: 8,
-            day: 3,
-            hour: 12,
-            minute: 34,
-            second: 56,
-        }),
+        signing_time: Some(TEST_SIGNING_TIME),
     }
 }
 
@@ -42,7 +53,7 @@ fn sample() -> Vec<DataObject> {
 
 #[test]
 fn the_signed_info_is_already_in_canonical_form() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let certificate = crate::test_support::parse_certificate_for_test(certificate_der());
     let plan = plan(&sample(), &signer(&certificate)).expect("plan");
     let signed_info = core::str::from_utf8(plan.signed_info()).expect("utf-8");
 
@@ -64,7 +75,7 @@ fn the_signed_info_is_already_in_canonical_form() {
 
 #[test]
 fn the_signed_properties_declare_both_prefixes_where_they_are_used() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let certificate = crate::test_support::parse_certificate_for_test(certificate_der());
     let parameters = signer(&certificate);
     let properties = write_signed_properties(
         &sample(),
@@ -86,7 +97,7 @@ fn the_signed_properties_declare_both_prefixes_where_they_are_used() {
 
 #[test]
 fn every_data_object_gets_a_reference_and_a_format() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let certificate = crate::test_support::parse_certificate_for_test(certificate_der());
     let objects = vec![
         DataObject {
             name: "a.pdf".to_owned(),
@@ -116,7 +127,7 @@ fn every_data_object_gets_a_reference_and_a_format() {
 
 #[test]
 fn the_document_embeds_the_signed_octets_unchanged() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let certificate = crate::test_support::parse_certificate_for_test(certificate_der());
     let plan = plan(&sample(), &signer(&certificate)).expect("plan");
     let signed_info = String::from_utf8(plan.signed_info().to_vec()).expect("utf-8");
     let text = String::from_utf8(plan.finish(b"signature", &[], &ValidationMaterial::default()))
@@ -129,7 +140,7 @@ fn the_document_embeds_the_signed_octets_unchanged() {
 
 #[test]
 fn a_missing_signing_time_is_refused() {
-    let certificate = crate::test_support::parse_certificate_for_test(CERTIFICATE_DER);
+    let certificate = crate::test_support::parse_certificate_for_test(certificate_der());
     let mut parameters = signer(&certificate);
     parameters.signing_time = None;
     assert_eq!(
@@ -179,13 +190,17 @@ fn percent_encode_path_preserves_safe_paths_and_encodes_special_characters() {
 
 #[test]
 fn ecdsa_der_becomes_a_padded_coordinate_pair() {
-    // SEQUENCE { INTEGER 0x00AABB, INTEGER 0x01 } -- the first with
-    // a DER sign byte that is padding, not magnitude.
-    let der = [0x30, 0x08, 0x02, 0x03, 0x00, 0xAA, 0xBB, 0x02, 0x01, 0x01];
-    let pair = ecdsa_signature_to_xml(&der, 4).expect("converted");
-    assert_eq!(pair, vec![0x00, 0x00, 0xAA, 0xBB, 0x00, 0x00, 0x00, 0x01]);
+    // SEQUENCE { INTEGER AABB with leading sign byte, INTEGER 1 } --
+    // the first with a DER sign byte that is padding, not magnitude.
+    const SAMPLE_DER: &[u8] = &[0x30, 0x08, 0x02, 0x03, 0x00, 0xAA, 0xBB, 0x02, 0x01, 0x01];
+    const COORDINATE_LEN: usize = 4;
+    const EXPECTED_PAIR: &[u8] = &[0x00, 0x00, 0xAA, 0xBB, 0x00, 0x00, 0x00, 0x01];
+    const EMPTY_SEQUENCE: &[u8] = &[0x30, 0x00];
+
+    let pair = ecdsa_signature_to_xml(SAMPLE_DER, COORDINATE_LEN).expect("converted");
+    assert_eq!(pair, EXPECTED_PAIR);
     // A coordinate wider than the field is a curve mismatch.
-    assert_eq!(ecdsa_signature_to_xml(&der, 1), None);
+    assert_eq!(ecdsa_signature_to_xml(SAMPLE_DER, 1), None);
     // Not a SEQUENCE of exactly two INTEGERs.
-    assert_eq!(ecdsa_signature_to_xml(&[0x30, 0x00], 4), None);
+    assert_eq!(ecdsa_signature_to_xml(EMPTY_SEQUENCE, COORDINATE_LEN), None);
 }

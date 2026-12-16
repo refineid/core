@@ -31,7 +31,7 @@ mod part_8;
 
 mod helpers;
 
-use helpers::*;
+use helpers::{TOKEN_INFO_READ_CHUNK, apdu_response, der_tlv};
 
 /// A source that answers every request with a fixed outcome and
 /// records the request it was handed.
@@ -165,30 +165,55 @@ fn build_aod_record(
     max_len: u8,
     pad: Option<u8>,
 ) -> Vec<u8> {
+    const PWD_FLAGS_NEEDS_PADDING_TLV: &[u8] = &[0x03, 0x02, 0x02, 0x04];
+    const PWD_TYPE_ASCII_NUMERIC_TLV: &[u8] = &[0x0A, 0x01, 0x01];
+    const DER_SIGN_BIT_THRESHOLD: u8 = 0x80;
+    const DER_TAG_CONTEXT_PRIMITIVE_0: u8 = 0x80;
+    const DER_TAG_UTF8_STRING: u8 = 0x0C;
+    const DER_TAG_SEQUENCE: u8 = 0x30;
+    const DER_TAG_CONTEXT_CONSTRUCTED_1: u8 = 0xA1;
+    const ONE_OCTET_LEN: u8 = 0x01;
+    const TWO_OCTET_LEN: u8 = 0x02;
+    const POSITIVE_SIGN_PREFIX: u8 = 0x00;
+
     let mut attrs = Vec::new();
-    // pwdFlags BIT STRING: needs-padding (bit 5 = 0x04 in octet 0, 2 unused bits)
-    attrs.extend_from_slice(&[0x03, 0x02, 0x02, 0x04]);
-    // pwdType ENUMERATED ascii-numeric (1)
-    attrs.extend_from_slice(&[0x0A, 0x01, 0x01]);
-    // minLength, storedLength, maxLength
-    attrs.extend_from_slice(&[0x02, 0x01, min_len]);
-    attrs.extend_from_slice(&[0x02, 0x01, stored_len]);
-    attrs.extend_from_slice(&[0x02, 0x01, max_len]);
-    // [0] IMPLICIT INTEGER pwdReference (unsigned DER integer)
-    if pin_ref >= 0x80 {
-        attrs.extend_from_slice(&[0x80, 0x02, 0x00, pin_ref]);
+    // pwdFlags BIT STRING: needs-padding bit in octet 0 with two unused bits.
+    attrs.extend_from_slice(PWD_FLAGS_NEEDS_PADDING_TLV);
+    // pwdType ENUMERATED ascii-numeric.
+    attrs.extend_from_slice(PWD_TYPE_ASCII_NUMERIC_TLV);
+    // minLength, storedLength, maxLength.
+    attrs.extend_from_slice(&[DER_TAG_INTEGER, ONE_OCTET_LEN, min_len]);
+    attrs.extend_from_slice(&[DER_TAG_INTEGER, ONE_OCTET_LEN, stored_len]);
+    attrs.extend_from_slice(&[DER_TAG_INTEGER, ONE_OCTET_LEN, max_len]);
+    // [0] IMPLICIT INTEGER pwdReference (unsigned DER integer).
+    if pin_ref >= DER_SIGN_BIT_THRESHOLD {
+        attrs.extend_from_slice(&[
+            DER_TAG_CONTEXT_PRIMITIVE_0,
+            TWO_OCTET_LEN,
+            POSITIVE_SIGN_PREFIX,
+            pin_ref,
+        ]);
     } else {
-        attrs.extend_from_slice(&[0x80, 0x01, pin_ref]);
+        attrs.extend_from_slice(&[DER_TAG_CONTEXT_PRIMITIVE_0, ONE_OCTET_LEN, pin_ref]);
     }
-    // padChar
+    // padChar.
     if let Some(pad_byte) = pad {
-        attrs.extend_from_slice(&[0x04, 0x01, pad_byte]);
+        attrs.extend_from_slice(&[DER_TAG_OCTET_STRING, ONE_OCTET_LEN, pad_byte]);
     }
     let mut body = Vec::new();
-    body.extend_from_slice(&der_tlv(0x30, &der_tlv(0x0C, b"PIN1")));
-    body.extend_from_slice(&der_tlv(0x30, &der_tlv(0x04, &[auth_id])));
-    body.extend_from_slice(&der_tlv(0xA1, &der_tlv(0x30, &attrs)));
-    der_tlv(0x30, &body)
+    body.extend_from_slice(&der_tlv(
+        DER_TAG_SEQUENCE,
+        &der_tlv(DER_TAG_UTF8_STRING, b"PIN1"),
+    ));
+    body.extend_from_slice(&der_tlv(
+        DER_TAG_SEQUENCE,
+        &der_tlv(DER_TAG_OCTET_STRING, &[auth_id]),
+    ));
+    body.extend_from_slice(&der_tlv(
+        DER_TAG_CONTEXT_CONSTRUCTED_1,
+        &der_tlv(DER_TAG_SEQUENCE, &attrs),
+    ));
+    der_tlv(DER_TAG_SEQUENCE, &body)
 }
 
 fn select_aid_wire(aid: &[u8]) -> Vec<u8> {
@@ -236,14 +261,29 @@ fn parsed_directory_profile(
     aod_bytes: &[u8],
     pin_ref: u8,
 ) -> super::DirectoryAuthProfile {
+    const DER_TAG_UTF8_STRING: u8 = 0x0C;
+    const DER_TAG_SEQUENCE: u8 = 0x30;
+    const DER_TAG_CONTEXT_CONSTRUCTED_0: u8 = 0xA0;
+    const DER_TAG_CONTEXT_CONSTRUCTED_1: u8 = 0xA1;
+    const DER_TAG_ODF_AUTH_OBJECTS: u8 = 0xA8;
+    const KEY_ID_BYTES: &[u8] = &[0x01];
+    const KEY_USAGE_SIGN_BIT_STRING_TLV: &[u8] = &[0x03, 0x02, 0x05, 0x20];
+    const ONE_OCTET_LEN: u8 = 0x01;
+
     let mut odf_raw_path = Vec::new();
     odf_raw_path.extend_from_slice(refineid_apdu::FileId::MF.as_bytes());
     odf_raw_path.extend_from_slice(aod_fid.as_bytes());
-    let odf_bytes = der_tlv(0xA8, &der_tlv(0x30, &der_tlv(0x04, &odf_raw_path)));
+    let odf_bytes = der_tlv(
+        DER_TAG_ODF_AUTH_OBJECTS,
+        &der_tlv(
+            DER_TAG_SEQUENCE,
+            &der_tlv(DER_TAG_OCTET_STRING, &odf_raw_path),
+        ),
+    );
     let refineid_pkcs15::ObjectDirectoryRead::Parsed(odf) = refineid_pkcs15::ObjectDirectory::of(
         refineid_pkcs15::FileContent::from_read(odf_bytes, refineid_pkcs15::FileEnd::Confirmed),
     ) else {
-        panic!("synthetic EF.ODF parses");
+        std::panic::panic_any("synthetic EF.ODF parses")
     };
     let aod_path = odf
         .plain_file_paths(refineid_pkcs15::ObjectClass::AuthObjects)
@@ -251,27 +291,30 @@ fn parsed_directory_profile(
         .clone();
 
     let mut prkdf_coa = Vec::new();
-    prkdf_coa.extend_from_slice(&der_tlv(0x0C, b"Auth Key"));
-    prkdf_coa.extend_from_slice(&der_tlv(0x04, &[auth_id]));
+    prkdf_coa.extend_from_slice(&der_tlv(DER_TAG_UTF8_STRING, b"Auth Key"));
+    prkdf_coa.extend_from_slice(&der_tlv(DER_TAG_OCTET_STRING, &[auth_id]));
     let mut prkdf_cka = Vec::new();
-    prkdf_cka.extend_from_slice(&der_tlv(0x04, &[0x01]));
-    prkdf_cka.extend_from_slice(&[0x03, 0x02, 0x05, 0x20]);
-    prkdf_cka.extend_from_slice(&[0x02, 0x01, key_ref]);
+    prkdf_cka.extend_from_slice(&der_tlv(DER_TAG_OCTET_STRING, KEY_ID_BYTES));
+    prkdf_cka.extend_from_slice(KEY_USAGE_SIGN_BIT_STRING_TLV);
+    prkdf_cka.extend_from_slice(&[DER_TAG_INTEGER, ONE_OCTET_LEN, key_ref]);
     let mut prkdf_body = Vec::new();
-    prkdf_body.extend_from_slice(&der_tlv(0x30, &prkdf_coa));
-    prkdf_body.extend_from_slice(&der_tlv(0x30, &prkdf_cka));
+    prkdf_body.extend_from_slice(&der_tlv(DER_TAG_SEQUENCE, &prkdf_coa));
+    prkdf_body.extend_from_slice(&der_tlv(DER_TAG_SEQUENCE, &prkdf_cka));
     prkdf_body.extend_from_slice(&der_tlv(
-        0xA1,
-        &der_tlv(0x30, &der_tlv(0x30, &der_tlv(0x04, &[]))),
+        DER_TAG_CONTEXT_CONSTRUCTED_1,
+        &der_tlv(
+            DER_TAG_SEQUENCE,
+            &der_tlv(DER_TAG_SEQUENCE, &der_tlv(DER_TAG_OCTET_STRING, &[])),
+        ),
     ));
-    let prkdf_bytes = der_tlv(0xA0, &prkdf_body);
+    let prkdf_bytes = der_tlv(DER_TAG_CONTEXT_CONSTRUCTED_0, &prkdf_body);
     let refineid_pkcs15::PrivateKeyDirectoryRead::Parsed(prkdf) =
         refineid_pkcs15::PrivateKeyDirectory::of(refineid_pkcs15::FileContent::from_read(
             prkdf_bytes,
             refineid_pkcs15::FileEnd::Confirmed,
         ))
     else {
-        panic!("synthetic EF.PrKDF parses");
+        std::panic::panic_any("synthetic EF.PrKDF parses")
     };
     let key_entry = &prkdf.entries()[0];
     let parsed_key_ref = key_entry

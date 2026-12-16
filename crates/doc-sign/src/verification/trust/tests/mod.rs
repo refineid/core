@@ -39,7 +39,11 @@ mod part_6;
 
 mod helpers;
 
-use helpers::*;
+use helpers::{
+    ANSWERED, CROSS_SERIAL, ENDS, FIRST_JUNK_SERIAL, INTERMEDIATE, INTERMEDIATE_SERIAL,
+    JUNK_RESPONDER, REVOKED, ROOT, SECOND_ROOT, SIGNER_SERIAL, SUB_INTERMEDIATE_SERIAL, VALIDATED,
+    at, spec,
+};
 
 /// Root, intermediate and signer, each with its key.
 struct Chain {

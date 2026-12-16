@@ -1,8 +1,17 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::helpers::*;
-use super::*;
+use super::helpers::{
+    DATA_INDEX, INS_INDEX, P1_INDEX, P2_INDEX, TRIES_BELOW_FLOOR, certificate_der, counting,
+    respond, sign_on,
+};
+use super::{
+    CardTransport, CommandApdu, CredentialCommand, PinReferenceScheme, PinRetries, PinSlot,
+    ReaderSignError, SignSlot, StatusWord, SyntheticBackend, SyntheticCard, TestResult,
+    TransportOutcome, check, check_true,
+};
+
+const TWO_DOCUMENTS: usize = 2;
 
 #[test]
 fn estonian_unchanged_initial_pin2_refuses_qualified_signing_before_prompting() -> TestResult {
@@ -42,7 +51,7 @@ fn estonian_authentication_signing_succeeds_and_retains_pin1_at_three_try_limit(
     let card = SyntheticCard::estonian_signing(false)?;
     let backend = SyntheticBackend::one_reader(true, card.clone());
     let (mut pin, asked) = counting(|| {});
-    for _document in 0..2 {
+    for _document in 0..TWO_DOCUMENTS {
         let report = sign_on(&backend, SignSlot::Authentication, &mut pin)??;
         check_true(report.local_verify.is_ok(), "signed and verified")?;
     }
@@ -158,8 +167,9 @@ fn estonian_default_adf2_fallback_reads_cert_and_fatal_error_aborts_immediately(
         }
     }
 
+    let cert_bytes = certificate_der();
     let mut fallback = Adf2FallbackCard {
-        cert: CERTIFICATE.to_vec(),
+        cert: cert_bytes.clone(),
         adf2_selected: false,
         fatal_on_first: false,
         transmits: 0,
@@ -167,7 +177,7 @@ fn estonian_default_adf2_fallback_reads_cert_and_fatal_error_aborts_immediately(
     let discovery = read_slot_certificate(&mut fallback, SignSlot::Qualified)?;
     check(
         &discovery.cert_der.as_bytes(),
-        &CERTIFICATE,
+        &cert_bytes.as_slice(),
         "read cert from ADF2/3421",
     )?;
     check_true(
@@ -269,7 +279,7 @@ fn estonian_default_adf2_fallback_reads_cert_and_fatal_error_aborts_immediately(
     )?;
 
     let mut fatal = Adf2FallbackCard {
-        cert: CERTIFICATE.to_vec(),
+        cert: cert_bytes,
         adf2_selected: false,
         fatal_on_first: true,
         transmits: 0,

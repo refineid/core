@@ -9,12 +9,13 @@ use std::collections::BTreeMap;
 /// Named so the test states which version is being refused. This constant is
 /// test-only: nothing on a runtime path may admit it.
 const REFUSED_LEGACY_VERSION: (u16, u16, u16) = (26, 10, 10);
+const UNKNOWN_FUTURE_VERSION: (u16, u16, u16) = (27, 0, 0);
 
-fn version_triple(version: (u16, u16, u16)) -> WireValue {
+fn version_triple((major, minor, patch): (u16, u16, u16)) -> WireValue {
     WireValue::Array(vec![
-        WireValue::Unsigned(u64::from(version.0)),
-        WireValue::Unsigned(u64::from(version.1)),
-        WireValue::Unsigned(u64::from(version.2)),
+        WireValue::Unsigned(u64::from(major)),
+        WireValue::Unsigned(u64::from(minor)),
+        WireValue::Unsigned(u64::from(patch)),
     ])
 }
 
@@ -62,7 +63,7 @@ fn legacy_wire_version_is_refused() {
 #[test]
 fn unknown_version_is_refused() {
     assert_eq!(
-        require_version(&mut map_with(version_triple((27, 0, 0)))),
+        require_version(&mut map_with(version_triple(UNKNOWN_FUTURE_VERSION))),
         Err(MessageError::InvalidField("version"))
     );
 }

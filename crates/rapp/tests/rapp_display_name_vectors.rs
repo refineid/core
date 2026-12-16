@@ -13,16 +13,19 @@
 )]
 
 use core::convert::Infallible;
+use std::{fs, path::PathBuf};
 
 use refineid_rapp::{
-    DISPLAY_NAME_MAX_BYTES, DisplayName, EndpointRole, Envelope, GrantsHash, MessageType,
-    NegotiatedParameters, PairId, PairRecord, PairingHelloMessage, ProfileName,
-    SessionHelloMessage, SessionId, SessionParameters, SessionReadyMessage, TransportProfile,
-    TypedMessage,
+    DISPLAY_NAME_MAX_BYTES, DisplayName, EndpointRole, Envelope, GRANTS_HASH_SIZE, GrantsHash,
+    MessageType, NegotiatedParameters, PAIR_ID_SIZE, PairId, PairRecord, PairingHelloMessage,
+    ProfileName, SessionHelloMessage, SessionId, SessionParameters, SessionReadyMessage,
+    TransportProfile, TypedMessage, X25519_KEY_SIZE,
 };
 use serde::Deserialize;
 
-const CORPUS: &str = include_str!("../../../Documentation/protocols/vectors/rapp-v26.11.8.json");
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-v26.11.8.json";
+const STATE_MACHINE_REL_PATH: &str =
+    "../../Documentation/protocols/rapp-state-machine-v26.11.8.yaml";
 
 /// Monotonic instant the messages are read at; no operation is involved.
 const RECEIVED_AT_MS: u64 = 1;
@@ -87,7 +90,9 @@ struct SessionNameVector {
 }
 
 fn corpus() -> Corpus {
-    serde_json::from_str(CORPUS).expect("versioned RAPP corpus must parse")
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(CORPUS_REL_PATH);
+    let raw = fs::read_to_string(path).expect("read versioned RAPP corpus");
+    serde_json::from_str(&raw).expect("versioned RAPP corpus must parse")
 }
 
 fn bytes(hex_text: &str) -> Vec<u8> {
@@ -142,9 +147,11 @@ fn pairing_hello_names_replay() {
         let received = decoded(&vector.envelope_cbor_hex);
         match vector.expected.as_str() {
             "accepted" => {
-                let Some(TypedMessage::PairingHello(hello)) = received else {
-                    panic!("{}: an accepted hello did not decode", vector.name);
-                };
+                let hello = match received {
+                    Some(TypedMessage::PairingHello(hello)) => Some(hello),
+                    _ => None,
+                }
+                .expect("an accepted hello did not decode");
                 let name_text = name_text.expect("an accepted hello carries a name");
                 assert_eq!(hello.display_name.as_str(), name_text, "{}", vector.name);
                 assert_eq!(hello.platform.as_str(), vector.platform, "{}", vector.name);
@@ -188,19 +195,23 @@ fn pairing_hello_names_replay() {
                     assert!(DisplayName::parse(text).is_err(), "{}", vector.name);
                 }
             }
-            expected => panic!("{}: unknown expectation {expected}", vector.name),
+            expected => assert_eq!(
+                expected, "accepted",
+                "{}: unknown expectation {expected}",
+                vector.name
+            ),
         }
     }
 }
 
 fn record_named(name: &str) -> PairRecord {
     PairRecord::new(
-        PairId::from_array([RECORD_BYTE; 16]),
+        PairId::from_array([RECORD_BYTE; PAIR_ID_SIZE]),
         EndpointRole::Proxy,
-        [RECORD_BYTE; 32],
-        [RECORD_BYTE; 32],
-        [RECORD_BYTE; 32],
-        GrantsHash::from_array([RECORD_BYTE; 32]),
+        [RECORD_BYTE; X25519_KEY_SIZE],
+        [RECORD_BYTE; X25519_KEY_SIZE],
+        [RECORD_BYTE; X25519_KEY_SIZE],
+        GrantsHash::from_array([RECORD_BYTE; GRANTS_HASH_SIZE]),
         vec![ProfileName::CardStatus],
         display_name(name),
         CREATED_AT_MS,
@@ -244,16 +255,17 @@ fn session_names_replay_and_update_the_record() {
                             nonce: fixed(vector.nonce_hex.as_deref().expect("nonce")),
                             display_name: ready.display_name.clone(),
                         });
-                        (ready.display_name, message)
+                        Some((ready.display_name, message))
                     }
                     ("session.hello", Some(TypedMessage::SessionHello(hello))) => {
                         let message = TypedMessage::SessionHello(SessionHelloMessage {
                             display_name: hello.display_name.clone(),
                         });
-                        (hello.display_name, message)
+                        Some((hello.display_name, message))
                     }
-                    (kind, other) => panic!("{}: {kind} decoded as {other:?}", vector.name),
-                };
+                    _ => None,
+                }
+                .expect("accepted session vector decoded as expected message");
                 assert_eq!(Some(name.as_str()), name_text.as_deref(), "{}", vector.name);
                 assert_eq!(
                     encoded(&message, &vector.session_id_hex),
@@ -271,10 +283,11 @@ fn session_names_replay_and_update_the_record() {
             }
             "rejected" => {
                 let message_type = match vector.message.as_str() {
-                    "session.ready" => MessageType::SessionReady,
-                    "session.hello" => MessageType::SessionHello,
-                    kind => panic!("{}: unknown message {kind}", vector.name),
-                };
+                    "session.ready" => Some(MessageType::SessionReady),
+                    "session.hello" => Some(MessageType::SessionHello),
+                    _ => None,
+                }
+                .expect("known session message");
                 assert!(
                     received
                         .as_ref()
@@ -284,7 +297,11 @@ fn session_names_replay_and_update_the_record() {
                 );
                 assert!(!vector.record_rewritten, "{}", vector.name);
             }
-            expected => panic!("{}: unknown expectation {expected}", vector.name),
+            expected => assert_eq!(
+                expected, "accepted",
+                "{}: unknown expectation {expected}",
+                vector.name
+            ),
         }
         assert_eq!(
             record.peer_display_name().as_str(),
@@ -303,7 +320,9 @@ fn session_names_replay_and_update_the_record() {
 
 #[test]
 fn the_name_bound_is_the_formal_constant() {
-    let model = include_str!("../../../Documentation/protocols/rapp-state-machine-v26.11.8.yaml");
+    let model =
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(STATE_MACHINE_REL_PATH))
+            .expect("read formal state machine model");
     let line = model
         .lines()
         .find_map(|line| line.trim().strip_prefix("display_name_max_bytes:"))

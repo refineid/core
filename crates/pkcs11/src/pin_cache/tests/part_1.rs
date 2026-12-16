@@ -1,7 +1,14 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    AuthError, CARD_A_SERIAL, CARD_B_SERIAL, CredentialBodyError, PinReferenceScheme, PinRetries,
+    PinStatus, PreviouslyRejectedPin, READER_EVENTS, READER_EVENTS_AFTER_RETURN, REFUSED_STAGE,
+    REPEATED_USES, RETRIES_ONE_SPENT, ScriptedFault, SignError, StatusWord, TransportErrorKind,
+    TransportOutcome, VerifyAnswer, VerifyOutcome, accepted, accepted_held, cache,
+    card_left_verifies, completed, fault, holding, pin_from, pristine, random_digits, random_pin,
+    remaining, serial, unanswered_verifies,
+};
 
 #[test]
 fn a_held_pin1_serves_every_operation_the_card_confirms() {
@@ -349,7 +356,8 @@ fn a_wrong_pin_destroys_the_value_and_remembers_it() {
 
 #[test]
 fn a_blocked_or_malformed_answer_destroys_the_held_pin1() {
-    let answers: [VerifyAnswer; 3] = [
+    const BLOCKED_OR_MALFORMED_COUNT: usize = 3;
+    let answers: [VerifyAnswer; BLOCKED_OR_MALFORMED_COUNT] = [
         Ok(VerifyOutcome::Locked),
         Ok(VerifyOutcome::Other(StatusWord::SecurityNotSatisfied)),
         Err(AuthError::Command(CredentialBodyError::Empty)),
@@ -371,7 +379,8 @@ fn a_blocked_or_malformed_answer_destroys_the_held_pin1() {
 
 #[test]
 fn an_operation_the_card_left_destroys_the_accepted_pin1() {
-    let failures: [SignError<ScriptedFault>; 4] = [
+    const CARD_LEFT_FAILURE_COUNT: usize = 4;
+    let failures: [SignError<ScriptedFault>; CARD_LEFT_FAILURE_COUNT] = [
         SignError::Outcome(TransportOutcome::NoCard),
         SignError::Outcome(TransportOutcome::ReaderRemoved),
         SignError::Transport(fault(TransportErrorKind::NoCard)),
@@ -387,7 +396,8 @@ fn an_operation_the_card_left_destroys_the_accepted_pin1() {
 
 #[test]
 fn an_operation_that_failed_with_the_card_present_keeps_the_accepted_pin1() {
-    let failures: [SignError<ScriptedFault>; 4] = [
+    const CARD_PRESENT_FAILURE_COUNT: usize = 4;
+    let failures: [SignError<ScriptedFault>; CARD_PRESENT_FAILURE_COUNT] = [
         SignError::Status(REFUSED_STAGE, StatusWord::SecurityNotSatisfied),
         SignError::Outcome(TransportOutcome::CardReset),
         SignError::Outcome(TransportOutcome::TimeoutUnknownState),

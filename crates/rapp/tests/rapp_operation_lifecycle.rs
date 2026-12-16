@@ -10,17 +10,25 @@
 )]
 
 use refineid_rapp::{
-    CardInspection, CardKeyProfile, CardOperation, CardOperationResult, Envelope, OperationId,
-    OperationRequest, OperationResultMessage, ProfileName, ProxyDispatch, ProxyFailure,
-    ProxyOperationEngine, ProxySessionCloseAction, RequesterDispatch, RequesterOperationEngine,
-    ResultError, ResultStatus, SessionId, SignatureAlgorithm, TypedMessage, UserApproval,
+    CardInspection, CardKeyProfile, CardOperation, CardOperationResult, Envelope,
+    OPERATION_ID_SIZE, OperationId, OperationRequest, OperationResultMessage, ProfileName,
+    ProxyDispatch, ProxyFailure, ProxyOperationEngine, ProxySessionCloseAction, RequesterDispatch,
+    RequesterOperationEngine, ResultError, ResultStatus, SESSION_ID_SIZE, SessionId,
+    SignatureAlgorithm, TypedMessage, UserApproval,
 };
 
-const SESSION_ID: SessionId = SessionId::from_array([0x5e; 16]);
+const SESSION_ID: SessionId = SessionId::from_array([0x5e; SESSION_ID_SIZE]);
 const START_MS: u64 = 1_000;
 const LIFETIME_MS: u64 = 60_000;
 const MAXIMUM_LIFETIME_MS: u64 = 300_000;
 const SHA256_DIGEST_SIZE: usize = 32;
+const DIGEST_FILL_BYTE: u8 = 0xcc;
+const SIGNATURE_FILL_BYTE: u8 = 0xee;
+const FIRST_BATCH_SIG_BYTE: u8 = 0xe1;
+const SECOND_BATCH_SIG_BYTE: u8 = 0xe2;
+const SECOND_REQUEST_ID_BYTE: u8 = 2;
+const TWO_DOCUMENT_BATCH: usize = 2;
+const LARGE_BATCH_DOCUMENT_COUNT: usize = 100;
 /// The initial byte of a direct-convention answer to reset (ISO/IEC 7816-3).
 const ANSWER_TO_RESET_BYTE: u8 = 0x3b;
 const ANSWER_TO_RESET_SIZE: usize = 20;
@@ -39,7 +47,7 @@ fn across(message: &TypedMessage) -> TypedMessage {
 
 fn request(byte: u8, operation: CardOperation) -> OperationRequest {
     OperationRequest::reconstruct(
-        OperationId::from_array([byte; 16]),
+        OperationId::from_array([byte; OPERATION_ID_SIZE]),
         operation.required_profile(),
         START_MS,
         LIFETIME_MS,
@@ -57,7 +65,7 @@ fn signing(byte: u8) -> OperationRequest {
             contained_files: None,
             key_profile: CardKeyProfile::EcdsaP256,
             algorithm: SignatureAlgorithm::EcdsaSha256,
-            digest: vec![0xcc; SHA256_DIGEST_SIZE],
+            digest: vec![DIGEST_FILL_BYTE; SHA256_DIGEST_SIZE],
         },
     )
 }
@@ -74,7 +82,7 @@ fn batch(byte: u8, documents: usize) -> OperationRequest {
                 .collect(),
             key_profile: CardKeyProfile::EcdsaP256,
             algorithm: SignatureAlgorithm::EcdsaSha256,
-            digests: vec![vec![0xcc; SHA256_DIGEST_SIZE]; documents],
+            digests: vec![vec![DIGEST_FILL_BYTE; SHA256_DIGEST_SIZE]; documents],
         },
     )
 }
@@ -89,9 +97,10 @@ fn custodian() -> ProxyOperationEngine {
 
 fn sent(dispatch: ProxyDispatch) -> TypedMessage {
     match dispatch {
-        ProxyDispatch::Send(message) => message,
-        other => panic!("expected a message to send, got {other:?}"),
+        ProxyDispatch::Send(message) => Some(message),
+        _ => None,
     }
+    .expect("expected a message to send")
 }
 
 /// Admits `request` on the custodian and gives it the card: the next step
@@ -129,10 +138,11 @@ fn a_read_answers_without_consent() {
     let mut engine = custodian();
     let mut requester = RequesterOperationEngine::new();
     let request = request(1, CardOperation::InspectCard);
-    let ProxyDispatch::ExecuteSafeRead { read, .. } = admit(&mut engine, &mut requester, &request)
-    else {
-        panic!("a read runs once it has the card");
-    };
+    let read = match admit(&mut engine, &mut requester, &request) {
+        ProxyDispatch::ExecuteSafeRead { read, .. } => Some(read),
+        _ => None,
+    }
+    .expect("a read runs once it has the card");
     assert_eq!(read.operation, request.operation);
     let answer = CardOperationResult::Inspection(CardInspection {
         answer_to_reset: vec![ANSWER_TO_RESET_BYTE; ANSWER_TO_RESET_SIZE],
@@ -160,7 +170,7 @@ fn an_approved_signature_reaches_the_requester() {
     let mut requester = RequesterOperationEngine::new();
     let request = signing(1);
     admit(&mut engine, &mut requester, &request);
-    let ProxyDispatch::ExecuteCardCommand { command, .. } = engine
+    let command = match engine
         .approve(
             request.operation_id,
             UserApproval::for_request(&request, START_MS),
@@ -168,12 +178,14 @@ fn an_approved_signature_reaches_the_requester() {
             MAXIMUM_LIFETIME_MS,
         )
         .expect("approval")
-    else {
-        panic!("approval of a signature gives the card command");
-    };
+    {
+        ProxyDispatch::ExecuteCardCommand { command, .. } => Some(command),
+        _ => None,
+    }
+    .expect("approval of a signature gives the card command");
     let operation = command.execute(|command| command.operation);
     assert_eq!(operation, request.operation);
-    let answer = CardOperationResult::Signature(vec![0xee; SHA256_DIGEST_SIZE]);
+    let answer = CardOperationResult::Signature(vec![SIGNATURE_FILL_BYTE; SHA256_DIGEST_SIZE]);
     let result = sent(
         engine
             .finish_completed(
@@ -280,7 +292,7 @@ fn a_second_request_while_one_is_live_is_busy() {
     let mut requester = RequesterOperationEngine::new();
     admit(&mut engine, &mut requester, &signing(1));
     let mut other_requester = RequesterOperationEngine::new();
-    let second = signing(2);
+    let second = signing(SECOND_REQUEST_ID_BYTE);
     let wire = other_requester.begin(second.clone()).expect("begin");
     let refusal = sent(engine.receive(across(&wire)).expect("dispatch"));
     assert_eq!(
@@ -296,7 +308,7 @@ fn a_second_request_while_one_is_live_is_busy() {
 fn a_batch_completes_only_with_every_signature_in_order() {
     let mut engine = custodian();
     let mut requester = RequesterOperationEngine::new();
-    let request = batch(1, 2);
+    let request = batch(1, TWO_DOCUMENT_BATCH);
     admit(&mut engine, &mut requester, &request);
     engine
         .approve(
@@ -307,8 +319,8 @@ fn a_batch_completes_only_with_every_signature_in_order() {
         )
         .expect("approval");
     let signatures = vec![
-        vec![0xe1; SHA256_DIGEST_SIZE],
-        vec![0xe2; SHA256_DIGEST_SIZE],
+        vec![FIRST_BATCH_SIG_BYTE; SHA256_DIGEST_SIZE],
+        vec![SECOND_BATCH_SIG_BYTE; SHA256_DIGEST_SIZE],
     ];
     engine
         .record_batch_signature(request.operation_id, signatures[0].clone())
@@ -340,7 +352,7 @@ fn a_batch_completes_only_with_every_signature_in_order() {
 fn a_batch_names_at_least_one_document() {
     assert!(
         OperationRequest::reconstruct(
-            OperationId::from_array([1; 16]),
+            OperationId::from_array([1; OPERATION_ID_SIZE]),
             ProfileName::DocumentSigning,
             START_MS,
             LIFETIME_MS,
@@ -353,12 +365,13 @@ fn a_batch_names_at_least_one_document() {
         )
         .is_err()
     );
-    let many = 100;
-    let request = batch(1, many);
-    let CardOperation::BatchSignDocuments { digests, .. } = &request.operation else {
-        panic!("a batch");
-    };
-    assert_eq!(digests.len(), many);
+    let request = batch(1, LARGE_BATCH_DOCUMENT_COUNT);
+    let digests = match &request.operation {
+        CardOperation::BatchSignDocuments { digests, .. } => Some(digests),
+        _ => None,
+    }
+    .expect("a batch");
+    assert_eq!(digests.len(), LARGE_BATCH_DOCUMENT_COUNT);
 }
 
 #[test]

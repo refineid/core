@@ -1,15 +1,24 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
-use crate::{CardInspection, CardOperation, OperationResultMessage, ProfileName, ProxyFailure};
+use super::{
+    CardOperationResult, OperationId, OperationRequest, ProtocolErrorMessage, RequesterDispatch,
+    RequesterEngineError, RequesterOperationEngine, ResultError, ResultStatus, TypedMessage,
+};
+use crate::{
+    CardInspection, CardOperation, OPERATION_ID_SIZE, OperationResultMessage, ProfileName,
+    ProxyFailure,
+};
 
 const START_MS: u64 = 1_000;
 const LIFETIME_MS: u64 = 5_000;
+const SECOND_REQUEST_ID_BYTE: u8 = 2;
+const FOREIGN_OPERATION_ID_BYTE: u8 = 9;
+const SAMPLE_ATR_BYTES: &[u8] = &[1, 2, 3];
 
 fn inspection_request(byte: u8) -> OperationRequest {
     OperationRequest::reconstruct(
-        OperationId::from_array([byte; 16]),
+        OperationId::from_array([byte; OPERATION_ID_SIZE]),
         ProfileName::CardStatus,
         START_MS,
         LIFETIME_MS,
@@ -23,7 +32,7 @@ fn one_operation_is_live_at_a_time() {
     let mut engine = RequesterOperationEngine::new();
     engine.begin(inspection_request(1)).expect("first");
     assert_eq!(
-        engine.begin(inspection_request(2)),
+        engine.begin(inspection_request(SECOND_REQUEST_ID_BYTE)),
         Err(RequesterEngineError::LiveOperation)
     );
 }
@@ -34,7 +43,7 @@ fn a_completed_result_ends_the_operation() {
     let request = inspection_request(1);
     engine.begin(request.clone()).expect("begin");
     let answer = CardOperationResult::Inspection(CardInspection {
-        answer_to_reset: vec![1, 2, 3],
+        answer_to_reset: SAMPLE_ATR_BYTES.to_vec(),
     });
     let dispatch = engine
         .receive(TypedMessage::OperationResult(
@@ -72,7 +81,7 @@ fn a_failure_result_ends_the_operation_with_its_error() {
         }
     );
     engine
-        .begin(inspection_request(2))
+        .begin(inspection_request(SECOND_REQUEST_ID_BYTE))
         .expect("a new one may start");
 }
 
@@ -98,7 +107,7 @@ fn busy_refuses_the_live_request() {
 fn a_result_for_another_operation_is_ignored() {
     let mut engine = RequesterOperationEngine::new();
     engine.begin(inspection_request(1)).expect("begin");
-    let other = OperationId::from_array([9; 16]);
+    let other = OperationId::from_array([FOREIGN_OPERATION_ID_BYTE; OPERATION_ID_SIZE]);
     assert_eq!(
         engine
             .receive(TypedMessage::OperationResult(

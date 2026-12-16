@@ -10,6 +10,8 @@
     reason = "integration test helpers panic on setup failure"
 )]
 
+use std::{fs, path::PathBuf};
+
 use refineid_rapp::{
     BinaryFrame, BootstrapAnswer, CpaceKc2Initiator, CpaceKc2Responder, HandshakeRole, OfferId,
     PairingBusy, PairingCode, PairingOffer, TransportProfile,
@@ -21,7 +23,14 @@ use refineid_rapp::{
 use serde::Deserialize;
 use sha2::{Sha512, digest::common::BlockSizeUser};
 
-const CORPUS: &str = include_str!("../../../Documentation/protocols/vectors/rapp-v26.11.8.json");
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-v26.11.8.json";
+const EXPECTED_KC2_VECTOR_COUNT: usize = 2;
+const EXPECTED_NOISE_HANDSHAKE_COUNT: usize = 4;
+const PSK_SIZE: usize = 32;
+const NOISE_XX_PSK3_INDEX: u8 = 3;
+const SNOW_SCRATCH_BUFFER_SIZE: usize = 256;
+const TURN_MODULUS: usize = 2;
+const KK_SCRATCH_BUFFER_SIZE: usize = 64;
 
 #[derive(Deserialize)]
 struct Corpus {
@@ -95,7 +104,9 @@ struct NoiseVector {
 }
 
 fn corpus() -> Corpus {
-    serde_json::from_str(CORPUS).expect("the checked-in RAPP corpus must be valid JSON")
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(CORPUS_REL_PATH);
+    let raw = fs::read_to_string(path).expect("read the checked-in RAPP corpus");
+    serde_json::from_str(&raw).expect("the checked-in RAPP corpus must be valid JSON")
 }
 
 fn bytes(text: &str) -> Vec<u8> {
@@ -159,7 +170,7 @@ fn offers_encode_decode_and_hash_to_the_corpus() {
 #[test]
 fn kc2_transcripts_bind_the_transport_of_the_connection() {
     let corpus = corpus();
-    assert_eq!(corpus.cpace_kc2.len(), 2);
+    assert_eq!(corpus.cpace_kc2.len(), EXPECTED_KC2_VECTOR_COUNT);
     for vector in corpus.cpace_kc2 {
         let transport = profile(&vector.transport_profile);
         assert_eq!(transport.candidate_id(), vector.candidate_id);
@@ -265,7 +276,7 @@ fn snow_transcript(vector: &NoiseVector) -> (Vec<String>, Vec<u8>) {
         x25519_public_key(&array(&vector.test_only_initiator_static_private_hex));
     let responder_public =
         x25519_public_key(&array(&vector.test_only_responder_static_private_hex));
-    let psk: Option<[u8; 32]> = vector.test_only_pairing_secret_hex.as_deref().map(array);
+    let psk: Option<[u8; PSK_SIZE]> = vector.test_only_pairing_secret_hex.as_deref().map(array);
     let mut initiator = refineid_rapp::snow_builder_for_testing(params.clone())
         .local_private_key(&initiator_static)
         .expect("key")
@@ -279,19 +290,19 @@ fn snow_transcript(vector: &NoiseVector) -> (Vec<String>, Vec<u8>) {
         .prologue(&prologue)
         .expect("prologue");
     if let Some(psk) = psk.as_ref() {
-        initiator = initiator.psk(3, psk).expect("psk");
-        responder = responder.psk(3, psk).expect("psk");
+        initiator = initiator.psk(NOISE_XX_PSK3_INDEX, psk).expect("psk");
+        responder = responder.psk(NOISE_XX_PSK3_INDEX, psk).expect("psk");
     } else {
         initiator = initiator.remote_public_key(&responder_public).expect("key");
         responder = responder.remote_public_key(&initiator_public).expect("key");
     }
     let mut initiator = initiator.build_initiator().expect("initiator");
     let mut responder = responder.build_responder().expect("responder");
-    let mut buffer = [0_u8; 256];
-    let mut payload = [0_u8; 256];
+    let mut buffer = [0_u8; SNOW_SCRATCH_BUFFER_SIZE];
+    let mut payload = [0_u8; SNOW_SCRATCH_BUFFER_SIZE];
     let mut messages = Vec::new();
     for index in 0..vector.messages_hex.len() {
-        let (writer, reader) = if index % 2 == 0 {
+        let (writer, reader) = if index % TURN_MODULUS == 0 {
             (&mut initiator, &mut responder)
         } else {
             (&mut responder, &mut initiator)
@@ -308,7 +319,7 @@ fn snow_transcript(vector: &NoiseVector) -> (Vec<String>, Vec<u8>) {
 #[test]
 fn noise_transcripts_match_snow_and_derive_their_identifiers() {
     let corpus = corpus();
-    assert_eq!(corpus.noise_handshake.len(), 4);
+    assert_eq!(corpus.noise_handshake.len(), EXPECTED_NOISE_HANDSHAKE_COUNT);
     for vector in &corpus.noise_handshake {
         profile(&vector.transport_profile);
         let (messages, hash) = snow_transcript(vector);
@@ -368,8 +379,8 @@ fn native_kk_replays_the_session_transcripts() {
         responder.set_fixed_ephemeral_for_testing(array(
             &vector.test_only_responder_ephemeral_private_hex,
         ));
-        let mut message = [0_u8; 64];
-        let mut payload = [0_u8; 64];
+        let mut message = [0_u8; KK_SCRATCH_BUFFER_SIZE];
+        let mut payload = [0_u8; KK_SCRATCH_BUFFER_SIZE];
         let length = initiator
             .write_message(&[], &mut message)
             .expect("message 1");

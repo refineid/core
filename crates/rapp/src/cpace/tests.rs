@@ -1,7 +1,17 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    CPACE_POINT_SIZE, CPACE_RANDOM_SIZE, CPACE_STEP2_MSG_SIZE, CPACE_STEP3_MSG_SIZE, CpaceError,
+    CpaceKc2Initiator, CpaceKc2Responder, OfferId, PairingCode, decode_kc2_step1_frame,
+    encode_kc2_step1_frame, sample_scalar_canonical, standard_pairing_context_v2,
+};
+use crate::OFFER_ID_SIZE;
+use curve25519_dalek::{RistrettoPoint, Scalar, traits::Identity};
+use zeroize::Zeroize;
+
+const INVALID_PAIRING_CODES_WITH_OTHER_CHARS: &[&str] =
+    &["7KX4M\u{00C9}", "7KX4M_", "7KX4M\u{2014}", "7KX4\tM9"];
 
 fn code(text: &str) -> PairingCode {
     PairingCode::parse(text).expect("a valid pairing code")
@@ -38,7 +48,7 @@ fn pairing_code_refuses_other_lengths() {
 
 #[test]
 fn pairing_code_refuses_other_characters() {
-    for entered in ["7KX4M\u{00C9}", "7KX4M_", "7KX4M\u{2014}", "7KX4\tM9"] {
+    for entered in INVALID_PAIRING_CODES_WITH_OTHER_CHARS {
         assert_eq!(
             PairingCode::parse(entered).err(),
             Some(CpaceError::InvalidCode)
@@ -246,7 +256,7 @@ fn cpace_kc2_rejects_non_canonical_point() {
 fn cpace_kc2_canonical_scalar_sampling() {
     let valid_canonical = [VALID_CANONICAL_SCALAR_FILL; CPACE_POINT_SIZE];
     let scalar = sample_scalar_canonical(&valid_canonical).expect("valid scalar");
-    assert_ne!(scalar, Scalar::ZERO);
+    assert!(scalar != Scalar::ZERO);
 
     let zero_scalar = [ZERO_BYTE; CPACE_POINT_SIZE];
     assert_eq!(
@@ -312,7 +322,7 @@ fn cpace_ephemeral_states_zeroize_scalar() {
 
     let (mut alice, _) = CpaceKc2Initiator::new(&code, &context, &offer_id, &alice_random)
         .expect("alice init succeeds");
-    assert_ne!(alice.scalar, Scalar::ZERO);
+    assert!(alice.scalar != Scalar::ZERO);
     alice.zeroize();
     assert_eq!(alice.scalar, Scalar::ZERO);
 }
