@@ -1,0 +1,322 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+//! PC/SC context establishment, card connection, error mapping, and
+//! [`PcscCard`] session lifecycle.
+
+use alloc::ffi::CString;
+
+use pcsc::{Card, Context, Disposition, Protocol, Protocols, Scope, ShareMode};
+
+use refineid_apdu::{TransportErrorExt, TransportErrorKind};
+use refineid_atr::{Atr, AtrError};
+
+use crate::reader::ReaderAccessCap;
+use crate::transport::PcscTransactionCard;
+
+/// Buffer capacity for `SCardListReaders` multi-string output.
+const READER_LIST_BUFFER_BYTES: usize = 4096;
+/// Buffer capacity for `SCardStatus` reader-names output.
+const STATUS_NAMES_BUFFER_BYTES: usize = 256;
+
+/// PC/SC adapter errors.
+#[derive(Debug)]
+pub enum PcscError {
+    /// Underlying `pcsc` crate error (`SCardConnect` /
+    /// `SCardTransmit` / `SCardGetStatusChange` / ...).
+    Pcsc(pcsc::Error),
+    /// Transport-layer logic error with no direct `pcsc::Error`
+    /// counterpart (response shorter than 2 bytes, retry-loop
+    /// ceiling exceeded, etc.).
+    Transport(String),
+    /// A credential command was offered outside a PIN-sequence
+    /// transaction. Credentials travel only inside
+    /// [`PcscCard::pin_sequence`].
+    CredentialOutsideTransaction,
+    /// [`PcscCard::pin_sequence`] was asked of a session opened
+    /// for card-public reads.
+    NotAPinSession,
+}
+
+impl From<pcsc::Error> for PcscError {
+    fn from(e: pcsc::Error) -> Self {
+        Self::Pcsc(e)
+    }
+}
+
+impl core::fmt::Display for PcscError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Pcsc(e) => write!(f, "PCSC: {e}"),
+            Self::Transport(s) => write!(f, "PCSC transport: {s}"),
+            Self::CredentialOutsideTransaction => {
+                f.write_str("PCSC: credential command outside a PIN-sequence transaction")
+            }
+            Self::NotAPinSession => f.write_str("PCSC: PIN sequence on a read-only session"),
+        }
+    }
+}
+
+impl core::error::Error for PcscError {}
+
+impl TransportErrorExt for PcscError {
+    fn kind(&self) -> TransportErrorKind {
+        match self {
+            Self::Pcsc(pcsc::Error::NoSmartcard) => TransportErrorKind::NoCard,
+            Self::Pcsc(pcsc::Error::RemovedCard) => TransportErrorKind::ReaderRemoved,
+            Self::Pcsc(pcsc::Error::ResetCard) => TransportErrorKind::CardReset,
+            Self::Transport(_)
+            | Self::Pcsc(_)
+            | Self::CredentialOutsideTransaction
+            | Self::NotAPinSession => TransportErrorKind::Backend,
+        }
+    }
+}
+
+/// Establish a fresh PC/SC user-scope context.
+///
+/// # Errors
+/// PC/SC service unavailable or platform-level failure.
+pub fn establish_context() -> Result<Context, PcscError> {
+    Ok(Context::establish(Scope::User)?)
+}
+
+/// Enumerate reader names. Returns an empty `Vec` when no
+/// readers are connected (rather than the `NoReadersAvailable`
+/// PC/SC error), so callers can treat "no readers" as a normal
+/// empty-state.
+///
+/// # Errors
+/// PC/SC service errors other than `NoReadersAvailable`.
+pub(crate) fn list_readers(ctx: &Context) -> Result<Vec<String>, PcscError> {
+    let mut buffer = [0_u8; READER_LIST_BUFFER_BYTES];
+    let readers = match ctx.list_readers(&mut buffer) {
+        Ok(it) => it,
+        Err(pcsc::Error::NoReadersAvailable) => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(readers.map(|r| r.to_string_lossy().into_owned()).collect())
+}
+
+/// Connect to a card on `cstr`, falling back to single-protocol
+/// offers if multi-protocol negotiation fails.
+///
+/// The multi-protocol mask (`Protocols::ANY`) is offered first,
+/// the normal desktop path. A no-name "Generic EMV Smartcard
+/// Reader" (field-observed 2026-08-12) botches that negotiation
+/// and reports the card unresponsive, yet connects cleanly when
+/// offered one protocol at a time -- so on exactly the
+/// `UnresponsiveCard` failure the connect is retried with T=0
+/// then T=1 before giving up. `Ok(None)` means the slot is empty.
+pub(super) fn connect_resilient(ctx: &Context, cstr: &CString) -> Result<Option<Card>, PcscError> {
+    for protocols in [Protocols::ANY, Protocols::T0, Protocols::T1] {
+        match ctx.connect(cstr, ShareMode::Shared, protocols) {
+            Ok(card) => return Ok(Some(card)),
+            Err(pcsc::Error::NoSmartcard | pcsc::Error::RemovedCard) => return Ok(None),
+            // Fall through to the next, narrower protocol offer
+            // only on the unresponsive-reset failure the flaky
+            // firmware raises.
+            Err(pcsc::Error::UnresponsiveCard) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(PcscError::Pcsc(pcsc::Error::UnresponsiveCard))
+}
+
+/// Open a card on `reader` in shared mode, for `access`.
+///
+/// Returns `Ok(Some(_))` when a card is present, `Ok(None)`
+/// when the reader is empty / just removed. Callers translate
+/// `None` into "slot present, token absent".
+///
+/// The connection is shared with PC/SC's normal arbitration.
+/// Every replay-safe APDU runs inside its own transaction; a
+/// PIN sequence runs inside one transaction for all of its
+/// commands (see [`PcscCard::pin_sequence`]).
+///
+/// # Errors
+/// Reader name has interior NUL, PC/SC connect failure other
+/// than "no card present", or status query failure.
+pub(crate) fn connect(
+    ctx: &Context,
+    reader: &str,
+    access: ReaderAccessCap,
+) -> Result<Option<PcscCard>, PcscError> {
+    let cstr = CString::new(reader)
+        .map_err(|e| PcscError::Transport(format!("reader name has interior NUL: {e}")))?;
+    let card = match connect_resilient(ctx, &cstr) {
+        Ok(Some(c)) => c,
+        Ok(None) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut names_buf = [0_u8; STATUS_NAMES_BUFFER_BYTES];
+    let mut atr_buf = [0_u8; pcsc::MAX_ATR_SIZE];
+    let status = card.status2(&mut names_buf, &mut atr_buf)?;
+    let atr = status.atr().to_vec();
+    let protocol = status
+        .protocol2()
+        .ok_or_else(|| PcscError::Transport("connected card has no active protocol".into()))?;
+    Ok(Some(PcscCard {
+        card,
+        atr,
+        protocol,
+        access,
+    }))
+}
+
+/// The single-protocol `Protocols` mask for an already-negotiated
+/// [`Protocol`], for a reconnect that must not renegotiate.
+pub(crate) const fn protocols_mask(protocol: Protocol) -> Protocols {
+    match protocol {
+        Protocol::T1 => Protocols::T1,
+        // T=0 and the raw/undefined shapes reconnect as T=0; a
+        // FINEID card is contact T=0 or contactless-as-T=1, both
+        // covered by this and the `other_protocols_mask` fallback.
+        Protocol::T0 | Protocol::RAW => Protocols::T0,
+    }
+}
+
+/// The opposite single-protocol mask, tried when a reconnect on
+/// the active protocol still reports the card unresponsive.
+pub(crate) const fn other_protocols_mask(protocol: Protocol) -> Protocols {
+    match protocol {
+        Protocol::T1 => Protocols::T0,
+        Protocol::T0 | Protocol::RAW => Protocols::T1,
+    }
+}
+
+/// Whether a session opened with `access` may run a PIN sequence.
+pub(super) fn pin_sequence_permitted(access: ReaderAccessCap) -> Result<(), PcscError> {
+    match access {
+        ReaderAccessCap::PinSequence => Ok(()),
+        ReaderAccessCap::Read => Err(PcscError::NotAPinSession),
+    }
+}
+
+/// Connected card wrapped around a `pcsc::Card`, opened with one
+/// [`ReaderAccessCap`].
+///
+/// Replay-safe commands run one PC/SC transaction each. A
+/// credential command is refused on this type; it travels only
+/// inside [`PcscCard::pin_sequence`], which a `PinSequence`
+/// session alone can enter. Dropping the card releases the
+/// handle through the `pcsc` crate's `Card` drop, which is
+/// `SCardDisconnect(SCARD_RESET_CARD)`.
+pub struct PcscCard {
+    /// Owned `pcsc::Card` handle.
+    pub(super) card: Card,
+    /// Card's Answer-To-Reset bytes, captured at connect time
+    /// via `SCardStatus`. Cached so the ATR-classification
+    /// step doesn't have to re-call into the PC/SC service mid-session.
+    atr: Vec<u8>,
+    /// Active protocol captured from `SCardStatus`.
+    pub(super) protocol: Protocol,
+    /// What the session was opened for; decides whether a PIN
+    /// sequence may run on it.
+    access: ReaderAccessCap,
+}
+
+impl PcscCard {
+    /// Run one PIN-bearing command sequence inside a single PC/SC
+    /// transaction and reset the card when it ends.
+    ///
+    /// `body` receives the only transport that accepts a credential
+    /// command. The transaction begins before the body runs and
+    /// ends with `SCARD_RESET_CARD` on every path out of the body,
+    /// so the verified state a VERIFY established serves this
+    /// sequence alone and does not outlive it. The card handle is
+    /// consumed: nothing can be sent on it after the reset.
+    ///
+    /// # Errors
+    /// [`PcscError::NotAPinSession`] when the session was opened
+    /// with [`ReaderAccessCap::Read`]; the PC/SC error when the
+    /// transaction cannot begin, or cannot end with the reset. In
+    /// the last case the body's result is withheld, because the
+    /// sequence did not deliver its guarantee, and the handle's
+    /// release attempts the reset once more.
+    pub fn pin_sequence<R>(
+        self,
+        body: impl FnOnce(PcscTransactionCard<'_, '_>) -> R,
+    ) -> Result<R, PcscError> {
+        pin_sequence_permitted(self.access)?;
+        let Self {
+            mut card, protocol, ..
+        } = self;
+        let result = {
+            let tx = card.transaction()?;
+            let result = body(PcscTransactionCard::new(&tx, protocol));
+            tx.end(Disposition::ResetCard)
+                .map_err(|(_ended_without_reset, error)| error)?;
+            result
+        };
+        // The transaction's reset already cleared the card, so the
+        // handle is released without a second reset. A refused
+        // release hands the handle back; its drop releases it with
+        // a reset.
+        if let Err((card, _release_error)) = card.disconnect(Disposition::LeaveCard) {
+            drop(card);
+        }
+        Ok(result)
+    }
+
+    /// Reset the card, returning it to its post-ATR state.
+    ///
+    /// # Errors
+    /// `SCardReconnect` or the follow-up `SCardStatus` failing.
+    pub fn reset(&mut self) -> Result<(), PcscError> {
+        // Reconnect on the protocol the card already negotiated
+        // rather than re-offering the ANY mask: the card's
+        // protocol has not changed across a power cycle, and the
+        // ANY renegotiation is exactly what the no-name "Generic
+        // EMV Smartcard Reader" firmware botches (it reports the
+        // card unresponsive). Falls back to the other protocol on
+        // that specific failure.
+        let active = protocols_mask(self.protocol);
+        match self
+            .card
+            .reconnect(ShareMode::Shared, active, Disposition::UnpowerCard)
+        {
+            Ok(()) => {}
+            Err(pcsc::Error::UnresponsiveCard) => {
+                self.card.reconnect(
+                    ShareMode::Shared,
+                    other_protocols_mask(self.protocol),
+                    Disposition::UnpowerCard,
+                )?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+        let mut names_buf = [0_u8; STATUS_NAMES_BUFFER_BYTES];
+        let mut atr_buf = [0_u8; pcsc::MAX_ATR_SIZE];
+        let status = self.card.status2(&mut names_buf, &mut atr_buf)?;
+        self.atr = status.atr().to_vec();
+        self.protocol = status.protocol2().ok_or_else(|| {
+            PcscError::Transport("reconnected card has no active protocol".into())
+        })?;
+        Ok(())
+    }
+
+    /// Parse the card's Answer-to-Reset bytes.
+    ///
+    /// # Errors
+    /// [`AtrError`] when the ATR structure or checksum is invalid.
+    pub fn atr(&self) -> Result<Atr, AtrError> {
+        Atr::new(&self.atr)
+    }
+
+    /// Borrow the raw ATR bytes.
+    #[must_use]
+    pub fn atr_bytes(&self) -> &[u8] {
+        &self.atr
+    }
+}
+
+impl core::fmt::Debug for PcscCard {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PcscCard")
+            .field("card", &"<pcsc handle>")
+            .field("atr_len", &self.atr.len())
+            .field("protocol", &self.protocol)
+            .finish()
+    }
+}

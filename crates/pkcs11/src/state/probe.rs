@@ -1,0 +1,132 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+//! Hardware slot probing and FINEID card presence detection.
+
+use refineid_apdu::CardTransport;
+use refineid_pcsc::{
+    PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId, ReaderIdentity, ReaderInfo,
+    read_reader_identity,
+};
+use refineid_pkcs15::{
+    ApplicationLabel, ESTONIAN_EID_APPLICATION_LABEL, Pkcs15Error, Pkcs15Ops as _,
+};
+
+use crate::ck::{CKR_DEVICE_ERROR, CkRv};
+use crate::token::{TokenObjects, build_token_objects};
+
+/// Probe a card-present reader for the FINEID PKCS#15 application.
+///
+/// The module owns only FINEID tokens. A card-present reader can host an
+/// unrelated token such as a `YubiKey`, which must never appear under the
+/// `RefineID` NSS module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FineidCardObservation {
+    Present,
+    Absent,
+    TemporarilyUnavailable,
+}
+
+impl FineidCardObservation {
+    pub(super) const fn preserves_last_known_state(self) -> bool {
+        matches!(self, Self::TemporarilyUnavailable)
+    }
+}
+
+fn probe_fineid_card(reader: &ReaderId) -> FineidCardObservation {
+    let backend = PcscBackend;
+    let Ok(mut card) = backend.open_session(reader, ReaderAccessCap::Read) else {
+        return FineidCardObservation::TemporarilyUnavailable;
+    };
+    probe_card_transport(&mut card)
+}
+
+/// Cheap admission probe over any [`CardTransport`]: accepts a card
+/// answering SELECT on the standard PKCS#15 AID, or a card whose
+/// EF.DIR publishes the Estonian eID application label under another
+/// selectable AID. Unrelated tokens (such as a `YubiKey`) answer
+/// neither and are reported [`FineidCardObservation::Absent`].
+pub(super) fn probe_card_transport<T: CardTransport>(card: &mut T) -> FineidCardObservation {
+    match card.select_pkcs15_application() {
+        Ok(()) => return FineidCardObservation::Present,
+        Err(Pkcs15Error::Transport(_)) => return FineidCardObservation::TemporarilyUnavailable,
+        Err(
+            Pkcs15Error::Status(_)
+            | Pkcs15Error::Outcome(_)
+            | Pkcs15Error::Aid(_)
+            | Pkcs15Error::Command(_)
+            | Pkcs15Error::Empty
+            | Pkcs15Error::TooLarge
+            | Pkcs15Error::InvalidData(_),
+        ) => {}
+    }
+    let Ok(label) = ApplicationLabel::try_from(ESTONIAN_EID_APPLICATION_LABEL) else {
+        return FineidCardObservation::Absent;
+    };
+    let aid = match card.discover_application_by_label(&label) {
+        Ok(aid) => aid,
+        Err(Pkcs15Error::Transport(_)) => return FineidCardObservation::TemporarilyUnavailable,
+        Err(
+            Pkcs15Error::Status(_)
+            | Pkcs15Error::Outcome(_)
+            | Pkcs15Error::Aid(_)
+            | Pkcs15Error::Command(_)
+            | Pkcs15Error::Empty
+            | Pkcs15Error::TooLarge
+            | Pkcs15Error::InvalidData(_),
+        ) => return FineidCardObservation::Absent,
+    };
+    match card.select_application(&aid) {
+        Ok(()) => FineidCardObservation::Present,
+        Err(Pkcs15Error::Transport(_)) => FineidCardObservation::TemporarilyUnavailable,
+        Err(
+            Pkcs15Error::Status(_)
+            | Pkcs15Error::Outcome(_)
+            | Pkcs15Error::Aid(_)
+            | Pkcs15Error::Command(_)
+            | Pkcs15Error::Empty
+            | Pkcs15Error::TooLarge
+            | Pkcs15Error::InvalidData(_),
+        ) => FineidCardObservation::Absent,
+    }
+}
+
+/// Seam over the hardware probes [`super::ModuleState::refresh_slots`]
+/// drives, so the slot-admission logic (AID probe + cert-proven
+/// transition) is testable without a PC/SC stack. Production is
+/// [`PcscProber`]; tests script the answers.
+pub(super) trait SlotProber {
+    /// Enumerate readers with their raw card-present flags.
+    fn enumerate(&self) -> Result<Vec<ReaderInfo>, CkRv>;
+    /// Cheap FINEID probe: does the inserted card answer the
+    /// PKCS#15 AID SELECT?
+    fn probe(&self, reader: &ReaderId) -> FineidCardObservation;
+    /// Strong FINEID proof: read and parse the token objects
+    /// (EF.TokenInfo + authentication certificate).
+    fn build_objects(&self, reader: &ReaderId) -> Result<TokenObjects, CkRv>;
+    /// The reader's own driver-reported identity attributes.
+    fn reader_identity(&self, reader: &ReaderId) -> ReaderIdentity;
+}
+
+/// Production [`SlotProber`] over the live PC/SC stack.
+pub(super) struct PcscProber;
+
+impl SlotProber for PcscProber {
+    fn enumerate(&self) -> Result<Vec<ReaderInfo>, CkRv> {
+        PcscBackend
+            .enumerate()
+            .map_err(|_enum_err| CKR_DEVICE_ERROR)
+    }
+
+    fn probe(&self, reader: &ReaderId) -> FineidCardObservation {
+        probe_fineid_card(reader)
+    }
+
+    fn build_objects(&self, reader: &ReaderId) -> Result<TokenObjects, CkRv> {
+        build_token_objects(reader)
+    }
+
+    fn reader_identity(&self, reader: &ReaderId) -> ReaderIdentity {
+        read_reader_identity(reader)
+    }
+}

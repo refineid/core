@@ -1,0 +1,264 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+//! Desktop PC/SC [`ReaderBackend`] implementation, reader identity/escape
+//! helpers, and card presence monitoring.
+
+use alloc::ffi::CString;
+
+use pcsc::{Context, Protocols, ReaderState, ShareMode, State};
+
+use crate::card::{PcscCard, PcscError, connect_resilient, establish_context};
+use crate::reader::{ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo};
+use crate::{connect, list_readers};
+
+/// Windows `SCARD_CTL_CODE(3500)` (`0031_0000h + 3500 * 4`) for CCID
+/// vendor escape commands (ACR1581U Reference Manual s5.1.4).
+const CCID_ESCAPE_CONTROL_CODE_WINDOWS: pcsc::ffi::DWORD = 0x0031_36B0;
+
+/// pcsc-lite and Apple PC/SC `SCARD_CTL_CODE(3500)` (`4200_0000h + 3500`)
+/// for CCID vendor escape commands.
+const CCID_ESCAPE_CONTROL_CODE_PCSC_LITE: pcsc::ffi::DWORD = 0x4200_0DAC;
+
+/// pcsc-lite `IOCTL_SMARTCARD_VENDOR_IFD_EXCHANGE` (`SCARD_CTL_CODE(1)`),
+/// whitelisted as the sole escape route by some stacks.
+const VENDOR_IFD_EXCHANGE_CONTROL_CODE: pcsc::ffi::DWORD = 0x4200_0001;
+
+/// Receive buffer capacity for a single CCID vendor escape response.
+const CCID_ESCAPE_RECV_BUF_BYTES: usize = 300;
+/// Receive buffer capacity for `SCARD_ATTR_VENDOR_NAME`.
+const VENDOR_NAME_BUFFER_BYTES: usize = 128;
+/// Receive buffer capacity for `SCARD_ATTR_VENDOR_IFD_VERSION`.
+const IFD_VERSION_BUFFER_BYTES: usize = 16;
+/// Extra `ReaderState` slot reserved for the `PnP` pseudo-reader.
+const PNP_NOTIFICATION_SLOTS: usize = 1;
+
+/// Send a vendor escape command to the reader itself over a direct-mode
+/// (card-less) connection and return the raw response bytes, falling back
+/// to a shared card connection on stacks that reject direct-mode control.
+///
+/// # Errors
+/// Context, connect, or `SCardControl` failure.
+pub fn reader_escape(reader: &ReaderId, command: &[u8]) -> Result<Vec<u8>, PcscError> {
+    let ctx = establish_context()?;
+    let cstr = CString::new(reader.as_str())
+        .map_err(|_| PcscError::Transport("reader name has interior NUL".to_owned()))?;
+    let mut recv = [0_u8; CCID_ESCAPE_RECV_BUF_BYTES];
+    let codes = [
+        CCID_ESCAPE_CONTROL_CODE_PCSC_LITE,
+        CCID_ESCAPE_CONTROL_CODE_WINDOWS,
+        VENDOR_IFD_EXCHANGE_CONTROL_CODE,
+    ];
+    if let Ok(card) = ctx.connect(&cstr, ShareMode::Direct, Protocols::UNDEFINED) {
+        for code in codes {
+            match card.control(code, command, &mut recv) {
+                Ok(bytes) => return Ok(bytes.to_vec()),
+                Err(pcsc::Error::InvalidValue | pcsc::Error::InvalidParameter) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    if let Some(card) = connect_resilient(&ctx, &cstr)? {
+        for code in codes {
+            match card.control(code, command, &mut recv) {
+                Ok(bytes) => return Ok(bytes.to_vec()),
+                Err(pcsc::Error::InvalidValue | pcsc::Error::InvalidParameter) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Err(PcscError::Transport(
+        "reader escape rejected on every control route (SCardControl blocked?)".to_owned(),
+    ))
+}
+
+/// Reader names paired with card-present flags, as sampled by
+/// [`presence_signature`]. Two signatures compare equal exactly when the
+/// same readers are attached and the same slots hold a card.
+pub type PresenceSignature = Vec<(String, bool)>;
+
+/// Sample the current reader / card-presence signature using
+/// `SCardGetStatusChange` presence probes only — no card handle is ever
+/// opened, so sampling cannot disturb a peer mid-operation.
+///
+/// # Errors
+/// PC/SC service unavailable or platform-level failure.
+pub fn presence_signature() -> Result<PresenceSignature, PcscError> {
+    Ok(PcscBackend
+        .enumerate()?
+        .into_iter()
+        .map(|info| (info.id.as_str().to_owned(), info.card_present))
+        .collect())
+}
+
+/// Block until the reader set or card presence differs from `baseline`, or
+/// `timeout` elapses. `Ok(true)` means the signature changed; `Ok(false)`
+/// means the wait timed out.
+///
+/// Parks inside `SCardGetStatusChange` (readers plus the `PnP`
+/// pseudo-reader) without opening any card handle.
+///
+/// # Errors
+/// PC/SC service unavailable or platform-level failure.
+pub fn wait_for_presence_change(
+    baseline: &[(String, bool)],
+    timeout: core::time::Duration,
+) -> Result<bool, PcscError> {
+    if presence_signature()? != baseline {
+        return Ok(true);
+    }
+    let ctx = establish_context()?;
+    let names = list_readers(&ctx)?;
+    let mut states = Vec::with_capacity(names.len().saturating_add(PNP_NOTIFICATION_SLOTS));
+    states.push(ReaderState::new(pcsc::PNP_NOTIFICATION(), State::UNAWARE));
+    for name in &names {
+        let cstr = CString::new(name.as_str())
+            .map_err(|_| PcscError::Transport("reader name has interior NUL".to_owned()))?;
+        states.push(ReaderState::new(cstr, State::UNAWARE));
+    }
+    match ctx.get_status_change(core::time::Duration::ZERO, &mut states) {
+        Ok(()) | Err(pcsc::Error::Timeout) => {}
+        Err(e) => return Err(e.into()),
+    }
+    for state in &mut states {
+        state.sync_current_state();
+    }
+    match ctx.get_status_change(timeout, &mut states) {
+        Ok(()) => Ok(presence_signature()? != baseline),
+        Err(pcsc::Error::Timeout) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Reader (IFD) hardware version from `SCARD_ATTR_VENDOR_IFD_VERSION`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IfdVersion {
+    /// Version major.
+    pub major: u8,
+    /// Version minor.
+    pub minor: u8,
+}
+
+/// Reader identity attributes for one physical device.
+#[derive(Debug, Clone, Default)]
+pub struct ReaderIdentity {
+    /// `SCARD_ATTR_VENDOR_NAME`: the reader vendor, trimmed.
+    pub vendor_name: Option<String>,
+    /// `SCARD_ATTR_VENDOR_IFD_VERSION`, parsed.
+    pub ifd_version: Option<IfdVersion>,
+}
+
+/// Read the reader's own identity attributes via `SCardGetAttrib`
+/// on a direct-mode (card-less) connection.
+#[must_use]
+pub fn read_reader_identity(reader: &ReaderId) -> ReaderIdentity {
+    let Ok(ctx) = establish_context() else {
+        return ReaderIdentity::default();
+    };
+    let Ok(cstr) = CString::new(reader.as_str()) else {
+        return ReaderIdentity::default();
+    };
+    let Ok(card) = ctx.connect(&cstr, ShareMode::Direct, Protocols::UNDEFINED) else {
+        return ReaderIdentity::default();
+    };
+    let mut vendor_buf = [0_u8; VENDOR_NAME_BUFFER_BYTES];
+    let vendor_name = card
+        .get_attribute(pcsc::Attribute::VendorName, &mut vendor_buf)
+        .ok()
+        .map(|bytes| {
+            String::from_utf8_lossy(bytes)
+                .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+                .to_owned()
+        })
+        .filter(|name| !name.is_empty());
+    let mut version_buf = [0_u8; IFD_VERSION_BUFFER_BYTES];
+    let ifd_version = card
+        .get_attribute(pcsc::Attribute::VendorIfdVersion, &mut version_buf)
+        .ok()
+        .and_then(|bytes| match bytes {
+            [_build_lo, _build_hi, minor, major, ..] => Some(IfdVersion {
+                major: *major,
+                minor: *minor,
+            }),
+            _short => None,
+        });
+    ReaderIdentity {
+        vendor_name,
+        ifd_version,
+    }
+}
+
+/// One reader's state as `SCardGetStatusChange` reports it now.
+struct ReaderStatus {
+    /// A card is in the reader.
+    card_present: bool,
+    /// The reader's card insertion and removal count
+    /// ([`ReaderInfo::card_events`]).
+    card_events: u32,
+    /// The platform reported the reader's state in this query. A
+    /// zero-wait query that times out leaves the state as the caller
+    /// passed it, with no count read.
+    reported: bool,
+}
+
+/// Query the named reader's state once, without waiting for a change.
+fn reader_status(ctx: &Context, reader: &str) -> Result<ReaderStatus, PcscError> {
+    let cstr = CString::new(reader)
+        .map_err(|e| PcscError::Transport(format!("reader name has interior NUL: {e}")))?;
+    let mut states = [ReaderState::new(cstr, State::UNAWARE)];
+    let answered = match ctx.get_status_change(core::time::Duration::ZERO, &mut states) {
+        Ok(()) => true,
+        Err(pcsc::Error::Timeout) => false,
+        Err(e) => return Err(e.into()),
+    };
+    let [state] = &states;
+    let event = state.event_state();
+    Ok(ReaderStatus {
+        card_present: event.contains(State::PRESENT) && !event.contains(State::EMPTY),
+        card_events: state.event_count(),
+        reported: answered || event.contains(State::CHANGED),
+    })
+}
+
+/// Default desktop PC/SC reader backend implementation.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PcscBackend;
+
+impl ReaderBackend for PcscBackend {
+    type Transport = PcscCard;
+    type Error = PcscError;
+
+    fn enumerate(&self) -> Result<Vec<ReaderInfo>, Self::Error> {
+        let ctx = establish_context()?;
+        let names = list_readers(&ctx)?;
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            let status = reader_status(&ctx, name.as_str())?;
+            out.push(ReaderInfo {
+                id: ReaderId::new(name),
+                card_present: status.card_present,
+                card_events: status.card_events,
+            });
+        }
+        Ok(out)
+    }
+
+    fn card_events(&self, reader: &ReaderId) -> Result<u32, Self::Error> {
+        let ctx = establish_context()?;
+        let status = reader_status(&ctx, reader.as_str())?;
+        if status.reported {
+            Ok(status.card_events)
+        } else {
+            Err(PcscError::Pcsc(pcsc::Error::Timeout))
+        }
+    }
+
+    fn open_exclusive(
+        &self,
+        reader: &ReaderId,
+        access: ReaderAccessCap,
+    ) -> Result<Self::Transport, Self::Error> {
+        let ctx = establish_context()?;
+        connect(&ctx, reader.as_str(), access)?.ok_or(PcscError::Pcsc(pcsc::Error::NoSmartcard))
+    }
+}

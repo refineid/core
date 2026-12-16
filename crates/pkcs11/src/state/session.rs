@@ -1,0 +1,235 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+//! Slot records, open PKCS#11 sessions, and per-session operation state.
+
+#[cfg(test)]
+use refineid_pcsc::ReaderId;
+use refineid_pcsc::ReaderIdentity;
+
+use crate::ck::{
+    CKF_RW_SESSION, CKS_RO_PUBLIC_SESSION, CKS_RO_USER_FUNCTIONS, CKS_RW_PUBLIC_SESSION,
+    CKS_RW_USER_FUNCTIONS, CkFlags, CkObjectHandle, CkSlotId, CkState,
+};
+use crate::sign::Mechanism;
+use crate::slot_kind::SlotKind;
+
+/// One PKCS#11 slot, bound to a device.
+#[derive(Debug, Clone)]
+pub struct SlotRecord {
+    /// Stable slot id for this device for the process lifetime.
+    pub(super) id: CkSlotId,
+    /// What kind of device backs the slot, decided at the border that
+    /// admitted it. Nothing downstream re-derives this from a name: a
+    /// reader's driver-chosen name is not evidence of anything.
+    pub(super) kind: SlotKind,
+    /// Whether a validated FINEID card was present at the last
+    /// slot-table refresh.
+    pub(super) card_present: bool,
+    /// The reader's own vendor / IFD-version attributes, read once
+    /// when the slot is first seen (direct-mode, card-less).
+    /// Reported in `CK_SLOT_INFO`: the slot describes the physical
+    /// reader, not this module.
+    pub(super) reader_identity: ReaderIdentity,
+}
+
+impl SlotRecord {
+    /// The device this slot is bound to.
+    pub(crate) const fn kind(&self) -> &SlotKind {
+        &self.kind
+    }
+
+    /// The text a caller sees for this slot.
+    pub(crate) fn display_name(&self) -> String {
+        self.kind.display_name()
+    }
+
+    /// Whether a card was present at the last slot-table refresh.
+    pub(crate) const fn card_present(&self) -> bool {
+        self.card_present
+    }
+
+    /// The reader's driver-reported identity attributes.
+    pub(crate) const fn reader_identity(&self) -> &ReaderIdentity {
+        &self.reader_identity
+    }
+
+    /// A local reader slot holding a card, for tests that drive the
+    /// entry points without hardware.
+    #[cfg(test)]
+    pub(crate) fn local_for_test(id: CkSlotId, reader: &str) -> Self {
+        Self {
+            id,
+            kind: SlotKind::Local {
+                reader: ReaderId::new(reader.to_owned()),
+            },
+            card_present: true,
+            reader_identity: ReaderIdentity::default(),
+        }
+    }
+
+    /// A remote slot, for tests that need one without a source.
+    #[cfg(test)]
+    pub(crate) fn remote_for_test(
+        id: CkSlotId,
+        pair_id: crate::slot_kind::RemoteSlotId,
+        label: &str,
+        context: &str,
+        card_present: bool,
+    ) -> Self {
+        Self {
+            id,
+            kind: SlotKind::Remote {
+                pair_id,
+                label: label.to_owned(),
+                context: refineid_remote::DisplayText::new(context.to_owned())
+                    .expect("bounded text"),
+            },
+            card_present,
+            reader_identity: ReaderIdentity::default(),
+        }
+    }
+}
+
+/// An in-progress `C_FindObjects` operation on a session: the object
+/// handles still to be returned.
+#[derive(Debug, Clone, Default)]
+pub struct FindState {
+    /// Handles matching the active template not yet returned to the
+    /// caller.
+    remaining: Vec<CkObjectHandle>,
+}
+
+/// An in-progress `C_Sign` operation on a session.
+#[derive(Debug, Clone, Copy)]
+pub struct SignState {
+    /// The mechanism selected at `C_SignInit`.
+    mechanism: Mechanism,
+}
+
+impl SignState {
+    /// The mechanism selected at `C_SignInit`.
+    pub(crate) const fn mechanism(self) -> Mechanism {
+        self.mechanism
+    }
+}
+
+/// One open session on a slot.
+#[derive(Debug, Clone, Default)]
+pub struct Session {
+    /// The slot this session belongs to.
+    slot_id: CkSlotId,
+    /// Session flags as passed to `C_OpenSession`.
+    flags: CkFlags,
+    /// Active find operation, if `C_FindObjectsInit` has run.
+    find: Option<FindState>,
+    /// Active sign operation, if `C_SignInit` has run.
+    sign: Option<SignState>,
+    /// Active software verify operation, if `C_VerifyInit` has
+    /// run. Independent of `sign` per v2.40 (one active
+    /// operation per category).
+    verify: Option<SignState>,
+}
+
+impl Session {
+    /// Construct a fresh session on `slot_id` with `flags`.
+    pub(super) const fn new(slot_id: CkSlotId, flags: CkFlags) -> Self {
+        Self {
+            slot_id,
+            flags,
+            find: None,
+            sign: None,
+            verify: None,
+        }
+    }
+
+    /// The slot this session belongs to.
+    pub(crate) const fn slot_id(&self) -> CkSlotId {
+        self.slot_id
+    }
+
+    /// The session flags passed to `C_OpenSession`.
+    pub(crate) const fn flags(&self) -> CkFlags {
+        self.flags
+    }
+
+    /// The active sign operation, if any.
+    pub(crate) const fn sign_state(&self) -> Option<SignState> {
+        self.sign
+    }
+
+    /// Whether a sign operation is already active on this session.
+    pub(crate) const fn has_active_sign(&self) -> bool {
+        self.sign.is_some()
+    }
+
+    /// Begin a find operation with the given matching handles.
+    pub(crate) fn begin_find(&mut self, handles: Vec<CkObjectHandle>) {
+        self.find = Some(FindState { remaining: handles });
+    }
+
+    /// Return the next batch of up to `max` find handles, or `None`
+    /// when no find operation is active.
+    pub(crate) fn next_find_batch(&mut self, max: usize) -> Option<Vec<CkObjectHandle>> {
+        let find = self.find.as_mut()?;
+        let wanted = max.min(find.remaining.len());
+        Some(find.remaining.drain(..wanted).collect())
+    }
+
+    /// Drop what the active find has yet to return, keeping it open
+    /// for `C_FindObjectsFinal`.
+    pub(crate) fn exhaust_find(&mut self) {
+        if let Some(find) = self.find.as_mut() {
+            find.remaining.clear();
+        }
+    }
+
+    /// End the active find operation, reporting whether one was
+    /// active.
+    pub(crate) fn take_find(&mut self) -> bool {
+        self.find.take().is_some()
+    }
+
+    /// Begin a sign operation with the given mechanism.
+    pub(crate) fn begin_sign(&mut self, mechanism: Mechanism) {
+        self.sign = Some(SignState { mechanism });
+    }
+
+    /// Clear any active sign operation.
+    pub(crate) fn clear_sign(&mut self) {
+        self.sign = None;
+    }
+
+    /// The active verify operation, if any.
+    pub(crate) const fn verify_state(&self) -> Option<SignState> {
+        self.verify
+    }
+
+    /// Whether a verify operation is already active on this session.
+    pub(crate) const fn has_active_verify(&self) -> bool {
+        self.verify.is_some()
+    }
+
+    /// Begin a verify operation with the given mechanism.
+    pub(crate) fn begin_verify(&mut self, mechanism: Mechanism) {
+        self.verify = Some(SignState { mechanism });
+    }
+
+    /// Clear any active verify operation.
+    pub(crate) fn clear_verify(&mut self) {
+        self.verify = None;
+    }
+}
+
+/// Derive the PKCS#11 session state ([`CkState`]) from the session's
+/// read/write flag and the token's login state.
+#[must_use]
+pub fn session_state(flags: CkFlags, logged_in: bool) -> CkState {
+    let read_write = flags & CKF_RW_SESSION != 0;
+    match (read_write, logged_in) {
+        (false, false) => CKS_RO_PUBLIC_SESSION,
+        (false, true) => CKS_RO_USER_FUNCTIONS,
+        (true, false) => CKS_RW_PUBLIC_SESSION,
+        (true, true) => CKS_RW_USER_FUNCTIONS,
+    }
+}
