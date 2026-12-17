@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Cross-reference stream sections, object streams, and incremental
 //! stream-close emission.
 

@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! RFC 3161 timestamps: turning a claimed time into an attested one.
 //!
 //! A signature carries the time its maker says it was made. Nothing in

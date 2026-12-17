@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Formal state, event, and action name mapping tables for RAPP conformance tests.
 
 use refineid_rapp::{

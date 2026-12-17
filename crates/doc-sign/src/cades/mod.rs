@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! `CAdES`-B `SignedData`, signed by a card that holds the key.
 //!
 //! [`refineid_cms`] reads a `SignedData`; this writes one. The two are

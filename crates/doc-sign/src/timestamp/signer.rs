@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! TSA signer selection, certificate profile, and CMS authentication.
 
 use super::TimestampError;

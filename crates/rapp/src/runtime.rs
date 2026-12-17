@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! An established session with its liveness (RAPP v26.11.8 section 8.3).
 
 use super::{

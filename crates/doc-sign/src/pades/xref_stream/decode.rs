@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Stream object parsing, `FlateDecode` decompression, and PNG row
 //! predictor unfiltering.
 

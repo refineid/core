@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! `ASiC-E` manifests, `CAdES` container plans, and `XAdES` containers.
 
 use core::fmt::Write as _;

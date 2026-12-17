@@ -1,3 +1,6 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
 use crate::ber::tlv;
 use crate::digest::{Sha256, Sha384, Sha512};
 use refineid_cms::oid;

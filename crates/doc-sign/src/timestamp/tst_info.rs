@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! RFC 3161 `PKIStatusInfo`, `TSTInfo`, `MessageImprint`, and `Accuracy` parsing.
 
 use super::TimestampError;

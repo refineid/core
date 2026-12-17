@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Result status, registered error names, and custodian failure reasons.
 
 use core::fmt;

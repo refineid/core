@@ -1,3 +1,6 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
 use crate::ber::{BerTlvAny, tlv};
 use crate::validation::ValidationMaterial;
 use refineid_cms::oid;

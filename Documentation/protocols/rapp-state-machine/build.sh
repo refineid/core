@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
 # Keep this script 100% POSIX sh compatible.
 # Builds rapp-state-machine.pdf from ../rapp-state-machine.md and the
 # drawings in diagrams/. Needs pandoc (3.x) and typst (0.13 or later);

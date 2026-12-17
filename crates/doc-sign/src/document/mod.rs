@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! One flow for every signature format the CLI offers.
 //!
 //! The four format modules each expose the same two-phase shape --

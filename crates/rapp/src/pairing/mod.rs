@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Durable pairing records and the device-only persistence boundary.
 //!
 //! RAPP deliberately does not provide an in-memory default store. Platform

@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! `PAdES`: a `CAdES` signature carried inside a PDF.
 //!
 //! The signature is appended as an *incremental update* -- the original

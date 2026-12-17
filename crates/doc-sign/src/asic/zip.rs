@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Minimal stored-only ZIP writer and IEEE 802.3 CRC-32.
 
 /// Local file header signature.

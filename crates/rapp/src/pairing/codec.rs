@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Deterministic CBOR serialization and deserialization for pairing records.
 
 use core::fmt;

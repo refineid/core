@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Established-session endpoint: failures close the session and never the
 //! pairing (RAPP v26.11.8 section 10.1).
 

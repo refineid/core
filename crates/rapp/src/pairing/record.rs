@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Durable pairing record model, validation, and storage boundary types.
 
 use core::fmt;

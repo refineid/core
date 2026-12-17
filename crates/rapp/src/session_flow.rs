@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Fresh mutually authenticated sessions for a stored pair.
 
 use core::fmt;

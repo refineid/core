@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! RFC 3161 request encoding and response/token verification entrypoints.
 
 use super::asn1::{

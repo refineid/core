@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Mandatory semantic decoding for every authenticated RAPP message.
 
 mod pairing;

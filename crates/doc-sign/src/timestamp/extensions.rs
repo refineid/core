@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Strict X.509 and `TSTInfo` extension parsing for TSA validation.
 
 use super::TimestampError;

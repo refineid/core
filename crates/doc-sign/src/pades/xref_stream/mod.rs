@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Cross-reference streams and the object streams they index.
 //!
 //! A PDF 1.5 writer closes a revision with a *cross-reference stream*

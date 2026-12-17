@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Session liveness (RAPP v26.11.8 section 8.3): a ping after 5 seconds of
 //! silence, the session's end after 30 seconds without any message.
 

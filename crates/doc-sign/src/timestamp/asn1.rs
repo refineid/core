@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! ASN.1/DER primitives and RFC 3161 wire constants for timestamp parsing.
 
 use super::TimestampError;

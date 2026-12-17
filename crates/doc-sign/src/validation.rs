@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! The evidence a signature needs to outlive its certificate.
 //!
 //! A level-T signature proves *when* it was made. It does not carry

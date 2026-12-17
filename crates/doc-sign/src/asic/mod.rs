@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! `ASiC-E` containers: a ZIP holding documents and the signature over
 //! them.
 //!

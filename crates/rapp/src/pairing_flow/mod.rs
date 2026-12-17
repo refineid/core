@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Manual pairing from one-use offer through mutually confirmed grants.
 
 mod confirmation;

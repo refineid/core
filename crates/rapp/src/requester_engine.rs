@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Requester-side operations of one session (RAPP v26.11.8 section 8).
 
 use core::fmt;

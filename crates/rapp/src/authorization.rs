@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Holder consent and the one card command an approved operation gives.
 
 use core::fmt;

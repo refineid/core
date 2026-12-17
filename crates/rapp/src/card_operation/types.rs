@@ -1,3 +1,6 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
 use core::fmt;
 
 use super::super::{WireError, display_text::is_forbidden_display_code_point};

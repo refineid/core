@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! Behavioral and security property tests against the normative RAPP state model.
 
 use refineid_rapp::{

@@ -1,3 +1,6 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
 use super::types::DocumentError;
 use crate::asic::{self, ContainerPlan, DataObject};
 use crate::cades::{

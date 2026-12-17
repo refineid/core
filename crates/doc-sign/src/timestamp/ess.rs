@@ -1,3 +1,5 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
 //! ESS `signingCertificate` and `signingCertificateV2` attribute verification.
 
 use super::TimestampError;
