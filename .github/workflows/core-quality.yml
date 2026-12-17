@@ -44,6 +44,12 @@ jobs:
       - name: Lint without warnings
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Install Windows cross-check target
+        run: rustup target add x86_64-pc-windows-msvc
+
+      - name: Lint Windows target without warnings
+        run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc --locked -- -D warnings
+
       - name: Lint the RAPP library without its test-vectors feature
         run: cargo clippy -p refineid-rapp --locked -- -D warnings
 
