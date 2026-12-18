@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{Oid, OidError, known};
+use super::{Oid, OidError, OwnedOid, known};
 
 /// Content-byte length of a three-arc DN attribute OID.
 const DN_OID_BODY_LEN: usize = 3;
@@ -10,6 +10,25 @@ const COMMON_NAME_BODY: [u8; DN_OID_BODY_LEN] = [0x55, 0x04, 0x03];
 /// `COMMON_NAME_BODY` with the final byte's continuation bit set:
 /// an unterminated arc, malformed per X.690 section 8.19.
 const UNTERMINATED_BODY: [u8; DN_OID_BODY_LEN] = [0x55, 0x04, 0x83];
+/// Length of the non-minimal and valid multi-byte subidentifier fixtures.
+const MULTI_ARC_LEN: usize = 3;
+/// Leading zero continuation octet starting the second subidentifier
+/// (malformed per X.690 section 8.19.2).
+const NON_MINIMAL_ARC_BODY: [u8; MULTI_ARC_LEN] = [0x2A, 0x80, 0x03];
+/// Valid interior zero-payload continuation octet in the middle of a
+/// subidentifier (X.690 section 8.19.2).
+const VALID_INTERIOR_ZERO_BODY: [u8; MULTI_ARC_LEN + 1] = [0x2A, 0x81, 0x80, 0x01];
+/// Length of a single non-minimal two-byte subidentifier fixture.
+const TWO_BYTE_ARC_LEN: usize = 2;
+/// Non-minimal first subidentifier (X.690 section 8.19.2).
+const NON_MINIMAL_FIRST_ARC_BODY: [u8; TWO_BYTE_ARC_LEN] = [0x80, 0x01];
+/// Valid zero subidentifier followed by a non-minimal subidentifier (X.690 section 8.19.2).
+const NON_MINIMAL_AFTER_ZERO_BODY: [u8; MULTI_ARC_LEN + 1] = [0x2A, 0x00, 0x80, 0x03];
+/// Length of a multi-byte subidentifier followed by a non-minimal subidentifier.
+const MULTI_THEN_NON_MINIMAL_LEN: usize = 5;
+/// Valid multi-byte subidentifier followed by a non-minimal subidentifier (X.690 section 8.19.2).
+const NON_MINIMAL_AFTER_MULTI_BODY: [u8; MULTI_THEN_NON_MINIMAL_LEN] =
+    [0x2A, 0x81, 0x01, 0x80, 0x02];
 
 #[test]
 fn rejects_empty() {
@@ -152,4 +171,39 @@ fn const_new_byte_equality() {
     // same OID -- the const constructor doesn't mangle.
     let runtime = Oid::new(&COMMON_NAME_BODY).expect("commonName DER encoding parses");
     assert_eq!(known::COMMON_NAME.as_bytes(), runtime.as_bytes());
+}
+
+#[test]
+fn owned_oid_validates_and_matches_borrowed_oid() {
+    assert_eq!(OwnedOid::new(&[]), Err(OidError::Empty));
+    assert_eq!(
+        OwnedOid::new(&UNTERMINATED_BODY),
+        Err(OidError::UnterminatedArc)
+    );
+    assert_eq!(
+        Oid::new(&NON_MINIMAL_ARC_BODY),
+        Err(OidError::NonMinimalArc)
+    );
+    assert_eq!(
+        OwnedOid::new(&NON_MINIMAL_ARC_BODY),
+        Err(OidError::NonMinimalArc)
+    );
+    for invalid in [
+        NON_MINIMAL_FIRST_ARC_BODY.as_slice(),
+        NON_MINIMAL_AFTER_ZERO_BODY.as_slice(),
+        NON_MINIMAL_AFTER_MULTI_BODY.as_slice(),
+    ] {
+        assert_eq!(Oid::new(invalid), Err(OidError::NonMinimalArc));
+        assert_eq!(OwnedOid::new(invalid), Err(OidError::NonMinimalArc));
+    }
+    assert!(OwnedOid::new(&VALID_INTERIOR_ZERO_BODY).is_ok());
+    let owned = OwnedOid::new(&COMMON_NAME_BODY).expect("commonName DER encoding parses");
+    assert_eq!(owned.as_bytes(), &COMMON_NAME_BODY);
+    assert_eq!(owned.as_oid(), known::COMMON_NAME);
+    assert_eq!(owned, known::COMMON_NAME);
+    assert_eq!(known::COMMON_NAME, owned);
+    let bytes: &[u8] = &COMMON_NAME_BODY;
+    assert_eq!(owned, bytes);
+    assert_eq!(bytes, owned);
+    assert_eq!(format!("{owned}"), "2.5.4.3");
 }

@@ -5,7 +5,8 @@
 //! `EF.DG15` (Active Authentication `SubjectPublicKeyInfo`).
 
 use refineid_ber::{BerError, BerTag, BerTlv, BerTlvIter, Integer, Oid, Sequence, Set};
-use refineid_cms::x509::SpkiDer;
+use refineid_cms::oid::{Oid as CmsOid, OwnedOid};
+use refineid_cms::x509::{OwnedSpki, X509Error};
 
 #[derive(Debug, Clone, Copy)]
 struct Dg14Wrapper;
@@ -20,6 +21,9 @@ impl BerTag for Dg15Wrapper {
 }
 
 const BSI_OID_PREFIX_LEN: usize = 8;
+/// `id-PK-ECDH` OID content bytes (BSI TR-03110-3 section A.1).
+const OID_PK_ECDH: [u8; BSI_OID_PREFIX_LEN + 1] =
+    [0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x01, 0x02];
 const OID_PREFIX_CA: [u8; BSI_OID_PREFIX_LEN] = [0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x03];
 const OID_PREFIX_PK: [u8; BSI_OID_PREFIX_LEN] = [0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x01];
 const OID_PREFIX_TA: [u8; BSI_OID_PREFIX_LEN] = [0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x02];
@@ -31,6 +35,8 @@ const OID_CA_CIPHER_3DES: u8 = 0x01;
 const OID_CA_CIPHER_AES_128: u8 = 0x02;
 const OID_CA_CIPHER_AES_192: u8 = 0x03;
 const OID_CA_CIPHER_AES_256: u8 = 0x04;
+/// Base-128 subidentifier continuation bit (ITU-T X.690 section 8.19.2).
+const OID_ARC_CONTINUATION_BIT: u8 = 0x80;
 const CA_ECDH_AES256_LABEL: &str = "id-CA-ECDH-AES-CBC-CMAC-256";
 const SEQUENCE_TAG_BYTE: u8 = 0x30;
 const BITS_PER_BYTE: u32 = 8;
@@ -42,32 +48,32 @@ pub enum Dg14SecurityInfo {
     ChipAuthenticationInfo {
         /// Human-readable protocol name.
         protocol_label: &'static str,
-        /// Raw DER OID body bytes.
-        oid: Vec<u8>,
+        /// Validated protocol OID.
+        oid: OwnedOid,
         /// Optional protocol version integer.
         version: Option<u32>,
     },
     /// Chip Authentication public key info (`id-PK-*`).
     ChipAuthenticationPublicKeyInfo {
-        /// Raw DER OID body bytes.
-        oid: Vec<u8>,
-        /// Standalone `SubjectPublicKeyInfo` DER sequence bytes.
-        spki_der: Vec<u8>,
+        /// Validated protocol OID.
+        oid: OwnedOid,
+        /// Validated standalone `SubjectPublicKeyInfo` (mandatory per BSI TR-03110-3).
+        spki: OwnedSpki,
     },
     /// Terminal Authentication protocol info (`id-TA-*`).
     TerminalAuthenticationInfo {
-        /// Raw DER OID body bytes.
-        oid: Vec<u8>,
+        /// Validated protocol OID.
+        oid: OwnedOid,
     },
     /// PACE protocol info (`id-PACE-*`).
     PaceInfo {
-        /// Raw DER OID body bytes.
-        oid: Vec<u8>,
+        /// Validated protocol OID.
+        oid: OwnedOid,
     },
     /// Unrecognized `SecurityInfo` entry.
     Other {
-        /// Raw DER OID body bytes.
-        oid: Vec<u8>,
+        /// Validated protocol OID.
+        oid: OwnedOid,
     },
 }
 
@@ -103,14 +109,20 @@ pub fn parse_dg14(dg14: Dg14Bytes<'_>) -> Vec<Dg14SecurityInfo> {
         let Ok(oid_tlv) = oid_any.expect::<Oid>() else {
             continue;
         };
-        out.push(classify_dg14_entry(oid_tlv.value(), &mut inner));
+        let Ok(oid) = OwnedOid::new(oid_tlv.value()) else {
+            continue;
+        };
+        if let Some(entry) = classify_dg14_entry(oid, &mut inner) {
+            out.push(entry);
+        }
     }
     out
 }
 
-fn classify_dg14_entry(oid: &[u8], rest: &mut BerTlvIter<'_>) -> Dg14SecurityInfo {
-    if let Some(tail) = oid.strip_prefix(&OID_PREFIX_CA)
-        && let [family, cipher, ..] = *tail
+fn classify_dg14_entry(oid: OwnedOid, rest: &mut BerTlvIter<'_>) -> Option<Dg14SecurityInfo> {
+    if let Some(tail) = oid.as_bytes().strip_prefix(&OID_PREFIX_CA)
+        && let [family, cipher] = *tail
+        && family < OID_ARC_CONTINUATION_BIT
     {
         let protocol_label = match (family, cipher) {
             (OID_CA_FAMILY_ECDH, OID_CA_CIPHER_3DES) => "id-CA-ECDH-3DES-CBC-CBC",
@@ -124,31 +136,28 @@ fn classify_dg14_entry(oid: &[u8], rest: &mut BerTlvIter<'_>) -> Dg14SecurityInf
             _ => "id-CA-?",
         };
         let version = read_u32_integer(rest);
-        return Dg14SecurityInfo::ChipAuthenticationInfo {
+        return Some(Dg14SecurityInfo::ChipAuthenticationInfo {
             protocol_label,
-            oid: oid.to_vec(),
+            oid,
             version,
-        };
+        });
     }
-    if oid.starts_with(&OID_PREFIX_PK) {
-        let spki_der = rest
+    if oid.as_bytes().starts_with(&OID_PREFIX_PK) {
+        let spki = rest
             .next()
             .and_then(Result::ok)
             .and_then(|item| item.expect::<Sequence>().ok())
             .and_then(|seq| refineid_ber::tlv(SEQUENCE_TAG_BYTE, seq.value()).ok())
-            .unwrap_or_default();
-        return Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo {
-            oid: oid.to_vec(),
-            spki_der,
-        };
+            .and_then(|der| OwnedSpki::new(&der).ok())?;
+        return Some(Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo { oid, spki });
     }
-    if oid.starts_with(&OID_PREFIX_TA) {
-        return Dg14SecurityInfo::TerminalAuthenticationInfo { oid: oid.to_vec() };
+    if oid.as_bytes().starts_with(&OID_PREFIX_TA) {
+        return Some(Dg14SecurityInfo::TerminalAuthenticationInfo { oid });
     }
-    if oid.starts_with(&OID_PREFIX_PACE) {
-        return Dg14SecurityInfo::PaceInfo { oid: oid.to_vec() };
+    if oid.as_bytes().starts_with(&OID_PREFIX_PACE) {
+        return Some(Dg14SecurityInfo::PaceInfo { oid });
     }
-    Dg14SecurityInfo::Other { oid: oid.to_vec() }
+    Some(Dg14SecurityInfo::Other { oid })
 }
 
 fn read_u32_integer(it: &mut BerTlvIter<'_>) -> Option<u32> {
@@ -167,19 +176,20 @@ fn read_u32_integer(it: &mut BerTlvIter<'_>) -> Option<u32> {
 #[must_use]
 pub fn pick_ca_ecdh_aes256_inputs(
     entries: &[Dg14SecurityInfo],
-) -> Option<(&[u8], &'static str, Vec<u8>)> {
+) -> Option<(CmsOid<'_>, &'static str, Vec<u8>)> {
     let (proto_oid, proto_label) = entries.iter().find_map(|entry| match entry {
         Dg14SecurityInfo::ChipAuthenticationInfo {
             protocol_label,
             oid,
             ..
-        } if *protocol_label == CA_ECDH_AES256_LABEL => Some((oid.as_slice(), *protocol_label)),
+        } if *protocol_label == CA_ECDH_AES256_LABEL => Some((oid.as_oid(), *protocol_label)),
         _ => None,
     })?;
     let point_bytes = entries.iter().find_map(|entry| match entry {
-        Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo { spki_der, .. } => {
-            let spki = SpkiDer::try_from(spki_der.as_slice()).ok()?;
-            Some(spki.subject_public_key_bits().to_vec())
+        Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo { oid, spki }
+            if oid.as_bytes() == OID_PK_ECDH =>
+        {
+            Some(spki.view().subject_public_key_bits().to_vec())
         }
         _ => None,
     })?;
@@ -210,8 +220,11 @@ impl<'a> TryFrom<&'a [u8]> for Dg15Bytes<'a> {
     }
 }
 
-/// Extract the owned `SubjectPublicKeyInfo` DER sequence from validated DG15.
-#[must_use]
-pub fn parse_dg15_spki(dg15: Dg15Bytes<'_>) -> Vec<u8> {
-    dg15.spki_tlv_bytes.to_vec()
+/// Validate and extract the owned `SubjectPublicKeyInfo` from validated DG15.
+///
+/// # Errors
+/// [`X509Error`] when the embedded sequence does not decode as a
+/// `SubjectPublicKeyInfo`.
+pub fn parse_dg15_spki(dg15: Dg15Bytes<'_>) -> Result<OwnedSpki, X509Error> {
+    OwnedSpki::new(dg15.spki_tlv_bytes)
 }

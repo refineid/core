@@ -4,7 +4,7 @@
 //! Extended Key Usage (RFC 5280 §4.2.1.12) types, extractors, and OID formatting.
 
 use super::extensions::{find_extension, find_extension_with_meta};
-use crate::oid::{Oid, known};
+use crate::oid::{Oid, OwnedOid, known};
 use refineid_ber::Oid as BerOid;
 use refineid_ber::{BerTag, BerTlv, BerTlvIter, Sequence};
 
@@ -83,30 +83,38 @@ pub struct ExtendedKeyUsage<'a> {
 /// Owned counterpart of [`ExtendedKeyUsage<'_>`]. Used at trust-
 /// boundary returns where the result can't borrow from the input
 /// extensions buffer (rule-D-clean signature).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtendedKeyUsageOwned {
-    /// Raw OID body bytes per entry. Compare with [`Oid::as_bytes`]
-    /// against a `pub const Oid<'static>` constant. The owned
-    /// `Vec<Vec<u8>>` is a Tier 0 anti-shape (bytes inside bytes,
-    /// no validation that each inner Vec is a well-formed OID
-    /// body); the bytes ARE validated at parse, but the field
-    /// type doesn't carry the invariant. Tighter form is
-    /// `Vec<OwnedOid>` once `OwnedOid` lands.
-    pub oids: Vec<Vec<u8>>,
+    /// Validated OID values from the `KeyPurposeId` SEQUENCE (RFC 5280
+    /// §4.2.1.12).
+    oids: Vec<OwnedOid>,
     /// The extension's `critical` flag (RFC 5280 §4.2).
-    pub critical: bool,
+    critical: bool,
 }
 
 impl ExtendedKeyUsageOwned {
-    /// `true` if any OID matches `target`'s body bytes.
+    /// The validated OID values from the `KeyPurposeId` SEQUENCE.
+    #[must_use]
+    pub fn oids(&self) -> &[OwnedOid] {
+        &self.oids
+    }
+
+    /// Whether the extension was marked critical (RFC 5280 §4.2).
+    #[must_use]
+    pub const fn is_critical(&self) -> bool {
+        self.critical
+    }
+
+    /// `true` if any OID matches `target`.
     #[must_use]
     pub fn contains(&self, target: Oid<'_>) -> bool {
-        self.oids.iter().any(|o| o.as_slice() == target.as_bytes())
+        self.oids.iter().any(|o| *o == target)
     }
 }
 
-/// Extract Extended Key Usage with criticality + raw OID bytes.
-/// Returns `None` when the extension is absent.
+/// Extract Extended Key Usage with criticality and validated OIDs.
+/// Returns `None` when the extension is absent or malformed (including an
+/// empty `ExtKeyUsageSyntax` `SEQUENCE`, which RFC 5280 §4.2.1.12 forbids).
 #[must_use]
 pub fn extract_extended_key_usage_meta(extensions: &[u8]) -> Option<ExtendedKeyUsageOwned> {
     let meta = find_extension_with_meta(extensions, OID_EXT_KEY_USAGE)?;
@@ -114,14 +122,16 @@ pub fn extract_extended_key_usage_meta(extensions: &[u8]) -> Option<ExtendedKeyU
     if outer.size() != meta.value.len() {
         return None;
     }
-    let mut oids: Vec<Vec<u8>> = Vec::new();
+    let mut oids = Vec::new();
     for entry in BerTlvIter::new(outer.value()) {
         let entry = entry.ok()?;
         if entry.tag() != <BerOid as BerTag>::TAG {
             return None;
         }
-        let oid = Oid::new(entry.value()).ok()?;
-        oids.push(oid.as_bytes().to_vec());
+        oids.push(OwnedOid::new(entry.value()).ok()?);
+    }
+    if oids.is_empty() {
+        return None;
     }
     Some(ExtendedKeyUsageOwned {
         oids,

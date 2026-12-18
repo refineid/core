@@ -13,6 +13,7 @@
 //! in the resulting [`IssuedChain`].
 
 use refineid_cms::oid::known;
+use refineid_cms::x509::OwnedCert;
 
 use crate::der;
 use crate::time;
@@ -38,19 +39,33 @@ const MAX_KEYGEN_ATTEMPTS: usize = 16;
 /// One freshly minted localhost certificate chain (DVV SCS v1.3 sec.2.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssuedChain {
-    /// The DER-encoded non-CA server leaf (`CN=127.0.0.1`).
-    pub leaf_der: Vec<u8>,
-    /// The DER-encoded offline root CA certificate (`CN=RefineID SCS Localhost Root CA`).
-    pub root_der: Vec<u8>,
+    /// The non-CA server leaf (`CN=127.0.0.1`).
+    leaf: OwnedCert,
+    /// The offline root CA certificate (`CN=RefineID SCS Localhost Root CA`).
+    root: OwnedCert,
 }
 
 impl IssuedChain {
+    /// The non-CA server leaf certificate (`CN=127.0.0.1`).
+    #[must_use]
+    pub const fn leaf(&self) -> &OwnedCert {
+        &self.leaf
+    }
+
+    /// The offline root CA certificate (`CN=RefineID SCS Localhost Root CA`).
+    #[must_use]
+    pub const fn root(&self) -> &OwnedCert {
+        &self.root
+    }
+
     /// Return the concatenated certificate chain DER bytes (leaf followed by root).
     #[must_use]
     pub fn chain_der(&self) -> Vec<u8> {
-        let mut chain = Vec::with_capacity(self.leaf_der.len() + self.root_der.len());
-        chain.extend_from_slice(&self.leaf_der);
-        chain.extend_from_slice(&self.root_der);
+        let leaf = self.leaf.as_der();
+        let root = self.root.as_der();
+        let mut chain = Vec::with_capacity(leaf.len() + root.len());
+        chain.extend_from_slice(leaf);
+        chain.extend_from_slice(root);
         chain
     }
 }
@@ -445,8 +460,10 @@ pub fn issue_chain_with(
 
     let root_der = signed_certificate(&root_tbs, root_sig.to_der().as_bytes())?;
     let leaf_der = signed_certificate(&leaf_tbs, leaf_sig.to_der().as_bytes())?;
+    let root = OwnedCert::from_der(&root_der).map_err(|_| LocalhostError::SigningFailed)?;
+    let leaf = OwnedCert::from_der(&leaf_der).map_err(|_| LocalhostError::SigningFailed)?;
 
-    Ok(IssuedChain { leaf_der, root_der })
+    Ok(IssuedChain { leaf, root })
 }
 
 /// Build and issue a localhost certificate chain.

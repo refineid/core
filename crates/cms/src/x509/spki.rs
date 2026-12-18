@@ -118,6 +118,42 @@ impl<'a> TryFrom<&'a [u8]> for SpkiDer<'a> {
     }
 }
 
+/// Owned counterpart of [`SpkiDer<'_>`]: DER-encoded `SubjectPublicKeyInfo`
+/// validated once at construction through [`SpkiDer::try_from`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedSpki(Vec<u8>);
+
+impl OwnedSpki {
+    /// Validate `der` as a `SubjectPublicKeyInfo` and take an owned copy.
+    ///
+    /// # Errors
+    /// [`X509Error`] when `der` does not decode as a `SubjectPublicKeyInfo`.
+    pub fn new(der: &[u8]) -> Result<Self, X509Error> {
+        let spki = SpkiDer::try_from(der)?;
+        Ok(Self(spki.as_der().to_vec()))
+    }
+
+    /// Re-parse the owned DER as a borrowed [`SpkiDer`].
+    ///
+    /// # Panics
+    /// Never -- [`Self::new`] validated these immutable bytes at construction.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "Invariant: `OwnedSpki::new` validated the same immutable DER buffer via `SpkiDer::try_from`."
+    )]
+    pub fn view(&self) -> SpkiDer<'_> {
+        SpkiDer::try_from(self.0.as_slice())
+            .expect("OwnedSpki: new validated SPKI DER at construction")
+    }
+
+    /// Borrow the validated `SubjectPublicKeyInfo` DER bytes.
+    #[must_use]
+    pub fn as_der(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// Public-key algorithm + identifying details surfaced by
 /// [`parse_subject_public_key_info`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

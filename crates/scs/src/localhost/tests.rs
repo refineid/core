@@ -33,17 +33,14 @@ fn issues_verifiable_chain_and_destroys_root_key() {
 
     let chain = issue_chain(leaf_point.as_bytes(), NOT_BEFORE).expect("issues chain");
 
-    assert!(!chain.leaf_der.is_empty());
-    assert!(!chain.root_der.is_empty());
-    assert_eq!(
-        chain.chain_der().len(),
-        chain.leaf_der.len() + chain.root_der.len()
-    );
+    let leaf_der = chain.leaf().as_der();
+    let root_der = chain.root().as_der();
+    assert!(!leaf_der.is_empty());
+    assert!(!root_der.is_empty());
+    assert_eq!(chain.chain_der().len(), leaf_der.len() + root_der.len());
 
-    let leaf_cert = refineid_cms::x509::Certificate::from_der(&chain.leaf_der)
-        .expect("leaf parses as RFC 5280 X.509");
-    let root_cert = refineid_cms::x509::Certificate::from_der(&chain.root_der)
-        .expect("root parses as RFC 5280 X.509");
+    let leaf_cert = chain.leaf().view();
+    let root_cert = chain.root().view();
 
     // Root CA is self-signed and verifies itself.
     root_cert
@@ -84,8 +81,7 @@ fn issues_verifiable_chain_and_destroys_root_key() {
 
     // Root names.
     assert!(
-        chain
-            .root_der
+        root_der
             .windows(ROOT_COMMON_NAME.len())
             .any(|window| window == ROOT_COMMON_NAME.as_bytes())
     );
@@ -130,26 +126,22 @@ fn issues_verifiable_chain_and_destroys_root_key() {
 
     // Leaf names.
     assert!(
-        chain
-            .leaf_der
+        leaf_der
             .windows(COMMON_NAME.len())
             .any(|window| window == COMMON_NAME.as_bytes())
     );
     assert!(
-        chain
-            .leaf_der
+        leaf_der
             .windows(b"localhost".len())
             .any(|window| window == b"localhost")
     );
     assert!(
-        chain
-            .leaf_der
+        leaf_der
             .windows(values::LOOPBACK_ADDRESS.len())
             .any(|window| window == values::LOOPBACK_ADDRESS)
     );
     assert!(
-        chain
-            .leaf_der
+        leaf_der
             .windows(values::LOOPBACK_IPV6_ADDRESS.len())
             .any(|window| window == values::LOOPBACK_IPV6_ADDRESS)
     );
@@ -200,8 +192,8 @@ fn accepts_spki_and_compressed_sec1() {
     let chain_from_comp =
         issue_chain(compressed.as_bytes(), NOT_BEFORE).expect("issues from compressed SEC1");
 
-    assert!(!chain_from_spki.leaf_der.is_empty());
-    assert!(!chain_from_comp.leaf_der.is_empty());
+    assert!(!chain_from_spki.leaf().as_der().is_empty());
+    assert!(!chain_from_comp.leaf().as_der().is_empty());
 }
 
 #[test]

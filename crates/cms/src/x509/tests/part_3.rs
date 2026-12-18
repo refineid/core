@@ -180,6 +180,35 @@ fn extension_value_extractors_reject_trailing_and_malformed_fields() {
     assert!(extract_extended_key_usage(&eku_non_oid_ext).is_empty());
     assert!(extract_extended_key_usage_meta(&eku_non_oid_ext).is_none());
 
+    let eku_empty = testkit::extension(
+        known::EXT_KEY_USAGE,
+        false,
+        &testkit::tlv(testkit::SEQUENCE, &[]),
+    );
+    assert!(extract_extended_key_usage_meta(&eku_empty).is_none());
+
+    let eku_valid = testkit::extension(
+        known::EXT_KEY_USAGE,
+        false,
+        &testkit::tlv(
+            testkit::SEQUENCE,
+            &testkit::tlv(
+                testkit::OBJECT_IDENTIFIER,
+                known::KP_TIME_STAMPING.as_bytes(),
+            ),
+        ),
+    );
+    let parsed_eku = extract_extended_key_usage_meta(&eku_valid).expect("valid EKU parses");
+    assert!(!parsed_eku.is_critical());
+    assert!(parsed_eku.contains(known::KP_TIME_STAMPING));
+    assert_eq!(parsed_eku.oids().len(), 1);
+    assert_eq!(parsed_eku.oids()[0], known::KP_TIME_STAMPING);
+    assert!(crate::x509::OwnedSpki::new(&[]).is_err());
+    let spki_der = testkit::TestKey::derive(testkit::TestCurve::P256, b"owned-spki").spki();
+    let owned_spki = crate::x509::OwnedSpki::new(&spki_der).expect("valid SPKI parses");
+    assert_eq!(owned_spki.as_der(), spki_der.as_slice());
+    assert_eq!(owned_spki.view().as_der(), spki_der.as_slice());
+
     // BasicConstraints rejects trailing bytes, duplicate cA, and overflowing pathLen.
     let mut bc_trailing = testkit::tlv(
         testkit::SEQUENCE,
