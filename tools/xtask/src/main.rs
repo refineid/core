@@ -90,7 +90,7 @@ fn check_magic_numbers(root: &Path) -> Result<(), String> {
             let mut visitor = MagicNumberVisitor::new(entry.path());
             visitor.visit_file(&syntax);
             all_violations.extend(visitor.violations);
-        } else {
+        } else if !is_markdown_doc(entry.path()) {
             inspect_non_rust_bytes(entry.path(), &bytes, &mut all_violations);
         }
     }
@@ -216,6 +216,13 @@ fn validate_cargo_target_source(root: &Path, source: &Path) -> Result<(), String
         ));
     }
     Ok(())
+}
+
+/// Markdown prose documents may show illustrative radix/hex examples.
+/// Symlinks to Markdown paths are still rejected before this check.
+fn is_markdown_doc(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
 }
 
 fn is_source_tree_entry(root: &Path, entry: &DirEntry) -> bool {

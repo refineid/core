@@ -17,7 +17,7 @@ use walkdir::WalkDir;
 use super::reject_source_tree_symlink;
 use super::{
     MagicNumberVisitor, Violation, ViolationKind, inspect_non_rust_bytes, inspect_rust_comments,
-    is_ignored_root_path, is_policy_exempt_path, reject_executable_doctests,
+    is_ignored_root_path, is_markdown_doc, is_policy_exempt_path, reject_executable_doctests,
     validate_cargo_target_source,
 };
 
@@ -507,6 +507,20 @@ fn source_tree_symlinks_are_rejected() {
 
     fs::remove_dir_all(&root).expect("temporary fixture directory is removed");
     assert!(result.is_err());
+}
+
+#[test]
+fn markdown_docs_skip_text_numeric_scan_while_code_and_data_do_not() {
+    assert!(is_markdown_doc(Path::new(
+        "/workspace/Documentation/policy/refinement-types.md"
+    )));
+    assert!(is_markdown_doc(Path::new("/workspace/README.MD")));
+    assert!(!is_markdown_doc(Path::new(
+        "/workspace/crates/foo/src/lib.rs"
+    )));
+    assert!(!is_markdown_doc(Path::new("/workspace/tools/check.sh")));
+    assert!(!is_markdown_doc(Path::new("/workspace/fixture.md.rs")));
+    assert!(!is_markdown_doc(Path::new("/workspace/fixture.json")));
 }
 
 #[test]
