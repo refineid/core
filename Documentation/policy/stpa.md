@@ -3,8 +3,9 @@
 STPA (System-Theoretic Process Analysis) is the hazard and security
 analysis RefineID uses for design. This document states the method and
 policy. Actual analyses live under `Documentation/security/` (for
-example [stpa-rapp.md](../security/stpa-rapp.md) in `core`, and
-platform-only analyses in their own platform repositories).
+example [stpa-rapp.md](../security/stpa-rapp.md) and
+[stpa-build-and-notifications.md](../security/stpa-build-and-notifications.md)
+in `core`, and platform-only analyses in their own platform repositories).
 
 ## What STPA is
 
