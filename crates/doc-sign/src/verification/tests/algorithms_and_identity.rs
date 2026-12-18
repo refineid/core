@@ -123,9 +123,9 @@ const ORGANIZATION_NAME: refineid_cms::oid::Oid<'static> = refineid_cms::oid::Oi
 fn algorithm(oid: refineid_cms::oid::Oid<'_>, null: bool) -> Vec<u8> {
     let mut body = tlv(OBJECT_IDENTIFIER, oid.as_bytes());
     if null {
-        body.extend_from_slice(&tlv(NULL, []));
+        body.extend_from_slice(&tlv(NULL, &[]));
     }
-    tlv(SEQUENCE, body)
+    tlv(SEQUENCE, &body)
 }
 
 #[test]

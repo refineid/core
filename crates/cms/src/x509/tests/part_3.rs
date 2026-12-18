@@ -142,7 +142,7 @@ fn extension_value_extractors_reject_trailing_and_malformed_fields() {
     // KeyUsage with trailing byte after BIT STRING is rejected.
     let mut ku_val = testkit::tlv(
         testkit::BIT_STRING,
-        [
+        &[
             testkit::KEY_USAGE_DIGITAL_SIGNATURE_UNUSED,
             testkit::KEY_USAGE_DIGITAL_SIGNATURE,
         ],
@@ -155,7 +155,7 @@ fn extension_value_extractors_reject_trailing_and_malformed_fields() {
     // ExtendedKeyUsage with trailing byte or non-OID entry fails closed.
     let mut eku_trailing = testkit::tlv(
         testkit::SEQUENCE,
-        testkit::tlv(
+        &testkit::tlv(
             testkit::OBJECT_IDENTIFIER,
             known::KP_TIME_STAMPING.as_bytes(),
         ),
@@ -167,12 +167,12 @@ fn extension_value_extractors_reject_trailing_and_malformed_fields() {
 
     let eku_non_oid = testkit::tlv(
         testkit::SEQUENCE,
-        [
+        &[
             testkit::tlv(
                 testkit::OBJECT_IDENTIFIER,
                 known::KP_TIME_STAMPING.as_bytes(),
             ),
-            testkit::tlv(testkit::NULL, []),
+            testkit::tlv(testkit::NULL, &[]),
         ]
         .concat(),
     );
@@ -183,7 +183,7 @@ fn extension_value_extractors_reject_trailing_and_malformed_fields() {
     // BasicConstraints rejects trailing bytes, duplicate cA, and overflowing pathLen.
     let mut bc_trailing = testkit::tlv(
         testkit::SEQUENCE,
-        testkit::tlv(testkit::BOOLEAN, [testkit::DER_TRUE]),
+        &testkit::tlv(testkit::BOOLEAN, &[testkit::DER_TRUE]),
     );
     bc_trailing.push(TRAILING_BYTE);
     let bc_trailing_ext = testkit::extension(known::BASIC_CONSTRAINTS, true, &bc_trailing);
@@ -191,9 +191,9 @@ fn extension_value_extractors_reject_trailing_and_malformed_fields() {
 
     let bc_dup_ca = testkit::tlv(
         testkit::SEQUENCE,
-        [
-            testkit::tlv(testkit::BOOLEAN, [testkit::DER_TRUE]),
-            testkit::tlv(testkit::BOOLEAN, [testkit::DER_TRUE]),
+        &[
+            testkit::tlv(testkit::BOOLEAN, &[testkit::DER_TRUE]),
+            testkit::tlv(testkit::BOOLEAN, &[testkit::DER_TRUE]),
         ]
         .concat(),
     );
@@ -202,8 +202,8 @@ fn extension_value_extractors_reject_trailing_and_malformed_fields() {
 
     let bc_overflow = testkit::tlv(
         testkit::SEQUENCE,
-        [
-            testkit::tlv(testkit::BOOLEAN, [testkit::DER_TRUE]),
+        &[
+            testkit::tlv(testkit::BOOLEAN, &[testkit::DER_TRUE]),
             testkit::tlv(testkit::INTEGER, OVERFLOW_PATH_LEN),
         ]
         .concat(),

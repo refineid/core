@@ -129,10 +129,10 @@ fn ef_dir_entry(text: &str, id: &[u8], path: Option<&[FileId]>) -> Vec<u8> {
             raw.extend_from_slice(fid.as_bytes());
         }
         inner
-            .push_tlv(tag1(TAG_APPLICATION_PATH), raw)
+            .push_tlv(tag1(TAG_APPLICATION_PATH), &raw)
             .expect("encodes");
     }
-    tlv(tag1(TAG_APPLICATION_TEMPLATE), inner.finish()).expect("encodes")
+    tlv(tag1(TAG_APPLICATION_TEMPLATE), &inner.finish()).expect("encodes")
 }
 
 fn encode_path(steps: &[FileId], slice: Option<(u8, u8)>) -> Vec<u8> {
@@ -142,15 +142,17 @@ fn encode_path(steps: &[FileId], slice: Option<(u8, u8)>) -> Vec<u8> {
     }
     let mut inner = BerEncoder::default();
     inner
-        .push_tlv(tag1(TAG_OCTET_STRING), raw)
+        .push_tlv(tag1(TAG_OCTET_STRING), &raw)
         .expect("encodes");
     if let Some((index, length)) = slice {
-        inner.push_tlv(tag1(TAG_INTEGER), [index]).expect("encodes");
         inner
-            .push_tlv(tag1(TAG_PATH_LENGTH), [length])
+            .push_tlv(tag1(TAG_INTEGER), &[index])
+            .expect("encodes");
+        inner
+            .push_tlv(tag1(TAG_PATH_LENGTH), &[length])
             .expect("encodes");
     }
-    tlv(tag1(TAG_SEQUENCE), inner.finish()).expect("encodes")
+    tlv(tag1(TAG_SEQUENCE), &inner.finish()).expect("encodes")
 }
 
 fn encode_cdf_entry(
@@ -162,20 +164,20 @@ fn encode_cdf_entry(
 ) -> Vec<u8> {
     let common = tlv(
         tag1(TAG_SEQUENCE),
-        tlv(tag1(TAG_UTF8_STRING), name.as_bytes()).expect("encodes"),
+        &tlv(tag1(TAG_UTF8_STRING), name.as_bytes()).expect("encodes"),
     )
     .expect("encodes");
     let class = tlv(
         tag1(TAG_SEQUENCE),
-        tlv(tag1(TAG_OCTET_STRING), [id]).expect("encodes"),
+        &tlv(tag1(TAG_OCTET_STRING), &[id]).expect("encodes"),
     )
     .expect("encodes");
-    let attrs = tlv(tag1(TAG_SEQUENCE), encode_path(path, slice)).expect("encodes");
-    let type_attrs = tlv(tag1(TAG_TYPE_ATTRIBUTES), attrs).expect("encodes");
+    let attrs = tlv(tag1(TAG_SEQUENCE), &encode_path(path, slice)).expect("encodes");
+    let type_attrs = tlv(tag1(TAG_TYPE_ATTRIBUTES), &attrs).expect("encodes");
     let mut body = common;
     body.extend_from_slice(&class);
     body.extend_from_slice(&type_attrs);
-    tlv(outer_tag, body).expect("encodes")
+    tlv(outer_tag, &body).expect("encodes")
 }
 
 fn encode_prkdf_entry(
@@ -195,33 +197,33 @@ fn encode_prkdf_entry(
         .expect("encodes");
     if let Some(aid_byte) = auth_id {
         common_inner
-            .push_tlv(tag1(TAG_OCTET_STRING), [aid_byte])
+            .push_tlv(tag1(TAG_OCTET_STRING), &[aid_byte])
             .expect("encodes");
     }
-    let common = tlv(tag1(TAG_SEQUENCE), common_inner.finish()).expect("encodes");
+    let common = tlv(tag1(TAG_SEQUENCE), &common_inner.finish()).expect("encodes");
 
     let mut class_inner = BerEncoder::default();
     class_inner
-        .push_tlv(tag1(TAG_OCTET_STRING), [id])
+        .push_tlv(tag1(TAG_OCTET_STRING), &[id])
         .expect("encodes");
     class_inner
         .push_tlv(tag1(TAG_BIT_STRING), usage)
         .expect("encodes");
     if let Some(reference) = key_ref {
         class_inner
-            .push_tlv(tag1(TAG_INTEGER), [reference])
+            .push_tlv(tag1(TAG_INTEGER), &[reference])
             .expect("encodes");
     }
-    let class = tlv(tag1(TAG_SEQUENCE), class_inner.finish()).expect("encodes");
+    let class = tlv(tag1(TAG_SEQUENCE), &class_inner.finish()).expect("encodes");
     let empty_path = tlv(
         tag1(TAG_SEQUENCE),
-        tlv(tag1(TAG_OCTET_STRING), []).expect("encodes"),
+        &tlv(tag1(TAG_OCTET_STRING), &[]).expect("encodes"),
     )
     .expect("encodes");
-    let attrs = tlv(tag1(TAG_SEQUENCE), empty_path).expect("encodes");
-    let type_attrs = tlv(tag1(TAG_TYPE_ATTRIBUTES), attrs).expect("encodes");
+    let attrs = tlv(tag1(TAG_SEQUENCE), &empty_path).expect("encodes");
+    let type_attrs = tlv(tag1(TAG_TYPE_ATTRIBUTES), &attrs).expect("encodes");
     let mut body = common;
     body.extend_from_slice(&class);
     body.extend_from_slice(&type_attrs);
-    tlv(outer_tag, body).expect("encodes")
+    tlv(outer_tag, &body).expect("encodes")
 }

@@ -49,7 +49,7 @@ fn a_document_signer_must_be_fit_to_sign() {
         )),
         "a CA signs no document"
     );
-    let unknown_critical = extension(crate::oids::CERTIFICATE_POLICIES, true, &tlv(SEQUENCE, []));
+    let unknown_critical = extension(crate::oids::CERTIFICATE_POLICIES, true, &tlv(SEQUENCE, &[]));
     assert!(
         !judged(&signer_with(
             &chain,

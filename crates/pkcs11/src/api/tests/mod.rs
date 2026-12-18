@@ -199,7 +199,9 @@ fn phone_offer(certificate: Option<&[u8]>) -> crate::remote::RemoteOffer {
         test_pair_id(),
         "Alpha Phone".to_owned(),
         refineid_remote::DisplayText::new("alpha-desk".to_owned()).expect("bounded text"),
-        certificate.map(|der| crate::remote::SessionCertificate::new(der.to_vec())),
+        certificate.map(|der| {
+            crate::remote::SessionCertificate::new(der).expect("valid test certificate")
+        }),
     )
 }
 

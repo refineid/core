@@ -204,8 +204,10 @@ fn a_remote_slot_signs_with_or_without_login() {
     let slot = SlotRecord::remote_for_test(1, pair_id, "Alpha Phone", "alpha-desk", true);
     let mut state = ModuleState::from_parts_for_test(vec![slot], NEXT_SLOT_ID);
     let cert_der = phone_cert_der();
-    let token = state
-        .raise_remote_token_for_test(1, &crate::remote::SessionCertificate::new(cert_der.clone()));
+    let token = state.raise_remote_token_for_test(
+        1,
+        &crate::remote::SessionCertificate::new(&cert_der).expect("valid test certificate"),
+    );
     let key = token.handle(ObjectKind::PrivateKey);
     let session = state.open_session(1, CKF_SERIAL_SESSION);
     let _module = installed_module(state);

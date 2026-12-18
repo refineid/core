@@ -115,9 +115,9 @@ pub(super) fn encode_token_info(serial: &[u8]) -> Vec<u8> {
     let int_tag = u8::try_from(Integer::TAG).expect("int tag");
     let oct_tag = u8::try_from(OctetString::TAG).expect("oct tag");
     let seq_tag = u8::try_from(Sequence::TAG).expect("seq tag");
-    inner.push_tlv(int_tag, [TOKEN_VERSION]).expect("version");
+    inner.push_tlv(int_tag, &[TOKEN_VERSION]).expect("version");
     inner.push_tlv(oct_tag, serial).expect("serial");
-    refineid_ber::tlv(seq_tag, inner.finish()).expect("seq")
+    refineid_ber::tlv(seq_tag, &inner.finish()).expect("seq")
 }
 
 pub(super) fn test_auth_cert(year: u16, month: u8) -> Vec<u8> {

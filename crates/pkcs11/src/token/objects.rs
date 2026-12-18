@@ -154,6 +154,16 @@ impl TokenObjects {
     /// auth profiles).
     pub(crate) fn from_cert_der(cert_der: Vec<u8>, key_gate: KeyGate) -> Result<Self, CkRv> {
         let auth_cert = OwnedCert::from_der(&cert_der).map_err(|_parse_err| CKR_DEVICE_ERROR)?;
+        Self::from_cert(auth_cert, key_gate)
+    }
+
+    /// Build token objects from a parsed leaf authentication certificate,
+    /// gated by `key_gate`.
+    ///
+    /// # Errors
+    /// [`CKR_DEVICE_ERROR`] if the key algorithm is neither RSA nor
+    /// secp384r1 EC (the only two FINEID auth profiles).
+    pub(crate) fn from_cert(auth_cert: OwnedCert, key_gate: KeyGate) -> Result<Self, CkRv> {
         let view = auth_cert.view();
         let key_material = TokenKeyMaterial::extract(&view.spki)?;
         let auth_cert_id = Sha1::of(view.spki.as_der());

@@ -239,5 +239,5 @@ pub(super) fn sequence_tag() -> u8 {
 }
 
 pub(super) fn certificate_fixture(content_len: usize) -> Vec<u8> {
-    tlv(sequence_tag(), vec![FILLER; content_len]).expect("fixture encodes")
+    tlv(sequence_tag(), &vec![FILLER; content_len]).expect("fixture encodes")
 }

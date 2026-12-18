@@ -304,6 +304,6 @@ fn certificate_with_signature_encoding(
     value.extend_from_slice(&key.sign(tbs));
     let mut body = tbs.to_vec();
     body.extend_from_slice(&key.algorithm_identifier());
-    body.extend_from_slice(&testkit::tlv(tag, value));
-    testkit::tlv(testkit::SEQUENCE, body)
+    body.extend_from_slice(&testkit::tlv(tag, &value));
+    testkit::tlv(testkit::SEQUENCE, &body)
 }

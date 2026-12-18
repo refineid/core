@@ -55,19 +55,19 @@ fn tag(marker: u16) -> u8 {
 fn citizen_card_access_bytes() -> Vec<u8> {
     let mut fields = BerEncoder::default();
     fields
-        .push_tlv(tag(Oid::TAG), PACE_ECDH_GM_AES_256_OID)
+        .push_tlv(tag(Oid::TAG), &PACE_ECDH_GM_AES_256_OID)
         .expect("encodes");
     fields
-        .push_tlv(tag(Integer::TAG), [PACE_INFO_VERSION])
+        .push_tlv(tag(Integer::TAG), &[PACE_INFO_VERSION])
         .expect("encodes");
     fields
         .push_tlv(
             tag(Integer::TAG),
-            [PaceDomain::BrainpoolP384r1.parameter_id()],
+            &[PaceDomain::BrainpoolP384r1.parameter_id()],
         )
         .expect("encodes");
-    let info = refineid_ber::tlv(tag(Sequence::TAG), fields.finish()).expect("encodes");
-    refineid_ber::tlv(tag(Set::TAG), info).expect("encodes")
+    let info = refineid_ber::tlv(tag(Sequence::TAG), &fields.finish()).expect("encodes");
+    refineid_ber::tlv(tag(Set::TAG), &info).expect("encodes")
 }
 
 fn status_response(sw: StatusWord) -> TransportOutcome {

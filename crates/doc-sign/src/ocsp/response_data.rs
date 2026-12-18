@@ -3,16 +3,17 @@
 
 //! `ResponseData` and inner `SingleResponse` / extension ASN.1 decoders.
 
+use refineid_cms::oid::known;
 use refineid_cms::x509::{DateTime, Name, X509Error};
-use spki::der::asn1::AnyRef;
+use spki::der::asn1::{AnyRef, ObjectIdentifier};
 use spki::der::{Decode as _, Reader as _, SliceReader, Tag, Tagged as _};
 
 use crate::identity::CertSerial;
 
 use super::OID_OCSP_NONCE;
 use super::types::{
-    CertId, CertStatus, DER_TRUE, ResponderId, ResponderKeyHash, ResponseNonce, SHA1_LEN,
-    SingleResponse, TAG_BOOLEAN, TAG_CONTEXT_0, TAG_CONTEXT_0_PRIMITIVE, TAG_CONTEXT_1,
+    CertId, CertIdHashes, CertStatus, DER_TRUE, ResponderId, ResponderKeyHash, ResponseNonce,
+    SHA1_LEN, SingleResponse, TAG_BOOLEAN, TAG_CONTEXT_0, TAG_CONTEXT_0_PRIMITIVE, TAG_CONTEXT_1,
     TAG_CONTEXT_2, TAG_INTEGER, TAG_OCTET_STRING, TAG_OID, TAG_SEQUENCE,
 };
 
@@ -226,12 +227,37 @@ impl OcspHelpers {
         let algorithm = reader
             .tlv_bytes()
             .map_err(|_ignored| X509Error::UnexpectedStructure("CertID hashAlgorithm"))?;
-        let hash_algorithm_oid =
-            refineid_cms::x509::parse_hash_algorithm_identifier(algorithm, "CertID hashAlgorithm")?
-                .as_bytes()
-                .to_vec();
+        let oid =
+            refineid_cms::x509::parse_hash_algorithm_identifier(algorithm, "CertID hashAlgorithm")?;
         let issuer_name_hash = Self::octet_string(&mut reader, "CertID issuerNameHash")?;
         let issuer_key_hash = Self::octet_string(&mut reader, "CertID issuerKeyHash")?;
+        let hashes = if oid == known::SHA1 {
+            CertIdHashes::Sha1 {
+                issuer_name_hash: issuer_name_hash
+                    .try_into()
+                    .map_err(|_ignored| X509Error::UnexpectedStructure("CertID SHA-1 name hash"))?,
+                issuer_key_hash: issuer_key_hash
+                    .try_into()
+                    .map_err(|_ignored| X509Error::UnexpectedStructure("CertID SHA-1 key hash"))?,
+            }
+        } else if oid == known::SHA256 {
+            CertIdHashes::Sha256 {
+                issuer_name_hash: issuer_name_hash.try_into().map_err(|_ignored| {
+                    X509Error::UnexpectedStructure("CertID SHA-256 name hash")
+                })?,
+                issuer_key_hash: issuer_key_hash.try_into().map_err(|_ignored| {
+                    X509Error::UnexpectedStructure("CertID SHA-256 key hash")
+                })?,
+            }
+        } else {
+            let algorithm = ObjectIdentifier::from_bytes(oid.as_bytes())
+                .map_err(|_ignored| X509Error::UnexpectedStructure("CertID hashAlgorithm"))?;
+            CertIdHashes::Unsupported {
+                algorithm,
+                issuer_name_hash,
+                issuer_key_hash,
+            }
+        };
         let serial_tlv = reader
             .tlv_bytes()
             .map_err(|_ignored| X509Error::UnexpectedStructure("CertID serialNumber"))?;
@@ -241,12 +267,7 @@ impl OcspHelpers {
         let serial =
             CertSerial::from_bytes(Self::value_of(serial_tlv, "CertID serialNumber")?.to_vec());
 
-        Ok(CertId {
-            hash_algorithm_oid,
-            issuer_name_hash,
-            issuer_key_hash,
-            serial,
-        })
+        Ok(CertId::new(hashes, serial))
     }
 
     /// Decode the `certStatus` CHOICE (RFC 6960 sec.4.2.1).

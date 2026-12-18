@@ -173,7 +173,7 @@ fn the_key_gate_decides_whether_the_private_key_is_private() {
             .expect("parses");
     let phone = super::super::remote_token_objects(
         &pair_id(),
-        &crate::remote::SessionCertificate::new(cert_der),
+        &crate::remote::SessionCertificate::new(&cert_der).expect("valid test certificate"),
     )
     .expect("served");
     assert_eq!(card.key_gate(), super::super::KeyGate::Login);
@@ -220,13 +220,15 @@ fn the_remote_key_follows_the_certificate() {
         Err(crate::ck::CKR_DEVICE_ERROR)
     );
     for refused in [rsa_4096_der, p256_der] {
-        let certificate = crate::remote::SessionCertificate::new(refused);
+        let certificate =
+            crate::remote::SessionCertificate::new(&refused).expect("valid test certificate");
         assert_eq!(
             super::super::remote_token_objects(&pair_id(), &certificate).map(|_| ()),
             Err(crate::ck::CKR_DEVICE_ERROR)
         );
     }
-    let certificate = crate::remote::SessionCertificate::new(ec_der);
+    let certificate =
+        crate::remote::SessionCertificate::new(&ec_der).expect("valid test certificate");
     let objects = super::super::remote_token_objects(&pair_id(), &certificate).expect("served");
     assert_eq!(objects.token_serial(), "REMOTE-a5a5a5a5");
 }

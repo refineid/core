@@ -48,12 +48,17 @@ impl GatePhone {
     }
 
     fn offer(raised: bool) -> RemoteOffer {
+        let cert_der = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/test-certs/fineid-intermediate-01-citizen-g4e.der"
+        ))
+        .expect("read test certificate fixture");
         RemoteOffer::new(
             crate::slot_kind::RemoteSlotId::parse(&"a5".repeat(crate::slot_kind::PAIR_ID_SIZE))
                 .expect("valid pair id"),
             "Alpha Phone".to_owned(),
             refineid_remote::DisplayText::new("alpha-desk".to_owned()).expect("bounded text"),
-            raised.then(|| SessionCertificate::new(b"confirmed certificate".to_vec())),
+            raised.then(|| SessionCertificate::new(&cert_der).expect("valid test certificate")),
         )
     }
 
@@ -209,4 +214,9 @@ fn every_error_maps_as_the_table_says() {
         assert_eq!(error.ck_rv(), rv, "{error}");
         assert!(RemoteSignError::ALL.contains(&error));
     }
+}
+
+#[test]
+fn session_certificate_rejects_non_der() {
+    assert!(SessionCertificate::new(b"confirmed certificate").is_err());
 }

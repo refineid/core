@@ -24,9 +24,9 @@ const EXPECTED_DG_COUNT: usize = 2;
 fn parses_application_23_wrapped_sod_and_lds_inventory() {
     let dg1 = refineid_ber::tlv(
         TAG_SEQUENCE,
-        [
-            refineid_ber::tlv(TAG_INTEGER, [DG1_NUM]).expect("dg1 num"),
-            refineid_ber::tlv(TAG_OCTET_STRING, [SAMPLE_HASH_BYTE; SAMPLE_HASH_LEN])
+        &[
+            refineid_ber::tlv(TAG_INTEGER, &[DG1_NUM]).expect("dg1 num"),
+            refineid_ber::tlv(TAG_OCTET_STRING, &[SAMPLE_HASH_BYTE; SAMPLE_HASH_LEN])
                 .expect("dg1 hash"),
         ]
         .concat(),
@@ -34,9 +34,9 @@ fn parses_application_23_wrapped_sod_and_lds_inventory() {
     .expect("dg1");
     let dg14 = refineid_ber::tlv(
         TAG_SEQUENCE,
-        [
-            refineid_ber::tlv(TAG_INTEGER, [DG14_NUM]).expect("dg14 num"),
-            refineid_ber::tlv(TAG_OCTET_STRING, [SAMPLE_HASH_BYTE; SAMPLE_HASH_LEN])
+        &[
+            refineid_ber::tlv(TAG_INTEGER, &[DG14_NUM]).expect("dg14 num"),
+            refineid_ber::tlv(TAG_OCTET_STRING, &[SAMPLE_HASH_BYTE; SAMPLE_HASH_LEN])
                 .expect("dg14 hash"),
         ]
         .concat(),
@@ -44,14 +44,14 @@ fn parses_application_23_wrapped_sod_and_lds_inventory() {
     .expect("dg14");
     let lds = refineid_ber::tlv(
         TAG_SEQUENCE,
-        [
-            refineid_ber::tlv(TAG_INTEGER, [0_u8]).expect("lds ver"),
+        &[
+            refineid_ber::tlv(TAG_INTEGER, &[0_u8]).expect("lds ver"),
             refineid_ber::tlv(
                 TAG_SEQUENCE,
-                refineid_ber::tlv(TAG_OID, known::SHA256.as_bytes()).expect("sha256 oid"),
+                &refineid_ber::tlv(TAG_OID, known::SHA256.as_bytes()).expect("sha256 oid"),
             )
             .expect("hash alg"),
-            refineid_ber::tlv(TAG_SEQUENCE, [dg1, dg14].concat()).expect("dgh seq"),
+            refineid_ber::tlv(TAG_SEQUENCE, &[dg1, dg14].concat()).expect("dgh seq"),
         ]
         .concat(),
     )
@@ -59,11 +59,11 @@ fn parses_application_23_wrapped_sod_and_lds_inventory() {
 
     let eci = refineid_ber::tlv(
         TAG_SEQUENCE,
-        [
+        &[
             refineid_ber::tlv(TAG_OID, known::SHA256.as_bytes()).expect("econtent oid"),
             refineid_ber::tlv(
                 TAG_EXPLICIT_0,
-                refineid_ber::tlv(TAG_OCTET_STRING, &lds).expect("econtent octets"),
+                &refineid_ber::tlv(TAG_OCTET_STRING, &lds).expect("econtent octets"),
             )
             .expect("econtent wrap"),
         ]
@@ -72,25 +72,25 @@ fn parses_application_23_wrapped_sod_and_lds_inventory() {
     .expect("eci");
     let sd = refineid_ber::tlv(
         TAG_SEQUENCE,
-        [
-            refineid_ber::tlv(TAG_INTEGER, [CMS_SIGNED_DATA_V3]).expect("sd ver"),
-            refineid_ber::tlv(TAG_SET, []).expect("digest algs"),
+        &[
+            refineid_ber::tlv(TAG_INTEGER, &[CMS_SIGNED_DATA_V3]).expect("sd ver"),
+            refineid_ber::tlv(TAG_SET, &[]).expect("digest algs"),
             eci,
-            refineid_ber::tlv(TAG_SET, []).expect("signer infos"),
+            refineid_ber::tlv(TAG_SET, &[]).expect("signer infos"),
         ]
         .concat(),
     )
     .expect("sd");
     let ci = refineid_ber::tlv(
         TAG_SEQUENCE,
-        [
+        &[
             refineid_ber::tlv(TAG_OID, known::SIGNED_DATA.as_bytes()).expect("sd oid"),
-            refineid_ber::tlv(TAG_EXPLICIT_0, sd).expect("ci wrap"),
+            refineid_ber::tlv(TAG_EXPLICIT_0, &sd).expect("ci wrap"),
         ]
         .concat(),
     )
     .expect("ci");
-    let sod_der = refineid_ber::tlv(TAG_APP_23, ci).expect("sod wrap");
+    let sod_der = refineid_ber::tlv(TAG_APP_23, &ci).expect("sod wrap");
 
     let sod = EfSod::parse(&sod_der).expect("parse EF.SOD");
     let parsed_lds =
@@ -104,9 +104,9 @@ fn parses_application_23_wrapped_sod_and_lds_inventory() {
 fn make_dg_entry(num_bytes: &[u8]) -> Vec<u8> {
     refineid_ber::tlv(
         TAG_SEQUENCE,
-        [
+        &[
             refineid_ber::tlv(TAG_INTEGER, num_bytes).expect("dg num"),
-            refineid_ber::tlv(TAG_OCTET_STRING, [SAMPLE_HASH_BYTE; SAMPLE_HASH_LEN])
+            refineid_ber::tlv(TAG_OCTET_STRING, &[SAMPLE_HASH_BYTE; SAMPLE_HASH_LEN])
                 .expect("dg hash"),
         ]
         .concat(),
@@ -117,14 +117,14 @@ fn make_dg_entry(num_bytes: &[u8]) -> Vec<u8> {
 fn make_lds(dgh_body: Vec<u8>) -> Vec<u8> {
     refineid_ber::tlv(
         TAG_SEQUENCE,
-        [
-            refineid_ber::tlv(TAG_INTEGER, [0_u8]).expect("lds ver"),
+        &[
+            refineid_ber::tlv(TAG_INTEGER, &[0_u8]).expect("lds ver"),
             refineid_ber::tlv(
                 TAG_SEQUENCE,
-                refineid_ber::tlv(TAG_OID, known::SHA256.as_bytes()).expect("sha256 oid"),
+                &refineid_ber::tlv(TAG_OID, known::SHA256.as_bytes()).expect("sha256 oid"),
             )
             .expect("hash alg"),
-            refineid_ber::tlv(TAG_SEQUENCE, dgh_body).expect("dgh seq"),
+            refineid_ber::tlv(TAG_SEQUENCE, &dgh_body).expect("dgh seq"),
         ]
         .concat(),
     )
@@ -157,7 +157,7 @@ fn lds_rejects_trailing_bytes_duplicates_and_aliasing_dg_numbers() {
     assert!(LdsSecurityObject::parse(&make_lds(make_dg_entry(&[OUT_OF_RANGE_DG_HIGH]))).is_err());
 
     // Non-SEQUENCE element inside dataGroupHashValues is rejected rather than skipped.
-    let bogus = make_lds(refineid_ber::tlv(TAG_OCTET_STRING, [0_u8]).expect("bogus"));
+    let bogus = make_lds(refineid_ber::tlv(TAG_OCTET_STRING, &[0_u8]).expect("bogus"));
     assert!(LdsSecurityObject::parse(&bogus).is_err());
 }
 
@@ -165,17 +165,17 @@ fn lds_rejects_trailing_bytes_duplicates_and_aliasing_dg_numbers() {
 fn sod_rejects_trailing_bytes_and_duplicate_signed_data_fields() {
     let eci = refineid_ber::tlv(
         TAG_SEQUENCE,
-        refineid_ber::tlv(TAG_OID, known::SHA256.as_bytes()).expect("oid"),
+        &refineid_ber::tlv(TAG_OID, known::SHA256.as_bytes()).expect("oid"),
     )
     .expect("eci");
     let sd_with_dup_signer_infos = refineid_ber::tlv(
         TAG_SEQUENCE,
-        [
-            refineid_ber::tlv(TAG_INTEGER, [CMS_SIGNED_DATA_V3]).expect("ver"),
-            refineid_ber::tlv(TAG_SET, []).expect("algs"),
+        &[
+            refineid_ber::tlv(TAG_INTEGER, &[CMS_SIGNED_DATA_V3]).expect("ver"),
+            refineid_ber::tlv(TAG_SET, &[]).expect("algs"),
             eci.clone(),
-            refineid_ber::tlv(TAG_SET, []).expect("si1"),
-            refineid_ber::tlv(TAG_SET, []).expect("si2"),
+            refineid_ber::tlv(TAG_SET, &[]).expect("si1"),
+            refineid_ber::tlv(TAG_SET, &[]).expect("si2"),
         ]
         .concat(),
     )
@@ -184,11 +184,11 @@ fn sod_rejects_trailing_bytes_and_duplicate_signed_data_fields() {
 
     let mut sd_with_trailing = refineid_ber::tlv(
         TAG_SEQUENCE,
-        [
-            refineid_ber::tlv(TAG_INTEGER, [CMS_SIGNED_DATA_V3]).expect("ver"),
-            refineid_ber::tlv(TAG_SET, []).expect("algs"),
+        &[
+            refineid_ber::tlv(TAG_INTEGER, &[CMS_SIGNED_DATA_V3]).expect("ver"),
+            refineid_ber::tlv(TAG_SET, &[]).expect("algs"),
             eci,
-            refineid_ber::tlv(TAG_SET, []).expect("si"),
+            refineid_ber::tlv(TAG_SET, &[]).expect("si"),
         ]
         .concat(),
     )

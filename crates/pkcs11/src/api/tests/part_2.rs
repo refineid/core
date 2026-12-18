@@ -25,8 +25,10 @@ fn a_withdrawn_phone_token_is_not_shown_again() {
     let slot = SlotRecord::remote_for_test(1, test_pair_id(), "Alpha Phone", "alpha-desk", true);
     let mut state = ModuleState::from_parts_for_test(vec![slot], NEXT_SLOT_ID);
     let cert_der = phone_cert_der();
-    let token = state
-        .raise_remote_token_for_test(1, &crate::remote::SessionCertificate::new(cert_der.clone()));
+    let token = state.raise_remote_token_for_test(
+        1,
+        &crate::remote::SessionCertificate::new(&cert_der).expect("valid test certificate"),
+    );
     let certificate = token.handle(ObjectKind::Certificate);
     let session = state.open_session(1, CKF_SERIAL_SESSION);
     let _module = installed_module(state);

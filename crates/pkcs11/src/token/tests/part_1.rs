@@ -400,7 +400,8 @@ fn remote_token_attaches_only_eu_trusted_ca_and_grants_delegator_trust() {
     let root_der = read_test_cert(ROOT_G3_ECC_CERT);
     let pair_id =
         crate::slot_kind::RemoteSlotId::parse(SAMPLE_REMOTE_PAIR_ID_HEX).expect("valid pair id");
-    let session_cert = crate::remote::SessionCertificate::new(leaf_der);
+    let session_cert =
+        crate::remote::SessionCertificate::new(&leaf_der).expect("valid test certificate");
     let root = OwnedCert::from_der(&root_der).expect("valid root");
 
     // Without any verified EU TL anchors, remote token exposes zero CAs.

@@ -70,7 +70,7 @@ fn algorithm_parameters_have_their_fixed_shape() {
         SignedData::parse(&der).map(|sd| sd.signer.signature_scheme)
     };
     let sha256 = |parameters: &[u8]| algorithm(known::SHA256, parameters);
-    let integer = tlv(testkit::INTEGER, [1_u8]);
+    let integer = tlv(testkit::INTEGER, &[1_u8]);
 
     assert_eq!(
         parse(sha256(&null()), algorithm(known::ECDSA_WITH_SHA256, b"")),
@@ -169,7 +169,7 @@ fn message_digest_is_unique_and_digest_wide() {
     let digest_of = |hash: HashAlgorithm| {
         testkit::attribute(
             known::MESSAGE_DIGEST,
-            &tlv(testkit::OCTET_STRING, hash.digest(KIT_CONTENT)),
+            &tlv(testkit::OCTET_STRING, &hash.digest(KIT_CONTENT)),
         )
     };
     let parse = |attributes: Vec<Vec<u8>>| {

@@ -315,14 +315,14 @@ fn estonian_verify_pin2_primitive_enforces_retry_floor_and_df2f_before_sending_v
                 };
                 let mut inner = BerEncoder::default();
                 inner
-                    .push_tlv(CONTAINER_REF_TAG, [PIN2_REFERENCE_ESTONIAN])
+                    .push_tlv(CONTAINER_REF_TAG, &[PIN2_REFERENCE_ESTONIAN])
                     .expect("encodes ref");
                 inner
-                    .push_tlv_tag2(PIN_CHANGED_TAG, [flag])
+                    .push_tlv_tag2(PIN_CHANGED_TAG, &[flag])
                     .expect("encodes df2f");
                 let mut outer = BerEncoder::default();
                 outer
-                    .push_tlv(CONTAINER_TEMPLATE_TAG, inner.finish())
+                    .push_tlv(CONTAINER_TEMPLATE_TAG, &inner.finish())
                     .expect("encodes template");
                 let [sw1, sw2] = StatusWord::Success.as_u16().to_be_bytes();
                 return Ok(TransportOutcome::Response(ResponseApdu {

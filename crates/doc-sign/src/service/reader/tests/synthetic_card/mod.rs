@@ -186,10 +186,10 @@ impl SyntheticCard {
         };
         let tag = |tag: u16| u8::try_from(tag).unwrap_or_default();
         let mut inner = BerEncoder::default();
-        let _version = inner.push_tlv(tag(<Integer as BerTag>::TAG), [TOKEN_INFO_VERSION]);
+        let _version = inner.push_tlv(tag(<Integer as BerTag>::TAG), &[TOKEN_INFO_VERSION]);
         let _serial = inner.push_tlv(tag(<OctetString as BerTag>::TAG), serial);
         let mut outer = BerEncoder::default();
-        let _sequence = outer.push_tlv(tag(<Sequence as BerTag>::TAG), inner.finish());
+        let _sequence = outer.push_tlv(tag(<Sequence as BerTag>::TAG), &inner.finish());
         outer.finish()
     }
 
@@ -216,10 +216,10 @@ impl SyntheticCard {
                 PIN_CHANGED_FLAG_UNCHANGED
             };
             let mut inner = BerEncoder::default();
-            let _ref_tlv = inner.push_tlv(PIN_CONTAINER_REF_TAG, [pin2_ref]);
-            let _changed_tlv = inner.push_tlv_tag2(PIN_CHANGED_TAG, [flag]);
+            let _ref_tlv = inner.push_tlv(PIN_CONTAINER_REF_TAG, &[pin2_ref]);
+            let _changed_tlv = inner.push_tlv_tag2(PIN_CHANGED_TAG, &[flag]);
             let mut outer = BerEncoder::default();
-            let _template = outer.push_tlv(PIN_CONTAINER_TEMPLATE_TAG, inner.finish());
+            let _template = outer.push_tlv(PIN_CONTAINER_TEMPLATE_TAG, &inner.finish());
             return respond(outer.finish(), StatusWord::Success);
         }
         if ins == Some(VERIFY_INS) {

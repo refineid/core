@@ -78,12 +78,12 @@ fn timestamp_token_with(
 ) -> Vec<u8> {
     let mut message_imprint = imprint_algorithm.to_vec();
     message_imprint.extend_from_slice(&tlv(OCTET_STRING, imprint));
-    let mut tst_info = tlv(INTEGER, [TST_INFO_VERSION]);
+    let mut tst_info = tlv(INTEGER, &[TST_INFO_VERSION]);
     tst_info.extend_from_slice(&tlv(OBJECT_IDENTIFIER, TEST_POLICY.as_bytes()));
-    tst_info.extend_from_slice(&tlv(SEQUENCE, message_imprint));
+    tst_info.extend_from_slice(&tlv(SEQUENCE, &message_imprint));
     tst_info.extend_from_slice(&positive_integer(&[TOKEN_SERIAL]));
     tst_info.extend_from_slice(&generalized_time(generated));
-    let tst_info = tlv(SEQUENCE, tst_info);
+    let tst_info = tlv(SEQUENCE, &tst_info);
     let hash = tsa_key.hash();
     let mut attributes = content_attributes(known::TST_INFO, hash, &tst_info);
     attributes.push(signing_certificate_v2(tsa));
@@ -159,8 +159,8 @@ pub fn ats_hash_index_v3(
     let hashes = |items: &mut dyn Iterator<Item = &[u8]>| {
         tlv(
             SEQUENCE,
-            items
-                .flat_map(|item| tlv(OCTET_STRING, algorithm.digest(item)))
+            &items
+                .flat_map(|item| tlv(OCTET_STRING, &algorithm.digest(item)))
                 .collect::<Vec<u8>>(),
         )
     };
@@ -168,7 +168,7 @@ pub fn ats_hash_index_v3(
     index.extend_from_slice(&hashes(&mut certificates.iter().copied()));
     index.extend_from_slice(&hashes(&mut revocation.iter().copied()));
     index.extend_from_slice(&hashes(&mut attribute_values.iter().map(Vec::as_slice)));
-    tlv(SEQUENCE, index)
+    tlv(SEQUENCE, &index)
 }
 
 /// The ESS `signing-certificate-v2` attribute binding `certificate`:
@@ -178,11 +178,11 @@ pub fn ats_hash_index_v3(
 pub fn signing_certificate_v2(certificate: &[u8]) -> Vec<u8> {
     let ess = tlv(
         SEQUENCE,
-        tlv(
+        &tlv(
             SEQUENCE,
-            tlv(
+            &tlv(
                 SEQUENCE,
-                tlv(OCTET_STRING, DigestAlgorithm::Sha256.digest(certificate)),
+                &tlv(OCTET_STRING, &DigestAlgorithm::Sha256.digest(certificate)),
             ),
         ),
     );

@@ -17,7 +17,7 @@ use crate::x509::Certificate;
 pub fn attribute(oid: Oid<'_>, value: &[u8]) -> Vec<u8> {
     let mut body = tlv(OBJECT_IDENTIFIER, oid.as_bytes());
     body.extend_from_slice(&tlv(SET, value));
-    tlv(SEQUENCE, body)
+    tlv(SEQUENCE, &body)
 }
 
 /// The DER `SET OF Attribute` that is signed, in DER set order.
@@ -25,7 +25,7 @@ pub fn attribute(oid: Oid<'_>, value: &[u8]) -> Vec<u8> {
 pub fn attribute_set(attributes: &[Vec<u8>]) -> Vec<u8> {
     let mut sorted = attributes.to_vec();
     sorted.sort_unstable();
-    tlv(SET, sorted.concat())
+    tlv(SET, &sorted.concat())
 }
 
 /// The `contentType` and `messageDigest` attributes binding `content`
@@ -43,7 +43,7 @@ pub fn content_attributes(
         ),
         attribute(
             known::MESSAGE_DIGEST,
-            &tlv(OCTET_STRING, hash.digest(content)),
+            &tlv(OCTET_STRING, &hash.digest(content)),
         ),
     ]
 }
@@ -131,8 +131,8 @@ pub fn cms(parts: &CmsParts<'_>) -> Vec<u8> {
         .signature
         .clone()
         .unwrap_or_else(|| parts.key.sign(&covered));
-    let mut signer_info = tlv(INTEGER, [SIGNER_INFO_VERSION]);
-    signer_info.extend_from_slice(&tlv(SEQUENCE, sid));
+    let mut signer_info = tlv(INTEGER, &[SIGNER_INFO_VERSION]);
+    signer_info.extend_from_slice(&tlv(SEQUENCE, &sid));
     signer_info.extend_from_slice(&parts.digest_algorithm);
     if let Some(attributes) = &parts.signed_attributes {
         let mut tagged = attributes.clone();
@@ -147,26 +147,26 @@ pub fn cms(parts: &CmsParts<'_>) -> Vec<u8> {
             .clone()
             .unwrap_or_else(|| parts.key.algorithm_identifier()),
     );
-    signer_info.extend_from_slice(&tlv(OCTET_STRING, signature));
+    signer_info.extend_from_slice(&tlv(OCTET_STRING, &signature));
     if !parts.unsigned_attributes.is_empty() {
-        signer_info.extend_from_slice(&tlv(CONTEXT_1, parts.unsigned_attributes.concat()));
+        signer_info.extend_from_slice(&tlv(CONTEXT_1, &parts.unsigned_attributes.concat()));
     }
 
     let mut encapsulated = tlv(OBJECT_IDENTIFIER, parts.econtent_type.as_bytes());
     if let Some(econtent) = &parts.econtent {
-        encapsulated.extend_from_slice(&tlv(CONTEXT_0, tlv(OCTET_STRING, econtent)));
+        encapsulated.extend_from_slice(&tlv(CONTEXT_0, &tlv(OCTET_STRING, econtent)));
     }
-    let mut body = tlv(INTEGER, [SIGNED_DATA_VERSION]);
+    let mut body = tlv(INTEGER, &[SIGNED_DATA_VERSION]);
     body.extend_from_slice(&tlv(SET, &parts.digest_algorithm));
-    body.extend_from_slice(&tlv(SEQUENCE, encapsulated));
+    body.extend_from_slice(&tlv(SEQUENCE, &encapsulated));
     if !parts.certificates.is_empty() {
-        body.extend_from_slice(&tlv(CONTEXT_0, parts.certificates.concat()));
+        body.extend_from_slice(&tlv(CONTEXT_0, &parts.certificates.concat()));
     }
     if !parts.revocation_info.is_empty() {
-        body.extend_from_slice(&tlv(CONTEXT_1, parts.revocation_info.concat()));
+        body.extend_from_slice(&tlv(CONTEXT_1, &parts.revocation_info.concat()));
     }
-    body.extend_from_slice(&tlv(SET, tlv(SEQUENCE, signer_info)));
+    body.extend_from_slice(&tlv(SET, &tlv(SEQUENCE, &signer_info)));
     let mut content_info = tlv(OBJECT_IDENTIFIER, known::SIGNED_DATA.as_bytes());
-    content_info.extend_from_slice(&tlv(CONTEXT_0, tlv(SEQUENCE, body)));
-    tlv(SEQUENCE, content_info)
+    content_info.extend_from_slice(&tlv(CONTEXT_0, &tlv(SEQUENCE, &body)));
+    tlv(SEQUENCE, &content_info)
 }

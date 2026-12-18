@@ -200,7 +200,7 @@ fn credential_pairing_allows_orphans_and_refuses_duplicates() {
     // Non-padding data after FF padding is rejected.
     let mut bad_ff_odf = tlv(
         TAG_CERTIFICATES,
-        encode_path(&[FileId::MF, ODF_CDF_FID], None),
+        &encode_path(&[FileId::MF, ODF_CDF_FID], None),
     )
     .expect("encodes");
     bad_ff_odf.extend_from_slice(&[PADDING_FF_OCTET, NON_ZERO_TRAILER]);
@@ -212,21 +212,21 @@ fn credential_pairing_allows_orphans_and_refuses_duplicates() {
     // Non-path ObjectValue forms parse cleanly as path() == None.
     let non_path_values = [
         tlv(tag1(TAG_PRINTABLE_STRING), b"https://example.invalid").expect("encodes"),
-        tlv(TAG_DIRECT_OBJECT_VALUE, [FILLER_BYTE]).expect("encodes"),
+        tlv(TAG_DIRECT_OBJECT_VALUE, &[FILLER_BYTE]).expect("encodes"),
     ];
     for raw_val in non_path_values {
-        let common = tlv(tag1(TAG_SEQUENCE), []).expect("encodes");
+        let common = tlv(tag1(TAG_SEQUENCE), &[]).expect("encodes");
         let class = tlv(
             tag1(TAG_SEQUENCE),
-            tlv(tag1(TAG_OCTET_STRING), [AUTH_OBJECT_ID]).expect("encodes"),
+            &tlv(tag1(TAG_OCTET_STRING), &[AUTH_OBJECT_ID]).expect("encodes"),
         )
         .expect("encodes");
-        let attrs = tlv(tag1(TAG_SEQUENCE), raw_val).expect("encodes");
-        let type_attrs = tlv(tag1(TAG_TYPE_ATTRIBUTES), attrs).expect("encodes");
+        let attrs = tlv(tag1(TAG_SEQUENCE), &raw_val).expect("encodes");
+        let type_attrs = tlv(tag1(TAG_TYPE_ATTRIBUTES), &attrs).expect("encodes");
         let mut body = common;
         body.extend_from_slice(&class);
         body.extend_from_slice(&type_attrs);
-        let record = tlv(DER_SEQUENCE_TAG_OCTET, body).expect("encodes");
+        let record = tlv(DER_SEQUENCE_TAG_OCTET, &body).expect("encodes");
         let parsed =
             match CertificateDirectory::of(FileContent::from_read(record, FileEnd::Confirmed)) {
                 CertificateDirectoryRead::Parsed(parsed) => Some(parsed),

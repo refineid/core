@@ -118,7 +118,7 @@ fn mutual_authentication_rejects_trailing_bytes_on_outer_and_inner_tlv() {
     let mut inner_with_trailing = outer.value().to_vec();
     inner_with_trailing.push(TRAILING_OCTET);
     transport.response.body =
-        refineid_ber::tlv(TAG_DYNAMIC_AUTH, inner_with_trailing).expect("encodes");
+        refineid_ber::tlv(TAG_DYNAMIC_AUTH, &inner_with_trailing).expect("encodes");
     let error = super::super::run_mutual_authentication(
         &mut transport,
         suite,

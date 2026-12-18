@@ -135,7 +135,9 @@ fn offer(pair_hex: &str, certificate: Option<&[u8]>) -> crate::remote::RemoteOff
         RemoteSlotId::parse(pair_hex).expect("valid pair id"),
         "Alpha Phone".to_owned(),
         DisplayText::new("alpha-desk".to_owned()).expect("bounded text"),
-        certificate.map(|der| crate::remote::SessionCertificate::new(der.to_vec())),
+        certificate.map(|der| {
+            crate::remote::SessionCertificate::new(der).expect("valid test certificate")
+        }),
     )
 }
 

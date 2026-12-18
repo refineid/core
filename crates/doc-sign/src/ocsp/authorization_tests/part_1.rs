@@ -127,7 +127,7 @@ fn a_responder_without_the_ocsp_signing_purpose_is_refused() {
     let no_check = testkit::extension(
         crate::oids::OCSP_NO_CHECK,
         false,
-        &testkit::tlv(testkit::NULL, []),
+        &testkit::tlv(testkit::NULL, &[]),
     );
     let certificate = responder(&key, CA, &pki.ca_key, vec![no_check]);
     let der = response(&pki, &key, ResponderName::ByName(RESPONDER));
@@ -192,21 +192,21 @@ fn a_key_hash_naming_another_key_is_refused() {
 #[test]
 fn a_response_without_single_responses_is_refused() {
     let pki = pki();
-    let mut data = testkit::tlv(testkit::CONTEXT_1, testkit::name(CA));
+    let mut data = testkit::tlv(testkit::CONTEXT_1, &testkit::name(CA));
     data.extend_from_slice(&testkit::generalized_time(testkit::day(PRODUCED)));
-    data.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, []));
-    let basic = testkit::signed(&testkit::tlv(testkit::SEQUENCE, data), &pki.ca_key);
+    data.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, &[]));
+    let basic = testkit::signed(&testkit::tlv(testkit::SEQUENCE, &data), &pki.ca_key);
     let mut bytes = testkit::tlv(
         testkit::OBJECT_IDENTIFIER,
         refineid_cms::oid::known::BASIC_OCSP_RESPONSE.as_bytes(),
     );
-    bytes.extend_from_slice(&testkit::tlv(testkit::OCTET_STRING, basic));
-    let mut outer = testkit::tlv(testkit::ENUMERATED, [testkit::OCSP_SUCCESSFUL]);
+    bytes.extend_from_slice(&testkit::tlv(testkit::OCTET_STRING, &basic));
+    let mut outer = testkit::tlv(testkit::ENUMERATED, &[testkit::OCSP_SUCCESSFUL]);
     outer.extend_from_slice(&testkit::tlv(
         testkit::CONTEXT_0,
-        testkit::tlv(testkit::SEQUENCE, bytes),
+        &testkit::tlv(testkit::SEQUENCE, &bytes),
     ));
-    let der = testkit::tlv(testkit::SEQUENCE, outer);
+    let der = testkit::tlv(testkit::SEQUENCE, &outer);
     assert!(OcspResponse::parse(&der).is_err());
 }
 
@@ -334,7 +334,7 @@ fn an_unknown_critical_response_extension_is_refused() {
             response_extensions: vec![testkit::extension(
                 crate::oids::CERTIFICATE_POLICIES,
                 critical,
-                &testkit::tlv(testkit::SEQUENCE, []),
+                &testkit::tlv(testkit::SEQUENCE, &[]),
             )],
         })
     };
@@ -348,32 +348,32 @@ fn responder_id_and_version_are_consumed_whole() {
     let by_name = testkit::tlv(testkit::CONTEXT_1, &name);
     assert!(super::super::OcspHelpers::parse_responder_id(&by_name).is_ok());
     let mut trailing_name = name.clone();
-    trailing_name.extend_from_slice(&testkit::tlv(testkit::NULL, []));
+    trailing_name.extend_from_slice(&testkit::tlv(testkit::NULL, &[]));
     assert!(
         super::super::OcspHelpers::parse_responder_id(&testkit::tlv(
             testkit::CONTEXT_1,
-            trailing_name
+            &trailing_name
         ))
         .is_err()
     );
     let mut trailing_key = testkit::tlv(testkit::OCTET_STRING, KEY_HASH_FILLER);
-    trailing_key.extend_from_slice(&testkit::tlv(testkit::NULL, []));
+    trailing_key.extend_from_slice(&testkit::tlv(testkit::NULL, &[]));
     assert!(
         super::super::OcspHelpers::parse_responder_id(&testkit::tlv(
             testkit::CONTEXT_2,
-            trailing_key
+            &trailing_key
         ))
         .is_err()
     );
     let v1 = testkit::tlv(
         testkit::CONTEXT_0,
-        testkit::tlv(testkit::INTEGER, [OCSP_V1]),
+        &testkit::tlv(testkit::INTEGER, &[OCSP_V1]),
     );
     assert!(super::super::OcspHelpers::parse_version(&v1).is_ok());
-    let mut trailing = testkit::tlv(testkit::INTEGER, [OCSP_V1]);
-    trailing.extend_from_slice(&testkit::tlv(testkit::NULL, []));
+    let mut trailing = testkit::tlv(testkit::INTEGER, &[OCSP_V1]);
+    trailing.extend_from_slice(&testkit::tlv(testkit::NULL, &[]));
     assert!(
-        super::super::OcspHelpers::parse_version(&testkit::tlv(testkit::CONTEXT_0, trailing))
+        super::super::OcspHelpers::parse_version(&testkit::tlv(testkit::CONTEXT_0, &trailing))
             .is_err()
     );
 }

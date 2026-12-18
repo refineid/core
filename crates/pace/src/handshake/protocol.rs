@@ -166,8 +166,8 @@ fn set_authentication_template<T: CardTransport>(
     let mechanism = suite.protocol_oid();
     let mut encoder = refineid_ber::BerEncoder::with_capacity(mechanism.len());
     encoder.push_tlv(TAG_MSE_MECHANISM, mechanism)?;
-    encoder.push_tlv(TAG_MSE_PASSWORD, [password.reference()])?;
-    encoder.push_tlv(TAG_MSE_DOMAIN, [suite.domain().parameter_id()])?;
+    encoder.push_tlv(TAG_MSE_PASSWORD, &[password.reference()])?;
+    encoder.push_tlv(TAG_MSE_DOMAIN, &[suite.domain().parameter_id()])?;
     let command = MseSetAt {
         data: encoder.finish(),
     }
@@ -201,7 +201,7 @@ fn get_encrypted_nonce<T: CardTransport>(
     transport: &mut T,
     password: &Password<'_>,
 ) -> Result<Zeroizing<Vec<u8>>, PaceError<T::Error>> {
-    let request = refineid_ber::tlv(TAG_DYNAMIC_AUTH, [])?;
+    let request = refineid_ber::tlv(TAG_DYNAMIC_AUTH, &[])?;
     let command = GeneralAuthenticate {
         chain: true,
         payload: request,
@@ -252,7 +252,7 @@ fn map_nonce_and_key_agreement<C: PaceCurve, T: CardTransport>(
         .ok_or(PaceError::InvalidPoint)?;
     let payload = refineid_ber::tlv(
         TAG_DYNAMIC_AUTH,
-        refineid_ber::tlv(TAG_MAP_PCD_PUBLIC, x_pcd_bytes.as_bytes())?,
+        &refineid_ber::tlv(TAG_MAP_PCD_PUBLIC, x_pcd_bytes.as_bytes())?,
     )?;
     let command = GeneralAuthenticate {
         chain: true,
@@ -278,7 +278,7 @@ fn map_nonce_and_key_agreement<C: PaceCurve, T: CardTransport>(
         .ok_or(PaceError::InvalidPoint)?;
     let payload = refineid_ber::tlv(
         TAG_DYNAMIC_AUTH,
-        refineid_ber::tlv(TAG_KEY_AGREE_PCD_PUBLIC, u_pcd_bytes.as_bytes())?,
+        &refineid_ber::tlv(TAG_KEY_AGREE_PCD_PUBLIC, u_pcd_bytes.as_bytes())?,
     )?;
     let command = GeneralAuthenticate {
         chain: true,
@@ -317,7 +317,7 @@ pub(crate) fn run_mutual_authentication<C: PaceCurve, T: CardTransport>(
 
     let payload = refineid_ber::tlv(
         TAG_DYNAMIC_AUTH,
-        refineid_ber::tlv(TAG_AUTH_TOKEN_PCD, t_pcd.as_bytes())?,
+        &refineid_ber::tlv(TAG_AUTH_TOKEN_PCD, t_pcd.as_bytes())?,
     )?;
     let command = GeneralAuthenticate {
         chain: false,
@@ -361,7 +361,7 @@ pub(crate) fn encode_auth_token<C: PaceCurve>(
     inner
         .push_tlv(TAG_PUBLIC_KEY_POINT, point_bytes.as_bytes())
         .ok()?;
-    refineid_ber::tlv2(TAG_PUBLIC_KEY_TEMPLATE, inner.finish()).ok()
+    refineid_ber::tlv2(TAG_PUBLIC_KEY_TEMPLATE, &inner.finish()).ok()
 }
 
 /// Refuse a card point equal to the terminal's own point for the same

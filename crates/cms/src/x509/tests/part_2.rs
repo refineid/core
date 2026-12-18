@@ -11,8 +11,8 @@ fn certificate_rejects_trailing_outer_fields() {
     let mut body = tbs.clone();
     body.extend_from_slice(&key.algorithm_identifier());
     body.extend_from_slice(&testkit::bit_string(&key.sign(&tbs)));
-    body.extend_from_slice(&testkit::tlv(testkit::NULL, []));
-    let with_trailing = testkit::tlv(testkit::SEQUENCE, body);
+    body.extend_from_slice(&testkit::tlv(testkit::NULL, &[]));
+    let with_trailing = testkit::tlv(testkit::SEQUENCE, &body);
     assert_eq!(
         Certificate::from_der(&with_trailing).map(|_parsed| ()),
         Err(X509Error::UnexpectedStructure(
@@ -37,26 +37,26 @@ fn certificate_signature_algorithm_validates_sequence_oid_and_arity() {
     let cert_with_sig_alg = |sig_alg: &[u8]| {
         let mut tbs = testkit::tlv(
             testkit::CONTEXT_0,
-            testkit::tlv(testkit::INTEGER, [testkit::X509_VERSION_3]),
+            &testkit::tlv(testkit::INTEGER, &[testkit::X509_VERSION_3]),
         );
-        tbs.extend_from_slice(&testkit::tlv(testkit::INTEGER, [SERIAL]));
+        tbs.extend_from_slice(&testkit::tlv(testkit::INTEGER, &[SERIAL]));
         tbs.extend_from_slice(sig_alg);
         tbs.extend_from_slice(&testkit::name("SigAlg Test"));
         let mut validity = testkit::utc_time(testkit::day(FIRST_DAY));
         validity.extend_from_slice(&testkit::utc_time(testkit::day(LAST_DAY)));
-        tbs.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, validity));
+        tbs.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, &validity));
         tbs.extend_from_slice(&testkit::name("SigAlg Test"));
         tbs.extend_from_slice(&key.spki());
-        let tbs_seq = testkit::tlv(testkit::SEQUENCE, tbs);
+        let tbs_seq = testkit::tlv(testkit::SEQUENCE, &tbs);
         let mut cert_body = tbs_seq.clone();
         cert_body.extend_from_slice(sig_alg);
         cert_body.extend_from_slice(&testkit::bit_string(&key.sign(&tbs_seq)));
-        testkit::tlv(testkit::SEQUENCE, cert_body)
+        testkit::tlv(testkit::SEQUENCE, &cert_body)
     };
 
     let non_sequence = testkit::tlv(
         testkit::OCTET_STRING,
-        testkit::tlv(
+        &testkit::tlv(
             testkit::OBJECT_IDENTIFIER,
             known::ECDSA_WITH_SHA256.as_bytes(),
         ),
@@ -70,7 +70,7 @@ fn certificate_signature_algorithm_validates_sequence_oid_and_arity() {
 
     let non_oid = testkit::tlv(
         testkit::SEQUENCE,
-        testkit::tlv(testkit::OCTET_STRING, known::ECDSA_WITH_SHA256.as_bytes()),
+        &testkit::tlv(testkit::OCTET_STRING, known::ECDSA_WITH_SHA256.as_bytes()),
     );
     assert_eq!(
         Certificate::from_der(&cert_with_sig_alg(&non_oid)).map(|_parsed| ()),
@@ -83,14 +83,14 @@ fn certificate_signature_algorithm_validates_sequence_oid_and_arity() {
         testkit::OBJECT_IDENTIFIER,
         known::SHA256_WITH_RSA.as_bytes(),
     );
-    with_null_param_body.extend_from_slice(&testkit::tlv(testkit::NULL, []));
+    with_null_param_body.extend_from_slice(&testkit::tlv(testkit::NULL, &[]));
     let with_null_param = testkit::tlv(testkit::SEQUENCE, &with_null_param_body);
     Certificate::from_der(&cert_with_sig_alg(&with_null_param))
         .expect("single optional parameter parses");
 
     let mut extra_field_body = with_null_param_body;
-    extra_field_body.extend_from_slice(&testkit::tlv(testkit::NULL, []));
-    let extra_field = testkit::tlv(testkit::SEQUENCE, extra_field_body);
+    extra_field_body.extend_from_slice(&testkit::tlv(testkit::NULL, &[]));
+    let extra_field = testkit::tlv(testkit::SEQUENCE, &extra_field_body);
     assert_eq!(
         Certificate::from_der(&cert_with_sig_alg(&extra_field)).map(|_parsed| ()),
         Err(X509Error::UnexpectedStructure(
@@ -114,17 +114,17 @@ fn certificate_issuer_and_subject_must_be_sequences() {
     let cert_with_names = |issuer: &[u8], subject: &[u8]| {
         let mut tbs = testkit::tlv(
             testkit::CONTEXT_0,
-            testkit::tlv(testkit::INTEGER, [testkit::X509_VERSION_3]),
+            &testkit::tlv(testkit::INTEGER, &[testkit::X509_VERSION_3]),
         );
-        tbs.extend_from_slice(&testkit::tlv(testkit::INTEGER, [SERIAL]));
+        tbs.extend_from_slice(&testkit::tlv(testkit::INTEGER, &[SERIAL]));
         tbs.extend_from_slice(&key.algorithm_identifier());
         tbs.extend_from_slice(issuer);
         let mut validity = testkit::utc_time(testkit::day(FIRST_DAY));
         validity.extend_from_slice(&testkit::utc_time(testkit::day(LAST_DAY)));
-        tbs.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, validity));
+        tbs.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, &validity));
         tbs.extend_from_slice(subject);
         tbs.extend_from_slice(&key.spki());
-        testkit::signed(&testkit::tlv(testkit::SEQUENCE, tbs), &key)
+        testkit::signed(&testkit::tlv(testkit::SEQUENCE, &tbs), &key)
     };
 
     let valid_name = testkit::name("Valid Name");
@@ -154,25 +154,25 @@ fn certificate_tbs_version_and_trailing_fields_are_validated() {
     let (key, _tbs) = strictness_fixture();
     let cert_with_version_and_tail = |version_tlv: &[u8], tail: &[u8]| {
         let mut tbs = version_tlv.to_vec();
-        tbs.extend_from_slice(&testkit::tlv(testkit::INTEGER, [SERIAL]));
+        tbs.extend_from_slice(&testkit::tlv(testkit::INTEGER, &[SERIAL]));
         tbs.extend_from_slice(&key.algorithm_identifier());
         tbs.extend_from_slice(&testkit::name("Tail Test"));
         let mut validity = testkit::utc_time(testkit::day(FIRST_DAY));
         validity.extend_from_slice(&testkit::utc_time(testkit::day(LAST_DAY)));
-        tbs.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, validity));
+        tbs.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, &validity));
         tbs.extend_from_slice(&testkit::name("Tail Test"));
         tbs.extend_from_slice(&key.spki());
         tbs.extend_from_slice(tail);
-        testkit::signed(&testkit::tlv(testkit::SEQUENCE, tbs), &key)
+        testkit::signed(&testkit::tlv(testkit::SEQUENCE, &tbs), &key)
     };
 
     let v3 = testkit::tlv(
         testkit::CONTEXT_0,
-        testkit::tlv(testkit::INTEGER, [testkit::X509_VERSION_3]),
+        &testkit::tlv(testkit::INTEGER, &[testkit::X509_VERSION_3]),
     );
     let bad_version = testkit::tlv(
         testkit::CONTEXT_0,
-        testkit::tlv(testkit::OCTET_STRING, [testkit::X509_VERSION_3]),
+        &testkit::tlv(testkit::OCTET_STRING, &[testkit::X509_VERSION_3]),
     );
     assert_eq!(
         Certificate::from_der(&cert_with_version_and_tail(&bad_version, &[])).map(|_parsed| ()),
@@ -181,16 +181,16 @@ fn certificate_tbs_version_and_trailing_fields_are_validated() {
 
     let issuer_uid = testkit::tlv(
         testkit::CONTEXT_1_PRIMITIVE,
-        [testkit::NO_UNUSED_BITS, b'I'],
+        &[testkit::NO_UNUSED_BITS, b'I'],
     );
     let subject_uid = testkit::tlv(
         testkit::CONTEXT_2_PRIMITIVE,
-        [testkit::NO_UNUSED_BITS, b'S'],
+        &[testkit::NO_UNUSED_BITS, b'S'],
     );
     let ext_inner = testkit::ca_basic_constraints();
     let ext_wrapped = testkit::tlv(
         testkit::CONTEXT_3,
-        testkit::tlv(testkit::SEQUENCE, &ext_inner),
+        &testkit::tlv(testkit::SEQUENCE, &ext_inner),
     );
 
     let mut valid_tail = issuer_uid.clone();
@@ -203,7 +203,7 @@ fn certificate_tbs_version_and_trailing_fields_are_validated() {
 
     let non_seq_ext = testkit::tlv(
         testkit::CONTEXT_3,
-        testkit::tlv(testkit::OCTET_STRING, &ext_inner),
+        &testkit::tlv(testkit::OCTET_STRING, &ext_inner),
     );
     assert_eq!(
         Certificate::from_der(&cert_with_version_and_tail(&v3, &non_seq_ext)).map(|_parsed| ()),
@@ -233,7 +233,7 @@ fn certificate_tbs_version_and_trailing_fields_are_validated() {
 
     let out_of_range_version = testkit::tlv(
         testkit::CONTEXT_0,
-        testkit::tlv(testkit::INTEGER, [OUT_OF_RANGE_VERSION]),
+        &testkit::tlv(testkit::INTEGER, &[OUT_OF_RANGE_VERSION]),
     );
     assert_eq!(
         Certificate::from_der(&cert_with_version_and_tail(&out_of_range_version, &[]))
@@ -246,7 +246,7 @@ fn certificate_tbs_version_and_trailing_fields_are_validated() {
         Err(X509Error::UnexpectedStructure("TBS trailing field"))
     );
 
-    let empty_ext = testkit::tlv(testkit::CONTEXT_3, testkit::tlv(testkit::SEQUENCE, []));
+    let empty_ext = testkit::tlv(testkit::CONTEXT_3, &testkit::tlv(testkit::SEQUENCE, &[]));
     assert_eq!(
         Certificate::from_der(&cert_with_version_and_tail(&v3, &empty_ext)).map(|_parsed| ()),
         Err(X509Error::UnexpectedStructure("empty extensions"))
@@ -254,20 +254,20 @@ fn certificate_tbs_version_and_trailing_fields_are_validated() {
 
     let unpadded_uid = testkit::tlv(
         testkit::CONTEXT_1_PRIMITIVE,
-        [ONE_UNUSED_BIT, UNCLEARED_LOW_BIT],
+        &[ONE_UNUSED_BIT, UNCLEARED_LOW_BIT],
     );
     assert_eq!(
         Certificate::from_der(&cert_with_version_and_tail(&v3, &unpadded_uid)).map(|_parsed| ()),
         Err(X509Error::UnexpectedStructure("issuerUniqueID"))
     );
 
-    let empty_uid = testkit::tlv(testkit::CONTEXT_1_PRIMITIVE, []);
+    let empty_uid = testkit::tlv(testkit::CONTEXT_1_PRIMITIVE, &[]);
     assert_eq!(
         Certificate::from_der(&cert_with_version_and_tail(&v3, &empty_uid)).map(|_parsed| ()),
         Err(X509Error::UnexpectedStructure("issuerUniqueID"))
     );
 
-    let unknown_tail = testkit::tlv(testkit::NULL, []);
+    let unknown_tail = testkit::tlv(testkit::NULL, &[]);
     assert_eq!(
         Certificate::from_der(&cert_with_version_and_tail(&v3, &unknown_tail)).map(|_parsed| ()),
         Err(X509Error::UnexpectedStructure("TBS trailing field"))

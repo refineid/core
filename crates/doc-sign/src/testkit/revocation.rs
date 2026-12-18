@@ -34,7 +34,7 @@ const GENERAL_NAME_URI: u8 = CONTEXT_0_PRIMITIVE | GENERAL_NAME_URI_CHOICE;
 pub fn ocsp_responder_extensions(no_check: bool) -> Vec<Vec<u8>> {
     let mut extensions = vec![extended_key_usage(known::KP_OCSP_SIGNING)];
     if no_check {
-        extensions.push(extension(known::OCSP_NO_CHECK, false, &tlv(NULL, [])));
+        extensions.push(extension(known::OCSP_NO_CHECK, false, &tlv(NULL, &[])));
     }
     extensions
 }
@@ -120,7 +120,7 @@ pub fn tbs_cert_list_with_reason(
     revoked_on: DateTime,
     reason: Option<CrlReason>,
 ) -> Vec<u8> {
-    let mut tbs = tlv(INTEGER, [CRL_VERSION_2]);
+    let mut tbs = tlv(INTEGER, &[CRL_VERSION_2]);
     tbs.extend_from_slice(&issuer_key.algorithm_identifier());
     tbs.extend_from_slice(&name(issuer));
     tbs.extend_from_slice(&utc_time(this_update));
@@ -135,18 +135,18 @@ pub fn tbs_cert_list_with_reason(
             if let Some(reason) = reason {
                 entry.extend_from_slice(&tlv(
                     SEQUENCE,
-                    extension(known::CRL_REASON, false, &tlv(ENUMERATED, [reason.code()])),
+                    &extension(known::CRL_REASON, false, &tlv(ENUMERATED, &[reason.code()])),
                 ));
             }
-            entries.extend_from_slice(&tlv(SEQUENCE, entry));
+            entries.extend_from_slice(&tlv(SEQUENCE, &entry));
         }
-        tbs.extend_from_slice(&tlv(SEQUENCE, entries));
+        tbs.extend_from_slice(&tlv(SEQUENCE, &entries));
     }
     let spki = issuer_key.spki();
     let key = SpkiDer::try_from(spki.as_slice()).expect("kit SPKI parses");
     let key_identifier = tlv(
         CONTEXT_0_PRIMITIVE,
-        crate::digest::Sha1::of(key.subject_public_key_bits()).into_bytes(),
+        &crate::digest::Sha1::of(key.subject_public_key_bits()).into_bytes(),
     );
     let mut extensions = extension(
         crate::oids::CRL_NUMBER,
@@ -156,10 +156,10 @@ pub fn tbs_cert_list_with_reason(
     extensions.extend_from_slice(&extension(
         crate::oids::AUTHORITY_KEY_IDENTIFIER,
         false,
-        &tlv(SEQUENCE, key_identifier),
+        &tlv(SEQUENCE, &key_identifier),
     ));
-    tbs.extend_from_slice(&tlv(CONTEXT_0, tlv(SEQUENCE, extensions)));
-    tlv(SEQUENCE, tbs)
+    tbs.extend_from_slice(&tlv(CONTEXT_0, &tlv(SEQUENCE, &extensions)));
+    tlv(SEQUENCE, &tbs)
 }
 
 /// How a fixture OCSP response names its signer (RFC 6960 sec.4.2.1).
@@ -219,15 +219,15 @@ pub fn ocsp_response(spec: &OcspSpec<'_>) -> Vec<u8> {
     let mut cert_id = match spec.cert_id {
         CertIdAlgorithm::Sha1 => {
             let mut hash_algorithm = tlv(OBJECT_IDENTIFIER, known::SHA1.as_bytes());
-            hash_algorithm.extend_from_slice(&tlv(NULL, []));
-            let mut cert_id = tlv(SEQUENCE, hash_algorithm);
+            hash_algorithm.extend_from_slice(&tlv(NULL, &[]));
+            let mut cert_id = tlv(SEQUENCE, &hash_algorithm);
             cert_id.extend_from_slice(&tlv(
                 OCTET_STRING,
-                IssuerNameHash::from_name(issuer.subject).as_bytes(),
+                &IssuerNameHash::from_name(issuer.subject).as_bytes(),
             ));
             cert_id.extend_from_slice(&tlv(
                 OCTET_STRING,
-                IssuerKeyHash::from_subject_public_key(&issuer.spki).as_bytes(),
+                &IssuerKeyHash::from_subject_public_key(&issuer.spki).as_bytes(),
             ));
             cert_id
         }
@@ -235,65 +235,65 @@ pub fn ocsp_response(spec: &OcspSpec<'_>) -> Vec<u8> {
             let mut cert_id = DigestAlgorithm::Sha256.algorithm_identifier();
             cert_id.extend_from_slice(&tlv(
                 OCTET_STRING,
-                DigestAlgorithm::Sha256.digest(issuer.subject.as_der()),
+                &DigestAlgorithm::Sha256.digest(issuer.subject.as_der()),
             ));
             cert_id.extend_from_slice(&tlv(
                 OCTET_STRING,
-                DigestAlgorithm::Sha256.digest(issuer.spki.subject_public_key_bits()),
+                &DigestAlgorithm::Sha256.digest(issuer.spki.subject_public_key_bits()),
             ));
             cert_id
         }
     };
     cert_id.extend_from_slice(&positive_integer(&[spec.serial]));
 
-    let mut single = tlv(SEQUENCE, cert_id);
+    let mut single = tlv(SEQUENCE, &cert_id);
     match spec.revoked {
-        None => single.extend_from_slice(&tlv(CONTEXT_0_PRIMITIVE, [])),
+        None => single.extend_from_slice(&tlv(CONTEXT_0_PRIMITIVE, &[])),
         Some(at) => {
             let mut revoked_info = generalized_time(at);
             if let Some(reason) = spec.revocation_reason {
-                revoked_info.extend_from_slice(&tlv(CONTEXT_0, tlv(ENUMERATED, [reason.code()])));
+                revoked_info.extend_from_slice(&tlv(CONTEXT_0, &tlv(ENUMERATED, &[reason.code()])));
             }
-            single.extend_from_slice(&tlv(CONTEXT_1, revoked_info));
+            single.extend_from_slice(&tlv(CONTEXT_1, &revoked_info));
         }
     }
     single.extend_from_slice(&generalized_time(spec.this_update));
     if let Some(next_update) = spec.next_update {
-        single.extend_from_slice(&tlv(CONTEXT_0, generalized_time(next_update)));
+        single.extend_from_slice(&tlv(CONTEXT_0, &generalized_time(next_update)));
     }
 
     let mut response_data = match spec.responder {
-        ResponderName::ByName(common_name) => tlv(CONTEXT_1, name(common_name)),
+        ResponderName::ByName(common_name) => tlv(CONTEXT_1, &name(common_name)),
         ResponderName::ByKey(key) => {
             let spki = key.spki();
             let typed = SpkiDer::try_from(spki.as_slice()).expect("kit SPKI parses");
             tlv(
                 CONTEXT_2,
-                tlv(
+                &tlv(
                     OCTET_STRING,
-                    IssuerKeyHash::from_subject_public_key(&typed).as_bytes(),
+                    &IssuerKeyHash::from_subject_public_key(&typed).as_bytes(),
                 ),
             )
         }
     };
     response_data.extend_from_slice(&generalized_time(spec.produced_at));
-    response_data.extend_from_slice(&tlv(SEQUENCE, tlv(SEQUENCE, single)));
+    response_data.extend_from_slice(&tlv(SEQUENCE, &tlv(SEQUENCE, &single)));
     if !spec.response_extensions.is_empty() {
         response_data.extend_from_slice(&tlv(
             CONTEXT_1,
-            tlv(SEQUENCE, spec.response_extensions.concat()),
+            &tlv(SEQUENCE, &spec.response_extensions.concat()),
         ));
     }
-    let mut basic = signed_body(&tlv(SEQUENCE, response_data), spec.responder_key);
+    let mut basic = signed_body(&tlv(SEQUENCE, &response_data), spec.responder_key);
     if !spec.embedded.is_empty() {
-        basic.extend_from_slice(&tlv(CONTEXT_0, tlv(SEQUENCE, spec.embedded.concat())));
+        basic.extend_from_slice(&tlv(CONTEXT_0, &tlv(SEQUENCE, &spec.embedded.concat())));
     }
 
     let mut response_bytes = tlv(OBJECT_IDENTIFIER, known::BASIC_OCSP_RESPONSE.as_bytes());
-    response_bytes.extend_from_slice(&tlv(OCTET_STRING, tlv(SEQUENCE, basic)));
-    let mut response = tlv(ENUMERATED, [OCSP_SUCCESSFUL]);
-    response.extend_from_slice(&tlv(CONTEXT_0, tlv(SEQUENCE, response_bytes)));
-    tlv(SEQUENCE, response)
+    response_bytes.extend_from_slice(&tlv(OCTET_STRING, &tlv(SEQUENCE, &basic)));
+    let mut response = tlv(ENUMERATED, &[OCSP_SUCCESSFUL]);
+    response.extend_from_slice(&tlv(CONTEXT_0, &tlv(SEQUENCE, &response_bytes)));
+    tlv(SEQUENCE, &response)
 }
 
 /// The `RevocationInfoChoice` carrying the `OCSPResponse` `response`
@@ -305,7 +305,7 @@ pub fn ocsp_revocation_info(response: &[u8]) -> Vec<u8> {
         known::OCSP_RESPONSE_REVOCATION_INFO.as_bytes(),
     );
     other.extend_from_slice(response);
-    tlv(CONTEXT_1, other)
+    tlv(CONTEXT_1, &other)
 }
 
 /// An `authorityInfoAccess` extension naming `urls` as OCSP responders
@@ -316,12 +316,12 @@ pub fn ocsp_access(urls: &[&str]) -> Vec<u8> {
     for url in urls {
         let mut description = tlv(OBJECT_IDENTIFIER, known::AD_OCSP.as_bytes());
         description.extend_from_slice(&tlv(GENERAL_NAME_URI, url.as_bytes()));
-        descriptions.extend_from_slice(&tlv(SEQUENCE, description));
+        descriptions.extend_from_slice(&tlv(SEQUENCE, &description));
     }
     extension(
         known::AUTHORITY_INFO_ACCESS,
         false,
-        &tlv(SEQUENCE, descriptions),
+        &tlv(SEQUENCE, &descriptions),
     )
 }
 
@@ -331,12 +331,12 @@ pub fn ocsp_access(urls: &[&str]) -> Vec<u8> {
 pub fn crl_distribution_points(urls: &[&str]) -> Vec<u8> {
     let mut points = Vec::new();
     for url in urls {
-        let full_name = tlv(CONTEXT_0, tlv(GENERAL_NAME_URI, url.as_bytes()));
-        points.extend_from_slice(&tlv(SEQUENCE, tlv(CONTEXT_0, full_name)));
+        let full_name = tlv(CONTEXT_0, &tlv(GENERAL_NAME_URI, url.as_bytes()));
+        points.extend_from_slice(&tlv(SEQUENCE, &tlv(CONTEXT_0, &full_name)));
     }
     extension(
         known::CRL_DISTRIBUTION_POINTS,
         false,
-        &tlv(SEQUENCE, points),
+        &tlv(SEQUENCE, &points),
     )
 }

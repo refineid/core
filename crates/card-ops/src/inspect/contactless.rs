@@ -4,6 +4,7 @@
 //! Counter-safe contactless (PACE) card inspection.
 
 use refineid_apdu::{Aid, CardTransport};
+use refineid_atr::Atr;
 use refineid_auth::{
     ActivationScheme, PinChangeRecord, PinManageOps as _, PinOps as _, PinReferenceScheme, PinSlot,
     PinStatus,
@@ -31,7 +32,7 @@ pub struct ContactlessSnapshot {
     /// Exact PC/SC reader name.
     pub reader: String,
     /// Complete PC/SC contactless ATR used for pre-PACE credential lookup.
-    pub lookup_atr: Vec<u8>,
+    pub lookup_atr: Atr,
     /// Full PKCS#15 chip serial read inside secure messaging.
     pub serial: ChipSerial,
     /// Printed card serial derived from [`Self::serial`], when available.
@@ -109,7 +110,7 @@ impl ContactlessSnapshot {
 pub fn contactless_lookup_atr<B: CardOpsBackend>(
     backend: &B,
     reader_filter: Option<&ReaderFilter>,
-) -> Result<Option<Vec<u8>>, CardPinError> {
+) -> Result<Option<Atr>, CardPinError> {
     let reader_id = match pick_contactless_reader(backend, reader_filter) {
         Ok(reader_id) => reader_id,
         Err(
@@ -125,7 +126,7 @@ pub fn contactless_lookup_atr<B: CardOpsBackend>(
     let atr = transport
         .atr()
         .map_err(|error| CardPinError::Transport(format!("contactless ATR failed: {error}")))?;
-    Ok(Some(atr.to_wire_bytes()))
+    Ok(Some(atr))
 }
 
 fn read_protected_auth_cert<T: CardTransport>(
@@ -212,8 +213,7 @@ pub fn inspect_contactless<B: CardOpsBackend>(
         .map_err(|error| CardPinError::Transport(format!("open contactless reader: {error}")))?;
     let lookup_atr = transport
         .atr()
-        .map_err(|error| CardPinError::Transport(format!("contactless ATR failed: {error}")))?
-        .to_wire_bytes();
+        .map_err(|error| CardPinError::Transport(format!("contactless ATR failed: {error}")))?;
 
     let pace_session = open_contactless_pace(&mut transport, can)?;
     let mut transport = SmTransport::new(transport, pace_session);

@@ -36,11 +36,11 @@ fn ef_dir_parses_aid_label_path_multibyte_tags_and_padding() {
     let mut raw_template = template.finish();
     raw_template.extend_from_slice(&url_tlv);
     raw_template.extend_from_slice(
-        &tlv(TAG_DISCRETIONARY_DATA, vec![FILLER_BYTE; LONG_VALUE_LEN]).expect("encodes"),
+        &tlv(TAG_DISCRETIONARY_DATA, &[FILLER_BYTE; LONG_VALUE_LEN]).expect("encodes"),
     );
 
     let mut file = vec![PADDING_FF_OCTET, END_OF_CONTENTS_OCTET];
-    file.extend_from_slice(&tlv(tag1(TAG_APPLICATION_TEMPLATE), raw_template).expect("encodes"));
+    file.extend_from_slice(&tlv(tag1(TAG_APPLICATION_TEMPLATE), &raw_template).expect("encodes"));
     file.extend_from_slice(&ef_dir_entry(OTHER_LABEL, OTHER_AID, None));
     file.push(PADDING_FF_OCTET);
 
@@ -90,7 +90,7 @@ fn ef_dir_rejects_incomplete_ambiguous_bad_aid_bad_utf8_and_odd_path() {
             inner
                 .push_tlv(tag1(TAG_APPLICATION_LABEL), NOT_UTF8)
                 .expect("encodes");
-            tlv(tag1(TAG_APPLICATION_TEMPLATE), inner.finish()).expect("encodes")
+            tlv(tag1(TAG_APPLICATION_TEMPLATE), &inner.finish()).expect("encodes")
         },
         {
             let mut inner = BerEncoder::default();
@@ -100,7 +100,7 @@ fn ef_dir_rejects_incomplete_ambiguous_bad_aid_bad_utf8_and_odd_path() {
             inner
                 .push_tlv(tag1(TAG_APPLICATION_PATH), ODD_PATH_OCTETS)
                 .expect("encodes");
-            tlv(tag1(TAG_APPLICATION_TEMPLATE), inner.finish()).expect("encodes")
+            tlv(tag1(TAG_APPLICATION_TEMPLATE), &inner.finish()).expect("encodes")
         },
     ] {
         assert_eq!(
@@ -114,7 +114,7 @@ fn ef_dir_rejects_incomplete_ambiguous_bad_aid_bad_utf8_and_odd_path() {
 fn der_certificate_requires_confirmed_eof_and_exact_minimal_der_sequence() {
     let short_cert = tlv(
         DER_SEQUENCE_TAG_OCTET,
-        vec![FILLER_BYTE; usize::from(SHORT_DER_CONTENT_LEN)],
+        &vec![FILLER_BYTE; usize::from(SHORT_DER_CONTENT_LEN)],
     )
     .expect("encodes");
     assert!(matches!(
@@ -141,7 +141,7 @@ fn der_certificate_requires_confirmed_eof_and_exact_minimal_der_sequence() {
 
     let long_cert = tlv(
         DER_SEQUENCE_TAG_OCTET,
-        vec![FILLER_BYTE; TWO_OCTET_CERT_CONTENT_LEN],
+        &vec![FILLER_BYTE; TWO_OCTET_CERT_CONTENT_LEN],
     )
     .expect("encodes");
     assert!(matches!(
@@ -192,26 +192,26 @@ fn ef_odf_parses_paths_and_rejects_inline_when_plain_paths_demanded() {
     bytes.extend_from_slice(
         &tlv(
             TAG_CERTIFICATES,
-            encode_path(&[FileId::MF, ODF_CDF_FID], None),
+            &encode_path(&[FileId::MF, ODF_CDF_FID], None),
         )
         .expect("encodes"),
     );
     bytes.extend_from_slice(
         &tlv(
             TAG_PRIVATE_KEYS,
-            encode_path(&[FileId::MF, ODF_PRKDF_FID], None),
+            &encode_path(&[FileId::MF, ODF_PRKDF_FID], None),
         )
         .expect("encodes"),
     );
     bytes.extend_from_slice(
         &tlv(
             TAG_AUTH_OBJECTS,
-            encode_path(&[FileId::MF, ODF_AOD_FID], None),
+            &encode_path(&[FileId::MF, ODF_AOD_FID], None),
         )
         .expect("encodes"),
     );
     bytes.extend_from_slice(
-        &tlv(TAG_AUTH_OBJECTS, tlv(TAG_OBJECTS, []).expect("encodes")).expect("encodes"),
+        &tlv(TAG_AUTH_OBJECTS, &tlv(TAG_OBJECTS, &[]).expect("encodes")).expect("encodes"),
     );
 
     let odf = match ObjectDirectory::of(FileContent::from_read(bytes, FileEnd::Confirmed)) {

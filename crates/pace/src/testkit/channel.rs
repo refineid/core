@@ -146,10 +146,10 @@ impl Channel {
             .map_err(|_e| "padded answer not block-aligned".to_owned())?;
             let mut value = vec![PADDING_INDICATOR];
             value.extend_from_slice(cipher.as_bytes());
-            objects.extend(refineid_ber::tlv(TAG_CRYPTOGRAM, value).map_err(|e| e.to_string())?);
+            objects.extend(refineid_ber::tlv(TAG_CRYPTOGRAM, &value).map_err(|e| e.to_string())?);
         }
         objects.extend(
-            refineid_ber::tlv(TAG_PROTECTED_STATUS, [answer.sw1, answer.sw2])
+            refineid_ber::tlv(TAG_PROTECTED_STATUS, &[answer.sw1, answer.sw2])
                 .map_err(|e| e.to_string())?,
         );
         let mut mac_input = self.ssc.as_bytes().to_vec();

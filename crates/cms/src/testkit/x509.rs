@@ -17,10 +17,10 @@ use crate::x509::DateTime;
 pub fn extension(oid: Oid<'_>, critical: bool, value: &[u8]) -> Vec<u8> {
     let mut body = tlv(OBJECT_IDENTIFIER, oid.as_bytes());
     if critical {
-        body.extend_from_slice(&tlv(BOOLEAN, [DER_TRUE]));
+        body.extend_from_slice(&tlv(BOOLEAN, &[DER_TRUE]));
     }
     body.extend_from_slice(&tlv(OCTET_STRING, value));
-    tlv(SEQUENCE, body)
+    tlv(SEQUENCE, &body)
 }
 
 /// Critical basic constraints asserting `cA`.
@@ -29,7 +29,7 @@ pub fn ca_basic_constraints() -> Vec<u8> {
     extension(
         known::BASIC_CONSTRAINTS,
         true,
-        &tlv(SEQUENCE, tlv(BOOLEAN, [DER_TRUE])),
+        &tlv(SEQUENCE, &tlv(BOOLEAN, &[DER_TRUE])),
     )
 }
 
@@ -37,7 +37,7 @@ pub fn ca_basic_constraints() -> Vec<u8> {
 /// trailing bits.
 #[must_use]
 pub fn key_usage(unused: u8, bits: u8) -> Vec<u8> {
-    extension(known::KEY_USAGE, true, &tlv(BIT_STRING, [unused, bits]))
+    extension(known::KEY_USAGE, true, &tlv(BIT_STRING, &[unused, bits]))
 }
 
 /// The extensions of a CA: critical basic constraints `cA`, and
@@ -66,7 +66,7 @@ pub fn extended_key_usage_with_criticality(purposes: &[Oid<'_>], critical: bool)
     extension(
         known::EXT_KEY_USAGE,
         critical,
-        &tlv(SEQUENCE, sequence_body),
+        &tlv(SEQUENCE, &sequence_body),
     )
 }
 
@@ -79,7 +79,7 @@ pub fn non_critical_extended_key_usage(purpose: Oid<'_>) -> Vec<u8> {
 /// The `id-pkix-ocsp-nocheck` extension (RFC 6960 sec.4.2.2.2.1).
 #[must_use]
 pub fn ocsp_no_check_extension() -> Vec<u8> {
-    extension(known::OCSP_NO_CHECK, false, &tlv(NULL, []))
+    extension(known::OCSP_NO_CHECK, false, &tlv(NULL, &[]))
 }
 
 /// The extensions of a TSA without `id-pkix-ocsp-nocheck`.
@@ -138,19 +138,19 @@ pub fn tbs_certificate_named(
     subject_key: &TestKey,
     issuer_key: &TestKey,
 ) -> Vec<u8> {
-    let mut tbs = tlv(CONTEXT_0, tlv(INTEGER, [X509_VERSION_3]));
+    let mut tbs = tlv(CONTEXT_0, &tlv(INTEGER, &[X509_VERSION_3]));
     tbs.extend_from_slice(&positive_integer(&[spec.serial]));
     tbs.extend_from_slice(&issuer_key.algorithm_identifier());
     tbs.extend_from_slice(&name(spec.issuer));
     let mut validity = utc_time(spec.not_before);
     validity.extend_from_slice(&utc_time(spec.not_after));
-    tbs.extend_from_slice(&tlv(SEQUENCE, validity));
+    tbs.extend_from_slice(&tlv(SEQUENCE, &validity));
     tbs.extend_from_slice(subject);
     tbs.extend_from_slice(&subject_key.spki());
     if !spec.extensions.is_empty() {
-        tbs.extend_from_slice(&tlv(CONTEXT_3, tlv(SEQUENCE, spec.extensions.concat())));
+        tbs.extend_from_slice(&tlv(CONTEXT_3, &tlv(SEQUENCE, &spec.extensions.concat())));
     }
-    tlv(SEQUENCE, tbs)
+    tlv(SEQUENCE, &tbs)
 }
 
 /// A certificate for `subject_key`, signed by `issuer_key`.
@@ -182,7 +182,7 @@ pub fn certificate_named(
 /// certificate, a CRL and a `BasicOCSPResponse` without certs.
 #[must_use]
 pub fn signed(tbs: &[u8], key: &TestKey) -> Vec<u8> {
-    tlv(SEQUENCE, signed_body(tbs, key))
+    tlv(SEQUENCE, &signed_body(tbs, key))
 }
 
 /// The contents of [`signed`].

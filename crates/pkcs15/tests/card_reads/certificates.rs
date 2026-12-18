@@ -170,7 +170,7 @@ fn select_mf_falls_back_to_the_by_name_variant() {
 
 #[test]
 fn oversized_declared_object_is_rejected() {
-    let mut oversized_header = tlv(sequence_tag(), vec![]).expect("fixture encodes");
+    let mut oversized_header = tlv(sequence_tag(), &[]).expect("fixture encodes");
     // Rewrite the empty object's length field into a two-octet long
     // form declaring a content length above the cap.
     oversized_header.truncate(1);

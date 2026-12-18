@@ -57,7 +57,7 @@ fn path_tlv(oct_tag: u8, steps: &[FileId]) -> Vec<u8> {
     for fid in steps {
         raw.extend_from_slice(fid.as_bytes());
     }
-    tlv(sequence_tag(), tlv(oct_tag, raw).expect("encodes")).expect("encodes")
+    tlv(sequence_tag(), &tlv(oct_tag, &raw).expect("encodes")).expect("encodes")
 }
 
 fn select_abs(steps: &[FileId]) -> Vec<u8> {
@@ -93,33 +93,35 @@ fn aod_record(params: &AodRecordParams<'_>) -> Vec<u8> {
     let mut common = BerEncoder::default();
     common.push_tlv(utf8_tag, params.label).expect("encodes");
     if let Some(puk) = params.protecting {
-        common.push_tlv(oct_tag, [puk]).expect("encodes");
+        common.push_tlv(oct_tag, &[puk]).expect("encodes");
     }
     let class = tlv(
         sequence_tag(),
-        tlv(oct_tag, [params.auth_id]).expect("encodes"),
+        &tlv(oct_tag, &[params.auth_id]).expect("encodes"),
     )
     .expect("encodes");
     let mut attrs = BerEncoder::default();
     attrs.push_tlv(bit_tag, params.flags).expect("encodes");
     attrs
-        .push_tlv(ENUMERATED_TAG, [PASSWORD_TYPE_ASCII_NUMERIC])
+        .push_tlv(ENUMERATED_TAG, &[PASSWORD_TYPE_ASCII_NUMERIC])
         .expect("encodes");
-    attrs.push_tlv(int_tag, [params.min]).expect("encodes");
-    attrs.push_tlv(int_tag, [params.stored]).expect("encodes");
+    attrs.push_tlv(int_tag, &[params.min]).expect("encodes");
+    attrs.push_tlv(int_tag, &[params.stored]).expect("encodes");
     attrs
-        .push_tlv(PWD_REFERENCE_TAG, [DER_ZERO_PREFIX, params.reference])
+        .push_tlv(PWD_REFERENCE_TAG, &[DER_ZERO_PREFIX, params.reference])
         .expect("encodes");
-    attrs.push_tlv(oct_tag, [params.pad_byte]).expect("encodes");
+    attrs
+        .push_tlv(oct_tag, &[params.pad_byte])
+        .expect("encodes");
     let typed = tlv(
         TYPE_ATTRIBUTES_TAG,
-        tlv(sequence_tag(), attrs.finish()).expect("encodes"),
+        &tlv(sequence_tag(), &attrs.finish()).expect("encodes"),
     )
     .expect("encodes");
-    let mut rec = tlv(sequence_tag(), common.finish()).expect("encodes");
+    let mut rec = tlv(sequence_tag(), &common.finish()).expect("encodes");
     rec.extend_from_slice(&class);
     rec.extend_from_slice(&typed);
-    tlv(sequence_tag(), rec).expect("encodes")
+    tlv(sequence_tag(), &rec).expect("encodes")
 }
 
 fn build_estonian_profile_transport(
@@ -137,46 +139,46 @@ fn build_estonian_profile_transport(
     dir_inner
         .push_tlv(TAG_APP_LABEL, ESTONIAN_EID_APPLICATION_LABEL.as_bytes())
         .expect("encodes");
-    let ef_dir = tlv(TAG_APP_TEMPLATE, dir_inner.finish()).expect("encodes");
+    let ef_dir = tlv(TAG_APP_TEMPLATE, &dir_inner.finish()).expect("encodes");
 
     let mut ef_odf = Vec::new();
     ef_odf.extend_from_slice(
         &tlv(
             TAG_ODF_CDF,
-            path_tlv(oct_tag, &[FileId::MF, CUSTOM_CDF_FID]),
+            &path_tlv(oct_tag, &[FileId::MF, CUSTOM_CDF_FID]),
         )
         .expect("encodes"),
     );
     ef_odf.extend_from_slice(
         &tlv(
             TAG_ODF_PRKDF,
-            path_tlv(oct_tag, &[FileId::MF, CUSTOM_PRKDF_FID]),
+            &path_tlv(oct_tag, &[FileId::MF, CUSTOM_PRKDF_FID]),
         )
         .expect("encodes"),
     );
     ef_odf.extend_from_slice(
         &tlv(
             TAG_ODF_AOD,
-            path_tlv(oct_tag, &[FileId::MF, CUSTOM_AOD_FID]),
+            &path_tlv(oct_tag, &[FileId::MF, CUSTOM_AOD_FID]),
         )
         .expect("encodes"),
     );
 
     let cdf_common = tlv(
         sequence_tag(),
-        tlv(utf8_tag, params.cert_label).expect("encodes"),
+        &tlv(utf8_tag, params.cert_label).expect("encodes"),
     )
     .expect("encodes");
     let cdf_class = tlv(
         sequence_tag(),
-        tlv(oct_tag, [params.object_id]).expect("encodes"),
+        &tlv(oct_tag, &[params.object_id]).expect("encodes"),
     )
     .expect("encodes");
     let cdf_type = tlv(
         TYPE_ATTRIBUTES_TAG,
-        tlv(
+        &tlv(
             sequence_tag(),
-            path_tlv(oct_tag, &[FileId::MF, params.cert_df_fid, params.cert_fid]),
+            &path_tlv(oct_tag, &[FileId::MF, params.cert_df_fid, params.cert_fid]),
         )
         .expect("encodes"),
     )
@@ -184,38 +186,38 @@ fn build_estonian_profile_transport(
     let mut cdf_body = cdf_common;
     cdf_body.extend_from_slice(&cdf_class);
     cdf_body.extend_from_slice(&cdf_type);
-    let ef_cdf = tlv(sequence_tag(), cdf_body).expect("encodes");
+    let ef_cdf = tlv(sequence_tag(), &cdf_body).expect("encodes");
 
     let mut prkdf_common = BerEncoder::default();
     prkdf_common
         .push_tlv(utf8_tag, params.key_label)
         .expect("encodes");
     prkdf_common
-        .push_tlv(oct_tag, [params.pin_auth_id])
+        .push_tlv(oct_tag, &[params.pin_auth_id])
         .expect("encodes");
     let mut prkdf_class = BerEncoder::default();
     prkdf_class
-        .push_tlv(oct_tag, [params.object_id])
+        .push_tlv(oct_tag, &[params.object_id])
         .expect("encodes");
     prkdf_class
         .push_tlv(bit_tag, params.usage_bits)
         .expect("encodes");
     prkdf_class
-        .push_tlv(int_tag, [params.key_ref])
+        .push_tlv(int_tag, &[params.key_ref])
         .expect("encodes");
     let prkdf_type = tlv(
         TYPE_ATTRIBUTES_TAG,
-        tlv(
+        &tlv(
             sequence_tag(),
-            tlv(sequence_tag(), tlv(oct_tag, []).expect("encodes")).expect("encodes"),
+            &tlv(sequence_tag(), &tlv(oct_tag, &[]).expect("encodes")).expect("encodes"),
         )
         .expect("encodes"),
     )
     .expect("encodes");
-    let mut prkdf_body = tlv(sequence_tag(), prkdf_common.finish()).expect("encodes");
-    prkdf_body.extend_from_slice(&tlv(sequence_tag(), prkdf_class.finish()).expect("encodes"));
+    let mut prkdf_body = tlv(sequence_tag(), &prkdf_common.finish()).expect("encodes");
+    prkdf_body.extend_from_slice(&tlv(sequence_tag(), &prkdf_class.finish()).expect("encodes"));
     prkdf_body.extend_from_slice(&prkdf_type);
-    let ef_prkdf = tlv(TAG_PRIVATE_EC_KEY, prkdf_body).expect("encodes");
+    let ef_prkdf = tlv(TAG_PRIVATE_EC_KEY, &prkdf_body).expect("encodes");
 
     let mut ef_aod = aod_record(&AodRecordParams {
         label: params.pin_label,

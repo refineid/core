@@ -25,19 +25,19 @@ fn universal_tag(marker: u16) -> u8 {
 pub fn organizational_card_access() -> CardAccess {
     let mut fields = BerEncoder::default();
     fields
-        .push_tlv(universal_tag(Oid::TAG), PACE_ECDH_GM_AES_256_OID)
+        .push_tlv(universal_tag(Oid::TAG), &PACE_ECDH_GM_AES_256_OID)
         .expect("the OID encodes");
     fields
-        .push_tlv(universal_tag(Integer::TAG), [PACE_INFO_VERSION])
+        .push_tlv(universal_tag(Integer::TAG), &[PACE_INFO_VERSION])
         .expect("the version encodes");
     fields
         .push_tlv(
             universal_tag(Integer::TAG),
-            [PaceDomain::NistP384.parameter_id()],
+            &[PaceDomain::NistP384.parameter_id()],
         )
         .expect("the parameter encodes");
-    let info =
-        refineid_ber::tlv(universal_tag(Sequence::TAG), fields.finish()).expect("PACEInfo encodes");
-    let file = refineid_ber::tlv(universal_tag(Set::TAG), info).expect("the SET encodes");
+    let info = refineid_ber::tlv(universal_tag(Sequence::TAG), &fields.finish())
+        .expect("PACEInfo encodes");
+    let file = refineid_ber::tlv(universal_tag(Set::TAG), &info).expect("the SET encodes");
     CardAccess::parse(UnvalidatedCardAccess::from_card_bytes(file)).expect("the fixture parses")
 }

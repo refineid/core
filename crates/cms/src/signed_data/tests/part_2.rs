@@ -307,8 +307,8 @@ fn revocation_info_choices_are_parsed_in_order() {
     let mut parts = CmsParts::attached(&key, &certificate, KIT_CONTENT);
     parts.revocation_info = vec![
         crl.clone(),
-        tlv(testkit::CONTEXT_1, other),
-        tlv(testkit::CONTEXT_1, unknown),
+        tlv(testkit::CONTEXT_1, &other),
+        tlv(testkit::CONTEXT_1, &unknown),
     ];
     let der = testkit::cms(&parts);
     let sd = SignedData::parse(&der).expect("parses");
@@ -362,7 +362,7 @@ fn unknown_or_empty_revocation_info_is_refused() {
     trailing.extend_from_slice(&tlv(testkit::SEQUENCE, b"one"));
     trailing.extend_from_slice(&tlv(testkit::SEQUENCE, b"two"));
     let mut extra = CmsParts::attached(&key, &certificate, KIT_CONTENT);
-    extra.revocation_info = vec![tlv(testkit::CONTEXT_1, trailing)];
+    extra.revocation_info = vec![tlv(testkit::CONTEXT_1, &trailing)];
     assert!(matches!(
         SignedData::parse(&testkit::cms(&extra)),
         Err(CmsError::UnexpectedStructure(
@@ -372,7 +372,7 @@ fn unknown_or_empty_revocation_info_is_refused() {
     let mut valueless = CmsParts::attached(&key, &certificate, KIT_CONTENT);
     valueless.revocation_info = vec![tlv(
         testkit::CONTEXT_1,
-        tlv(
+        &tlv(
             testkit::OBJECT_IDENTIFIER,
             known::OCSP_RESPONSE_REVOCATION_INFO.as_bytes(),
         ),
@@ -387,7 +387,7 @@ fn unknown_or_empty_revocation_info_is_refused() {
     );
     not_a_response.extend_from_slice(&tlv(testkit::OCTET_STRING, b"ocsp"));
     let mut mistyped = CmsParts::attached(&key, &certificate, KIT_CONTENT);
-    mistyped.revocation_info = vec![tlv(testkit::CONTEXT_1, not_a_response)];
+    mistyped.revocation_info = vec![tlv(testkit::CONTEXT_1, &not_a_response)];
     assert!(matches!(
         SignedData::parse(&testkit::cms(&mistyped)),
         Err(CmsError::UnexpectedStructure(

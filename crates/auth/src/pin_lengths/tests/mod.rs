@@ -105,42 +105,46 @@ fn object(reference: u8, min: u8, stored: u8, max: Option<u8>) -> Vec<u8> {
     fields
         .push_tlv(
             u8::try_from(<BitString as BerTag>::TAG).expect("one octet"),
-            [FLAGS_UNUSED_BITS, FLAGS_OCTET],
+            &[FLAGS_UNUSED_BITS, FLAGS_OCTET],
         )
         .expect("encodes");
     fields
-        .push_tlv(ENUMERATED_TAG, [ASCII_NUMERIC])
+        .push_tlv(ENUMERATED_TAG, &[ASCII_NUMERIC])
         .expect("encodes");
-    fields.push_tlv(integer_tag, integer(min)).expect("encodes");
     fields
-        .push_tlv(integer_tag, integer(stored))
+        .push_tlv(integer_tag, &integer(min))
+        .expect("encodes");
+    fields
+        .push_tlv(integer_tag, &integer(stored))
         .expect("encodes");
     if let Some(max) = max {
-        fields.push_tlv(integer_tag, integer(max)).expect("encodes");
+        fields
+            .push_tlv(integer_tag, &integer(max))
+            .expect("encodes");
     }
     fields
-        .push_tlv(PWD_REFERENCE_TAG, integer(reference))
+        .push_tlv(PWD_REFERENCE_TAG, &integer(reference))
         .expect("encodes");
     let mut typed = BerEncoder::default();
     typed
-        .push_tlv(sequence_tag, fields.finish())
+        .push_tlv(sequence_tag, &fields.finish())
         .expect("encodes");
     let mut class = BerEncoder::default();
     class
         .push_tlv(
             u8::try_from(<OctetString as BerTag>::TAG).expect("one octet"),
-            [reference],
+            &[reference],
         )
         .expect("encodes");
     let mut body = BerEncoder::default();
-    body.push_tlv(sequence_tag, []).expect("encodes");
-    body.push_tlv(sequence_tag, class.finish())
+    body.push_tlv(sequence_tag, &[]).expect("encodes");
+    body.push_tlv(sequence_tag, &class.finish())
         .expect("encodes");
-    body.push_tlv(TYPE_ATTRIBUTES_TAG, typed.finish())
+    body.push_tlv(TYPE_ATTRIBUTES_TAG, &typed.finish())
         .expect("encodes");
     let mut outer = BerEncoder::default();
     outer
-        .push_tlv(sequence_tag, body.finish())
+        .push_tlv(sequence_tag, &body.finish())
         .expect("encodes");
     outer.finish()
 }
@@ -210,14 +214,14 @@ impl SimulatedCard {
         policy[PIN_POLICY_MAX_LENGTH_OFFSET] = u8::try_from(lengths.max()).expect("fits");
         let mut inner = BerEncoder::default();
         inner
-            .push_tlv(PIN_CONTAINER_REF_TAG, [reference])
+            .push_tlv(PIN_CONTAINER_REF_TAG, &[reference])
             .expect("encodes");
         inner
-            .push_tlv_tag2(PIN_POLICY_TAG, policy)
+            .push_tlv_tag2(PIN_POLICY_TAG, &policy)
             .expect("encodes");
         let mut outer = BerEncoder::default();
         outer
-            .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, inner.finish())
+            .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, &inner.finish())
             .expect("encodes");
         outer.finish()
     }
