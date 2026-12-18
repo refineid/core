@@ -3,7 +3,9 @@
 Platform-independent RefineID protocol core, as a family of small,
 separately auditable Rust crates.
 
-RefineID is an open implementation for FINEID electronic identity cards.
+RefineID is an open implementation for Finnish FINEID (citizen and
+organizational) and Estonian eID (EstEID 2025) electronic identity
+cards.
 This repository is populated in reviewed slices: code is reconstructed at
 explicit trust boundaries, tested in isolation, and admitted only when it
 starts with zero known policy debt. Platform integration (PC/SC backends,
@@ -69,7 +71,8 @@ crates stay transport-agnostic and country-profile-neutral.
   exposes the SPKI bytes, pairing a certificate with the right signing
   chain. Not certificate validation.
 
-The crate family now covers a full FINEID card session: transport,
+The crate family now covers a full FINEID (citizen and organizational)
+and EstEID 2025 card session: transport,
 reads, PACE, PIN operations, signing, decipher, and the certificate
 public key. Later work stays outside this core by design (platform
 integration, full X.509 with revocation, document-format signing).
