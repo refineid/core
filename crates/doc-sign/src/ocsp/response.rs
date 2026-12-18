@@ -127,7 +127,7 @@ impl BasicOcspResponse<'_> {
     pub(crate) fn find_serial(&self, serial: &CertSerial) -> Option<&SingleResponse> {
         self.single_responses()
             .iter()
-            .find(|r| &r.cert_id.serial == serial)
+            .find(|r| r.cert_id.serial() == serial)
     }
 }
 

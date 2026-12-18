@@ -114,12 +114,12 @@ fn authority_info_access(ocsp: &str, issuer: &str) -> Vec<u8> {
     for (method, url) in [(known::AD_OCSP, ocsp), (known::AD_CA_ISSUERS, issuer)] {
         let mut description = tlv(OBJECT_IDENTIFIER, method.as_bytes());
         description.extend_from_slice(&tlv(GENERAL_NAME_URI, url.as_bytes()));
-        descriptions.extend_from_slice(&tlv(SEQUENCE, description));
+        descriptions.extend_from_slice(&tlv(SEQUENCE, &description));
     }
     extension(
         known::AUTHORITY_INFO_ACCESS,
         false,
-        &tlv(SEQUENCE, descriptions),
+        &tlv(SEQUENCE, &descriptions),
     )
 }
 
@@ -144,13 +144,13 @@ fn key_identifiers(subject: &TestKey, issuer: Option<&TestKey>) -> Vec<Vec<u8>> 
     let mut extensions = vec![extension(
         SUBJECT_KEY_IDENTIFIER,
         false,
-        &tlv(OCTET_STRING, key_identifier(subject)),
+        &tlv(OCTET_STRING, &key_identifier(subject)),
     )];
     if let Some(issuer) = issuer {
         extensions.push(extension(
             AUTHORITY_KEY_IDENTIFIER,
             false,
-            &tlv(SEQUENCE, tlv(CONTEXT_0_PRIMITIVE, key_identifier(issuer))),
+            &tlv(SEQUENCE, &tlv(CONTEXT_0_PRIMITIVE, &key_identifier(issuer))),
         ));
     }
     extensions
@@ -265,7 +265,7 @@ impl Pki {
         let [_version, imprint, rest @ ..] = fields.as_slice() else {
             return Err(refused("request shape"));
         };
-        let mut tst_info = tlv(INTEGER, [TST_INFO_VERSION]);
+        let mut tst_info = tlv(INTEGER, &[TST_INFO_VERSION]);
         tst_info.extend_from_slice(&tlv(OBJECT_IDENTIFIER, TEST_POLICY.as_bytes()));
         tst_info.extend_from_slice(imprint);
         let serial = self.token_serial.fetch_add(1, Ordering::Relaxed);
@@ -274,7 +274,7 @@ impl Pki {
         if let Some(nonce) = rest.iter().find(|field| field.first() == Some(&INTEGER)) {
             tst_info.extend_from_slice(nonce);
         }
-        let tst_info = tlv(SEQUENCE, tst_info);
+        let tst_info = tlv(SEQUENCE, &tst_info);
         let mut attributes = content_attributes(known::TST_INFO, self.tsa_key.hash(), &tst_info);
         attributes.push(signing_certificate_v2(&self.tsa));
         let mut parts = CmsParts::attached(&self.tsa_key, &self.tsa, &tst_info);
@@ -282,9 +282,9 @@ impl Pki {
         parts.signed_attributes = Some(attribute_set(&attributes));
         parts.certificates.push(self.root.clone());
         let token = cms(&parts);
-        let mut response = tlv(SEQUENCE, tlv(INTEGER, [PKI_STATUS_GRANTED]));
+        let mut response = tlv(SEQUENCE, &tlv(INTEGER, &[PKI_STATUS_GRANTED]));
         response.extend_from_slice(&token);
-        Ok(tlv(SEQUENCE, response))
+        Ok(tlv(SEQUENCE, &response))
     }
 }
 

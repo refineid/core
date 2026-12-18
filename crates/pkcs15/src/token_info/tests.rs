@@ -29,7 +29,7 @@ fn fixture_token_info_der() -> Vec<u8> {
     inner
         .push_tlv(
             universal_tag(<Integer as BerTag>::TAG),
-            [u8::try_from(FIXTURE_VERSION).expect("fixture version fits one byte")],
+            &[u8::try_from(FIXTURE_VERSION).expect("fixture version fits one byte")],
         )
         .expect("fixture encodes");
     inner
@@ -50,7 +50,7 @@ fn fixture_token_info_der() -> Vec<u8> {
             FIXTURE_LABEL.as_bytes(),
         )
         .expect("fixture encodes");
-    tlv(universal_tag(<Sequence as BerTag>::TAG), inner.finish()).expect("fixture encodes")
+    tlv(universal_tag(<Sequence as BerTag>::TAG), &inner.finish()).expect("fixture encodes")
 }
 
 /// Encode a TokenInfo SEQUENCE carrying only its mandatory version.
@@ -59,10 +59,10 @@ fn version_only_der() -> Vec<u8> {
     inner
         .push_tlv(
             universal_tag(<Integer as BerTag>::TAG),
-            [u8::try_from(FIXTURE_VERSION).expect("fixture version fits one byte")],
+            &[u8::try_from(FIXTURE_VERSION).expect("fixture version fits one byte")],
         )
         .expect("fixture encodes");
-    tlv(universal_tag(<Sequence as BerTag>::TAG), inner.finish()).expect("fixture encodes")
+    tlv(universal_tag(<Sequence as BerTag>::TAG), &inner.finish()).expect("fixture encodes")
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn optional_fields_read_as_absent() {
 #[test]
 fn malformed_outer_structure_is_a_hard_error() {
     let not_a_sequence =
-        tlv(universal_tag(<Integer as BerTag>::TAG), [1_u8]).expect("fixture encodes");
+        tlv(universal_tag(<Integer as BerTag>::TAG), &[1_u8]).expect("fixture encodes");
     assert!(TokenInfo::parse(&not_a_sequence).is_err());
     assert!(TokenInfo::parse(&[]).is_err());
 }
@@ -102,7 +102,7 @@ fn malformed_outer_structure_is_a_hard_error() {
 /// A TokenInfo SEQUENCE whose version INTEGER carries `content`.
 fn version_der(content: &[u8]) -> Vec<u8> {
     let version = tlv(universal_tag(<Integer as BerTag>::TAG), content).expect("encodes");
-    tlv(universal_tag(<Sequence as BerTag>::TAG), version).expect("fixture encodes")
+    tlv(universal_tag(<Sequence as BerTag>::TAG), &version).expect("fixture encodes")
 }
 
 #[test]
@@ -140,6 +140,6 @@ fn a_negative_version_is_refused() {
 
 #[test]
 fn a_missing_mandatory_version_is_a_hard_error() {
-    let empty = tlv(universal_tag(<Sequence as BerTag>::TAG), []).expect("fixture encodes");
+    let empty = tlv(universal_tag(<Sequence as BerTag>::TAG), &[]).expect("fixture encodes");
     assert!(TokenInfo::parse(&empty).is_err());
 }

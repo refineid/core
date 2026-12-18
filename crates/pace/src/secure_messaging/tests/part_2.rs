@@ -127,7 +127,7 @@ fn unwrap_rejects_duplicate_status_duplicate_cryptogram_and_unknown_tag() {
     let [sw1, sw2] = success_bytes();
 
     // Duplicate status object prepended to valid response.
-    let dup_status_tlv = refineid_ber::tlv(TAG_PROTECTED_STATUS, [sw1, sw2]).expect("encodes");
+    let dup_status_tlv = refineid_ber::tlv(TAG_PROTECTED_STATUS, &[sw1, sw2]).expect("encodes");
     let mut dup_status = Vec::new();
     dup_status.extend_from_slice(&dup_status_tlv);
     dup_status.extend_from_slice(&valid_body);
@@ -150,7 +150,7 @@ fn unwrap_rejects_duplicate_status_duplicate_cryptogram_and_unknown_tag() {
     // Unknown TLV appended to valid response.
     let mut with_unknown = valid_body.clone();
     with_unknown
-        .extend_from_slice(&refineid_ber::tlv(UNKNOWN_TAG, [UNKNOWN_VALUE]).expect("encodes"));
+        .extend_from_slice(&refineid_ber::tlv(UNKNOWN_TAG, &[UNKNOWN_VALUE]).expect("encodes"));
     let mut terminal = SmTransport::new(
         FixedResponse {
             response: Some(ResponseApdu {
@@ -169,7 +169,7 @@ fn unwrap_rejects_duplicate_status_duplicate_cryptogram_and_unknown_tag() {
     // Duplicate cryptogram carrying both even and odd cryptogram tags.
     let mut dup_crypto = refineid_ber::tlv(
         TAG_CRYPTOGRAM,
-        [super::super::PADDING_INDICATOR; ONE_BLOCK_WITH_INDICATOR],
+        &[super::super::PADDING_INDICATOR; ONE_BLOCK_WITH_INDICATOR],
     )
     .expect("encodes");
     dup_crypto.extend_from_slice(&valid_body);

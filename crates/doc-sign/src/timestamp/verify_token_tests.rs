@@ -122,7 +122,7 @@ fn a_sha_1_imprint_is_refused() {
     let (key, certificate) = tsa(TestCurve::P256);
     let sha1 = testkit::tlv(
         testkit::SEQUENCE,
-        testkit::tlv(
+        &testkit::tlv(
             testkit::OBJECT_IDENTIFIER,
             refineid_cms::oid::known::SHA1.as_bytes(),
         ),

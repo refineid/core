@@ -24,12 +24,12 @@ fn estonian_pin_container_parses_a0_template_df2f_and_df21_and_org_sends_nothing
     let build_container = |reference: u8, tries: u8, changed_flag: u8| {
         let mut inner = BerEncoder::default();
         inner
-            .push_tlv(PIN_CONTAINER_REF_TAG, [reference])
+            .push_tlv(PIN_CONTAINER_REF_TAG, &[reference])
             .expect("encodes ref");
         inner
             .push_tlv_tag2(
                 PIN_ATTRIBUTES_TAG,
-                [
+                &[
                     tries,
                     ATTR_UNUSED_OCTET,
                     ATTR_STATE_OCTET,
@@ -38,11 +38,11 @@ fn estonian_pin_container_parses_a0_template_df2f_and_df21_and_org_sends_nothing
             )
             .expect("encodes df21");
         inner
-            .push_tlv_tag2(PIN_CHANGED_TAG, [changed_flag])
+            .push_tlv_tag2(PIN_CHANGED_TAG, &[changed_flag])
             .expect("encodes df2f");
         let mut outer = BerEncoder::default();
         outer
-            .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, inner.finish())
+            .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, &inner.finish())
             .expect("encodes template");
         outer.finish()
     };
@@ -107,10 +107,10 @@ fn estonian_pin_container_parses_a0_template_df2f_and_df21_and_org_sends_nothing
     // A0 followed by a trailing outer DF 2F does not drop the trailing TLV.
     let mut outer_with_trailing = BerEncoder::default();
     outer_with_trailing
-        .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, [])
+        .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, &[])
         .expect("encodes empty template");
     outer_with_trailing
-        .push_tlv_tag2(PIN_CHANGED_TAG, [PIN_CHANGED_FLAG_UNCHANGED])
+        .push_tlv_tag2(PIN_CHANGED_TAG, &[PIN_CHANGED_FLAG_UNCHANGED])
         .expect("encodes trailing df2f");
     let mut trailing_transport = MockTransport::success(outer_with_trailing.finish());
     assert_eq!(
@@ -134,7 +134,7 @@ fn estonian_pin_container_parses_a0_template_df2f_and_df21_and_org_sends_nothing
     );
     let mut trailing_extra = BerEncoder::default();
     trailing_extra
-        .push_tlv(TRAILING_AUX_TAG, [TRAILING_AUX_VAL])
+        .push_tlv(TRAILING_AUX_TAG, &[TRAILING_AUX_VAL])
         .expect("encodes trailing aux tlv");
     a0_plus_extra.extend_from_slice(&trailing_extra.finish());
     let mut a0_plus_extra_transport = MockTransport::success(a0_plus_extra);
@@ -153,15 +153,15 @@ fn estonian_pin_container_parses_a0_template_df2f_and_df21_and_org_sends_nothing
     bad_ref_inner
         .push_tlv(
             PIN_CONTAINER_REF_TAG,
-            [crate::verify::PIN1_REFERENCE_ESTONIAN],
+            &[crate::verify::PIN1_REFERENCE_ESTONIAN],
         )
         .expect("encodes mismatched ref");
     let mut bad_ref_plus_trailing = BerEncoder::default();
     bad_ref_plus_trailing
-        .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, bad_ref_inner.finish())
+        .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, &bad_ref_inner.finish())
         .expect("encodes template");
     bad_ref_plus_trailing
-        .push_tlv_tag2(PIN_CHANGED_TAG, [PIN_CHANGED_FLAG_UNCHANGED])
+        .push_tlv_tag2(PIN_CHANGED_TAG, &[PIN_CHANGED_FLAG_UNCHANGED])
         .expect("encodes trailing df2f");
     let mut bad_ref_trailing_transport = MockTransport::success(bad_ref_plus_trailing.finish());
     assert_eq!(
@@ -202,11 +202,11 @@ fn estonian_pin_container_parses_a0_template_df2f_and_df21_and_org_sends_nothing
     const UNKNOWN_CHANGED_FLAG: u8 = 0x02;
     let mut missing_df2f_inner = BerEncoder::default();
     missing_df2f_inner
-        .push_tlv(PIN_CONTAINER_REF_TAG, [PIN2_REFERENCE_ESTONIAN])
+        .push_tlv(PIN_CONTAINER_REF_TAG, &[PIN2_REFERENCE_ESTONIAN])
         .expect("encodes ref");
     let mut missing_df2f_outer = BerEncoder::default();
     missing_df2f_outer
-        .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, missing_df2f_inner.finish())
+        .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, &missing_df2f_inner.finish())
         .expect("encodes template");
     for mut transport in [
         MockTransport::success(missing_df2f_outer.finish()),
@@ -282,17 +282,17 @@ fn estonian_pin_container_parses_a0_template_df2f_and_df21_and_org_sends_nothing
 
     let mut dup_df2f_inner = BerEncoder::default();
     dup_df2f_inner
-        .push_tlv(PIN_CONTAINER_REF_TAG, [PIN2_REFERENCE_ESTONIAN])
+        .push_tlv(PIN_CONTAINER_REF_TAG, &[PIN2_REFERENCE_ESTONIAN])
         .expect("encodes ref");
     dup_df2f_inner
-        .push_tlv_tag2(PIN_CHANGED_TAG, [PIN_CHANGED_FLAG_CHANGED])
+        .push_tlv_tag2(PIN_CHANGED_TAG, &[PIN_CHANGED_FLAG_CHANGED])
         .expect("encodes first df2f");
     dup_df2f_inner
-        .push_tlv_tag2(PIN_CHANGED_TAG, [PIN_CHANGED_FLAG_UNCHANGED])
+        .push_tlv_tag2(PIN_CHANGED_TAG, &[PIN_CHANGED_FLAG_UNCHANGED])
         .expect("encodes second df2f");
     let mut dup_df2f_outer = BerEncoder::default();
     dup_df2f_outer
-        .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, dup_df2f_inner.finish())
+        .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, &dup_df2f_inner.finish())
         .expect("encodes template");
     let mut dup_df2f_transport = MockTransport::success(dup_df2f_outer.finish());
     assert_eq!(
@@ -307,17 +307,17 @@ fn estonian_pin_container_parses_a0_template_df2f_and_df21_and_org_sends_nothing
 
     let mut wrong_len_inner = BerEncoder::default();
     wrong_len_inner
-        .push_tlv(PIN_CONTAINER_REF_TAG, [PIN2_REFERENCE_ESTONIAN])
+        .push_tlv(PIN_CONTAINER_REF_TAG, &[PIN2_REFERENCE_ESTONIAN])
         .expect("encodes ref");
     wrong_len_inner
         .push_tlv_tag2(
             PIN_CHANGED_TAG,
-            [PIN_CHANGED_FLAG_CHANGED, PIN_CHANGED_FLAG_UNCHANGED],
+            &[PIN_CHANGED_FLAG_CHANGED, PIN_CHANGED_FLAG_UNCHANGED],
         )
         .expect("encodes two-byte df2f");
     let mut wrong_len_outer = BerEncoder::default();
     wrong_len_outer
-        .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, wrong_len_inner.finish())
+        .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, &wrong_len_inner.finish())
         .expect("encodes template");
     let mut wrong_len_transport = MockTransport::success(wrong_len_outer.finish());
     assert_eq!(
@@ -332,12 +332,12 @@ fn estonian_pin_container_parses_a0_template_df2f_and_df21_and_org_sends_nothing
 
     let mut dup_df21_inner = BerEncoder::default();
     dup_df21_inner
-        .push_tlv(PIN_CONTAINER_REF_TAG, [PUK_REFERENCE_ESTONIAN])
+        .push_tlv(PIN_CONTAINER_REF_TAG, &[PUK_REFERENCE_ESTONIAN])
         .expect("encodes ref");
     dup_df21_inner
         .push_tlv_tag2(
             PIN_ATTRIBUTES_TAG,
-            [
+            &[
                 ESTONIAN_PRISTINE_TRIES,
                 ATTR_UNUSED_OCTET,
                 ATTR_STATE_OCTET,
@@ -348,7 +348,7 @@ fn estonian_pin_container_parses_a0_template_df2f_and_df21_and_org_sends_nothing
     dup_df21_inner
         .push_tlv_tag2(
             PIN_ATTRIBUTES_TAG,
-            [
+            &[
                 RETRIES_EXHAUSTED,
                 ATTR_UNUSED_OCTET,
                 ATTR_STATE_OCTET,
@@ -358,7 +358,7 @@ fn estonian_pin_container_parses_a0_template_df2f_and_df21_and_org_sends_nothing
         .expect("encodes second df21");
     let mut dup_df21_outer = BerEncoder::default();
     dup_df21_outer
-        .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, dup_df21_inner.finish())
+        .push_tlv(PIN_CONTAINER_TEMPLATE_TAG, &dup_df21_inner.finish())
         .expect("encodes template");
     let mut dup_df21_transport = MockTransport::success(dup_df21_outer.finish());
     assert_eq!(

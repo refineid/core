@@ -33,7 +33,7 @@ fn token_info_fixture() -> Vec<u8> {
     inner
         .push_tlv(
             u8::try_from(<Integer as BerTag>::TAG).expect("fits"),
-            [1_u8],
+            &[1_u8],
         )
         .expect("fixture encodes");
     inner
@@ -42,7 +42,7 @@ fn token_info_fixture() -> Vec<u8> {
             b"DEMO0001AB1234567".as_slice(),
         )
         .expect("fixture encodes");
-    tlv(sequence_tag(), inner.finish()).expect("fixture encodes")
+    tlv(sequence_tag(), &inner.finish()).expect("fixture encodes")
 }
 
 fn aod_fixture(reference: u8, min_len: u8, stored_len: u8) -> Vec<u8> {
@@ -50,16 +50,16 @@ fn aod_fixture(reference: u8, min_len: u8, stored_len: u8) -> Vec<u8> {
     let integer_tag = u8::try_from(<Integer as BerTag>::TAG).expect("fits");
     let mut attrs = BerEncoder::default();
     attrs
-        .push_tlv(bit_string_tag, [FLAGS_UNUSED_BITS, FLAGS_OCTET])
+        .push_tlv(bit_string_tag, &[FLAGS_UNUSED_BITS, FLAGS_OCTET])
         .expect("fixture encodes");
     attrs
-        .push_tlv(ENUMERATED_TAG, [PASSWORD_TYPE_ASCII_NUMERIC])
+        .push_tlv(ENUMERATED_TAG, &[PASSWORD_TYPE_ASCII_NUMERIC])
         .expect("fixture encodes");
     attrs
-        .push_tlv(integer_tag, [min_len])
+        .push_tlv(integer_tag, &[min_len])
         .expect("fixture encodes");
     attrs
-        .push_tlv(integer_tag, [stored_len])
+        .push_tlv(integer_tag, &[stored_len])
         .expect("fixture encodes");
     let ref_bytes = if reference.leading_zeros() == 0 {
         vec![DER_ZERO_PREFIX, reference]
@@ -67,11 +67,11 @@ fn aod_fixture(reference: u8, min_len: u8, stored_len: u8) -> Vec<u8> {
         vec![reference]
     };
     attrs
-        .push_tlv(PWD_REFERENCE_TAG, ref_bytes)
+        .push_tlv(PWD_REFERENCE_TAG, &ref_bytes)
         .expect("fixture encodes");
-    let attrs_seq = tlv(sequence_tag(), attrs.finish()).expect("fixture encodes");
-    let type_attrs = tlv(TYPE_ATTRIBUTES_TAG, attrs_seq).expect("fixture encodes");
-    tlv(sequence_tag(), type_attrs).expect("fixture encodes")
+    let attrs_seq = tlv(sequence_tag(), &attrs.finish()).expect("fixture encodes");
+    let type_attrs = tlv(TYPE_ATTRIBUTES_TAG, &attrs_seq).expect("fixture encodes");
+    tlv(sequence_tag(), &type_attrs).expect("fixture encodes")
 }
 
 #[test]
@@ -128,7 +128,11 @@ fn authentication_objects_discovers_ef_aod_via_ef_odf_when_ef_4401_is_absent() {
     path_octets.extend_from_slice(EF_ODF_AOD_FID.as_bytes());
     let odf = tlv(
         TAG_ODF_AUTH_OBJECTS,
-        tlv(sequence_tag(), tlv(oct_tag, path_octets).expect("encodes")).expect("encodes"),
+        &tlv(
+            sequence_tag(),
+            &tlv(oct_tag, &path_octets).expect("encodes"),
+        )
+        .expect("encodes"),
     )
     .expect("encodes");
     let aod = aod_fixture(

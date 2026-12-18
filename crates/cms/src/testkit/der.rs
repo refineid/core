@@ -97,7 +97,7 @@ const FIXTURE_HOUR: u8 = 12;
 /// Encode one TLV. Fixture values stay far below the DER length
 /// bound, so encoding cannot fail.
 #[must_use]
-pub fn tlv(tag: u8, value: impl AsRef<[u8]>) -> Vec<u8> {
+pub fn tlv(tag: u8, value: &[u8]) -> Vec<u8> {
     refineid_ber::tlv(tag, value).expect("fixture TLV encodes")
 }
 
@@ -130,14 +130,14 @@ pub fn positive_integer(magnitude: &[u8]) -> Vec<u8> {
         value.push(INTEGER_SIGN_PAD);
     }
     value.extend_from_slice(magnitude);
-    tlv(INTEGER, value)
+    tlv(INTEGER, &value)
 }
 
 /// A SHA-2 `AlgorithmIdentifier` with absent parameters (RFC 5754
 /// sec.2).
 #[must_use]
 pub fn digest_algorithm_identifier(hash: HashAlgorithm) -> Vec<u8> {
-    tlv(SEQUENCE, tlv(OBJECT_IDENTIFIER, hash.oid().as_bytes()))
+    tlv(SEQUENCE, &tlv(OBJECT_IDENTIFIER, hash.oid().as_bytes()))
 }
 
 /// A BIT STRING with no unused bits around `bits`.
@@ -145,7 +145,7 @@ pub fn digest_algorithm_identifier(hash: HashAlgorithm) -> Vec<u8> {
 pub fn bit_string(bits: &[u8]) -> Vec<u8> {
     let mut body = vec![NO_UNUSED_BITS];
     body.extend_from_slice(bits);
-    tlv(BIT_STRING, body)
+    tlv(BIT_STRING, &body)
 }
 
 /// A `Name` holding one common name.
@@ -153,7 +153,7 @@ pub fn bit_string(bits: &[u8]) -> Vec<u8> {
 pub fn name(common_name: &str) -> Vec<u8> {
     let mut attribute = tlv(OBJECT_IDENTIFIER, known::COMMON_NAME.as_bytes());
     attribute.extend_from_slice(&tlv(UTF8_STRING, common_name.as_bytes()));
-    tlv(SEQUENCE, tlv(SET, tlv(SEQUENCE, attribute)))
+    tlv(SEQUENCE, &tlv(SET, &tlv(SEQUENCE, &attribute)))
 }
 
 /// A `Name` holding one relative distinguished name per entry of
@@ -164,9 +164,9 @@ pub fn name_of(attributes: &[(Oid<'_>, u8, &str)]) -> Vec<u8> {
     for (oid, tag, value) in attributes {
         let mut attribute = tlv(OBJECT_IDENTIFIER, oid.as_bytes());
         attribute.extend_from_slice(&tlv(*tag, value.as_bytes()));
-        rdns.extend_from_slice(&tlv(SET, tlv(SEQUENCE, attribute)));
+        rdns.extend_from_slice(&tlv(SET, &tlv(SEQUENCE, &attribute)));
     }
-    tlv(SEQUENCE, rdns)
+    tlv(SEQUENCE, &rdns)
 }
 
 /// A `UTCTime` TLV (RFC 5280 sec.4.1.2.5.1).

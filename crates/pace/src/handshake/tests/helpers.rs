@@ -240,7 +240,7 @@ pub(super) fn terminal_object<T: BerTag>(command: &CommandApdu) -> Vec<u8> {
 pub(super) fn card_answer(tag: u8, value: &[u8]) -> TransportOutcome {
     let body = refineid_ber::tlv(
         TAG_DYNAMIC_AUTH,
-        refineid_ber::tlv(tag, value).expect("encodes"),
+        &refineid_ber::tlv(tag, value).expect("encodes"),
     )
     .expect("encodes");
     TransportOutcome::Response(success_response(body))
@@ -449,7 +449,7 @@ pub(super) fn mutual_auth_transport(
     let t_pcd = aes256_cmac_truncated(k_mac.as_bytes(), &token_for_card);
     let request_payload = refineid_ber::tlv(
         TAG_DYNAMIC_AUTH,
-        refineid_ber::tlv(TAG_AUTH_TOKEN_PCD, t_pcd.as_bytes()).expect("encodes"),
+        &refineid_ber::tlv(TAG_AUTH_TOKEN_PCD, t_pcd.as_bytes()).expect("encodes"),
     )
     .expect("encodes");
     let expected = GeneralAuthenticate {
@@ -464,7 +464,7 @@ pub(super) fn mutual_auth_transport(
     let token = card_token.map_or_else(|| t_picc.as_bytes().to_vec(), |bad| bad.to_vec());
     let response_body = refineid_ber::tlv(
         TAG_DYNAMIC_AUTH,
-        refineid_ber::tlv(TAG_AUTH_TOKEN_PICC, token).expect("encodes"),
+        &refineid_ber::tlv(TAG_AUTH_TOKEN_PICC, &token).expect("encodes"),
     )
     .expect("encodes");
     StepFiveMock {

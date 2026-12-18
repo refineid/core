@@ -21,6 +21,9 @@ pub(super) const OID_SHA1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.
 /// sec.4.2.1).
 pub(super) const SHA1_LEN: usize = crate::digest::SHA1_LEN;
 
+/// Octets of a SHA-256 digest (FIPS 180-4 sec.1).
+pub(super) const SHA256_LEN: usize = crate::digest::SHA256_LEN;
+
 /// DER tags this module writes, and dispatches on when reading.
 /// Reading a tag is a byte comparison rather than a `der::Tag`
 /// match: the byte is what is on the wire, and it does not move when
@@ -192,18 +195,67 @@ pub struct SingleResponse {
     pub next_update: Option<DateTime>,
 }
 
-/// `CertID` -- which certificate a [`SingleResponse`] is about.
+/// Hash algorithm and issuer digests of a `CertID` (RFC 6960 sec.4.1.1).
+///
+/// SHA-1 and SHA-256 digests are length-checked at parse time into fixed
+/// arrays, rejecting malformed known-algorithm entries. Other valid
+/// `OBJECT IDENTIFIER`s representable as [`ObjectIdentifier`] are preserved
+/// with their raw digests as [`Self::Unsupported`] so equality distinguishes
+/// them while matching fails closed.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CertIdHashes {
+    /// `id-sha1` (`1.3.14.3.2.26`), the mandatory RFC 6960 sec.4.3 algorithm.
+    Sha1 {
+        /// SHA-1 of the issuer `Name` DER.
+        issuer_name_hash: [u8; SHA1_LEN],
+        /// SHA-1 of the issuer `subjectPublicKey` value.
+        issuer_key_hash: [u8; SHA1_LEN],
+    },
+    /// `id-sha256` (`2.16.840.1.101.3.4.2.1`).
+    Sha256 {
+        /// SHA-256 of the issuer `Name` DER.
+        issuer_name_hash: [u8; SHA256_LEN],
+        /// SHA-256 of the issuer `subjectPublicKey` value.
+        issuer_key_hash: [u8; SHA256_LEN],
+    },
+    /// Any other valid hash-algorithm `OBJECT IDENTIFIER` not matched here.
+    Unsupported {
+        /// `hashAlgorithm.algorithm` OID.
+        algorithm: ObjectIdentifier,
+        /// `issuerNameHash` octets as encoded.
+        issuer_name_hash: Vec<u8>,
+        /// `issuerKeyHash` octets as encoded.
+        issuer_key_hash: Vec<u8>,
+    },
+}
+
+/// `CertID` -- which certificate a [`SingleResponse`] is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CertId {
-    /// `hashAlgorithm.algorithm` OID body.
-    pub hash_algorithm_oid: Vec<u8>,
-    /// `issuerNameHash`.
-    pub issuer_name_hash: Vec<u8>,
-    /// `issuerKeyHash`.
-    pub issuer_key_hash: Vec<u8>,
+    /// Parsed `hashAlgorithm`, `issuerNameHash`, and `issuerKeyHash`.
+    hashes: CertIdHashes,
     /// `serialNumber` of the certificate this entry is about.
-    pub serial: CertSerial,
+    serial: CertSerial,
+}
+
+impl CertId {
+    /// Construct a `CertId` from fields decoded by `parse_cert_id`.
+    pub(super) const fn new(hashes: CertIdHashes, serial: CertSerial) -> Self {
+        Self { hashes, serial }
+    }
+
+    /// The parsed `hashAlgorithm`, `issuerNameHash`, and `issuerKeyHash`.
+    #[must_use]
+    pub const fn hashes(&self) -> &CertIdHashes {
+        &self.hashes
+    }
+
+    /// `serialNumber` of the certificate this entry is about.
+    #[must_use]
+    pub const fn serial(&self) -> &CertSerial {
+        &self.serial
+    }
 }
 
 /// `CertStatus` CHOICE.

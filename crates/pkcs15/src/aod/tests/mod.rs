@@ -140,22 +140,22 @@ fn attributes(fixture: Fixture) -> Vec<u8> {
         .push_tlv(tag(<BitString as BerTag>::TAG), fixture.flags)
         .expect("encodes");
     fields
-        .push_tlv(tag(ENUMERATED_TAG), [fixture.password_type])
+        .push_tlv(tag(ENUMERATED_TAG), &[fixture.password_type])
         .expect("encodes");
     fields
-        .push_tlv(tag(<Integer as BerTag>::TAG), integer(fixture.min))
+        .push_tlv(tag(<Integer as BerTag>::TAG), &integer(fixture.min))
         .expect("encodes");
     fields
-        .push_tlv(tag(<Integer as BerTag>::TAG), integer(fixture.stored))
+        .push_tlv(tag(<Integer as BerTag>::TAG), &integer(fixture.stored))
         .expect("encodes");
     if let Some(max) = fixture.max {
         fields
-            .push_tlv(tag(<Integer as BerTag>::TAG), integer(max))
+            .push_tlv(tag(<Integer as BerTag>::TAG), &integer(max))
             .expect("encodes");
     }
     if let Some(reference) = fixture.reference {
         fields
-            .push_tlv(tag(PWD_REFERENCE_TAG), integer(reference))
+            .push_tlv(tag(PWD_REFERENCE_TAG), &integer(reference))
             .expect("encodes");
     }
     if let Some(pad) = fixture.pad_char {
@@ -173,12 +173,12 @@ fn object_around(auth_id: u8, protecting_auth_id: Option<u8>, attributes: &[u8])
         .expect("encodes");
     if let Some(protecting) = protecting_auth_id {
         common
-            .push_tlv(tag(<OctetString as BerTag>::TAG), [protecting])
+            .push_tlv(tag(<OctetString as BerTag>::TAG), &[protecting])
             .expect("encodes");
     }
     let mut class = BerEncoder::default();
     class
-        .push_tlv(tag(<OctetString as BerTag>::TAG), [auth_id])
+        .push_tlv(tag(<OctetString as BerTag>::TAG), &[auth_id])
         .expect("encodes");
     let mut typed = BerEncoder::default();
     typed
@@ -186,17 +186,17 @@ fn object_around(auth_id: u8, protecting_auth_id: Option<u8>, attributes: &[u8])
         .expect("encodes");
     let mut object = BerEncoder::default();
     object
-        .push_tlv(tag(<Sequence as BerTag>::TAG), common.finish())
+        .push_tlv(tag(<Sequence as BerTag>::TAG), &common.finish())
         .expect("encodes");
     object
-        .push_tlv(tag(<Sequence as BerTag>::TAG), class.finish())
+        .push_tlv(tag(<Sequence as BerTag>::TAG), &class.finish())
         .expect("encodes");
     object
-        .push_tlv(tag(TYPE_ATTRIBUTES_TAG), typed.finish())
+        .push_tlv(tag(TYPE_ATTRIBUTES_TAG), &typed.finish())
         .expect("encodes");
     let mut outer = BerEncoder::default();
     outer
-        .push_tlv(tag(<Sequence as BerTag>::TAG), object.finish())
+        .push_tlv(tag(<Sequence as BerTag>::TAG), &object.finish())
         .expect("encodes");
     outer.finish()
 }

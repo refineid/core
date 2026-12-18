@@ -191,7 +191,7 @@ fn an_issuer_with_name_constraints_is_not_used() {
     extensions.push(extension(
         crate::oids::NAME_CONSTRAINTS,
         true,
-        &tlv(SEQUENCE, []),
+        &tlv(SEQUENCE, &[]),
     ));
     let chain = chain_with(ENDS, ENDS, extensions);
     let verdict = judge(
@@ -211,15 +211,11 @@ fn a_path_length_constraint_is_honoured() {
         ENDS,
         ENDS,
         vec![
-            extension(
-                known::BASIC_CONSTRAINTS,
-                true,
-                &tlv(SEQUENCE, {
-                    let mut body = tlv(BOOLEAN, [DER_TRUE]);
-                    body.extend_from_slice(&tlv(INTEGER, [PATH_LEN_ZERO]));
-                    body
-                }),
-            ),
+            extension(known::BASIC_CONSTRAINTS, true, &{
+                let mut body = tlv(BOOLEAN, &[DER_TRUE]);
+                body.extend_from_slice(&tlv(INTEGER, &[PATH_LEN_ZERO]));
+                tlv(SEQUENCE, &body)
+            }),
             key_usage(KEY_USAGE_CA_UNUSED, KEY_USAGE_CA),
         ],
     );

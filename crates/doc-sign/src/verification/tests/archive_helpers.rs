@@ -273,8 +273,8 @@ pub(super) fn archived_pdf(
     }
     let archive_attribute = if fault == ArchiveFault::TwoValues {
         let mut body = tlv(OBJECT_IDENTIFIER, known::ARCHIVE_TIME_STAMP_V3.as_bytes());
-        body.extend_from_slice(&tlv(crate::testkit::SET, [token.clone(), token].concat()));
-        tlv(SEQUENCE, body)
+        body.extend_from_slice(&tlv(crate::testkit::SET, &[token.clone(), token].concat()));
+        tlv(SEQUENCE, &body)
     } else {
         attribute(known::ARCHIVE_TIME_STAMP_V3, &token)
     };

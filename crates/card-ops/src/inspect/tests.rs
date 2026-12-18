@@ -86,9 +86,9 @@ fn encode_token_info(serial: &[u8]) -> Vec<u8> {
     let int_tag = u8::try_from(Integer::TAG).expect("int tag");
     let oct_tag = u8::try_from(OctetString::TAG).expect("oct tag");
     let seq_tag = u8::try_from(Sequence::TAG).expect("seq tag");
-    inner.push_tlv(int_tag, [TOKEN_VERSION]).expect("version");
+    inner.push_tlv(int_tag, &[TOKEN_VERSION]).expect("version");
     inner.push_tlv(oct_tag, serial).expect("serial");
-    refineid_ber::tlv(seq_tag, inner.finish()).expect("seq")
+    refineid_ber::tlv(seq_tag, &inner.finish()).expect("seq")
 }
 
 fn encode_card_access() -> Vec<u8> {
@@ -101,13 +101,13 @@ fn encode_card_access() -> Vec<u8> {
         .push_tlv(oid_tag, PACE_ECDH_GM_AES_256_OID.as_bytes())
         .expect("oid");
     fields
-        .push_tlv(int_tag, [PACE_INFO_VERSION_TWO])
+        .push_tlv(int_tag, &[PACE_INFO_VERSION_TWO])
         .expect("version");
     fields
-        .push_tlv(int_tag, [PaceDomain::NistP384.parameter_id()])
+        .push_tlv(int_tag, &[PaceDomain::NistP384.parameter_id()])
         .expect("domain");
-    let info = refineid_ber::tlv(seq_tag, fields.finish()).expect("info");
-    refineid_ber::tlv(set_tag, info).expect("set")
+    let info = refineid_ber::tlv(seq_tag, &fields.finish()).expect("info");
+    refineid_ber::tlv(set_tag, &info).expect("set")
 }
 
 fn test_auth_cert() -> Vec<u8> {
@@ -315,7 +315,7 @@ fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
     let atr = contactless_lookup_atr(&backend, None)
         .expect("lookup atr")
         .expect("some atr");
-    assert_eq!(atr, CONTACTLESS_ATR);
+    assert_eq!(atr.to_wire_bytes(), CONTACTLESS_ATR);
 
     let can = Can::reconstruct(UnvalidatedCan::from_owned_text(TEST_CAN_STR.to_owned()))
         .expect("valid can");

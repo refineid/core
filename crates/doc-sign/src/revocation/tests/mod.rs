@@ -26,7 +26,8 @@ fn verified_for_test(resp: OcspResponse<'_>) -> VerifiedOcspResponse<'_> {
     VerifiedOcspResponse::from_unverified_basic_for_test(
         basic,
         &issuer_name(),
-        vec![FIXTURE_KEY_HASH_OCTET; crate::digest::SHA1_LEN],
+        [FIXTURE_KEY_HASH_OCTET; crate::digest::SHA1_LEN],
+        [FIXTURE_KEY_HASH_OCTET; crate::digest::SHA256_LEN],
     )
 }
 

@@ -3,13 +3,12 @@
 
 //! OCSP response authentication and delegated-responder authorization.
 
-use refineid_cms::oid::known;
 use refineid_cms::x509::{Certificate, DateTime, PathExtensionError, path_extension_profile};
 
 use crate::x509_ext::CertificateExt as _;
 
 use super::response::BasicOcspResponse;
-use super::types::{CertId, OID_SHA1, SingleResponse};
+use super::types::{CertId, CertIdHashes, SHA1_LEN, SHA256_LEN, SingleResponse};
 
 /// Why an OCSP response signer could not be authenticated and
 /// authorized for the certificate issuer.
@@ -71,46 +70,16 @@ pub struct VerifiedOcspResponse<'a> {
 
 /// An issuer's `CertID` hashes (RFC 6960 sec.4.1.1) under SHA-1 and
 /// SHA-256.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct IssuerHashes {
     /// SHA-1 of the issuer's `Name` DER.
-    sha1_name: Vec<u8>,
+    sha1_name: [u8; SHA1_LEN],
     /// SHA-1 of the issuer's `subjectPublicKey` value.
-    sha1_key: Vec<u8>,
+    sha1_key: [u8; SHA1_LEN],
     /// SHA-256 of the issuer's `Name` DER.
-    sha256_name: Vec<u8>,
+    sha256_name: [u8; SHA256_LEN],
     /// SHA-256 of the issuer's `subjectPublicKey` value.
-    sha256_key: Vec<u8>,
-}
-
-/// A `CertID.hashAlgorithm` this crate matches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CertIdHash {
-    /// SHA-1, the algorithm RFC 6960 requests carry.
-    Sha1,
-    /// SHA-256.
-    Sha256,
-}
-
-impl CertIdHash {
-    /// The algorithm the `CertID.hashAlgorithm` OID body names.
-    fn from_oid(oid: &[u8]) -> Option<Self> {
-        if oid == OID_SHA1.as_bytes() {
-            Some(Self::Sha1)
-        } else if oid == known::SHA256.as_bytes() {
-            Some(Self::Sha256)
-        } else {
-            None
-        }
-    }
-
-    /// The digest of `input` under this algorithm.
-    fn digest(self, input: &[u8]) -> Vec<u8> {
-        match self {
-            Self::Sha1 => crate::digest::Sha1::of(input).into_bytes().to_vec(),
-            Self::Sha256 => crate::digest::Sha256::of(input).as_bytes().to_vec(),
-        }
-    }
+    sha256_key: [u8; SHA256_LEN],
 }
 
 impl IssuerHashes {
@@ -119,18 +88,10 @@ impl IssuerHashes {
         let name = issuer.subject.as_der();
         let key = issuer.spki.subject_public_key_bits();
         Self {
-            sha1_name: CertIdHash::Sha1.digest(name),
-            sha1_key: CertIdHash::Sha1.digest(key),
-            sha256_name: CertIdHash::Sha256.digest(name),
-            sha256_key: CertIdHash::Sha256.digest(key),
-        }
-    }
-
-    /// The name and key hashes under `algorithm`.
-    fn under(&self, algorithm: CertIdHash) -> (&[u8], &[u8]) {
-        match algorithm {
-            CertIdHash::Sha1 => (&self.sha1_name, &self.sha1_key),
-            CertIdHash::Sha256 => (&self.sha256_name, &self.sha256_key),
+            sha1_name: crate::digest::Sha1::of(name).into_bytes(),
+            sha1_key: crate::digest::Sha1::of(key).into_bytes(),
+            sha256_name: *crate::digest::Sha256::of(name).as_bytes(),
+            sha256_key: *crate::digest::Sha256::of(key).as_bytes(),
         }
     }
 
@@ -139,14 +100,27 @@ impl IssuerHashes {
     /// key hashes equal the issuer's, the certificate's own issuer
     /// hashes to the same name, and the serials match.
     pub(super) fn matches(&self, cert_id: &CertId, certificate: Certificate<'_>) -> bool {
-        let Some(algorithm) = CertIdHash::from_oid(&cert_id.hash_algorithm_oid) else {
-            return false;
+        let issuer_matches = match cert_id.hashes() {
+            CertIdHashes::Sha1 {
+                issuer_name_hash,
+                issuer_key_hash,
+            } => {
+                crate::digest::Sha1::of(certificate.issuer.as_der()).into_bytes() == self.sha1_name
+                    && *issuer_name_hash == self.sha1_name
+                    && *issuer_key_hash == self.sha1_key
+            }
+            CertIdHashes::Sha256 {
+                issuer_name_hash,
+                issuer_key_hash,
+            } => {
+                *crate::digest::Sha256::of(certificate.issuer.as_der()).as_bytes()
+                    == self.sha256_name
+                    && *issuer_name_hash == self.sha256_name
+                    && *issuer_key_hash == self.sha256_key
+            }
+            CertIdHashes::Unsupported { .. } => false,
         };
-        let (name, key) = self.under(algorithm);
-        algorithm.digest(certificate.issuer.as_der()) == name
-            && cert_id.issuer_name_hash == name
-            && cert_id.issuer_key_hash == key
-            && cert_id.serial == certificate.serial()
+        issuer_matches && cert_id.serial() == &certificate.serial()
     }
 }
 
@@ -293,15 +267,16 @@ impl<'a> VerifiedOcspResponse<'a> {
     pub(crate) fn from_unverified_basic_for_test(
         basic: BasicOcspResponse<'a>,
         issuer_name: &[u8],
-        issuer_sha1_key: Vec<u8>,
+        issuer_sha1_key: [u8; SHA1_LEN],
+        issuer_sha256_key: [u8; SHA256_LEN],
     ) -> Self {
         Self {
             basic,
             issuer: IssuerHashes {
-                sha1_name: CertIdHash::Sha1.digest(issuer_name),
+                sha1_name: crate::digest::Sha1::of(issuer_name).into_bytes(),
                 sha1_key: issuer_sha1_key,
-                sha256_name: CertIdHash::Sha256.digest(issuer_name),
-                sha256_key: Vec::new(),
+                sha256_name: *crate::digest::Sha256::of(issuer_name).as_bytes(),
+                sha256_key: issuer_sha256_key,
             },
         }
     }

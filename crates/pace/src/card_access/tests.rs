@@ -31,17 +31,17 @@ pub(crate) fn pace_info(protocol: &[u8], version: u8, parameter_id: Option<u8>) 
     let mut fields = BerEncoder::default();
     fields.push_tlv(tag(Oid::TAG), protocol).expect("encodes");
     fields
-        .push_tlv(tag(Integer::TAG), [version])
+        .push_tlv(tag(Integer::TAG), &[version])
         .expect("encodes");
     if let Some(id) = parameter_id {
-        fields.push_tlv(tag(Integer::TAG), [id]).expect("encodes");
+        fields.push_tlv(tag(Integer::TAG), &[id]).expect("encodes");
     }
-    refineid_ber::tlv(tag(Sequence::TAG), fields.finish()).expect("encodes")
+    refineid_ber::tlv(tag(Sequence::TAG), &fields.finish()).expect("encodes")
 }
 
 /// EF.CardAccess: the SET of the given `SecurityInfo` encodings.
 pub(crate) fn card_access_file(infos: &[Vec<u8>]) -> Vec<u8> {
-    refineid_ber::tlv(tag(Set::TAG), infos.concat()).expect("encodes")
+    refineid_ber::tlv(tag(Set::TAG), &infos.concat()).expect("encodes")
 }
 
 /// The organizational card's EF.CardAccess: generic and integrated
@@ -191,19 +191,19 @@ fn trailing_bytes_after_the_set_are_refused() {
 
 #[test]
 fn another_outer_tag_is_refused() {
-    let sequence = refineid_ber::tlv(tag(Sequence::TAG), citizen_card_access()).expect("encodes");
+    let sequence = refineid_ber::tlv(tag(Sequence::TAG), &citizen_card_access()).expect("encodes");
     assert_eq!(parse(sequence), Err(CardAccessError::NotSecurityInfos));
     assert_eq!(parse(Vec::new()), Err(CardAccessError::NotSecurityInfos));
 }
 
 #[test]
 fn a_security_info_that_is_not_a_sequence_is_refused() {
-    let oid = refineid_ber::tlv(tag(Oid::TAG), PACE_ECDH_GM_AES_256_OID).expect("encodes");
+    let oid = refineid_ber::tlv(tag(Oid::TAG), &PACE_ECDH_GM_AES_256_OID).expect("encodes");
     assert_eq!(
         parse(card_access_file(&[oid])),
         Err(CardAccessError::MalformedSecurityInfo)
     );
-    let empty = refineid_ber::tlv(tag(Sequence::TAG), []).expect("encodes");
+    let empty = refineid_ber::tlv(tag(Sequence::TAG), &[]).expect("encodes");
     assert_eq!(
         parse(card_access_file(&[empty])),
         Err(CardAccessError::MalformedSecurityInfo)
@@ -214,7 +214,7 @@ fn a_security_info_that_is_not_a_sequence_is_refused() {
 fn a_pace_info_without_a_version_or_with_extra_fields_is_refused() {
     let protocol_only = refineid_ber::tlv(
         tag(Sequence::TAG),
-        refineid_ber::tlv(tag(Oid::TAG), PACE_ECDH_GM_AES_256_OID).expect("encodes"),
+        &refineid_ber::tlv(tag(Oid::TAG), &PACE_ECDH_GM_AES_256_OID).expect("encodes"),
     )
     .expect("encodes");
     assert_eq!(
@@ -224,18 +224,18 @@ fn a_pace_info_without_a_version_or_with_extra_fields_is_refused() {
 
     let mut extra = BerEncoder::default();
     extra
-        .push_tlv(tag(Oid::TAG), PACE_ECDH_GM_AES_256_OID)
+        .push_tlv(tag(Oid::TAG), &PACE_ECDH_GM_AES_256_OID)
         .expect("encodes");
     extra
-        .push_tlv(tag(Integer::TAG), [PACE_INFO_VERSION])
+        .push_tlv(tag(Integer::TAG), &[PACE_INFO_VERSION])
         .expect("encodes");
     extra
-        .push_tlv(tag(Integer::TAG), [PaceDomain::NistP384.parameter_id()])
+        .push_tlv(tag(Integer::TAG), &[PaceDomain::NistP384.parameter_id()])
         .expect("encodes");
     extra
-        .push_tlv(tag(Integer::TAG), [PACE_INFO_VERSION])
+        .push_tlv(tag(Integer::TAG), &[PACE_INFO_VERSION])
         .expect("encodes");
-    let extra = refineid_ber::tlv(tag(Sequence::TAG), extra.finish()).expect("encodes");
+    let extra = refineid_ber::tlv(tag(Sequence::TAG), &extra.finish()).expect("encodes");
     assert_eq!(
         parse(card_access_file(&[extra])),
         Err(CardAccessError::MalformedPaceInfo)
@@ -246,12 +246,12 @@ fn a_pace_info_without_a_version_or_with_extra_fields_is_refused() {
 fn a_non_minimal_integer_is_refused() {
     let mut fields = BerEncoder::default();
     fields
-        .push_tlv(tag(Oid::TAG), PACE_ECDH_GM_AES_256_OID)
+        .push_tlv(tag(Oid::TAG), &PACE_ECDH_GM_AES_256_OID)
         .expect("encodes");
     fields
-        .push_tlv(tag(Integer::TAG), [INTEGER_PAD_OCTET, PACE_INFO_VERSION])
+        .push_tlv(tag(Integer::TAG), &[INTEGER_PAD_OCTET, PACE_INFO_VERSION])
         .expect("encodes");
-    let info = refineid_ber::tlv(tag(Sequence::TAG), fields.finish()).expect("encodes");
+    let info = refineid_ber::tlv(tag(Sequence::TAG), &fields.finish()).expect("encodes");
     assert_eq!(
         parse(card_access_file(&[info])),
         Err(CardAccessError::MalformedPaceInfo)
@@ -262,15 +262,15 @@ fn a_non_minimal_integer_is_refused() {
 fn a_non_minimal_negative_integer_is_refused() {
     let mut fields = BerEncoder::default();
     fields
-        .push_tlv(tag(Oid::TAG), PACE_ECDH_GM_AES_256_OID)
+        .push_tlv(tag(Oid::TAG), &PACE_ECDH_GM_AES_256_OID)
         .expect("encodes");
     fields
         .push_tlv(
             tag(Integer::TAG),
-            [INTEGER_SIGN_EXTENSION_OCTET, INTEGER_SIGN_BIT],
+            &[INTEGER_SIGN_EXTENSION_OCTET, INTEGER_SIGN_BIT],
         )
         .expect("encodes");
-    let info = refineid_ber::tlv(tag(Sequence::TAG), fields.finish()).expect("encodes");
+    let info = refineid_ber::tlv(tag(Sequence::TAG), &fields.finish()).expect("encodes");
     assert_eq!(
         parse(card_access_file(&[info])),
         Err(CardAccessError::MalformedPaceInfo)
@@ -281,15 +281,15 @@ fn a_non_minimal_negative_integer_is_refused() {
 fn a_padded_large_parameter_id_names_no_domain() {
     let mut fields = BerEncoder::default();
     fields
-        .push_tlv(tag(Oid::TAG), PACE_ECDH_GM_AES_256_OID)
+        .push_tlv(tag(Oid::TAG), &PACE_ECDH_GM_AES_256_OID)
         .expect("encodes");
     fields
-        .push_tlv(tag(Integer::TAG), [PACE_INFO_VERSION])
+        .push_tlv(tag(Integer::TAG), &[PACE_INFO_VERSION])
         .expect("encodes");
     fields
-        .push_tlv(tag(Integer::TAG), [INTEGER_PAD_OCTET, INTEGER_SIGN_BIT])
+        .push_tlv(tag(Integer::TAG), &[INTEGER_PAD_OCTET, INTEGER_SIGN_BIT])
         .expect("encodes");
-    let info = refineid_ber::tlv(tag(Sequence::TAG), fields.finish()).expect("encodes");
+    let info = refineid_ber::tlv(tag(Sequence::TAG), &fields.finish()).expect("encodes");
     let access = parse(card_access_file(&[info])).expect("parses");
     assert!(access.pace_infos().is_empty());
 }

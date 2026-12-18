@@ -37,38 +37,38 @@ fn reencoded_semantically_equal_dn_links_to_signing_ca() {
     let ca_tbs = {
         let mut tbs = testkit::tlv(
             testkit::CONTEXT_0,
-            testkit::tlv(testkit::INTEGER, [testkit::X509_VERSION_3]),
+            &testkit::tlv(testkit::INTEGER, &[testkit::X509_VERSION_3]),
         );
         tbs.extend_from_slice(&testkit::positive_integer(&[SERIAL_CA]));
         tbs.extend_from_slice(&ca_key.algorithm_identifier());
         tbs.extend_from_slice(&ca_subject_utf8);
         let mut validity = testkit::utc_time(testkit::day(FIRST_DAY));
         validity.extend_from_slice(&testkit::utc_time(testkit::day(LAST_DAY)));
-        tbs.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, validity));
+        tbs.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, &validity));
         tbs.extend_from_slice(&ca_subject_utf8);
         tbs.extend_from_slice(&ca_key.spki());
         tbs.extend_from_slice(&testkit::tlv(
             testkit::CONTEXT_3,
-            testkit::tlv(testkit::SEQUENCE, testkit::ca_extensions().concat()),
+            &testkit::tlv(testkit::SEQUENCE, &testkit::ca_extensions().concat()),
         ));
-        testkit::tlv(testkit::SEQUENCE, tbs)
+        testkit::tlv(testkit::SEQUENCE, &tbs)
     };
     let ca = OwnedCert::from_der(&testkit::signed(&ca_tbs, &ca_key)).expect("valid CA");
 
     let leaf_tbs = {
         let mut tbs = testkit::tlv(
             testkit::CONTEXT_0,
-            testkit::tlv(testkit::INTEGER, [testkit::X509_VERSION_3]),
+            &testkit::tlv(testkit::INTEGER, &[testkit::X509_VERSION_3]),
         );
         tbs.extend_from_slice(&testkit::positive_integer(&[SERIAL_LEAF]));
         tbs.extend_from_slice(&ca_key.algorithm_identifier());
         tbs.extend_from_slice(&leaf_issuer_printable);
         let mut validity = testkit::utc_time(testkit::day(FIRST_DAY));
         validity.extend_from_slice(&testkit::utc_time(testkit::day(LAST_DAY)));
-        tbs.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, validity));
+        tbs.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, &validity));
         tbs.extend_from_slice(&testkit::name("Leaf Subject"));
         tbs.extend_from_slice(&leaf_key.spki());
-        testkit::tlv(testkit::SEQUENCE, tbs)
+        testkit::tlv(testkit::SEQUENCE, &tbs)
     };
     let leaf = OwnedCert::from_der(&testkit::signed(&leaf_tbs, &ca_key)).expect("valid leaf");
 

@@ -78,12 +78,12 @@ fn encode_token_info() -> Vec<u8> {
     let oct_tag = u8::try_from(OctetString::TAG).expect("universal tag fits in u8");
     let seq_tag = u8::try_from(Sequence::TAG).expect("universal tag fits in u8");
     inner
-        .push_tlv(int_tag, [TOKEN_INFO_VERSION])
+        .push_tlv(int_tag, &[TOKEN_INFO_VERSION])
         .expect("version");
     inner
         .push_tlv(oct_tag, TEST_TOKEN_SERIAL_BYTES)
         .expect("serial");
-    refineid_ber::tlv(seq_tag, inner.finish()).expect("sequence")
+    refineid_ber::tlv(seq_tag, &inner.finish()).expect("sequence")
 }
 
 fn encode_card_access() -> Vec<u8> {
@@ -96,13 +96,13 @@ fn encode_card_access() -> Vec<u8> {
         .push_tlv(oid_tag, PACE_ECDH_GM_AES_256_OID.as_bytes())
         .expect("oid");
     fields
-        .push_tlv(int_tag, [PACE_INFO_VERSION_TWO])
+        .push_tlv(int_tag, &[PACE_INFO_VERSION_TWO])
         .expect("version");
     fields
-        .push_tlv(int_tag, [PaceDomain::NistP384.parameter_id()])
+        .push_tlv(int_tag, &[PaceDomain::NistP384.parameter_id()])
         .expect("domain");
-    let info = refineid_ber::tlv(seq_tag, fields.finish()).expect("info");
-    refineid_ber::tlv(set_tag, info).expect("set")
+    let info = refineid_ber::tlv(seq_tag, &fields.finish()).expect("info");
+    refineid_ber::tlv(set_tag, &info).expect("set")
 }
 
 impl CardTransport for MockTransport {

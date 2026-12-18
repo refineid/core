@@ -126,15 +126,15 @@ fn rejects_malformed_pad_char_and_malformed_pwd_flags() {
         .push_tlv(tag(<BitString as BerTag>::TAG), bad_flags_slice)
         .expect("encodes");
     fields
-        .push_tlv(tag(ENUMERATED_TAG), [PASSWORD_TYPE_ASCII_NUMERIC])
+        .push_tlv(tag(ENUMERATED_TAG), &[PASSWORD_TYPE_ASCII_NUMERIC])
         .expect("encodes");
     fields
-        .push_tlv(tag(<Integer as BerTag>::TAG), integer(CITIZEN_PIN1_MIN))
+        .push_tlv(tag(<Integer as BerTag>::TAG), &integer(CITIZEN_PIN1_MIN))
         .expect("encodes");
     fields
         .push_tlv(
             tag(<Integer as BerTag>::TAG),
-            integer(CITIZEN_STORED_LENGTH),
+            &integer(CITIZEN_STORED_LENGTH),
         )
         .expect("encodes");
     assert_eq!(
@@ -220,7 +220,7 @@ fn objects_of_other_kinds_and_other_length_units_are_not_kept() {
     other
         .push_tlv(
             OTHER_AUTHENTICATION_KIND_TAG,
-            attributes(Fixture::citizen(CITIZEN_PIN1_REFERENCE, CITIZEN_PIN1_MIN)),
+            &attributes(Fixture::citizen(CITIZEN_PIN1_REFERENCE, CITIZEN_PIN1_MIN)),
         )
         .expect("encodes");
     bytes.extend(other.finish());
@@ -253,19 +253,19 @@ fn a_length_above_one_octet_is_not_kept() {
     fields
         .push_tlv(
             tag(<BitString as BerTag>::TAG),
-            [FLAGS_UNUSED_BITS, FLAGS_OCTET],
+            &[FLAGS_UNUSED_BITS, FLAGS_OCTET],
         )
         .expect("encodes");
     fields
-        .push_tlv(tag(ENUMERATED_TAG), [PASSWORD_TYPE_ASCII_NUMERIC])
+        .push_tlv(tag(ENUMERATED_TAG), &[PASSWORD_TYPE_ASCII_NUMERIC])
         .expect("encodes");
     fields
-        .push_tlv(tag(<Integer as BerTag>::TAG), integer(CITIZEN_PIN1_MIN))
+        .push_tlv(tag(<Integer as BerTag>::TAG), &integer(CITIZEN_PIN1_MIN))
         .expect("encodes");
     fields
         .push_tlv(
             tag(<Integer as BerTag>::TAG),
-            TWO_OCTET_LENGTH.to_be_bytes(),
+            &TWO_OCTET_LENGTH.to_be_bytes(),
         )
         .expect("encodes");
     let objects =
@@ -280,14 +280,14 @@ fn a_password_object_missing_a_mandatory_element_rejects_the_file() {
     fields
         .push_tlv(
             tag(<BitString as BerTag>::TAG),
-            [FLAGS_UNUSED_BITS, FLAGS_OCTET],
+            &[FLAGS_UNUSED_BITS, FLAGS_OCTET],
         )
         .expect("encodes");
     fields
-        .push_tlv(tag(ENUMERATED_TAG), [PASSWORD_TYPE_ASCII_NUMERIC])
+        .push_tlv(tag(ENUMERATED_TAG), &[PASSWORD_TYPE_ASCII_NUMERIC])
         .expect("encodes");
     fields
-        .push_tlv(tag(<Integer as BerTag>::TAG), integer(CITIZEN_PIN1_MIN))
+        .push_tlv(tag(<Integer as BerTag>::TAG), &integer(CITIZEN_PIN1_MIN))
         .expect("encodes");
     assert_eq!(
         AuthenticationObjects::parse(&object_around(AUTH_ID_PIN1, None, &fields.finish())),

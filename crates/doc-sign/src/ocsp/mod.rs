@@ -37,8 +37,8 @@ pub use request::{
 };
 pub use response::{BasicOcspResponse, OcspResponse, OwnedOcspResponse};
 pub use types::{
-    CertId, CertStatus, OcspResponseStatus, ResponderId, ResponderKeyHash, ResponseNonce,
-    SingleResponse,
+    CertId, CertIdHashes, CertStatus, OcspResponseStatus, ResponderId, ResponderKeyHash,
+    ResponseNonce, SingleResponse,
 };
 pub use verify::{OcspVerifyError, VerifiedOcspResponse};
 

@@ -146,7 +146,7 @@ fn the_outer_algorithm_must_equal_the_tbs_one() {
     let mut body = tbs.clone();
     body.extend_from_slice(&other.algorithm_identifier());
     body.extend_from_slice(&testkit::bit_string(&key.sign(&tbs)));
-    let der = testkit::tlv(testkit::SEQUENCE, body);
+    let der = testkit::tlv(testkit::SEQUENCE, &body);
     assert_eq!(
         OwnedCrl::from_der(&der).map(|_list| ()),
         Err(CrlError::Malformed(X509Error::UnexpectedStructure(
@@ -174,8 +174,8 @@ fn trailing_fields_and_duplicate_extensions_are_refused() {
     let mut outer = tbs;
     outer.extend_from_slice(&key.algorithm_identifier());
     outer.extend_from_slice(&testkit::bit_string(&[1_u8]));
-    outer.extend_from_slice(&testkit::tlv(testkit::NULL, []));
-    let trailing_der = testkit::tlv(testkit::SEQUENCE, outer);
+    outer.extend_from_slice(&testkit::tlv(testkit::NULL, &[]));
+    let trailing_der = testkit::tlv(testkit::SEQUENCE, &outer);
     assert_eq!(
         OwnedCrl::from_der(&trailing_der).map(|_list| ()),
         Err(CrlError::Malformed(X509Error::UnexpectedStructure(
@@ -189,19 +189,19 @@ fn trailing_fields_and_duplicate_extensions_are_refused() {
         false,
         &testkit::positive_integer(&[testkit::TOKEN_SERIAL]),
     );
-    let mut dup_crl_ext_tbs = testkit::tlv(testkit::INTEGER, [testkit::CRL_VERSION_2]);
+    let mut dup_crl_ext_tbs = testkit::tlv(testkit::INTEGER, &[testkit::CRL_VERSION_2]);
     dup_crl_ext_tbs.extend_from_slice(&key.algorithm_identifier());
     dup_crl_ext_tbs.extend_from_slice(&testkit::name(CA));
     dup_crl_ext_tbs.extend_from_slice(&testkit::utc_time(testkit::day(THIS_UPDATE)));
     dup_crl_ext_tbs.extend_from_slice(&testkit::utc_time(testkit::day(NEXT_UPDATE)));
     dup_crl_ext_tbs.extend_from_slice(&testkit::tlv(
         testkit::CONTEXT_0,
-        testkit::tlv(
+        &testkit::tlv(
             testkit::SEQUENCE,
-            [crl_num.as_slice(), crl_num.as_slice()].concat(),
+            &[crl_num.as_slice(), crl_num.as_slice()].concat(),
         ),
     ));
-    let dup_crl_ext_der = testkit::signed(&testkit::tlv(testkit::SEQUENCE, dup_crl_ext_tbs), &key);
+    let dup_crl_ext_der = testkit::signed(&testkit::tlv(testkit::SEQUENCE, &dup_crl_ext_tbs), &key);
     assert_eq!(
         OwnedCrl::from_der(&dup_crl_ext_der).map(|_list| ()),
         Err(CrlError::Malformed(X509Error::UnexpectedStructure(
@@ -215,25 +215,25 @@ fn trailing_fields_and_duplicate_extensions_are_refused() {
         false,
         &testkit::tlv(
             testkit::ENUMERATED,
-            [super::CrlReason::KeyCompromise.code()],
+            &[super::CrlReason::KeyCompromise.code()],
         ),
     );
     let mut entry = testkit::positive_integer(&[REVOKED_SERIAL]);
     entry.extend_from_slice(&testkit::utc_time(testkit::day(THIS_UPDATE)));
     entry.extend_from_slice(&testkit::tlv(
         testkit::SEQUENCE,
-        [reason_ext.as_slice(), reason_ext.as_slice()].concat(),
+        &[reason_ext.as_slice(), reason_ext.as_slice()].concat(),
     ));
-    let mut dup_entry_tbs = testkit::tlv(testkit::INTEGER, [testkit::CRL_VERSION_2]);
+    let mut dup_entry_tbs = testkit::tlv(testkit::INTEGER, &[testkit::CRL_VERSION_2]);
     dup_entry_tbs.extend_from_slice(&key.algorithm_identifier());
     dup_entry_tbs.extend_from_slice(&testkit::name(CA));
     dup_entry_tbs.extend_from_slice(&testkit::utc_time(testkit::day(THIS_UPDATE)));
     dup_entry_tbs.extend_from_slice(&testkit::utc_time(testkit::day(NEXT_UPDATE)));
     dup_entry_tbs.extend_from_slice(&testkit::tlv(
         testkit::SEQUENCE,
-        testkit::tlv(testkit::SEQUENCE, entry),
+        &testkit::tlv(testkit::SEQUENCE, &entry),
     ));
-    let dup_entry_der = testkit::signed(&testkit::tlv(testkit::SEQUENCE, dup_entry_tbs), &key);
+    let dup_entry_der = testkit::signed(&testkit::tlv(testkit::SEQUENCE, &dup_entry_tbs), &key);
     assert_eq!(
         OwnedCrl::from_der(&dup_entry_der).map(|_list| ()),
         Err(CrlError::Malformed(X509Error::UnexpectedStructure(

@@ -61,6 +61,7 @@ use core::time::Duration;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
+use refineid_cms::x509::{OwnedCert, X509Error};
 use refineid_remote::{DisplayText, SignatureRequest};
 
 use crate::ck::{
@@ -95,23 +96,32 @@ pub const REMOTE_WAKE_MEMO: Duration = Duration::from_secs(5);
 /// card.
 pub const REMOTE_WAKE_QUIET: Duration = Duration::from_secs(30);
 
-/// The authentication certificate of the card the phone serves: one
-/// whose fingerprint the phone confirmed on a session (RAPP v26.11.8
-/// section 8.4 item 2).
+/// The authentication certificate of the card the phone serves: DER-validated
+/// here, and confirmed by fingerprint on a session by the host source
+/// (RAPP v26.11.8 section 8.4 item 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionCertificate(Vec<u8>);
+pub struct SessionCertificate(OwnedCert);
 
 impl SessionCertificate {
-    /// The certificate's DER, confirmed by fingerprint on a session.
+    /// Validate `der` as an X.509 certificate confirmed by fingerprint on a
+    /// session.
+    ///
+    /// # Errors
+    /// [`X509Error`] when `der` does not decode as an X.509 certificate.
+    pub fn new(der: &[u8]) -> Result<Self, X509Error> {
+        OwnedCert::from_der(der).map(Self)
+    }
+
+    /// The validated certificate.
     #[must_use]
-    pub const fn new(der: Vec<u8>) -> Self {
-        Self(der)
+    pub const fn certificate(&self) -> &OwnedCert {
+        &self.0
     }
 
     /// The certificate's DER.
     #[must_use]
     pub fn as_der(&self) -> &[u8] {
-        &self.0
+        self.0.as_der()
     }
 }
 

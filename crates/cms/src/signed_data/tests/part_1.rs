@@ -125,7 +125,7 @@ fn rejects_empty_input() {
 #[test]
 fn rejects_unknown_wrapper_tag() {
     // A leading INTEGER tag is not a SEQUENCE.
-    let input = tlv(tag_byte::<Integer>(), [0_u8]);
+    let input = tlv(tag_byte::<Integer>(), &[0_u8]);
     assert!(matches!(
         SignedData::parse(&input),
         Err(CmsError::UnexpectedStructure("unknown wrapper tag"))
@@ -178,14 +178,14 @@ fn accepts_detached_encap_content_info() {
     // openssl interop test.
     let encap = tlv(
         tag_byte::<Sequence>(),
-        tlv(tag_byte::<BerOid>(), FIXTURE_ECONTENT_TYPE.as_bytes()),
+        &tlv(tag_byte::<BerOid>(), FIXTURE_ECONTENT_TYPE.as_bytes()),
     );
-    let mut body = tlv(tag_byte::<Integer>(), SIGNED_DATA_VERSION_V3);
+    let mut body = tlv(tag_byte::<Integer>(), &SIGNED_DATA_VERSION_V3);
     body.extend_from_slice(&tlv(
         tag_byte::<Set>(),
-        tlv(
+        &tlv(
             tag_byte::<Sequence>(),
-            tlv(tag_byte::<BerOid>(), known::SHA256.as_bytes()),
+            &tlv(tag_byte::<BerOid>(), known::SHA256.as_bytes()),
         ),
     ));
     body.extend_from_slice(&encap);
@@ -242,7 +242,7 @@ fn signed_attributes_require_unique_content_type_and_message_digest() {
     // never hash anything.
     let message_digest = attribute(
         known::MESSAGE_DIGEST,
-        &tlv(tag_byte::<OctetString>(), [1_u8]),
+        &tlv(tag_byte::<OctetString>(), &[1_u8]),
     );
 
     let mut valid = message_digest.clone();
@@ -261,7 +261,7 @@ fn signed_attributes_require_unique_content_type_and_message_digest() {
     const SECOND_STANDIN_DIGEST_BYTE: u8 = 2;
     let other_digest = attribute(
         known::MESSAGE_DIGEST,
-        &tlv(tag_byte::<OctetString>(), [SECOND_STANDIN_DIGEST_BYTE]),
+        &tlv(tag_byte::<OctetString>(), &[SECOND_STANDIN_DIGEST_BYTE]),
     );
     let mut duplicate = message_digest;
     duplicate.extend_from_slice(&other_digest);
@@ -282,7 +282,7 @@ fn rejects_signed_attributes_out_of_der_order() {
     );
     let message_digest = attribute(
         known::MESSAGE_DIGEST,
-        &tlv(tag_byte::<OctetString>(), [1_u8]),
+        &tlv(tag_byte::<OctetString>(), &[1_u8]),
     );
     let mut reversed = content_type;
     reversed.extend_from_slice(&message_digest);

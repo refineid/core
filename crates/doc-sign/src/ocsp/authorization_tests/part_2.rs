@@ -13,29 +13,29 @@ const SHA1_KEY_HASH_ZERO: [u8; SHA1_HASH_LEN] = [0_u8; SHA1_HASH_LEN];
 fn single_response_rejects_duplicate_next_update_and_critical_single_extensions() {
     let cert_id = testkit::tlv(
         testkit::SEQUENCE,
-        [
+        &[
             testkit::tlv(
                 testkit::SEQUENCE,
-                [
+                &[
                     testkit::tlv(
                         super::super::TAG_OID,
                         refineid_cms::oid::known::SHA256.as_bytes(),
                     ),
-                    testkit::tlv(testkit::NULL, []),
+                    testkit::tlv(testkit::NULL, &[]),
                 ]
                 .concat(),
             ),
-            testkit::tlv(testkit::OCTET_STRING, SHA256_NAME_HASH_FILL),
-            testkit::tlv(testkit::OCTET_STRING, SHA256_KEY_HASH_FILL),
-            testkit::tlv(testkit::INTEGER, [1_u8]),
+            testkit::tlv(testkit::OCTET_STRING, &SHA256_NAME_HASH_FILL),
+            testkit::tlv(testkit::OCTET_STRING, &SHA256_KEY_HASH_FILL),
+            testkit::tlv(testkit::INTEGER, &[1_u8]),
         ]
         .concat(),
     );
-    let good = testkit::tlv(super::super::TAG_CONTEXT_0_PRIMITIVE, []);
+    let good = testkit::tlv(super::super::TAG_CONTEXT_0_PRIMITIVE, &[]);
     let this_update = testkit::tlv(super::super::TAG_GENERALIZED_TIME, b"20260401000000Z");
     let next_update = testkit::tlv(
         super::super::TAG_CONTEXT_0,
-        testkit::tlv(super::super::TAG_GENERALIZED_TIME, b"20260402000000Z"),
+        &testkit::tlv(super::super::TAG_GENERALIZED_TIME, b"20260402000000Z"),
     );
 
     let build = |tail: &[Vec<u8>]| {
@@ -46,18 +46,18 @@ fn single_response_rejects_duplicate_next_update_and_critical_single_extensions(
         for item in tail {
             body.extend_from_slice(item);
         }
-        testkit::tlv(testkit::SEQUENCE, body)
+        testkit::tlv(testkit::SEQUENCE, &body)
     };
 
     // Valid single nextUpdate + non-critical singleExtension.
     let non_critical_ext = testkit::tlv(
         super::super::TAG_CONTEXT_1,
-        testkit::tlv(
+        &testkit::tlv(
             testkit::SEQUENCE,
-            testkit::extension(
+            &testkit::extension(
                 crate::oids::CERTIFICATE_POLICIES,
                 false,
-                &testkit::tlv(testkit::SEQUENCE, []),
+                &testkit::tlv(testkit::SEQUENCE, &[]),
             ),
         ),
     );
@@ -90,12 +90,12 @@ fn single_response_rejects_duplicate_next_update_and_critical_single_extensions(
     // Critical singleExtension is refused.
     let critical_ext = testkit::tlv(
         super::super::TAG_CONTEXT_1,
-        testkit::tlv(
+        &testkit::tlv(
             testkit::SEQUENCE,
-            testkit::extension(
+            &testkit::extension(
                 crate::oids::CERTIFICATE_POLICIES,
                 true,
-                &testkit::tlv(testkit::SEQUENCE, []),
+                &testkit::tlv(testkit::SEQUENCE, &[]),
             ),
         ),
     );
@@ -115,41 +115,41 @@ fn trailing_fields_and_duplicate_response_extensions_are_refused() {
     let non_nonce_ext = testkit::extension(
         crate::oids::CERTIFICATE_POLICIES,
         false,
-        &testkit::tlv(testkit::SEQUENCE, []),
+        &testkit::tlv(testkit::SEQUENCE, &[]),
     );
     let dup_exts = testkit::tlv(
         testkit::SEQUENCE,
-        [non_nonce_ext.as_slice(), non_nonce_ext.as_slice()].concat(),
+        &[non_nonce_ext.as_slice(), non_nonce_ext.as_slice()].concat(),
     );
     assert!(super::super::OcspHelpers::nonce_from_extensions(&dup_exts).is_err());
 
     // Trailing TLV inside a successful OCSPResponse SEQUENCE is rejected.
-    let status = testkit::tlv(testkit::ENUMERATED, [testkit::OCSP_SUCCESSFUL]);
+    let status = testkit::tlv(testkit::ENUMERATED, &[testkit::OCSP_SUCCESSFUL]);
     let response_bytes = testkit::tlv(
         super::super::TAG_CONTEXT_0,
-        testkit::tlv(
+        &testkit::tlv(
             testkit::SEQUENCE,
-            [
+            &[
                 testkit::tlv(
                     super::super::TAG_OID,
                     crate::oids::CERTIFICATE_POLICIES.as_bytes(),
                 ),
-                testkit::tlv(testkit::OCTET_STRING, []),
+                testkit::tlv(testkit::OCTET_STRING, &[]),
             ]
             .concat(),
         ),
     );
     let valid_resp = testkit::tlv(
         testkit::SEQUENCE,
-        [status.as_slice(), response_bytes.as_slice()].concat(),
+        &[status.as_slice(), response_bytes.as_slice()].concat(),
     );
     assert!(OcspResponse::parse(&valid_resp).is_ok());
     let trailing_resp = testkit::tlv(
         testkit::SEQUENCE,
-        [
+        &[
             status.as_slice(),
             response_bytes.as_slice(),
-            testkit::tlv(testkit::NULL, []).as_slice(),
+            testkit::tlv(testkit::NULL, &[]).as_slice(),
         ]
         .concat(),
     );
@@ -163,19 +163,19 @@ fn trailing_fields_and_duplicate_response_extensions_are_refused() {
     // Trailing TLV inside ResponseBytes SEQUENCE is rejected.
     let trailing_rb = testkit::tlv(
         testkit::SEQUENCE,
-        [
+        &[
             status.as_slice(),
             testkit::tlv(
                 super::super::TAG_CONTEXT_0,
-                testkit::tlv(
+                &testkit::tlv(
                     testkit::SEQUENCE,
-                    [
+                    &[
                         testkit::tlv(
                             super::super::TAG_OID,
                             crate::oids::CERTIFICATE_POLICIES.as_bytes(),
                         ),
-                        testkit::tlv(testkit::OCTET_STRING, []),
-                        testkit::tlv(testkit::NULL, []),
+                        testkit::tlv(testkit::OCTET_STRING, &[]),
+                        testkit::tlv(testkit::NULL, &[]),
                     ]
                     .concat(),
                 ),
@@ -194,19 +194,19 @@ fn trailing_fields_and_duplicate_response_extensions_are_refused() {
     // Trailing TLV inside BasicOCSPResponse SEQUENCE is rejected.
     let resp_data = testkit::tlv(
         testkit::SEQUENCE,
-        [
+        &[
             testkit::tlv(
                 super::super::TAG_CONTEXT_2,
-                testkit::tlv(testkit::OCTET_STRING, SHA1_KEY_HASH_ZERO),
+                &testkit::tlv(testkit::OCTET_STRING, &SHA1_KEY_HASH_ZERO),
             ),
             testkit::tlv(super::super::TAG_GENERALIZED_TIME, b"20260401000000Z"),
-            testkit::tlv(testkit::SEQUENCE, []),
+            testkit::tlv(testkit::SEQUENCE, &[]),
         ]
         .concat(),
     );
     let sig_alg = testkit::tlv(
         testkit::SEQUENCE,
-        testkit::tlv(
+        &testkit::tlv(
             super::super::TAG_OID,
             refineid_cms::oid::known::ECDSA_WITH_SHA256.as_bytes(),
         ),
@@ -214,16 +214,16 @@ fn trailing_fields_and_duplicate_response_extensions_are_refused() {
     let sig = testkit::bit_string(&[1_u8]);
     let certs = testkit::tlv(
         super::super::TAG_CONTEXT_0,
-        testkit::tlv(testkit::SEQUENCE, []),
+        &testkit::tlv(testkit::SEQUENCE, &[]),
     );
     let trailing_basic = testkit::tlv(
         testkit::SEQUENCE,
-        [
+        &[
             resp_data.as_slice(),
             sig_alg.as_slice(),
             sig.as_slice(),
             certs.as_slice(),
-            testkit::tlv(testkit::NULL, []).as_slice(),
+            testkit::tlv(testkit::NULL, &[]).as_slice(),
         ]
         .concat(),
     );

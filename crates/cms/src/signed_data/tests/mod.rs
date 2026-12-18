@@ -26,7 +26,7 @@ mod part_3;
 
 /// Infallible fixture encoder: test values stay far below the DER
 /// length bound, so the encode error cannot occur here.
-fn tlv(tag: u8, value: impl AsRef<[u8]>) -> Vec<u8> {
+fn tlv(tag: u8, value: &[u8]) -> Vec<u8> {
     refineid_ber::tlv(tag, value).expect("fixture tlv encodes")
 }
 
@@ -279,19 +279,19 @@ fn minimal_signer_info() -> Vec<u8> {
     // sid: empty issuer Name SEQUENCE plus serial INTEGER 1 (any
     // nonempty INTEGER body satisfies the parser).
     let mut sid = tlv(tag_byte::<Sequence>(), b"");
-    sid.extend_from_slice(&tlv(tag_byte::<Integer>(), [1_u8]));
-    let mut body = tlv(tag_byte::<Integer>(), SIGNER_INFO_VERSION_V1);
-    body.extend_from_slice(&tlv(tag_byte::<Sequence>(), sid));
+    sid.extend_from_slice(&tlv(tag_byte::<Integer>(), &[1_u8]));
+    let mut body = tlv(tag_byte::<Integer>(), &SIGNER_INFO_VERSION_V1);
+    body.extend_from_slice(&tlv(tag_byte::<Sequence>(), &sid));
     body.extend_from_slice(&tlv(
         tag_byte::<Sequence>(),
-        tlv(tag_byte::<BerOid>(), known::SHA256.as_bytes()),
+        &tlv(tag_byte::<BerOid>(), known::SHA256.as_bytes()),
     ));
     body.extend_from_slice(&tlv(
         tag_byte::<Sequence>(),
-        tlv(tag_byte::<BerOid>(), known::SHA256_WITH_RSA.as_bytes()),
+        &tlv(tag_byte::<BerOid>(), known::SHA256_WITH_RSA.as_bytes()),
     ));
     body.extend_from_slice(&tlv(tag_byte::<OctetString>(), b"signature"));
-    tlv(tag_byte::<Sequence>(), body)
+    tlv(tag_byte::<Sequence>(), &body)
 }
 
 /// Minimal bare `SignedData` carrying `signer_count` identical
@@ -300,30 +300,30 @@ fn minimal_signed_data(signer_count: usize) -> Vec<u8> {
     let mut encap = tlv(tag_byte::<BerOid>(), known::DATA.as_bytes());
     encap.extend_from_slice(&tlv(
         tag_byte::<Asn1ContentExplicit0>(),
-        tlv(tag_byte::<OctetString>(), b"content"),
+        &tlv(tag_byte::<OctetString>(), b"content"),
     ));
-    let mut body = tlv(tag_byte::<Integer>(), SIGNED_DATA_VERSION_V1);
+    let mut body = tlv(tag_byte::<Integer>(), &SIGNED_DATA_VERSION_V1);
     body.extend_from_slice(&tlv(
         tag_byte::<Set>(),
-        tlv(
+        &tlv(
             tag_byte::<Sequence>(),
-            tlv(tag_byte::<BerOid>(), known::SHA256.as_bytes()),
+            &tlv(tag_byte::<BerOid>(), known::SHA256.as_bytes()),
         ),
     ));
-    body.extend_from_slice(&tlv(tag_byte::<Sequence>(), encap));
+    body.extend_from_slice(&tlv(tag_byte::<Sequence>(), &encap));
     let mut signers = Vec::new();
     for _ in 0..signer_count {
         signers.extend_from_slice(&minimal_signer_info());
     }
-    body.extend_from_slice(&tlv(tag_byte::<Set>(), signers));
-    tlv(tag_byte::<Sequence>(), body)
+    body.extend_from_slice(&tlv(tag_byte::<Set>(), &signers));
+    tlv(tag_byte::<Sequence>(), &body)
 }
 
 /// Encode one CMS Attribute with one already-encoded value.
 fn attribute(oid: Oid<'_>, value: &[u8]) -> Vec<u8> {
     let mut body = tlv(tag_byte::<BerOid>(), oid.as_bytes());
     body.extend_from_slice(&tlv(tag_byte::<Set>(), value));
-    tlv(tag_byte::<Sequence>(), body)
+    tlv(tag_byte::<Sequence>(), &body)
 }
 
 /// `ContentInfo` fixture bytes.
@@ -407,7 +407,7 @@ fn certificate_spki(certificate: &[u8]) -> SpkiDer<'_> {
 fn algorithm(oid: Oid<'_>, parameters: &[u8]) -> Vec<u8> {
     let mut body = tlv(testkit::OBJECT_IDENTIFIER, oid.as_bytes());
     body.extend_from_slice(parameters);
-    tlv(testkit::SEQUENCE, body)
+    tlv(testkit::SEQUENCE, &body)
 }
 
 /// DER NULL.
@@ -421,7 +421,7 @@ fn ecdsa_value(integers: &[&[u8]]) -> Vec<u8> {
     for integer in integers {
         body.extend_from_slice(&tlv(testkit::INTEGER, integer));
     }
-    tlv(testkit::SEQUENCE, body)
+    tlv(testkit::SEQUENCE, &body)
 }
 
 /// A 20-octet salt, the SHA-1 length, ASCII.

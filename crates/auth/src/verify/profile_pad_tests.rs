@@ -77,35 +77,38 @@ fn card_pin_parameters_enforce_aod_padding_and_drive_custom_wire_encoding() {
             )
             .expect("encodes");
         attrs
-            .push_tlv(ENUMERATED_TAG, [ASCII_NUMERIC])
-            .expect("encodes");
-        attrs
-            .push_tlv(u8::try_from(<Integer as BerTag>::TAG).expect("fits"), [min])
+            .push_tlv(ENUMERATED_TAG, &[ASCII_NUMERIC])
             .expect("encodes");
         attrs
             .push_tlv(
                 u8::try_from(<Integer as BerTag>::TAG).expect("fits"),
-                [stored],
+                &[min],
             )
             .expect("encodes");
         attrs
-            .push_tlv(PWD_REFERENCE_TAG, [UNSIGNED_PREFIX, CUSTOM_REF])
+            .push_tlv(
+                u8::try_from(<Integer as BerTag>::TAG).expect("fits"),
+                &[stored],
+            )
+            .expect("encodes");
+        attrs
+            .push_tlv(PWD_REFERENCE_TAG, &[UNSIGNED_PREFIX, CUSTOM_REF])
             .expect("encodes");
         if let Some(byte) = pad {
             attrs
                 .push_tlv(
                     u8::try_from(<OctetString as BerTag>::TAG).expect("fits"),
-                    [byte],
+                    &[byte],
                 )
                 .expect("encodes");
         }
         let seq_tag = u8::try_from(<Sequence as BerTag>::TAG).expect("fits");
         let typed = tlv(
             TYPE_ATTRIBUTES_TAG,
-            tlv(seq_tag, attrs.finish()).expect("encodes"),
+            &tlv(seq_tag, &attrs.finish()).expect("encodes"),
         )
         .expect("encodes");
-        let raw = tlv(seq_tag, typed).expect("encodes");
+        let raw = tlv(seq_tag, &typed).expect("encodes");
         AuthenticationObjects::parse(&raw).expect("AOD parses")
     };
 

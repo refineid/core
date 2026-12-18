@@ -66,7 +66,7 @@ fn join(elements: &[&[u8]]) -> Vec<u8> {
 
 /// A SEQUENCE of the element encodings.
 pub fn sequence(elements: &[&[u8]]) -> Result<Vec<u8>, ()> {
-    refineid_ber::tlv(TAG_SEQUENCE, join(elements)).map_err(|_| ())
+    refineid_ber::tlv(TAG_SEQUENCE, &join(elements)).map_err(|_| ())
 }
 
 /// A SET OF already-encoded elements, sorted by encoding as DER
@@ -74,7 +74,7 @@ pub fn sequence(elements: &[&[u8]]) -> Result<Vec<u8>, ()> {
 pub fn set(elements: &[&[u8]]) -> Result<Vec<u8>, ()> {
     let mut sorted: Vec<&[u8]> = elements.to_vec();
     sorted.sort();
-    refineid_ber::tlv(TAG_SET, join(&sorted)).map_err(|_| ())
+    refineid_ber::tlv(TAG_SET, &join(&sorted)).map_err(|_| ())
 }
 
 /// An encoded value re-tagged: the first tag octet replaced,
@@ -103,12 +103,12 @@ pub fn octet_string(content: &[u8]) -> Result<Vec<u8>, ()> {
 
 /// NULL, whose DER value has empty content.
 pub fn null() -> Result<Vec<u8>, ()> {
-    refineid_ber::tlv(TAG_NULL, []).map_err(|_| ())
+    refineid_ber::tlv(TAG_NULL, &[]).map_err(|_| ())
 }
 
 /// BOOLEAN TRUE.
 pub fn boolean_true() -> Result<Vec<u8>, ()> {
-    refineid_ber::tlv(TAG_BOOLEAN, [BOOLEAN_TRUE]).map_err(|_| ())
+    refineid_ber::tlv(TAG_BOOLEAN, &[BOOLEAN_TRUE]).map_err(|_| ())
 }
 
 /// A UTF8String.
@@ -121,7 +121,7 @@ pub fn bit_string(content: &[u8]) -> Result<Vec<u8>, ()> {
     let mut body = Vec::with_capacity(content.len() + 1);
     body.push(NO_UNUSED_BITS);
     body.extend_from_slice(content);
-    refineid_ber::tlv(TAG_BIT_STRING, body).map_err(|_| ())
+    refineid_ber::tlv(TAG_BIT_STRING, &body).map_err(|_| ())
 }
 
 /// A BIT STRING whose content already carries its unused-bits octet.
@@ -152,5 +152,5 @@ pub fn unsigned_integer(magnitude: &[u8]) -> Result<Vec<u8>, ()> {
         bytes.push(0);
     }
     bytes.extend_from_slice(&stripped);
-    refineid_ber::tlv(TAG_INTEGER, bytes).map_err(|_| ())
+    refineid_ber::tlv(TAG_INTEGER, &bytes).map_err(|_| ())
 }

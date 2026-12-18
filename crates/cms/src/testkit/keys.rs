@@ -171,18 +171,18 @@ impl TestKey {
                 };
                 let mut algorithm = tlv(OBJECT_IDENTIFIER, known::EC_PUBLIC_KEY.as_bytes());
                 algorithm.extend_from_slice(&tlv(OBJECT_IDENTIFIER, curve.as_bytes()));
-                let mut body = tlv(SEQUENCE, algorithm);
+                let mut body = tlv(SEQUENCE, &algorithm);
                 body.extend_from_slice(&bit_string(key.public_point().as_bytes()));
-                tlv(SEQUENCE, body)
+                tlv(SEQUENCE, &body)
             }
             KeyMaterial::Rsa(key) => {
                 let mut algorithm = tlv(OBJECT_IDENTIFIER, known::RSA_ENCRYPTION.as_bytes());
-                algorithm.extend_from_slice(&tlv(NULL, []));
+                algorithm.extend_from_slice(&tlv(NULL, &[]));
                 let mut public = positive_integer(key.modulus().as_bytes());
                 public.extend_from_slice(&positive_integer(key.exponent().as_bytes()));
-                let mut body = tlv(SEQUENCE, algorithm);
-                body.extend_from_slice(&bit_string(&tlv(SEQUENCE, public)));
-                tlv(SEQUENCE, body)
+                let mut body = tlv(SEQUENCE, &algorithm);
+                body.extend_from_slice(&bit_string(&tlv(SEQUENCE, &public)));
+                tlv(SEQUENCE, &body)
             }
         }
     }
@@ -277,8 +277,8 @@ impl TestKey {
     pub fn algorithm_identifier(&self) -> Vec<u8> {
         let mut body = tlv(OBJECT_IDENTIFIER, self.signature_oid().as_bytes());
         if self.kind() == TestKeyKind::Rsa {
-            body.extend_from_slice(&tlv(NULL, []));
+            body.extend_from_slice(&tlv(NULL, &[]));
         }
-        tlv(SEQUENCE, body)
+        tlv(SEQUENCE, &body)
     }
 }

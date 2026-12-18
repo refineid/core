@@ -14,7 +14,10 @@ pub enum ImageFormat {
     Jpeg2000,
 }
 
-/// A parsed, validated cardholder facial portrait extracted from EF.DG2.
+/// A cardholder facial portrait extracted from EF.DG2.
+///
+/// Constructed only by [`parse_card_face_image`] after locating the image
+/// stream inside the DG2 template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardFaceImage {
     format: ImageFormat,
@@ -24,9 +27,9 @@ pub struct CardFaceImage {
 }
 
 impl CardFaceImage {
-    /// Creates a new `CardFaceImage` from validated parameters.
+    /// Creates a `CardFaceImage` from fields extracted by [`parse_card_face_image`].
     #[must_use]
-    pub const fn new(
+    const fn new(
         format: ImageFormat,
         width_pixels: u16,
         height_pixels: u16,

@@ -213,7 +213,7 @@ impl<T: CardTransport, O> SmTransport<T, O> {
         };
 
         let protected_le = match le {
-            Some(le_byte) => refineid_ber::tlv(TAG_PROTECTED_LE, [le_byte])
+            Some(le_byte) => refineid_ber::tlv(TAG_PROTECTED_LE, &[le_byte])
                 .map_err(|_too_long| SmError::CommandTooLong)?,
             None => Vec::new(),
         };

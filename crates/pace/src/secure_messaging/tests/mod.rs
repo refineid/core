@@ -196,7 +196,7 @@ fn card_response(counter_steps: u32, payload: &[u8], sw: StatusWord) -> Vec<u8> 
     value.extend_from_slice(cipher.as_bytes());
     let cryptogram = refineid_ber::tlv(TAG_CRYPTOGRAM, &value).expect("encodes");
     let [sw1, sw2] = sw.as_u16().to_be_bytes();
-    let status = refineid_ber::tlv(TAG_PROTECTED_STATUS, [sw1, sw2]).expect("encodes");
+    let status = refineid_ber::tlv(TAG_PROTECTED_STATUS, &[sw1, sw2]).expect("encodes");
 
     let mut mac_input = Vec::new();
     mac_input.extend_from_slice(ssc.as_bytes());
@@ -337,7 +337,7 @@ fn card_odd_response(counter_steps: u32, payload: &[u8], sw: StatusWord) -> Vec<
         .expect("padded payload is aligned");
     let cryptogram = refineid_ber::tlv(TAG_CRYPTOGRAM_ODD, cipher.as_bytes()).expect("encodes");
     let [sw1, sw2] = sw.as_u16().to_be_bytes();
-    let status = refineid_ber::tlv(TAG_PROTECTED_STATUS, [sw1, sw2]).expect("encodes");
+    let status = refineid_ber::tlv(TAG_PROTECTED_STATUS, &[sw1, sw2]).expect("encodes");
 
     let mut mac_input = Vec::new();
     mac_input.extend_from_slice(ssc.as_bytes());

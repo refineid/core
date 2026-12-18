@@ -170,10 +170,14 @@ fn a_built_request_parses_back_to_what_went_in() {
     );
     let parsed = OcspHelpers::parse_cert_id(&cert_id_of(request.as_der()))
         .expect("the encoder's CertID parses");
-    assert_eq!(parsed.hash_algorithm_oid, OID_SHA1.as_bytes());
-    assert_eq!(parsed.issuer_name_hash, FILL_NAME_HASH);
-    assert_eq!(parsed.issuer_key_hash, FILL_KEY_HASH);
-    assert_eq!(parsed.serial.as_bytes(), ROUNDTRIP_SERIAL);
+    assert_eq!(
+        parsed.hashes(),
+        &super::CertIdHashes::Sha1 {
+            issuer_name_hash: FILL_NAME_HASH,
+            issuer_key_hash: FILL_KEY_HASH,
+        }
+    );
+    assert_eq!(parsed.serial().as_bytes(), ROUNDTRIP_SERIAL);
 }
 
 #[test]
@@ -184,16 +188,94 @@ fn a_parsed_cert_id_re_encodes_to_the_same_bytes() {
     let serial = CertSerial::from_bytes(ROUNDTRIP_SERIAL.to_vec());
     let original = cert_id_der(&serial);
     let parsed = OcspHelpers::parse_cert_id(&original).expect("parses");
-    let mut algorithm = tlv(TAG_OID, &parsed.hash_algorithm_oid);
+    let (issuer_name_hash, issuer_key_hash) = match parsed.hashes() {
+        super::CertIdHashes::Sha1 {
+            issuer_name_hash,
+            issuer_key_hash,
+        } => Some((*issuer_name_hash, *issuer_key_hash)),
+        super::CertIdHashes::Sha256 { .. } | super::CertIdHashes::Unsupported { .. } => None,
+    }
+    .expect("expected SHA-1 CertID hashes");
+    let mut algorithm = tlv(TAG_OID, OID_SHA1.as_bytes());
     algorithm.extend_from_slice(&tlv(TAG_NULL, &[]));
     let mut body = tlv(TAG_SEQUENCE, &algorithm);
-    body.extend_from_slice(&tlv(TAG_OCTET_STRING, &parsed.issuer_name_hash));
-    body.extend_from_slice(&tlv(TAG_OCTET_STRING, &parsed.issuer_key_hash));
-    body.extend_from_slice(&tlv(TAG_INTEGER, parsed.serial.as_bytes()));
+    body.extend_from_slice(&tlv(TAG_OCTET_STRING, &issuer_name_hash));
+    body.extend_from_slice(&tlv(TAG_OCTET_STRING, &issuer_key_hash));
+    body.extend_from_slice(&tlv(TAG_INTEGER, parsed.serial().as_bytes()));
     assert_eq!(
         tlv(TAG_SEQUENCE, &body),
         original,
         "CertID did not survive a decode-then-encode round trip"
+    );
+}
+
+#[test]
+fn cert_id_enforces_known_hash_lengths_and_preserves_unsupported_hashes() {
+    let build = |oid: &[u8], name_hash: &[u8], key_hash: &[u8]| {
+        let mut algorithm = tlv(TAG_OID, oid);
+        algorithm.extend_from_slice(&tlv(TAG_NULL, &[]));
+        let mut body = tlv(TAG_SEQUENCE, &algorithm);
+        body.extend_from_slice(&tlv(TAG_OCTET_STRING, name_hash));
+        body.extend_from_slice(&tlv(TAG_OCTET_STRING, key_hash));
+        body.extend_from_slice(&tlv(TAG_INTEGER, &ROUNDTRIP_SERIAL));
+        tlv(TAG_SEQUENCE, &body)
+    };
+    const SHA1_TOO_LONG_BYTE: u8 = 0xAA;
+    const SHA256_FILL_BYTE: u8 = 0xCC;
+    let sha1_too_long = [SHA1_TOO_LONG_BYTE; SHA1_HASH_LEN + 1];
+    assert_eq!(
+        OcspHelpers::parse_cert_id(&build(
+            OID_SHA1.as_bytes(),
+            &FILL_NAME_HASH[..SHA1_HASH_LEN - 1],
+            &FILL_KEY_HASH
+        )),
+        Err(super::X509Error::UnexpectedStructure(
+            "CertID SHA-1 name hash"
+        ))
+    );
+    assert_eq!(
+        OcspHelpers::parse_cert_id(&build(OID_SHA1.as_bytes(), &sha1_too_long, &FILL_KEY_HASH)),
+        Err(super::X509Error::UnexpectedStructure(
+            "CertID SHA-1 name hash"
+        ))
+    );
+    assert_eq!(
+        OcspHelpers::parse_cert_id(&build(
+            OID_SHA1.as_bytes(),
+            &FILL_NAME_HASH,
+            &FILL_KEY_HASH[..SHA1_HASH_LEN - 1]
+        )),
+        Err(super::X509Error::UnexpectedStructure(
+            "CertID SHA-1 key hash"
+        ))
+    );
+    let sha256_oid = refineid_cms::oid::known::SHA256.as_bytes();
+    assert_eq!(
+        OcspHelpers::parse_cert_id(&build(sha256_oid, &FILL_NAME_HASH, &FILL_KEY_HASH)),
+        Err(super::X509Error::UnexpectedStructure(
+            "CertID SHA-256 name hash"
+        ))
+    );
+    let sha256_name = [SHA256_FILL_BYTE; crate::digest::SHA256_LEN];
+    assert_eq!(
+        OcspHelpers::parse_cert_id(&build(sha256_oid, &sha256_name, &FILL_KEY_HASH)),
+        Err(super::X509Error::UnexpectedStructure(
+            "CertID SHA-256 key hash"
+        ))
+    );
+    let sha384_oid = refineid_cms::oid::known::SHA384.as_bytes();
+    let first = OcspHelpers::parse_cert_id(&build(sha384_oid, b"issuer-a", b"key-a"))
+        .expect("unsupported OID parses");
+    let second = OcspHelpers::parse_cert_id(&build(sha384_oid, b"issuer-b", b"key-b"))
+        .expect("unsupported OID parses");
+    assert!(first != second);
+    assert_eq!(
+        first.hashes(),
+        &super::CertIdHashes::Unsupported {
+            algorithm: ObjectIdentifier::from_bytes(sha384_oid).expect("valid OID"),
+            issuer_name_hash: b"issuer-a".to_vec(),
+            issuer_key_hash: b"key-a".to_vec(),
+        }
     );
 }
 

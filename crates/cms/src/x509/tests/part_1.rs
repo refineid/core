@@ -75,7 +75,7 @@ fn extracts_subject_and_authority_key_identifiers() {
         false,
         &testkit::tlv(
             testkit::SEQUENCE,
-            testkit::tlv(testkit::CONTEXT_0_PRIMITIVE, AKI_BYTES),
+            &testkit::tlv(testkit::CONTEXT_0_PRIMITIVE, AKI_BYTES),
         ),
     );
     let with_ids_der = testkit::certificate(
@@ -137,19 +137,19 @@ fn name_semantic_equality_handles_reencoded_strings_whitespace_case_and_rdn_sets
     // Reordered multi-valued RDN (SET OF AttributeTypeAndValue) matches.
     let mut atv_c = testkit::tlv(testkit::OBJECT_IDENTIFIER, known::COUNTRY_NAME.as_bytes());
     atv_c.extend_from_slice(&testkit::tlv(testkit::PRINTABLE_STRING, b"FI"));
-    let atv_c = testkit::tlv(testkit::SEQUENCE, atv_c);
+    let atv_c = testkit::tlv(testkit::SEQUENCE, &atv_c);
 
     let mut atv_cn = testkit::tlv(testkit::OBJECT_IDENTIFIER, known::COMMON_NAME.as_bytes());
     atv_cn.extend_from_slice(&testkit::tlv(testkit::UTF8_STRING, b"Multi RDN"));
-    let atv_cn = testkit::tlv(testkit::SEQUENCE, atv_cn);
+    let atv_cn = testkit::tlv(testkit::SEQUENCE, &atv_cn);
 
     let mut set_ab = atv_c.clone();
     set_ab.extend_from_slice(&atv_cn);
-    let dn_ab = testkit::tlv(testkit::SEQUENCE, testkit::tlv(testkit::SET, set_ab));
+    let dn_ab = testkit::tlv(testkit::SEQUENCE, &testkit::tlv(testkit::SET, &set_ab));
 
     let mut set_ba = atv_cn;
     set_ba.extend_from_slice(&atv_c);
-    let dn_ba = testkit::tlv(testkit::SEQUENCE, testkit::tlv(testkit::SET, set_ba));
+    let dn_ba = testkit::tlv(testkit::SEQUENCE, &testkit::tlv(testkit::SET, &set_ba));
 
     let name_ab = Name::try_from(dn_ab.as_slice()).expect("valid multi-RDN");
     let name_ba = Name::try_from(dn_ba.as_slice()).expect("valid reordered multi-RDN");
@@ -317,7 +317,7 @@ fn outer_signature_algorithm_must_equal_the_tbs_one() {
     let mut body = tbs.clone();
     body.extend_from_slice(&other.algorithm_identifier());
     body.extend_from_slice(&testkit::bit_string(&key.sign(&tbs)));
-    let mismatched = testkit::tlv(testkit::SEQUENCE, body);
+    let mismatched = testkit::tlv(testkit::SEQUENCE, &body);
     assert_eq!(
         super::super::Certificate::from_der(&mismatched).map(|_parsed| ()),
         Err(super::super::X509Error::UnexpectedStructure(
@@ -395,17 +395,17 @@ fn certificate_serial_number_must_be_an_integer() {
     let tbs_with_serial_tag = |serial_tag: u8| {
         let mut tbs = testkit::tlv(
             testkit::CONTEXT_0,
-            testkit::tlv(testkit::INTEGER, [testkit::X509_VERSION_3]),
+            &testkit::tlv(testkit::INTEGER, &[testkit::X509_VERSION_3]),
         );
-        tbs.extend_from_slice(&testkit::tlv(serial_tag, [SERIAL]));
+        tbs.extend_from_slice(&testkit::tlv(serial_tag, &[SERIAL]));
         tbs.extend_from_slice(&key.algorithm_identifier());
         tbs.extend_from_slice(&testkit::name("Serial Test"));
         let mut validity = testkit::utc_time(testkit::day(FIRST_DAY));
         validity.extend_from_slice(&testkit::utc_time(testkit::day(LAST_DAY)));
-        tbs.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, validity));
+        tbs.extend_from_slice(&testkit::tlv(testkit::SEQUENCE, &validity));
         tbs.extend_from_slice(&testkit::name("Serial Test"));
         tbs.extend_from_slice(&key.spki());
-        testkit::tlv(testkit::SEQUENCE, tbs)
+        testkit::tlv(testkit::SEQUENCE, &tbs)
     };
 
     let integer = testkit::signed(&tbs_with_serial_tag(testkit::INTEGER), &key);

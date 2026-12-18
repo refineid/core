@@ -72,8 +72,8 @@ impl HandshakeState {
         let mut encoder = BerEncoder::with_capacity(mechanism.len());
         encoder
             .push_tlv(TAG_MSE_MECHANISM, mechanism)
-            .and_then(|()| encoder.push_tlv(TAG_MSE_PASSWORD, [self.password_reference]))
-            .and_then(|()| encoder.push_tlv(TAG_MSE_DOMAIN, [self.suite.domain().parameter_id()]))
+            .and_then(|()| encoder.push_tlv(TAG_MSE_PASSWORD, &[self.password_reference]))
+            .and_then(|()| encoder.push_tlv(TAG_MSE_DOMAIN, &[self.suite.domain().parameter_id()]))
             .map_err(|_e| "MSE:Set AT does not encode".to_owned())?;
         let command = MseSetAt {
             data: encoder.finish(),
@@ -105,7 +105,7 @@ impl HandshakeState {
     fn answer<T: BerTag>(value: &[u8]) -> Result<TransportOutcome, String> {
         let tag = u8::try_from(T::TAG).map_err(|e| e.to_string())?;
         let inner = refineid_ber::tlv(tag, value).map_err(|e| e.to_string())?;
-        let body = refineid_ber::tlv(TAG_DYNAMIC_AUTH, inner).map_err(|e| e.to_string())?;
+        let body = refineid_ber::tlv(TAG_DYNAMIC_AUTH, &inner).map_err(|e| e.to_string())?;
         Ok(TransportOutcome::Response(success(body)))
     }
 

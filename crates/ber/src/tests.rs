@@ -61,7 +61,7 @@ fn rejects_a_one_byte_tag_that_is_a_multi_byte_leader() {
     // The number bits are all set, so the byte is a multi-byte-tag
     // leader rather than a complete one-byte tag.
     assert_eq!(
-        tlv(MULTI_BYTE_LEADER_TAG, [FILLER]),
+        tlv(MULTI_BYTE_LEADER_TAG, &[FILLER]),
         Err(BerEncodeError::MalformedTag {
             tag: u16::from(MULTI_BYTE_LEADER_TAG),
         })
@@ -72,14 +72,14 @@ fn rejects_a_one_byte_tag_that_is_a_multi_byte_leader() {
 fn rejects_a_malformed_two_byte_tag() {
     // High octet is not a multi-byte-tag leader.
     assert_eq!(
-        tlv2(NON_LEADER_TWO_BYTE_TAG, [FILLER]),
+        tlv2(NON_LEADER_TWO_BYTE_TAG, &[FILLER]),
         Err(BerEncodeError::MalformedTag {
             tag: NON_LEADER_TWO_BYTE_TAG,
         })
     );
     // Low octet declares a further continuation octet.
     assert_eq!(
-        tlv2(THREE_OCTET_LEADER_TAG, [FILLER]),
+        tlv2(THREE_OCTET_LEADER_TAG, &[FILLER]),
         Err(BerEncodeError::MalformedTag {
             tag: THREE_OCTET_LEADER_TAG,
         })
@@ -196,7 +196,7 @@ fn rejects_empty_input() {
 #[test]
 fn two_byte_tag_round_trips() {
     let inner = [FILLER; TEMPLATE_VALUE_LEN];
-    let buf = tlv2(TAG_PUBLIC_KEY_TEMPLATE, inner).expect("fixture length is encodable");
+    let buf = tlv2(TAG_PUBLIC_KEY_TEMPLATE, &inner).expect("fixture length is encodable");
     let parsed = BerTlvAny::parse(&buf).expect("two-byte-tag TLV parses");
     assert_eq!(parsed.tag(), TAG_PUBLIC_KEY_TEMPLATE);
     assert_eq!(parsed.value(), inner);
@@ -264,11 +264,11 @@ fn iter_children_walks_heterogeneous_tags() {
     inner
         .push_tlv(
             u8::try_from(<Integer as BerTag>::TAG).expect("universal tag fits one byte"),
-            [1_u8],
+            &[1_u8],
         )
         .expect("fixture length is encodable");
     inner
-        .push_tlv(TAG_CONTEXT_1, [FILLER, FILLER])
+        .push_tlv(TAG_CONTEXT_1, &[FILLER, FILLER])
         .expect("fixture length is encodable");
     let buf = encoded(
         u8::try_from(<Sequence as BerTag>::TAG).expect("universal tag fits one byte"),

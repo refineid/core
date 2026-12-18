@@ -83,16 +83,19 @@ impl BerEncoder {
     /// (a multi-byte-tag leader, not a complete one-byte tag), or
     /// [`BerEncodeError::LengthTooLarge`] when the value exceeds the
     /// four-byte long form.
-    pub fn push_tlv(&mut self, tag: u8, value: impl AsRef<[u8]>) -> Result<(), BerEncodeError> {
+    pub fn push_tlv(&mut self, tag: u8, value: &[u8]) -> Result<(), BerEncodeError> {
         if tag & MULTI_BYTE_TAG_MASK == MULTI_BYTE_TAG_MASK {
             return Err(BerEncodeError::MalformedTag {
                 tag: u16::from(tag),
             });
         }
-        let value_bytes = value.as_ref();
+        let start = self.out.len();
         self.out.push(tag);
-        self.push_length(value_bytes.len())?;
-        self.out.extend_from_slice(value_bytes);
+        if let Err(error) = self.push_length(value.len()) {
+            self.out.truncate(start);
+            return Err(error);
+        }
+        self.out.extend_from_slice(value);
         Ok(())
     }
 
@@ -106,20 +109,19 @@ impl BerEncoder {
     /// low octet a single continuation with the high bit clear -- or
     /// [`BerEncodeError::LengthTooLarge`] when the value exceeds the
     /// four-byte long form.
-    pub fn push_tlv_tag2(
-        &mut self,
-        tag2: u16,
-        value: impl AsRef<[u8]>,
-    ) -> Result<(), BerEncodeError> {
+    pub fn push_tlv_tag2(&mut self, tag2: u16, value: &[u8]) -> Result<(), BerEncodeError> {
         let [tag_hi, tag_lo] = tag2.to_be_bytes();
         if tag_hi & MULTI_BYTE_TAG_MASK != MULTI_BYTE_TAG_MASK || tag_lo & TAG_MORE_OCTETS != 0 {
             return Err(BerEncodeError::MalformedTag { tag: tag2 });
         }
-        let value_bytes = value.as_ref();
+        let start = self.out.len();
         self.out.push(tag_hi);
         self.out.push(tag_lo);
-        self.push_length(value_bytes.len())?;
-        self.out.extend_from_slice(value_bytes);
+        if let Err(error) = self.push_length(value.len()) {
+            self.out.truncate(start);
+            return Err(error);
+        }
+        self.out.extend_from_slice(value);
         Ok(())
     }
 
@@ -161,10 +163,9 @@ impl BerEncoder {
 ///
 /// [`BerEncodeError`] on a malformed tag or a value beyond the four-byte
 /// long form.
-pub fn tlv(tag: u8, value: impl AsRef<[u8]>) -> Result<Vec<u8>, BerEncodeError> {
-    let value_bytes = value.as_ref();
-    let mut enc = BerEncoder::with_capacity(value_bytes.len().saturating_add(TLV_OVERHEAD_HINT));
-    enc.push_tlv(tag, value_bytes)?;
+pub fn tlv(tag: u8, value: &[u8]) -> Result<Vec<u8>, BerEncodeError> {
+    let mut enc = BerEncoder::with_capacity(value.len().saturating_add(TLV_OVERHEAD_HINT));
+    enc.push_tlv(tag, value)?;
     Ok(enc.finish())
 }
 
@@ -174,9 +175,8 @@ pub fn tlv(tag: u8, value: impl AsRef<[u8]>) -> Result<Vec<u8>, BerEncodeError> 
 ///
 /// [`BerEncodeError`] on a malformed tag or a value beyond the four-byte
 /// long form.
-pub fn tlv2(tag2: u16, value: impl AsRef<[u8]>) -> Result<Vec<u8>, BerEncodeError> {
-    let value_bytes = value.as_ref();
-    let mut enc = BerEncoder::with_capacity(value_bytes.len().saturating_add(TLV_OVERHEAD_HINT));
-    enc.push_tlv_tag2(tag2, value_bytes)?;
+pub fn tlv2(tag2: u16, value: &[u8]) -> Result<Vec<u8>, BerEncodeError> {
+    let mut enc = BerEncoder::with_capacity(value.len().saturating_add(TLV_OVERHEAD_HINT));
+    enc.push_tlv_tag2(tag2, value)?;
     Ok(enc.finish())
 }

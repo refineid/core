@@ -150,7 +150,7 @@ pub(super) fn remote_token_objects_with_eu_cas(
     certificate: &SessionCertificate,
     eu_tl_cas: &[OwnedCert],
 ) -> Result<TokenObjects, CkRv> {
-    let mut objects = TokenObjects::from_cert_der(certificate.as_der().to_vec(), KeyGate::Device)?;
+    let mut objects = TokenObjects::from_cert(certificate.certificate().clone(), KeyGate::Device)?;
     objects.remote_key()?;
     objects.set_token_serial(pair_id.token_serial());
     let chain = ca_chain_for_leaf(objects.auth_cert(), eu_tl_cas);
