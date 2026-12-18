@@ -60,7 +60,7 @@ pub use extensions::{
 };
 pub use name::Name;
 pub use path_extensions::{PathExtensionError, PathExtensionProfile, path_extension_profile};
-pub use spki::{EcCurve, PublicKeyAlgorithm, SpkiDer, parse_subject_public_key_info};
+pub use spki::{EcCurve, OwnedSpki, PublicKeyAlgorithm, SpkiDer, parse_subject_public_key_info};
 pub use verify::{DigestCheckError, TbsSignature, VerifyError, verify_tbs_signature};
 
 #[cfg(test)]

@@ -4,9 +4,36 @@
 use refineid_cms::identity::{FirstName, SecondName, Surname};
 
 use super::{
-    Dg11FullName, EmrtdConsistencyInputs, ParsedMrz, TypedMrzError, verify_emrtd_consistency,
+    Dg11FullName, Dg14Bytes, Dg14SecurityInfo, Dg15Bytes, EmrtdConsistencyInputs, ParsedMrz,
+    TypedMrzError, parse_dg14, parse_dg15_spki, pick_ca_ecdh_aes256_inputs,
+    verify_emrtd_consistency,
 };
 use crate::iso8601::{DateOfBirth, YYYYMMDD_LEN};
+
+/// BER `[APPLICATION 14]` wrapper tag for `EF.DG14` (ICAO Doc 9303 Part 10, data group tags).
+const DG14_TAG: u8 = 0x6E;
+/// BER `[APPLICATION 15]` wrapper tag for `EF.DG15` (ICAO Doc 9303 Part 10, data group tags).
+const DG15_TAG: u8 = 0x6F;
+/// Universal constructed `SET` identifier octet (ITU-T X.690 section 8.11).
+const TAG_SET: u8 = 0x31;
+/// Universal constructed `SEQUENCE` identifier octet (ITU-T X.690 section 8.9).
+const TAG_SEQUENCE: u8 = 0x30;
+/// Universal primitive `OBJECT IDENTIFIER` identifier octet (ITU-T X.690 section 8.19).
+const TAG_OID: u8 = 0x06;
+/// `id-PK-DH` OID content bytes (BSI TR-03110-3 section A.1).
+const ID_PK_DH_OID: &[u8] = &[0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x01, 0x01];
+/// `id-PK-ECDH` OID content bytes (BSI TR-03110-3 section A.1).
+const ID_PK_ECDH_OID: &[u8] = &[0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x01, 0x02];
+/// `id-CA-ECDH-AES-CBC-CMAC-256` OID content bytes (BSI TR-03110-3 section A.1).
+const ID_CA_ECDH_AES256_OID: &[u8] = &[0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x03, 0x02, 0x04];
+/// `id-CA-ECDH-AES-CBC-CMAC-256` with an extra trailing subidentifier octet (invalid).
+const ID_CA_ECDH_AES256_EXTRA_OID: &[u8] = &[
+    0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x03, 0x02, 0x04, 0x01,
+];
+/// `id-CA` followed by a single two-byte base-128 subidentifier (X.690 section 8.19.2).
+const ID_CA_TWO_BYTE_ARC_OID: &[u8] = &[0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x03, 0x81, 0x04];
+/// Number of `DG14` entries expected after skipping missing/malformed `id-PK-ECDH` SPKIs.
+const EXPECTED_DG14_ENTRIES: usize = 5;
 
 const SAMPLE_TD1: &str = "\
 IDFIN1234567897<<<<<<<<<<<<<<<\
@@ -84,4 +111,77 @@ fn td1_mrz_and_consistency_check_match_finnish_transliteration() {
     assert_eq!(verdict.cert_transliterates_to_mrz_surname, Some(true));
     assert_eq!(verdict.cert_transliterates_to_mrz_given, Some(true));
     assert_eq!(verdict.mrz_dob_matches_dg11_dob, Some(true));
+}
+
+#[test]
+fn dg14_and_dg15_validate_oids_and_spki() {
+    use refineid_cms::testkit::{TestCurve, TestKey};
+
+    let oid_tlv = |oid: &[u8]| refineid_ber::tlv(TAG_OID, oid).expect("oid tlv");
+    let dh_spki = TestKey::derive(TestCurve::P256, b"dg14-dh-decoy").spki();
+    let ecdh_spki = TestKey::derive(TestCurve::P384, b"dg14-ecdh-key").spki();
+
+    // Missing or malformed SPKI on id-PK-ECDH is skipped; extended id-CA OID and
+    // single two-byte arc under id-CA fall into Other; pick_ca_ecdh_aes256_inputs
+    // skips id-PK-DH and picks id-PK-ECDH.
+    let empty_seq = refineid_ber::tlv(TAG_SEQUENCE, &[]).expect("empty seq");
+    let pk_missing_spki = refineid_ber::tlv(TAG_SEQUENCE, &oid_tlv(ID_PK_ECDH_OID)).expect("seq");
+    let pk_malformed_spki = refineid_ber::tlv(
+        TAG_SEQUENCE,
+        &[oid_tlv(ID_PK_ECDH_OID), empty_seq.clone()].concat(),
+    )
+    .expect("seq");
+    let ca_extended =
+        refineid_ber::tlv(TAG_SEQUENCE, &oid_tlv(ID_CA_ECDH_AES256_EXTRA_OID)).expect("seq");
+    let ca_two_byte_arc =
+        refineid_ber::tlv(TAG_SEQUENCE, &oid_tlv(ID_CA_TWO_BYTE_ARC_OID)).expect("seq");
+    let ca_valid = refineid_ber::tlv(TAG_SEQUENCE, &oid_tlv(ID_CA_ECDH_AES256_OID)).expect("seq");
+    let pk_dh =
+        refineid_ber::tlv(TAG_SEQUENCE, &[oid_tlv(ID_PK_DH_OID), dh_spki].concat()).expect("seq");
+    let pk_ecdh = refineid_ber::tlv(
+        TAG_SEQUENCE,
+        &[oid_tlv(ID_PK_ECDH_OID), ecdh_spki.clone()].concat(),
+    )
+    .expect("seq");
+    let set_body = [
+        pk_missing_spki,
+        pk_malformed_spki,
+        ca_extended,
+        ca_two_byte_arc,
+        ca_valid,
+        pk_dh,
+        pk_ecdh,
+    ]
+    .concat();
+    let set = refineid_ber::tlv(TAG_SET, &set_body).expect("set tlv");
+    let dg14_bytes = refineid_ber::tlv(DG14_TAG, &set).expect("dg14 tlv");
+    let dg14 = Dg14Bytes::try_from(dg14_bytes.as_slice()).expect("dg14 parses");
+    let entries = parse_dg14(dg14);
+    assert_eq!(entries.len(), EXPECTED_DG14_ENTRIES);
+    assert!(matches!(
+        entries.first(),
+        Some(Dg14SecurityInfo::Other { oid }) if oid.as_bytes() == ID_CA_ECDH_AES256_EXTRA_OID
+    ));
+    assert!(matches!(
+        entries.get(1),
+        Some(Dg14SecurityInfo::Other { oid }) if oid.as_bytes() == ID_CA_TWO_BYTE_ARC_OID
+    ));
+    let (proto_oid, proto_label, point_bytes) =
+        pick_ca_ecdh_aes256_inputs(&entries).expect("selects CA-ECDH-AES256 with id-PK-ECDH");
+    assert_eq!(proto_oid.as_bytes(), ID_CA_ECDH_AES256_OID);
+    assert_eq!(proto_label, "id-CA-ECDH-AES-CBC-CMAC-256");
+    let expected_point = refineid_cms::x509::SpkiDer::try_from(ecdh_spki.as_slice())
+        .expect("valid test spki")
+        .subject_public_key_bits()
+        .to_vec();
+    assert_eq!(point_bytes, expected_point);
+
+    let bad_dg15_bytes = refineid_ber::tlv(DG15_TAG, &empty_seq).expect("dg15 tlv");
+    let bad_dg15 = Dg15Bytes::try_from(bad_dg15_bytes.as_slice()).expect("dg15 envelope parses");
+    assert!(parse_dg15_spki(bad_dg15).is_err());
+
+    let good_dg15_bytes = refineid_ber::tlv(DG15_TAG, &ecdh_spki).expect("dg15 tlv");
+    let good_dg15 = Dg15Bytes::try_from(good_dg15_bytes.as_slice()).expect("dg15 envelope parses");
+    let parsed_spki = parse_dg15_spki(good_dg15).expect("valid dg15 spki");
+    assert_eq!(parsed_spki.as_der(), ecdh_spki.as_slice());
 }

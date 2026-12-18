@@ -196,10 +196,9 @@ mod vector_tests;
 pub(crate) use primitives::hmac_sha512;
 pub use primitives::{
     CpaceKc2Keys, calculate_confirmation_tag, calculate_generator_kc2, calculate_isk,
-    calculate_transcript_hash_v2, derive_kc2_keys, encode_leb128_len, encode_pairing_context_v2,
-    generator_string, hkdf_expand_sha512_32, hkdf_extract_sha512, lv_cat, prepend_len,
-    sample_scalar_canonical, sample_scalar_wide, standard_pairing_context_v2, transcript_ir,
-    verify_tag_constant_time,
+    calculate_transcript_hash_v2, derive_kc2_keys, encode_pairing_context_v2, generator_string,
+    hkdf_expand_sha512_32, hkdf_extract_sha512, lv_cat, prepend_len, sample_scalar_canonical,
+    sample_scalar_wide, standard_pairing_context_v2, transcript_ir, verify_tag_constant_time,
 };
 pub use protocol::{
     CpaceKc2Initiator, CpaceKc2Responder, CpaceKc2ResponderWaiting, decode_kc2_step1_frame,

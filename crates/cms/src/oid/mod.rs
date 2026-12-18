@@ -58,6 +58,10 @@ pub enum OidError {
     /// Final byte has the high bit set, meaning the base-128
     /// arc is unterminated. Malformed per X.690 §8.19.
     UnterminatedArc,
+    /// A base-128 subidentifier begins with a redundant leading zero
+    /// continuation octet, violating the minimal-encoding rule of
+    /// X.690 §8.19.2.
+    NonMinimalArc,
 }
 
 impl<'der> Oid<'der> {
@@ -89,6 +93,9 @@ impl<'der> Oid<'der> {
     /// - [`OidError::Empty`] on zero-length input.
     /// - [`OidError::UnterminatedArc`] when the final byte's
     ///   high bit is set (X.690 §8.19 forbids).
+    /// - [`OidError::NonMinimalArc`] when a subidentifier begins
+    ///   with a redundant leading zero continuation octet (X.690 §8.19.2
+    ///   forbids non-minimal base-128 arcs).
     pub const fn new(bytes: &'der [u8]) -> Result<Self, OidError> {
         // `split_last` returns `None` on empty input and yields a
         // direct reference to the final byte otherwise -- avoids
@@ -100,6 +107,16 @@ impl<'der> Oid<'der> {
         };
         if *last & ARC_CONTINUATION_BIT != 0 {
             return Err(OidError::UnterminatedArc);
+        }
+        let mut at_arc_start = true;
+        let mut i = 0;
+        while i < bytes.len() {
+            let byte = bytes[i];
+            if at_arc_start && byte == ARC_CONTINUATION_BIT {
+                return Err(OidError::NonMinimalArc);
+            }
+            at_arc_start = byte & ARC_CONTINUATION_BIT == 0;
+            i += 1;
         }
         Ok(Self(bytes))
     }
@@ -172,6 +189,9 @@ impl fmt::Display for OidError {
             Self::UnterminatedArc => {
                 f.write_str("OID's final byte has the high bit set (arc unterminated)")
             }
+            Self::NonMinimalArc => f.write_str(
+                "OID subidentifier begins with a redundant leading zero continuation octet (not minimally encoded)",
+            ),
         }
     }
 }
@@ -187,5 +207,67 @@ impl PartialEq<&[u8]> for Oid<'_> {
 impl<'der> PartialEq<Oid<'der>> for &[u8] {
     fn eq(&self, other: &Oid<'der>) -> bool {
         *self == other.0
+    }
+}
+
+/// Owned counterpart of [`Oid<'_>`]: validated OID content bytes without the
+/// tag or length prefix.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OwnedOid(Vec<u8>);
+
+impl OwnedOid {
+    /// Validate `bytes` as BER OID content octets (X.690 §8.19) and take an
+    /// owned copy.
+    ///
+    /// # Errors
+    /// - [`OidError::Empty`] on zero-length input.
+    /// - [`OidError::UnterminatedArc`] when the final byte has its high bit set.
+    /// - [`OidError::NonMinimalArc`] when a subidentifier begins with a
+    ///   redundant leading zero continuation octet.
+    pub fn new(bytes: &[u8]) -> Result<Self, OidError> {
+        Oid::new(bytes)?;
+        Ok(Self(bytes.to_vec()))
+    }
+
+    /// Borrow as an [`Oid`].
+    #[must_use]
+    pub const fn as_oid(&self) -> Oid<'_> {
+        Oid::const_new(self.0.as_slice())
+    }
+
+    /// Borrow the raw OID content bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Display for OwnedOid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.as_oid(), f)
+    }
+}
+
+impl PartialEq<Oid<'_>> for OwnedOid {
+    fn eq(&self, other: &Oid<'_>) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl PartialEq<OwnedOid> for Oid<'_> {
+    fn eq(&self, other: &OwnedOid) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl PartialEq<&[u8]> for OwnedOid {
+    fn eq(&self, other: &&[u8]) -> bool {
+        self.as_bytes() == *other
+    }
+}
+
+impl PartialEq<OwnedOid> for &[u8] {
+    fn eq(&self, other: &OwnedOid) -> bool {
+        *self == other.as_bytes()
     }
 }
