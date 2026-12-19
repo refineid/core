@@ -121,7 +121,7 @@ serde_json = "1"
 socket2 = { version = "0.6", features = ["all"] }
 # Reads Documentation/protocols/rapp-state-machine-*.yaml in the model
 # conformance test; the rapp crate itself never parses YAML.
-serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 # The Noise Protocol Framework handshakes and transport cipher for the
 # mandatory RAPP suite (crates/rapp); the protocol's security lives
 # here, transports are underlays. Default features stay off so snow
