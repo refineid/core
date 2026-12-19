@@ -6,6 +6,18 @@ the core writes is signed the way a release build signs it, and the EU
 DSS library, the European Commission's reference validator and the one
 behind DVV's validation service, judges the result.
 
+## Why we use upstream DSS unchanged
+
+The DSS maintainers interpret the signature standards independently of
+us. Their Java implementation also uses different libraries from our
+Rust signer and verifier, which reduces the chance that all three share
+the same bug.
+
+A Rust port we maintain could repeat our own assumptions and drift from
+the validator other services run. By testing against a pinned upstream
+release, we can reproduce its verdict and see how upstream fixes affect
+our signatures when we [update DSS](#updating-dss).
+
 ## The rule it enforces
 
 The owner's rule: a release build saves only a long-term archival
