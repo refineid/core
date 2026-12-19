@@ -201,14 +201,15 @@ where
     let ca_result = dg14_der.as_deref().and_then(|dg14| {
         let parsed = Dg14Bytes::try_from(dg14).ok()?;
         let entries = parse_dg14(parsed);
-        let Some((proto_oid, proto_label, q_picc)) = pick_ca_ecdh_aes256_inputs(&entries) else {
+        let Some(inputs) = pick_ca_ecdh_aes256_inputs(&entries) else {
             return Some(CaOutcome::NoSupportedProtocol);
         };
         run_chip_authentication_brainpool_p384(
             &mut sm,
-            proto_oid.as_bytes(),
-            proto_label,
-            &q_picc,
+            inputs.protocol_oid.as_bytes(),
+            inputs.protocol_label,
+            &inputs.public_key_point,
+            inputs.key_id,
             SFI_EF_DG1.value(),
         )
         .ok()

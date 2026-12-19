@@ -26,13 +26,14 @@ pub use aa::{AaError, AaOutcome, run_active_authentication};
 pub use applet::{EMRTD_AID_LEN, EMRTD_APPLET_AID, select_emrtd_application};
 pub use country::{CountryError, IcaoCountry, IsoAlpha2, name_country};
 pub use dg::{
-    AdditionalDocumentData, AdditionalPersonalData, ChipAuthPublicKey, CustodyInformation,
-    Dg11FullName, Dg14Bytes, Dg14SecurityInfo, Dg15Bytes, DgText, DocumentImage, EmrtdConsistency,
-    EmrtdConsistencyInputs, Endorsements, IssuingAuthority, MRZ_NAME_MAX_BYTES, MrzGivenName,
-    MrzNameError, MrzSex, MrzSurname, OtherName, OtherPerson, OtherTdNumber, ParsedMrz,
-    PermanentAddress, PersonalNumber, PersonalSummary, PersonalisationDeviceSerial, PlaceOfBirth,
-    Profession, TaxExit, Telephone, Title, TypedMrzError, extract_dg1_mrz_string, parse_dg11,
-    parse_dg12, parse_dg14, parse_dg15_spki, pick_ca_ecdh_aes256_inputs, verify_emrtd_consistency,
+    AdditionalDocumentData, AdditionalPersonalData, CaEcdhAes256Inputs, ChipAuthPublicKey,
+    CustodyInformation, Dg11FullName, Dg14Bytes, Dg14SecurityInfo, Dg15Bytes, DgText,
+    DocumentImage, EmrtdConsistency, EmrtdConsistencyInputs, Endorsements, IssuingAuthority,
+    MRZ_NAME_MAX_BYTES, MrzGivenName, MrzNameError, MrzSex, MrzSurname, OtherName, OtherPerson,
+    OtherTdNumber, ParsedMrz, PermanentAddress, PersonalNumber, PersonalSummary,
+    PersonalisationDeviceSerial, PlaceOfBirth, Profession, TaxExit, Telephone, Title,
+    TypedMrzError, extract_dg1_mrz_string, parse_dg11, parse_dg12, parse_dg14, parse_dg15_spki,
+    pick_ca_ecdh_aes256_inputs, verify_emrtd_consistency,
 };
 pub use error::EmrtdError;
 pub use inventory::DataGroupInventory;

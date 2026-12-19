@@ -160,6 +160,10 @@ pub enum Dg14SecurityInfo {
         oid: OwnedOid,
         /// Optional protocol version integer.
         version: Option<u32>,
+        /// Optional key identifier pairing this protocol with a
+        /// [`Self::ChipAuthenticationPublicKeyInfo`] entry (BSI TR-03110-3
+        /// section A.1.1.2).
+        key_id: Option<u32>,
     },
     /// Chip Authentication public key info (`id-PK-*`).
     ChipAuthenticationPublicKeyInfo {
@@ -168,6 +172,9 @@ pub enum Dg14SecurityInfo {
         /// Validated Chip Authentication public key (`SubjectPublicKeyInfo`,
         /// supporting both `namedCurve` and BSI TR-03110-3 explicit `ECParameters`).
         public_key: ChipAuthPublicKey,
+        /// Optional key identifier matching a [`Self::ChipAuthenticationInfo`]
+        /// entry (BSI TR-03110-3 section A.1.1.3).
+        key_id: Option<u32>,
     },
     /// Terminal Authentication protocol info (`id-TA-*`).
     TerminalAuthenticationInfo {
@@ -245,10 +252,12 @@ fn classify_dg14_entry(oid: OwnedOid, rest: &mut BerTlvIter<'_>) -> Option<Dg14S
             _ => "id-CA-?",
         };
         let version = read_u32_integer(rest);
+        let key_id = read_u32_integer(rest);
         return Some(Dg14SecurityInfo::ChipAuthenticationInfo {
             protocol_label,
             oid,
             version,
+            key_id,
         });
     }
     if oid.as_bytes().starts_with(&OID_PREFIX_PK) {
@@ -257,7 +266,12 @@ fn classify_dg14_entry(oid: OwnedOid, rest: &mut BerTlvIter<'_>) -> Option<Dg14S
             .and_then(Result::ok)
             .and_then(|item| item.expect::<Sequence>().ok())
             .and_then(ChipAuthPublicKey::from_spki_sequence)?;
-        return Some(Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo { oid, public_key });
+        let key_id = read_u32_integer(rest);
+        return Some(Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo {
+            oid,
+            public_key,
+            key_id,
+        });
     }
     if oid.as_bytes().starts_with(&OID_PREFIX_TA) {
         return Some(Dg14SecurityInfo::TerminalAuthenticationInfo { oid });
@@ -279,29 +293,61 @@ fn read_u32_integer(it: &mut BerTlvIter<'_>) -> Option<u32> {
     Some(value)
 }
 
-/// Select the supported `id-CA-ECDH-AES-CBC-CMAC-256` protocol entry and
-/// matching public-key bit-string bytes from parsed DG14 entries.
+/// Selected `id-CA-ECDH-AES-CBC-CMAC-256` protocol and matching public key
+/// paired by optional BSI TR-03110-3 `keyId`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaEcdhAes256Inputs<'a> {
+    /// Protocol OID (`id-CA-ECDH-AES-CBC-CMAC-256`).
+    pub protocol_oid: CmsOid<'a>,
+    /// Human-readable protocol name.
+    pub protocol_label: &'static str,
+    /// Octet-aligned uncompressed EC public point (`Q_PICC`).
+    pub public_key_point: Vec<u8>,
+    /// Optional `keyId` linking protocol and public key in `MSE:Set AT`.
+    pub key_id: Option<u32>,
+}
+
+/// Select the supported `id-CA-ECDH-AES-CBC-CMAC-256` protocol entry and its
+/// matching `id-PK-ECDH` public-key bit-string bytes from parsed DG14 entries.
+///
+/// When `keyId` is present on `ChipAuthenticationInfo`, pairs it with the
+/// `ChipAuthenticationPublicKeyInfo` carrying the same `keyId` (BSI TR-03110-3
+/// sections A.1.1.2 and A.1.1.3).
 #[must_use]
-pub fn pick_ca_ecdh_aes256_inputs(
-    entries: &[Dg14SecurityInfo],
-) -> Option<(CmsOid<'_>, &'static str, Vec<u8>)> {
-    let (proto_oid, proto_label) = entries.iter().find_map(|entry| match entry {
-        Dg14SecurityInfo::ChipAuthenticationInfo {
+pub fn pick_ca_ecdh_aes256_inputs(entries: &[Dg14SecurityInfo]) -> Option<CaEcdhAes256Inputs<'_>> {
+    for entry in entries {
+        let Dg14SecurityInfo::ChipAuthenticationInfo {
             protocol_label,
             oid,
+            key_id,
             ..
-        } if *protocol_label == CA_ECDH_AES256_LABEL => Some((oid.as_oid(), *protocol_label)),
-        _ => None,
-    })?;
-    let point_bytes = entries.iter().find_map(|entry| match entry {
-        Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo { oid, public_key }
-            if oid.as_bytes() == OID_PK_ECDH =>
-        {
-            Some(public_key.subject_public_key_bits().to_vec())
+        } = entry
+        else {
+            continue;
+        };
+        if *protocol_label != CA_ECDH_AES256_LABEL {
+            continue;
         }
-        _ => None,
-    })?;
-    Some((proto_oid, proto_label, point_bytes))
+        let matching_key = entries.iter().find_map(|candidate| match candidate {
+            Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo {
+                oid: pk_oid,
+                public_key,
+                key_id: pk_key_id,
+            } if pk_oid.as_bytes() == OID_PK_ECDH && pk_key_id == key_id => {
+                Some(public_key.subject_public_key_bits().to_vec())
+            }
+            _ => None,
+        });
+        if let Some(public_key_point) = matching_key {
+            return Some(CaEcdhAes256Inputs {
+                protocol_oid: oid.as_oid(),
+                protocol_label,
+                public_key_point,
+                key_id: *key_id,
+            });
+        }
+    }
+    None
 }
 
 /// Validated `EF.DG15` wire bytes (`[APPLICATION 15]` wrapping an SPKI `SEQUENCE`).

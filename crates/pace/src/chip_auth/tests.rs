@@ -38,6 +38,7 @@ struct CaMockCard {
     ca_scalar: NonZeroScalar<BrainpoolP384r1>,
     wrong_key: bool,
     probe_status: StatusWord,
+    last_mse_data: Vec<u8>,
 }
 
 impl CaMockCard {
@@ -57,6 +58,7 @@ impl CaMockCard {
             ca_scalar,
             wrong_key,
             probe_status: StatusWord::Success,
+            last_mse_data: Vec::new(),
         };
         (card, q_picc)
     }
@@ -80,6 +82,8 @@ impl CardTransport for CaMockCard {
         }
         let plain = self.inner.unwrap_command(command.as_bytes())?;
         if plain[HEADER_INS_INDEX] == MSE_INS && plain[HEADER_P1_INDEX] == CA_MSE_SET_AT_P1 {
+            let lc = usize::from(plain[HEADER_LC_INDEX]);
+            self.last_mse_data = plain[HEADER_DATA_START..HEADER_DATA_START + lc].to_vec();
             let resp = self.inner.wrap_response(&ok_response(&[]))?;
             return Ok(TransportOutcome::Response(resp));
         }
@@ -141,6 +145,7 @@ fn chip_authentication_rekeys_and_verifies_probe() {
         OID_CA_ECDH_AES256,
         PROTOCOL_LABEL,
         &q_picc,
+        None,
         DG1_PROBE_SFI,
     )
     .expect("CA executes");
@@ -165,6 +170,7 @@ fn chip_authentication_reports_verification_failure_on_wrong_chip_key() {
         OID_CA_ECDH_AES256,
         PROTOCOL_LABEL,
         &q_picc,
+        None,
         DG1_PROBE_SFI,
     )
     .expect("CA executes");
@@ -189,6 +195,7 @@ fn chip_authentication_poisons_channel_when_probe_returns_error_status() {
         OID_CA_ECDH_AES256,
         PROTOCOL_LABEL,
         &q_picc,
+        None,
         DG1_PROBE_SFI,
     )
     .expect("CA executes");
@@ -211,6 +218,7 @@ fn chip_authentication_invalid_sfi_leaves_channel_untouched() {
         OID_CA_ECDH_AES256,
         PROTOCOL_LABEL,
         &q_picc,
+        None,
         INVALID_PROBE_SFI,
     )
     .expect("CA executes");
@@ -221,6 +229,7 @@ fn chip_authentication_invalid_sfi_leaves_channel_untouched() {
         OID_CA_ECDH_AES256,
         PROTOCOL_LABEL,
         &q_picc,
+        None,
         DG1_PROBE_SFI,
     )
     .expect("valid CA succeeds after invalid-SFI rejection");
@@ -230,4 +239,42 @@ fn chip_authentication_invalid_sfi_leaves_channel_untouched() {
             protocol_label: PROTOCOL_LABEL
         }
     );
+}
+
+#[test]
+fn chip_authentication_includes_key_id_tag_in_mse_when_present() {
+    /// BSI TR-03110-3 Annex B.11.1 tag for private key reference (`keyId`).
+    const EXPECTED_KEY_ID_TAG: u8 = 0x84;
+    const TEST_KEY_ID: u32 = 2;
+    const EXPECTED_KEY_ID_VALUE: &[u8] = &[0x02];
+
+    let (mut card, q_picc) = CaMockCard::new(false);
+    let access = organizational_card_access();
+    let can =
+        Can::reconstruct(UnvalidatedCan::from_owned_text(TEST_CAN.to_owned())).expect("valid CAN");
+    let session = run_pace(&mut card, &access, &can).expect("PACE succeeds");
+    let mut sm = SmTransport::new(card, session);
+    let outcome = run_chip_authentication_brainpool_p384(
+        &mut sm,
+        OID_CA_ECDH_AES256,
+        PROTOCOL_LABEL,
+        &q_picc,
+        Some(TEST_KEY_ID),
+        DG1_PROBE_SFI,
+    )
+    .expect("CA executes");
+    assert_eq!(
+        outcome,
+        CaOutcome::Verified {
+            protocol_label: PROTOCOL_LABEL
+        }
+    );
+
+    let (card, _session) = sm.into_parts();
+    let mut expected_mse =
+        refineid_ber::tlv(TAG_CA_MECHANISM_OR_KEY, OID_CA_ECDH_AES256).expect("oid tlv");
+    expected_mse.extend_from_slice(
+        &refineid_ber::tlv(EXPECTED_KEY_ID_TAG, EXPECTED_KEY_ID_VALUE).expect("keyId tlv"),
+    );
+    assert_eq!(card.last_mse_data, expected_mse);
 }

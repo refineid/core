@@ -32,6 +32,9 @@ const OID_CA_ECDH_AES256: &[u8] = &[0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x
 const CA_MSE_SET_AT_P1: u8 = 0x41;
 /// Tag for the cryptographic mechanism OID and ephemeral public key object.
 const TAG_CA_MECHANISM_OR_KEY: u8 = 0x80;
+/// Tag for the Chip Authentication private key reference (`keyId`,
+/// BSI TR-03110-3 Annex B.11.1 Table B.1).
+const TAG_CA_KEY_ID: u8 = 0x84;
 /// ISO 7816-4 Dynamic Authentication Data wrapper tag.
 const TAG_DYNAMIC_AUTH_DATA: u8 = 0x7C;
 /// Short-read byte count for the post-rekey SM verification probe.
@@ -106,10 +109,26 @@ fn random_brainpool_scalar()
     })
 }
 
+/// Encode a Chip Authentication `keyId` as minimal non-empty big-endian
+/// unsigned octets for the `MSE:Set AT` private-key-reference tag
+/// ([`TAG_CA_KEY_ID`], BSI TR-03110-3 Annex B.11.1).
+fn encode_ca_key_id(key_id: u32) -> Vec<u8> {
+    let bytes = key_id.to_be_bytes();
+    let start = bytes
+        .iter()
+        .position(|&byte| byte != 0)
+        .unwrap_or(bytes.len().saturating_sub(1));
+    bytes[start..].to_vec()
+}
+
 /// Drive a Chip Authentication v1 ECDH-AES-256 round-trip over Brainpool P-384
 /// on an established [`SmTransport`], rotating its keys on success and
 /// validating the rotation with a short SM-protected `READ BINARY` on
 /// `probe_sfi` (typically `EF.DG1`).
+///
+/// When `key_id` is `Some`, includes the BSI TR-03110-3 Annex B.11.1
+/// private-key-reference tag in `MSE:Set AT` so multi-key cards select
+/// the matching CA key.
 ///
 /// # Errors
 /// Returns [`CaError`] on transport, state-transition, command-assembly, or
@@ -119,6 +138,7 @@ pub fn run_chip_authentication_brainpool_p384<T: CardTransport, O>(
     proto_oid: &[u8],
     proto_label: &'static str,
     q_picc_uncompressed: &[u8],
+    key_id: Option<u32>,
     probe_sfi: u8,
 ) -> Result<CaOutcome, CaError<T::Error>> {
     if proto_oid != OID_CA_ECDH_AES256 {
@@ -133,11 +153,20 @@ pub fn run_chip_authentication_brainpool_p384<T: CardTransport, O>(
         });
     };
 
-    let mse_data = refineid_ber::tlv(TAG_CA_MECHANISM_OR_KEY, proto_oid).map_err(|_| {
+    let mut mse_data = refineid_ber::tlv(TAG_CA_MECHANISM_OR_KEY, proto_oid).map_err(|_| {
         CaError::Command(CommandDataError::TooLong {
             got: proto_oid.len(),
         })
     })?;
+    if let Some(id) = key_id {
+        let encoded_id = encode_ca_key_id(id);
+        let key_ref_tlv = refineid_ber::tlv(TAG_CA_KEY_ID, &encoded_id).map_err(|_| {
+            CaError::Command(CommandDataError::TooLong {
+                got: encoded_id.len(),
+            })
+        })?;
+        mse_data.extend_from_slice(&key_ref_tlv);
+    }
     let mse_apdu = CommandApdu::case_3(
         CommandHeader {
             class: ApduClass::Plain,
