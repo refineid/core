@@ -51,8 +51,8 @@ pub struct ContactlessSnapshot {
     /// Side-effect-free PIN 2 status inside secure messaging.
     pub pin2: Option<PinStatus>,
     /// Side-effect-free PUK status inside secure messaging when safe to query
-    /// (`None` on FINEID cards where a PUK query can terminate SM; probed on
-    /// Estonian eID cards via Case 1 VERIFY).
+    /// (probed on FINEID citizen and Estonian eID cards via Case 1 VERIFY /
+    /// container read; `None` on organizational cards inside CAN-PACE).
     pub puk: Option<PinStatus>,
     /// `EstEID` 2025 PIN 2 changed flag (`DF 2F`) read inside secure
     /// messaging; `None` on FINEID cards.
@@ -116,7 +116,8 @@ pub fn contactless_lookup_atr<B: CardOpsBackend>(
         Err(
             ReaderPickError::NoReaders
             | ReaderPickError::NoCardPresent
-            | ReaderPickError::NoFineidCard { .. },
+            | ReaderPickError::NoFineidCard { .. }
+            | ReaderPickError::CardMute { .. },
         ) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
@@ -278,12 +279,17 @@ pub fn inspect_contactless<B: CardOpsBackend>(
         let pin2 = transport
             .pin_status_with_scheme(numbering, PinSlot::Pin2)
             .ok();
-        let (puk, pin2_changed) = if numbering == PinReferenceScheme::Estonian {
-            let puk = transport.probe_puk_status_with_scheme(numbering).ok();
-            let pin2_record = probe_pin_change_record(&mut transport, numbering, PinSlot::Pin2);
-            (puk, pin_change_record_flag(pin2_record))
-        } else {
-            (None, None)
+        let (puk, pin2_changed) = match numbering {
+            PinReferenceScheme::Estonian => {
+                let puk = transport.probe_puk_status_with_scheme(numbering).ok();
+                let pin2_record = probe_pin_change_record(&mut transport, numbering, PinSlot::Pin2);
+                (puk, pin_change_record_flag(pin2_record))
+            }
+            PinReferenceScheme::Citizen => {
+                let puk = transport.probe_puk_status_with_scheme(numbering).ok();
+                (puk, None)
+            }
+            PinReferenceScheme::Organizational => (None, None),
         };
 
         Ok(ContactlessSnapshot {

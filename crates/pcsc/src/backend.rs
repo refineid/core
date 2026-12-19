@@ -192,6 +192,8 @@ pub fn read_reader_identity(reader: &ReaderId) -> ReaderIdentity {
 struct ReaderStatus {
     /// A card is in the reader.
     card_present: bool,
+    /// A card is physically in the reader but did not answer reset (`SCARD_STATE_MUTE`).
+    card_mute: bool,
     /// The reader's card insertion and removal count
     /// ([`ReaderInfo::card_events`]).
     card_events: u32,
@@ -213,8 +215,10 @@ fn reader_status(ctx: &Context, reader: &str) -> Result<ReaderStatus, PcscError>
     };
     let [state] = &states;
     let event = state.event_state();
+    let card_present = event.contains(State::PRESENT) && !event.contains(State::EMPTY);
     Ok(ReaderStatus {
-        card_present: event.contains(State::PRESENT) && !event.contains(State::EMPTY),
+        card_present,
+        card_mute: card_present && event.contains(State::MUTE),
         card_events: state.event_count(),
         reported: answered || event.contains(State::CHANGED),
     })
@@ -237,6 +241,7 @@ impl ReaderBackend for PcscBackend {
             out.push(ReaderInfo {
                 id: ReaderId::new(name),
                 card_present: status.card_present,
+                card_mute: status.card_mute,
                 card_events: status.card_events,
             });
         }

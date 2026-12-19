@@ -31,6 +31,9 @@ pub struct ReaderInfo {
     pub id: ReaderId,
     /// Whether a card is currently presented in this reader.
     pub card_present: bool,
+    /// Whether the presented card failed to answer power-up/ATR reset
+    /// (`SCARD_STATE_MUTE`). Only meaningful when `card_present` is `true`.
+    pub card_mute: bool,
     /// How many card insertions and removals the platform has counted
     /// for this reader: the event counter `SCardGetStatusChange` reports
     /// in the upper half of `dwEventState`. A change between two reads
@@ -143,6 +146,13 @@ pub enum ReaderPickError {
         /// non-FINEID tokens.
         available: Vec<String>,
     },
+    /// Every card-present reader reported `SCARD_STATE_MUTE` (the card
+    /// is physically seated but failed to answer power-up/ATR reset, e.g.
+    /// wrong orientation, dirty pads, or unresponsive chip).
+    CardMute {
+        /// Reader names holding a mute card.
+        available: Vec<String>,
+    },
 }
 
 impl core::fmt::Display for ReaderPickError {
@@ -176,6 +186,12 @@ impl core::fmt::Display for ReaderPickError {
                 f,
                 "no FINEID-format card responded to probe; readers had cards \
                  but none accepted SELECT PKCS#15: [{}]",
+                available.join(", ")
+            ),
+            Self::CardMute { available } => write!(
+                f,
+                "card is physically present but did not answer reset (MUTE) \
+                 -- check card orientation or contacts: [{}]",
                 available.join(", ")
             ),
         }
@@ -239,9 +255,18 @@ where
     if present.is_empty() {
         return Err(ReaderPickError::NoCardPresent);
     }
+    let responsive: Vec<ReaderInfo> = present.iter().filter(|r| !r.card_mute).cloned().collect();
+    if responsive.is_empty() {
+        return Err(ReaderPickError::CardMute {
+            available: present
+                .into_iter()
+                .map(|r| r.id.as_str().to_owned())
+                .collect(),
+        });
+    }
 
     filter.map_or_else(
-        || match present.as_slice() {
+        || match responsive.as_slice() {
             [single] => Ok(single.id.clone()),
             many => Err(ReaderPickError::MultipleReadersNoFilter {
                 available: many.iter().map(|r| r.id.as_str().to_owned()).collect(),
@@ -249,14 +274,17 @@ where
         },
         |f| {
             let needle = f.as_str();
-            let matched: Vec<&ReaderInfo> = present
+            let matched: Vec<&ReaderInfo> = responsive
                 .iter()
                 .filter(|r| r.id.as_str().contains(needle))
                 .collect();
             match matched.as_slice() {
                 [] => Err(ReaderPickError::NoMatchingReader {
                     filter: needle.to_owned(),
-                    available: present.iter().map(|r| r.id.as_str().to_owned()).collect(),
+                    available: responsive
+                        .iter()
+                        .map(|r| r.id.as_str().to_owned())
+                        .collect(),
                 }),
                 [single] => Ok(single.id.clone()),
                 many => Err(ReaderPickError::AmbiguousFilter {

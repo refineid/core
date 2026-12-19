@@ -203,6 +203,7 @@ impl ReaderBackend for MockBackend {
             .map(|(name, present, _)| ReaderInfo {
                 id: ReaderId::new(name.clone()),
                 card_present: *present,
+                card_mute: false,
                 card_events: INITIAL_CARD_EVENTS,
             })
             .collect())
@@ -273,4 +274,54 @@ fn picks_contactless_reader_serving_card_access() {
     };
     let picked = pick_contactless_reader(&backend, None).expect("contactless reader picked");
     assert_eq!(picked.as_str(), "ACS ACR1252U PICC");
+}
+
+#[test]
+fn mute_cards_surface_card_mute_instead_of_no_fineid_card() {
+    struct MuteOnlyBackend;
+
+    impl ReaderBackend for MuteOnlyBackend {
+        type Transport = MockTransport;
+        type Error = String;
+
+        fn enumerate(&self) -> Result<Vec<ReaderInfo>, Self::Error> {
+            Ok(vec![ReaderInfo {
+                id: ReaderId::new("ACS ACR39U ICC Reader".to_owned()),
+                card_present: true,
+                card_mute: true,
+                card_events: INITIAL_CARD_EVENTS,
+            }])
+        }
+
+        fn card_events(&self, _reader: &ReaderId) -> Result<u32, Self::Error> {
+            Ok(INITIAL_CARD_EVENTS)
+        }
+
+        fn open_exclusive(
+            &self,
+            _reader: &ReaderId,
+            _access: ReaderAccessCap,
+        ) -> Result<Self::Transport, Self::Error> {
+            Err("mute reader must not be opened during pick".to_owned())
+        }
+    }
+
+    let fineid_err = pick_fineid_reader(&MuteOnlyBackend, None).expect_err("mute contact card");
+    assert!(matches!(
+        fineid_err,
+        ReaderPickError::CardMute { ref available } if available == &["ACS ACR39U ICC Reader"]
+    ));
+
+    let nfc_err = pick_contactless_reader(&MuteOnlyBackend, None).expect_err("mute contactless");
+    assert!(matches!(
+        nfc_err,
+        ReaderPickError::CardMute { ref available } if available == &["ACS ACR39U ICC Reader"]
+    ));
+
+    let single_err =
+        refineid_pcsc::pick_single_reader(&MuteOnlyBackend, None).expect_err("mute single reader");
+    assert!(matches!(
+        single_err,
+        ReaderPickError::CardMute { ref available } if available == &["ACS ACR39U ICC Reader"]
+    ));
 }

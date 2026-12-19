@@ -365,6 +365,7 @@ impl SyntheticBackend {
             readers: vec![ReaderInfo {
                 id: ReaderId::new(SYNTHETIC_READER.to_owned()),
                 card_present,
+                card_mute: false,
                 card_events: 0,
             }],
             card,

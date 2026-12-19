@@ -18,6 +18,7 @@
 
 mod activate;
 mod activate_types;
+mod contactless;
 mod error;
 mod manage;
 mod session;
@@ -27,6 +28,10 @@ pub use activate::{activate, probe_activation_gate};
 pub use activate_types::{
     ActivateOptions, ActivatePreflightOutcome, ActivateReport, ActivationInput, ActivationMode,
     ActivationTarget,
+};
+pub use contactless::{
+    change_org_pin_contactless, change_pin_contactless_with_can, unblock_org_pin_contactless,
+    unblock_pin_contactless_with_can,
 };
 pub use error::CardPinError;
 pub(crate) use error::auth_to_card_pin;

@@ -187,9 +187,11 @@ impl CardTransport for ContactlessCard {
 
     fn transmit_credential(
         &mut self,
-        _command: CredentialCommand,
+        command: CredentialCommand,
     ) -> Result<TransportOutcome, Self::Error> {
-        Err("credential command forbidden during contactless inspect".to_owned())
+        self.pace_card
+            .transmit_credential(command)
+            .map_err(|e| format!("pace card cred: {e}"))
     }
 }
 
@@ -207,6 +209,7 @@ impl ReaderBackend for ContactlessBackend {
         Ok(vec![ReaderInfo {
             id: ReaderId::new(self.reader.clone()),
             card_present: true,
+            card_mute: false,
             card_events: INITIAL_EVENTS,
         }])
     }
@@ -236,10 +239,14 @@ impl ReaderBackend for ContactlessBackend {
 impl CardOpsBackend for ContactlessBackend {
     fn run_pin_sequence<R>(
         &self,
-        _reader: &ReaderId,
-        _body: impl FnOnce(&mut PinSequenceTransport<'_, Self::Error>) -> R,
+        reader: &ReaderId,
+        body: impl FnOnce(&mut PinSequenceTransport<'_, Self::Error>) -> R,
     ) -> Result<R, Self::Error> {
-        Err("unused in contactless inspect test".to_owned())
+        let mut card = self.open_exclusive(reader, ReaderAccessCap::PinSequence)?;
+        let mut wrapped = PinSequenceTransport::new(&mut card);
+        let out = body(&mut wrapped);
+        card.reset()?;
+        Ok(out)
     }
 }
 
@@ -287,6 +294,7 @@ fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
     // 6. select PKCS#15
     // 7. pin_status(PIN1) -> 5 retries
     // 8. pin_status(PIN2) -> 5 retries
+    // 9. probe_puk_status(Citizen) -> 5 retries
     let answers = vec![
         ok_apdu(Vec::new()),
         ok_apdu(Vec::new()),
@@ -298,6 +306,7 @@ fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
         ok_apdu(Vec::new()),
         ok_apdu(cert),
         ok_apdu(Vec::new()),
+        status_apdu(five),
         status_apdu(five),
         status_apdu(five),
     ];
@@ -339,6 +348,12 @@ fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
             PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble")
         ))
     );
+    assert_eq!(
+        snapshot.puk,
+        Some(PinStatus::Remaining(
+            PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble")
+        ))
+    );
     assert_eq!(*resets.borrow(), 1);
 
     // Wrong CAN must fail with AccessNumberRejected and still power-reset the card.
@@ -348,4 +363,74 @@ fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
         inspect_contactless(&backend, None, &wrong_can).expect_err("wrong CAN must fail PACE");
     assert!(matches!(err, CardPinError::AccessNumberRejected(_)));
     assert_eq!(*resets.borrow(), 1 + 1);
+}
+
+#[test]
+fn contactless_unblock_with_can_runs_inside_pin_sequence_and_resets_card() {
+    use refineid_auth::{ManageOutcome, Pin1, Puk, UnvalidatedSecret};
+
+    use crate::pin::{UnblockPinTarget, unblock_pin_contactless_with_can};
+
+    let token_info = encode_token_info(TEST_CHIP_SERIAL.as_bytes());
+    let five = StatusWord::PinIncorrect {
+        retries: PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble"),
+    };
+    // Scripted protected responses in exact call order of `unblock_pin_contactless_with_can`:
+    // 1. select PKCS#15
+    // 2. read_token_info -> select PKCS#15, select EF.TokenInfo, READ BINARY
+    // 3. select PKCS#15
+    // 4. resolve_pin_reference_scheme -> VERIFY PIN1 citizen (5 retries -> Citizen)
+    // 5. read_card_pin_lengths_with_scheme -> select PKCS#15, select EF.AOD (Ok),
+    //    READ BINARY (empty -> InvalidData -> skip AODF), then 3 GET DATA probes
+    //    (PIN1, PIN2, PUK -> FileNotFound -> fall back to Citizen scheme bounds)
+    // 6. unblock_pin1 -> probe PUK status (5 retries), RESET RETRY COUNTER (9000)
+    let answers = vec![
+        ok_apdu(Vec::new()),
+        ok_apdu(Vec::new()),
+        ok_apdu(Vec::new()),
+        ok_apdu(token_info),
+        ok_apdu(Vec::new()),
+        status_apdu(five),
+        ok_apdu(Vec::new()),
+        ok_apdu(Vec::new()),
+        ok_apdu(Vec::new()),
+        status_apdu(StatusWord::FileNotFound),
+        status_apdu(StatusWord::FileNotFound),
+        status_apdu(StatusWord::FileNotFound),
+        status_apdu(five),
+        ok_apdu(Vec::new()),
+    ];
+    let resets = Rc::new(RefCell::new(0_usize));
+    let backend = ContactlessBackend {
+        reader: "NFC Reader 0".to_owned(),
+        answers,
+        resets: Rc::clone(&resets),
+    };
+    /// Synthetic 8-digit test PUK for mock contactless unblock.
+    const TEST_PUK_DIGITS: &str = "12345678";
+    /// Synthetic 4-digit replacement PIN 1 for mock contactless unblock.
+    const TEST_PIN1_DIGITS: &str = "1234";
+
+    let can = Can::reconstruct(UnvalidatedCan::from_owned_text(TEST_CAN_STR.to_owned()))
+        .expect("valid can");
+    let puk = Puk::reconstruct(UnvalidatedSecret::from_owned_bytes(
+        TEST_PUK_DIGITS.as_bytes().to_vec(),
+    ))
+    .expect("valid puk");
+    let new_pin1 = Pin1::reconstruct(UnvalidatedSecret::from_owned_bytes(
+        TEST_PIN1_DIGITS.as_bytes().to_vec(),
+    ))
+    .expect("valid pin1");
+
+    let report = unblock_pin_contactless_with_can(
+        &backend,
+        None,
+        &can,
+        puk,
+        UnblockPinTarget::Pin1(new_pin1),
+    )
+    .expect("contactless PUK unblock succeeds");
+    assert_eq!(report.outcome, ManageOutcome::Ok);
+    assert_eq!(report.reader, "NFC Reader 0");
+    assert_eq!(*resets.borrow(), 1);
 }

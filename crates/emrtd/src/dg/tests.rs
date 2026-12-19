@@ -355,3 +355,12 @@ fn dg14_pairs_ca_protocol_and_public_key_by_key_id() {
         .to_vec();
     assert_eq!(inputs.public_key_point, expected_point);
 }
+
+#[test]
+fn personal_data_error_emrtd_not_present_formats_clearly() {
+    let err: crate::PersonalDataError<&str> = crate::PersonalDataError::EmrtdNotPresent;
+    assert_eq!(
+        err.to_string(),
+        "this card does not carry an ICAO eMRTD application"
+    );
+}

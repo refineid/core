@@ -164,6 +164,7 @@ impl super::SlotProber for CountingProber {
         Ok(vec![refineid_pcsc::ReaderInfo {
             id: refineid_pcsc::ReaderId::new(self.reader.to_owned()),
             card_present: true,
+            card_mute: false,
             card_events: self.card_events,
         }])
     }
@@ -212,6 +213,7 @@ impl super::SlotProber for ScriptedProber {
         Ok(vec![refineid_pcsc::ReaderInfo {
             id: refineid_pcsc::ReaderId::new("Scripted Reader".to_owned()),
             card_present: true,
+            card_mute: false,
             card_events: STEADY_READER_EVENTS,
         }])
     }

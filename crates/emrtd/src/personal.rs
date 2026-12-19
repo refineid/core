@@ -30,6 +30,11 @@ use crate::sfi::{
 };
 use crate::sod::{DataGroupNumber, EfSod, LdsSecurityObject};
 
+/// ISO/IEC 7816-4 section 5.1.3 Table 5 status word "incorrect parameters
+/// P1-P2", returned by EstEID 2025 when `SELECT eMRTD` is issued right after
+/// PACE on a card without an ICAO eMRTD application.
+const SW_INCORRECT_P1_P2: u16 = 0x6A86;
+
 /// Aggregate of personal data, security objects, and anti-cloning results read
 /// from an eMRTD application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +76,9 @@ pub enum PersonalDataError<E> {
     CardReset,
     /// Reading `EF.CardAccess` or driving PACE failed.
     Pace(String),
+    /// The card does not host an ICAO Doc 9303 eMRTD application (e.g.
+    /// `EstEID 2025` non-travel cards).
+    EmrtdNotPresent,
     /// Lower-level eMRTD APDU or secure-messaging error.
     Emrtd(EmrtdError<SmError<E>>),
     /// `EF.DG1` MRZ could not be parsed.
@@ -88,6 +96,9 @@ impl<E: fmt::Display> fmt::Display for PersonalDataError<E> {
             Self::BadCan => f.write_str("CAN did not match the card"),
             Self::CardReset => f.write_str("card was reset mid-operation"),
             Self::Pace(detail) => write!(f, "PACE failed: {detail}"),
+            Self::EmrtdNotPresent => {
+                f.write_str("this card does not carry an ICAO eMRTD application")
+            }
             Self::Emrtd(err) => write!(f, "eMRTD: {err}"),
             Self::ParseFailure { what, detail } => write!(f, "could not parse {what}: {detail}"),
         }
@@ -145,7 +156,14 @@ where
     })?;
     let mut sm = SmTransport::new(transport, session);
 
-    select_emrtd_application(&mut sm).map_err(map_emrtd_error)?;
+    select_emrtd_application(&mut sm).map_err(|err| match err {
+        EmrtdError::Status { sw, .. }
+            if sw == StatusWord::FileNotFound || sw.as_u16() == SW_INCORRECT_P1_P2 =>
+        {
+            PersonalDataError::EmrtdNotPresent
+        }
+        other => map_emrtd_error(other),
+    })?;
 
     let dg1 = read_emrtd_file(&mut sm, SFI_EF_DG1).map_err(map_emrtd_error)?;
     let mrz_str = extract_dg1_mrz_string(&dg1).ok_or_else(|| PersonalDataError::ParseFailure {

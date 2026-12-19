@@ -13,8 +13,8 @@ use crate::crypto::symmetric::{
 };
 use crate::handshake::Ssc;
 use crate::secure_messaging::{
-    HEADER_LEN, PADDING_INDICATOR, TAG_CRYPTOGRAM, TAG_MAC, TAG_PROTECTED_LE, TAG_PROTECTED_STATUS,
-    iso7816_4_pad, iso7816_4_unpad,
+    HEADER_LEN, PADDING_INDICATOR, TAG_CRYPTOGRAM, TAG_CRYPTOGRAM_ODD, TAG_MAC, TAG_PROTECTED_LE,
+    TAG_PROTECTED_STATUS, iso7816_4_pad, iso7816_4_unpad,
 };
 
 /// Width of the short-form Lc field (ISO/IEC 7816-4 section 5.1).
@@ -64,6 +64,14 @@ impl Channel {
             .ok_or_else(|| "protected body truncated".to_owned())?;
         self.ssc.increment();
 
+        /// Encrypted command data object per ISO/IEC 7816-4 section 11.3.1:
+        /// even-INS commands carry `DO 87` (padding indicator + ciphertext),
+        /// odd-INS commands carry `DO 85` (ciphertext directly).
+        enum CommandCryptogram {
+            EvenIns(Vec<u8>),
+            OddIns(Vec<u8>),
+        }
+
         let mut cryptogram = None;
         let mut protected_le = None;
         let mut mac = None;
@@ -71,7 +79,9 @@ impl Channel {
             let tlv = parsed.map_err(|e| e.to_string())?;
             let tag = tlv.tag();
             if tag == u16::from(TAG_CRYPTOGRAM) {
-                cryptogram = Some(tlv.value().to_vec());
+                cryptogram = Some(CommandCryptogram::EvenIns(tlv.value().to_vec()));
+            } else if tag == u16::from(TAG_CRYPTOGRAM_ODD) {
+                cryptogram = Some(CommandCryptogram::OddIns(tlv.value().to_vec()));
             } else if tag == u16::from(TAG_PROTECTED_LE) {
                 protected_le = Some(tlv.value().to_vec());
             } else if tag == u16::from(TAG_MAC) {
@@ -86,9 +96,12 @@ impl Channel {
         let mac_input = if cryptogram.is_none() && protected_le.is_none() {
             mac_input
         } else {
-            if let Some(value) = &cryptogram {
-                mac_input
-                    .extend(refineid_ber::tlv(TAG_CRYPTOGRAM, value).map_err(|e| e.to_string())?);
+            if let Some(ref obj) = cryptogram {
+                let (tag, value) = match obj {
+                    CommandCryptogram::EvenIns(value) => (TAG_CRYPTOGRAM, value.as_slice()),
+                    CommandCryptogram::OddIns(value) => (TAG_CRYPTOGRAM_ODD, value.as_slice()),
+                };
+                mac_input.extend(refineid_ber::tlv(tag, value).map_err(|e| e.to_string())?);
             }
             if let Some(value) = &protected_le {
                 mac_input
@@ -102,13 +115,19 @@ impl Channel {
         }
 
         let data = match cryptogram {
-            Some(value) => {
-                let (indicator, cipher) = value
-                    .split_first()
-                    .ok_or_else(|| "empty cryptogram".to_owned())?;
-                if *indicator != PADDING_INDICATOR {
-                    return Err("cryptogram padding indicator".to_owned());
-                }
+            Some(obj) => {
+                let cipher = match &obj {
+                    CommandCryptogram::EvenIns(value) => {
+                        let (indicator, cipher) = value
+                            .split_first()
+                            .ok_or_else(|| "empty cryptogram".to_owned())?;
+                        if *indicator != PADDING_INDICATOR {
+                            return Err("cryptogram padding indicator".to_owned());
+                        }
+                        cipher
+                    }
+                    CommandCryptogram::OddIns(value) => value.as_slice(),
+                };
                 let iv = aes256_ecb_encrypt_block(self.k_enc.as_bytes(), self.ssc.as_bytes());
                 let plain = aes256_cbc_decrypt_no_padding(
                     self.k_enc.as_bytes(),

@@ -55,6 +55,12 @@ impl<'a, E> PinSequenceTransport<'a, E> {
     pub fn new(inner: &'a mut dyn CardTransport<Error = E>) -> Self {
         Self { inner }
     }
+
+    /// Re-borrows the underlying transactional transport for nested wrappers
+    /// such as [`refineid_pace::SmTransport`].
+    pub fn reborrow(&mut self) -> PinSequenceTransport<'_, E> {
+        PinSequenceTransport { inner: self.inner }
+    }
 }
 
 impl<E: core::fmt::Debug + core::fmt::Display + TransportErrorExt> CardTransport

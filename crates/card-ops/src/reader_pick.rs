@@ -97,6 +97,20 @@ pub fn identity_from_certificate(certificate: &Certificate<'_>) -> CredentialIde
     CredentialIdentity::from_subject(certificate.subject.subject_identity())
 }
 
+/// Distinguishes mute/unseated cards from responsive non-FINEID tokens when
+/// no card-present reader yielded a candidate.
+fn no_candidate_error(present: &[ReaderInfo], all_names: Vec<String>) -> ReaderPickError {
+    if !present.is_empty() && present.iter().all(|info| info.card_mute) {
+        ReaderPickError::CardMute {
+            available: all_names,
+        }
+    } else {
+        ReaderPickError::NoFineidCard {
+            available: all_names,
+        }
+    }
+}
+
 /// Picks exactly one FINEID or Estonian eID contact reader, enforcing
 /// multi-card safety.
 ///
@@ -129,15 +143,16 @@ where
     let mut probed: Vec<(ReaderInfo, CredentialIdentity)> = Vec::with_capacity(present.len());
     for info in &present {
         all_names.push(info.id.as_str().to_owned());
+        if info.card_mute {
+            continue;
+        }
         if let Some(identity) = probe_fineid_identity(backend, &info.id) {
             probed.push((info.clone(), identity));
         }
     }
 
     if probed.is_empty() {
-        return Err(ReaderPickError::NoFineidCard {
-            available: all_names,
-        });
+        return Err(no_candidate_error(&present, all_names));
     }
 
     let matched: Vec<&(ReaderInfo, CredentialIdentity)> = filter.map_or_else(
@@ -212,6 +227,9 @@ where
     let mut probed: Vec<FineidReaderPick> = Vec::with_capacity(present.len());
     for info in &present {
         all_names.push(info.id.as_str().to_owned());
+        if info.card_mute {
+            continue;
+        }
         if let Some(identity) = probe_fineid_identity(backend, &info.id) {
             probed.push(FineidReaderPick {
                 reader_id: info.id.clone(),
@@ -220,9 +238,7 @@ where
         }
     }
     if probed.is_empty() {
-        return Err(ReaderPickError::NoFineidCard {
-            available: all_names,
-        });
+        return Err(no_candidate_error(&present, all_names));
     }
 
     let Some(f) = filter else {
@@ -274,14 +290,15 @@ where
     let mut candidates: Vec<ReaderId> = Vec::with_capacity(present.len());
     for info in &present {
         all_names.push(info.id.as_str().to_owned());
+        if info.card_mute {
+            continue;
+        }
         if probe_card_access(backend, &info.id) {
             candidates.push(info.id.clone());
         }
     }
     if candidates.is_empty() {
-        return Err(ReaderPickError::NoFineidCard {
-            available: all_names,
-        });
+        return Err(no_candidate_error(&present, all_names));
     }
 
     let Some(f) = filter else {
@@ -392,14 +409,15 @@ where
     let mut candidates: Vec<&ReaderInfo> = Vec::with_capacity(present.len());
     for info in &present {
         all_names.push(info.id.as_str().to_owned());
+        if info.card_mute {
+            continue;
+        }
         if probe_card_access(backend, &info.id) {
             candidates.push(info);
         }
     }
     if candidates.is_empty() {
-        return Err(ReaderPickError::NoFineidCard {
-            available: all_names,
-        });
+        return Err(no_candidate_error(&present, all_names));
     }
 
     let matched: Vec<&ReaderInfo> = filter.map_or_else(

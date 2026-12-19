@@ -30,8 +30,8 @@ pub use transport::SmTransport;
 
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) use framing::{
-    HEADER_LEN, PADDING_INDICATOR, TAG_CRYPTOGRAM, TAG_MAC, TAG_PROTECTED_LE, TAG_PROTECTED_STATUS,
-    iso7816_4_pad, iso7816_4_unpad,
+    HEADER_LEN, PADDING_INDICATOR, TAG_CRYPTOGRAM, TAG_CRYPTOGRAM_ODD, TAG_MAC, TAG_PROTECTED_LE,
+    TAG_PROTECTED_STATUS, iso7816_4_pad, iso7816_4_unpad,
 };
 
 #[cfg(test)]
@@ -43,6 +43,6 @@ use crate::crypto::symmetric::{
 use crate::handshake::{PaceSession, SessionKeys, Ssc};
 #[cfg(test)]
 use framing::{
-    LE_ALL_BYTES, MAC_LEN, PAD_MARKER, SM_READ_BINARY_MAX_LE, TAG_CRYPTOGRAM_ODD,
-    decode_short_apdu, split_protected_read,
+    LE_ALL_BYTES, MAC_LEN, PAD_MARKER, SM_READ_BINARY_MAX_LE, decode_short_apdu,
+    split_protected_read,
 };

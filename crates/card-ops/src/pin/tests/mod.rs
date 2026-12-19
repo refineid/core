@@ -316,6 +316,7 @@ impl ReaderBackend for OwnedMockBackend {
         Ok(vec![ReaderInfo {
             id: ReaderId::new(self.reader.clone()),
             card_present: true,
+            card_mute: false,
             card_events: INITIAL_EVENTS,
         }])
     }

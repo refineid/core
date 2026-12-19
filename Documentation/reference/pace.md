@@ -173,10 +173,20 @@ left (BSI TR-03110-3 §B.14.2).
 Hardware validation on `refineid-pace` covers all three active card
 families over NFC:
 
-- **FINEID citizen card** (post-2026-01-13 `PresetActivationPin`) and
-  **EstEID 2025**: `EF.CardAccess` read, CAN-PACE over `brainpoolP384r1`
-  (`bp384`), protected `EF.TokenInfo` and certificate reads, and Case 1
-  empty `VERIFY` status probes inside secure messaging. On EstEID 2025,
+- **FINEID citizen cards** (Gemalto `MultiApp` v4.2 / S4-1 v3.1 and
+  Thales `MultiApp` v5.0 / S4-1 v4.0, including post-2026-01-13
+  `PresetActivationPin`) and **EstEID 2025**: `EF.CardAccess` read,
+  CAN-PACE over `brainpoolP384r1` (`bp384`), protected `EF.TokenInfo`
+  and certificate reads, Case 1 empty `VERIFY` status probes (PIN 1,
+  PIN 2, and PUK without dropping secure messaging), `RESET RETRY
+  COUNTER` PUK unblocks for PIN 1 and PIN 2, and post-unblock PIN 1 and
+  PIN 2 `VERIFY` inside secure messaging. Both FINEID citizen platforms
+  also verified full ICAO 9303 eMRTD reads (`DG1`, `DG2` portrait,
+  `EF.SOD`, `DG14` with BSI TR-03110-3 explicit `ECParameters` and
+  `keyId` pairing) and live Chip Authentication
+  (`id-CA-ECDH-AES-CBC-CMAC-256` with SM key rotation), plus `DG7`
+  signature image on Thales S4-1 v4.0 and post-CA `DG15` Active
+  Authentication (`SHA-256`) on Gemalto S4-1 v3.1. On EstEID 2025,
   selecting the PKCS#15 application first inside PACE secure messaging
   allows absolute-path (`P1=08`) reads of `DF.DD` personal-data files
   (`EF.5001`–`EF.5010`) and `SELECT` of `"QSCD Application"` (`EF.3421`)

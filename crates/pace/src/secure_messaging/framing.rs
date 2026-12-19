@@ -15,7 +15,7 @@ use super::error::SmError;
 pub(crate) const TAG_CRYPTOGRAM: u8 = 0x87;
 /// Cryptogram object tag for odd instructions (ISO 7816-4:2020 section 6.2.3.1):
 /// ciphertext directly without padding-content indicator.
-pub(super) const TAG_CRYPTOGRAM_ODD: u8 = 0x85;
+pub(crate) const TAG_CRYPTOGRAM_ODD: u8 = 0x85;
 /// Bit indicating an odd instruction code in ISO/IEC 7816-4 (least significant bit of INS).
 pub(super) const INS_ODD_MASK: u8 = 0x01;
 /// Protected expected-length object tag.
