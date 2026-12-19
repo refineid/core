@@ -111,7 +111,7 @@ pub struct DocumentRequest {
     /// The DER certificates the signer's path may end at when
     /// long-term material is collected: the certificate-issuing anchors
     /// the EU trusted lists name
-    /// (`verification::TrustAnchors::from_trusted_lists`). The core
+    /// (`verification::TrustAnchors::from_trusted_lists_at`). The core
     /// ships no root to fall back on, so a request for long-term
     /// material with no anchor here is refused before the reader is
     /// opened ([`MaterialError::NoTrustAnchor`]).
@@ -119,7 +119,7 @@ pub struct DocumentRequest {
     /// The DER certificates a timestamp authority's path may end at
     /// when long-term material is collected: the timestamping anchors
     /// the EU trusted lists name
-    /// (`verification::TrustAnchors::from_trusted_lists`). The core
+    /// (`verification::TrustAnchors::from_trusted_lists_at`). The core
     /// never anchors a timestamp token on certificates the token itself
     /// embeds, so a request for long-term material with no timestamp
     /// anchor here is refused before the reader is opened

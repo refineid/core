@@ -6,8 +6,8 @@
 
 use super::fixture::{
     AFTER, ANCHORED_SERVICE_COUNT, CA, DIRECTIVE_YEAR, FETCHED, GRANTED, INSIDE, ISSUED,
-    NEXT_UPDATE, OTHER_TYPE, REGULATION_YEAR, TSU, WITHDRAWN, World, entry, listed, listed_anchors,
-    new_year, period,
+    NEXT_UPDATE, OTHER_TYPE, REGULATION_YEAR, TSU, WITHDRAWN, World, entry, listed,
+    listed_anchors_at, new_year, period,
 };
 use super::xml::{identity, service, stamp, status_uri};
 use super::{
@@ -41,7 +41,7 @@ fn granted_periods_follow_the_status_history() {
         "a type no anchor is taken from grants nothing"
     );
 
-    let anchors = listed_anchors(&lists);
+    let anchors = listed_anchors_at(&lists, day(FETCHED));
     assert_eq!(
         anchors.anchors().len(),
         ANCHORED_SERVICE_COUNT,
@@ -55,7 +55,7 @@ fn granted_periods_follow_the_status_history() {
 fn a_signer_under_a_listed_ca_is_anchored() {
     let world = World::new();
     let (lists, _cache) = world.lists();
-    let anchors = listed_anchors(&lists);
+    let anchors = listed_anchors_at(&lists, day(FETCHED));
     let mut pool = MaterialPool::new();
     pool.add_anchors(&anchors);
     let signer = OwnedCert::from_der(&world.signer).expect("the signer parses");
@@ -93,7 +93,7 @@ fn a_signer_under_a_listed_ca_is_anchored() {
 fn a_withdrawn_time_stamping_service_anchors_only_until_its_withdrawal() {
     let world = World::new();
     let (lists, _cache) = world.lists();
-    let anchors = listed_anchors(&lists);
+    let anchors = listed_anchors_at(&lists, day(FETCHED));
     let pool = MaterialPool::new();
     let tsu = OwnedCert::from_der(&world.tsu).expect("the TSU parses");
     let judged_at = |at: u8| {

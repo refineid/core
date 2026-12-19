@@ -14,8 +14,6 @@ mod transaction;
 mod version;
 
 pub use jose::{JoseHeaderDocument, ResponseHeaderDocument};
-#[allow(unused_imports)]
-pub use sign::SignSelector;
 pub use sign::{SignRequestDocument, SignResponseDocument};
 pub use transaction::{
     BeginDocument, BeginResponseDocument, BeginSelector, ExecuteDocument, ExecuteResponseDocument,

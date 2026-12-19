@@ -118,8 +118,6 @@ impl Elements {
 /// A parsed XML document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XmlDocument {
-    /// The source text.
-    source: String,
     /// Every element, in document order.
     elements: Elements,
 }
@@ -133,7 +131,7 @@ impl XmlDocument {
     pub fn parse(source: Vec<u8>) -> Result<Self, XmlError> {
         let source = String::from_utf8(source).map_err(|_ignored| XmlError::NotUtf8)?;
         let elements = Elements::new(Parser::new(&source).document()?)?;
-        Ok(Self { source, elements })
+        Ok(Self { elements })
     }
 
     /// The document element.
@@ -149,12 +147,6 @@ impl XmlDocument {
     /// Every element, in document order.
     pub fn elements(&self) -> impl Iterator<Item = ElementRef<'_>> {
         (0..self.elements.len()).filter_map(|index| self.element(index))
-    }
-
-    /// The source text the document was parsed from.
-    #[must_use]
-    pub fn source(&self) -> &str {
-        &self.source
     }
 
     /// The element at `index`.

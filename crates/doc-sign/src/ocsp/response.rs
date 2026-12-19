@@ -283,11 +283,11 @@ impl<'a> OcspResponse<'a> {
             if rtype.value() == known::BASIC_OCSP_RESPONSE.as_bytes() {
                 basic = Some(BasicOcspResponse::parse(resp_octet.value())?);
             }
-            if !reader.is_finished() {
-                return Err(X509Error::UnexpectedStructure(
-                    "trailing fields in OCSPResponse",
-                ));
-            }
+        }
+        if !reader.is_finished() {
+            return Err(X509Error::UnexpectedStructure(
+                "trailing fields in OCSPResponse",
+            ));
         }
 
         Ok(OcspResponse { status, basic })

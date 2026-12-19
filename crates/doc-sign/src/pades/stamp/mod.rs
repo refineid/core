@@ -25,10 +25,8 @@ use language::{
 #[cfg(test)]
 use render::{
     ARC_BAND_CENTRE_RADIUS, BORDER_INNER_RADIUS, CENTRE_FONT_SIZE, CENTRE_WIDTH_SHARE,
-    LEAST_TILT_DEGREES, MOST_TILT_DEGREES, centre_layout, operators_tilted, tilt_degrees,
+    LEAST_TILT_DEGREES, MOST_TILT_DEGREES, RADIUS, centre_layout, operators_tilted, tilt_degrees,
 };
-#[allow(unused_imports)]
-pub(super) use render::{RADIUS, REACH};
 pub(super) use render::{SIDE, operators};
 
 #[cfg(test)]

@@ -141,7 +141,7 @@ pub struct DecipherAlgRef {
 }
 
 impl DecipherAlgRef {
-    /// RSASSA PKCS#1 v1.5 (block type 2) padding.
+    /// RSAES-PKCS1-v1_5 (block type 2) padding (RFC 8017 section 7.2).
     pub const RSA_PKCS1: Self = Self { byte: 0x1A };
     /// RSAES-OAEP with SHA-256.
     pub const RSAES_OAEP_SHA256: Self = Self { byte: 0x4D };

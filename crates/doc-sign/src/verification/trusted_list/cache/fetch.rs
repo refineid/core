@@ -1,40 +1,114 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Fetching, rollback/staleness filtering, and parallel prefetching of
-//! EU trusted lists.
+//! Fetching, rollback/staleness filtering, and post-gate parallel prefetching
+//! of EU trusted lists.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::super::{
-    CachedList, LOTL_LOCATION, ListFailure, ListPointer, NationalList, TrustedList,
-    TrustedListError, TrustedLists, read_lotl_with_pivots,
+    CachedList, ListFailure, ListPointer, NationalList, TrustedList, TrustedListError,
+    TrustedLists, read_lotl_with_pivots,
 };
 use super::storage::ListCache;
 use super::types::CacheEvent;
 use crate::uri::Uri;
 use refineid_cms::x509::{DateTime, OwnedCert};
 
-/// How many national lists are downloaded at once. One after another
-/// the thirty-odd EU lists, some 30 MB, take as long as their sum,
-/// tens of seconds; eight at a time bring that near the slowest
-/// server's time without opening a connection to every operator at
-/// once.
+/// How many national lists are downloaded at once.
 pub(super) const PARALLEL_FETCHES: usize = 8;
+
+/// Shared inputs for a trusted-list fetch attempt.
+pub(super) struct FetchContext<'a> {
+    pub(super) cache: Option<&'a ListCache>,
+    pub(super) now: DateTime,
+    pub(super) signers: &'a [OwnedCert],
+    pub(super) previous: &'a [CachedList],
+    pub(super) persisted_lotl_sequence: Option<u64>,
+}
 
 /// [`fetch`], then record in `cache` that a fetch was tried at `now`,
 /// whatever came of it, when the cache holds lists to fall back on:
 /// with none, every run tries again.
 pub(super) fn fetch_and_mark(
-    cache: Option<&ListCache>,
+    ctx: &FetchContext<'_>,
     get: impl FnMut(&Uri) -> Option<Vec<u8>>,
-    now: DateTime,
-    signers: &[OwnedCert],
-    previous: &[CachedList],
     report: &mut dyn FnMut(CacheEvent),
 ) -> Result<(TrustedLists, Vec<CachedList>), TrustedListError> {
-    let fetched = fetch(get, now, signers, previous);
+    let fetched = fetch(
+        get,
+        ctx.now,
+        ctx.signers,
+        ctx.previous,
+        ctx.persisted_lotl_sequence,
+    );
+    record_attempt(ctx.cache, ctx.now, &fetched, ctx.previous, report);
+    fetched
+}
+
+/// Fetch with parallel national-list prefetching strictly after LOTL admission,
+/// then record the fetch attempt.
+pub(super) fn fetch_with_prefetch_and_mark(
+    ctx: &FetchContext<'_>,
+    get: &(impl Fn(&Uri) -> Option<Vec<u8>> + Sync),
+    progress: &(dyn Fn(usize, usize) + Sync),
+    report: &mut dyn FnMut(CacheEvent),
+) -> Result<(TrustedLists, Vec<CachedList>), TrustedListError> {
+    let lotl_location = super::super::collection::lotl_location();
+    let lotl = get(&lotl_location).ok_or(TrustedListError::NotFetched);
+    let fetched = lotl.and_then(|lotl_bytes| {
+        let mut pivot_get = |uri: &Uri| get(uri);
+        let (list_of_the_lists, used_pivots) = read_lotl_with_pivots(
+            lotl_bytes.clone(),
+            ctx.signers,
+            &lotl_location,
+            &mut pivot_get,
+        )?;
+        let previous_lists = (!ctx.previous.is_empty())
+            .then(|| TrustedLists::from_cache(ctx.previous, ctx.signers).ok())
+            .flatten();
+        check_lotl_gate(
+            &list_of_the_lists,
+            ctx.now,
+            previous_lists.as_ref(),
+            ctx.persisted_lotl_sequence,
+        )?;
+        // Only prefetch national lists after the LOTL passes verification,
+        // freshness, and rollback admission.
+        let mut prefetched = prefetch(&national_locations(&list_of_the_lists), get, progress);
+        let national_get = |uri: &Uri| match prefetched.iter().position(|(at, _)| at == uri) {
+            Some(index) => prefetched.swap_remove(index).1,
+            None => get(uri),
+        };
+        let (fresh, fetched_records) = TrustedLists::assemble_from_admitted_lotl(
+            lotl_bytes,
+            lotl_location,
+            list_of_the_lists,
+            used_pivots,
+            national_get,
+            ctx.now,
+        )?;
+        merge_with_previous(
+            fresh,
+            fetched_records,
+            ctx.now,
+            ctx.signers,
+            ctx.previous,
+            previous_lists.as_ref(),
+        )
+    });
+    record_attempt(ctx.cache, ctx.now, &fetched, ctx.previous, report);
+    fetched
+}
+
+fn record_attempt(
+    cache: Option<&ListCache>,
+    now: DateTime,
+    fetched: &Result<(TrustedLists, Vec<CachedList>), TrustedListError>,
+    previous: &[CachedList],
+    report: &mut dyn FnMut(CacheEvent),
+) {
     if let Some(cache) = cache
         && (fetched.is_ok() || !previous.is_empty())
         && let Err(error) = cache.mark_attempt(now)
@@ -43,43 +117,79 @@ pub(super) fn fetch_and_mark(
             error: error.kind(),
         });
     }
-    fetched
 }
 
-/// Fetch the lists afresh with `get` at `now`: the list of the lists
-/// from [`LOTL_LOCATION`], read under `signers`, then each national
-/// list it points at. A national list that does not arrive or read
-/// keeps its record among `previous`, when there is one, and every
-/// list is then read again from the records. A list the new list of
-/// the lists no longer points at is not among the records returned.
-///
-/// # Errors
-/// [`TrustedListError`] when the list of the lists does not arrive or
-/// does not read.
+fn check_lotl_gate(
+    fresh_lotl: &TrustedList,
+    now: DateTime,
+    previous_lists: Option<&TrustedLists>,
+    persisted_lotl_sequence: Option<u64>,
+) -> Result<(), TrustedListError> {
+    if fresh_lotl.is_stale(now) {
+        return Err(TrustedListError::Expired);
+    }
+    if let Some(prev_seq) = persisted_lotl_sequence
+        && fresh_lotl.sequence_number() < prev_seq
+    {
+        return Err(TrustedListError::Rollback);
+    }
+    if let Some(prev) = previous_lists
+        && fresh_lotl.is_rollback_of(prev.list_of_the_lists())
+    {
+        return Err(TrustedListError::Rollback);
+    }
+    Ok(())
+}
+
+/// Fetch the lists afresh with `get` at `now`: verify, check freshness, and
+/// enforce rollback protection on the LOTL before fetching any national list.
 fn fetch(
     mut get: impl FnMut(&Uri) -> Option<Vec<u8>>,
     now: DateTime,
     signers: &[OwnedCert],
     previous: &[CachedList],
+    persisted_lotl_sequence: Option<u64>,
 ) -> Result<(TrustedLists, Vec<CachedList>), TrustedListError> {
     let previous_lists = (!previous.is_empty())
         .then(|| TrustedLists::from_cache(previous, signers).ok())
         .flatten();
-    let lotl_location =
-        Uri::parse(LOTL_LOCATION.to_owned()).map_err(|_| TrustedListError::NotFetched)?;
+    let lotl_location = super::super::collection::lotl_location();
     let lotl = get(&lotl_location).ok_or(TrustedListError::NotFetched)?;
-    let (fresh, fetched) = TrustedLists::read(lotl, signers, &mut get, now)?;
-    if fresh.list_of_the_lists().is_stale(now) {
-        return Err(TrustedListError::Expired);
-    }
-    if let Some(prev) = &previous_lists
-        && fresh
-            .list_of_the_lists()
-            .is_rollback_of(prev.list_of_the_lists())
-    {
-        return Err(TrustedListError::Rollback);
-    }
+    let (list_of_the_lists, used_pivots) =
+        read_lotl_with_pivots(lotl.clone(), signers, &lotl_location, &mut get)?;
+    check_lotl_gate(
+        &list_of_the_lists,
+        now,
+        previous_lists.as_ref(),
+        persisted_lotl_sequence,
+    )?;
+    let (fresh, fetched) = TrustedLists::assemble_from_admitted_lotl(
+        lotl,
+        lotl_location,
+        list_of_the_lists,
+        used_pivots,
+        get,
+        now,
+    )?;
+    merge_with_previous(
+        fresh,
+        fetched,
+        now,
+        signers,
+        previous,
+        previous_lists.as_ref(),
+    )
+}
 
+fn merge_with_previous(
+    fresh: TrustedLists,
+    fetched: Vec<CachedList>,
+    now: DateTime,
+    signers: &[OwnedCert],
+    previous: &[CachedList],
+    previous_lists: Option<&TrustedLists>,
+) -> Result<(TrustedLists, Vec<CachedList>), TrustedListError> {
+    let lotl_location = super::super::collection::lotl_location();
     let mut rejected: Vec<(Uri, TrustedListError)> = Vec::new();
     for entry in fresh.national() {
         let (Some(location), Ok(list)) = (entry.location(), entry.outcome()) else {
@@ -89,7 +199,7 @@ fn fetch(
             rejected.push((location.clone(), TrustedListError::Expired));
             continue;
         }
-        if let Some(prev_list) = previous_lists.as_ref().and_then(|prev| {
+        if let Some(prev_list) = previous_lists.and_then(|prev| {
             prev.national()
                 .iter()
                 .find(|prev_entry| prev_entry.location() == Some(location))
@@ -143,47 +253,71 @@ fn fetch(
     Ok((lists, records))
 }
 
-/// `get`, except that fetching the list of the lists also downloads
-/// every national list it points at, eight at a time, for the
-/// requests that follow to take, each arrival counted into `progress`
-/// as `(fetched, total)`. Only a list of the lists that verifies
-/// under `signers` (directly or through pivot LOTLs) is followed.
-pub fn prefetching_get<'a>(
-    signers: &'a [OwnedCert],
-    get: impl Fn(&Uri) -> Option<Vec<u8>> + Sync + 'a,
-    progress: &'a (dyn Fn(usize, usize) + Sync),
-) -> impl FnMut(&Uri) -> Option<Vec<u8>> + 'a {
-    let mut prefetched: Vec<(Uri, Option<Vec<u8>>)> = Vec::new();
-    move |location| {
-        if location.to_string() == LOTL_LOCATION {
-            let lotl = get(location)?;
-            prefetched = read_lotl_with_pivots(lotl.clone(), signers, location, &get)
-                .map(|(list, pivots)| {
-                    let mut cached: Vec<(Uri, Option<Vec<u8>>)> = pivots
-                        .into_iter()
-                        .map(|pivot| (pivot.location, Some(pivot.bytes)))
-                        .collect();
-                    cached.extend(prefetch(
-                        &national_locations(&list),
-                        &get,
-                        &|fetched, total| {
-                            progress(fetched, total);
-                        },
-                    ));
-                    cached
-                })
-                .unwrap_or_default();
-            return Some(lotl);
+/// Reconcile national lists in `fresh`/`records` against `prev` (when the
+/// prior generation loaded cleanly) or `prev_records` (salvaged intact records
+/// verified against `fresh`'s admitted LOTL pointers) under the commit lock.
+pub(super) fn reconcile_national_under_lock(
+    fresh: &TrustedLists,
+    records: Vec<CachedList>,
+    prev: Option<&TrustedLists>,
+    prev_records: &[CachedList],
+    signers: &[OwnedCert],
+) -> (Option<TrustedLists>, Vec<CachedList>) {
+    let lotl = fresh.list_of_the_lists();
+    let mut replacements: Vec<CachedList> = Vec::new();
+    for entry in fresh.national() {
+        let Some(location) = entry.location() else {
+            continue;
+        };
+        let Some(prev_rec) = prev_records.iter().find(|r| r.location() == location) else {
+            continue;
+        };
+        let verified_prev = prev
+            .and_then(|lists| {
+                lists
+                    .national()
+                    .iter()
+                    .find(|p| p.location() == Some(location))
+                    .and_then(|p| p.outcome().ok())
+                    .cloned()
+            })
+            .or_else(|| {
+                let pointer = lotl
+                    .pointers()
+                    .iter()
+                    .find(|p| p.names_national_list() && p.location() == Some(location))?;
+                TrustedList::read(prev_rec.bytes().to_vec(), pointer.signers()).ok()
+            });
+        let Some(prev_list) = verified_prev else {
+            continue;
+        };
+        let keep_previous = match entry.outcome() {
+            Err(_) => true,
+            Ok(incoming) => incoming.is_rollback_of(&prev_list),
+        };
+        if keep_previous {
+            replacements.push(prev_rec.clone());
         }
-        match prefetched.iter().position(|(at, _)| at == location) {
-            Some(index) => prefetched.swap_remove(index).1,
-            None => get(location),
-        }
+    }
+    if replacements.is_empty() {
+        return (None, records);
+    }
+    let mut merged: Vec<CachedList> = records
+        .into_iter()
+        .filter(|rec| {
+            !replacements
+                .iter()
+                .any(|rep| rep.location() == rec.location())
+        })
+        .collect();
+    merged.extend(replacements);
+    match TrustedLists::from_cache(&merged, signers) {
+        Ok(rebuilt) => (Some(rebuilt), merged),
+        Err(_) => (None, merged),
     }
 }
 
-/// The locations of the national lists `lotl` points at, as
-/// [`TrustedLists::read`] follows them.
+/// The locations of the national lists `lotl` points at.
 pub(super) fn national_locations(lotl: &TrustedList) -> Vec<Uri> {
     lotl.pointers()
         .iter()

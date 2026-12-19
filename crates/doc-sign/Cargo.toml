@@ -56,7 +56,7 @@ x509-cert.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "process", "std"] }
 
 [dev-dependencies]
 refineid-cms = { workspace = true, features = ["testkit"] }

@@ -130,12 +130,18 @@ pub struct BrainpoolP384r1;
 /// length is mode-dependent (CBC is a multiple of the block
 /// size; future GCM adds an auth-tag suffix). For
 /// length-fixed values use [`Nonce`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Ciphertext<Alg> {
     /// Raw ciphertext bytes; length determined by `Alg`'s mode.
     bytes: Vec<u8>,
     /// Type-level tag binding the value to a specific algorithm.
     _phantom: PhantomData<Alg>,
+}
+
+impl<Alg> fmt::Debug for Ciphertext<Alg> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Ciphertext({} bytes)", self.bytes.len())
+    }
 }
 
 impl<Alg> Ciphertext<Alg> {
@@ -194,12 +200,18 @@ impl<Alg> Ciphertext<Alg> {
 /// `bool::from(a.ct_eq(b))` on the raw bytes. Deriving `==` here
 /// would offer a variable-time shortcut right next to the value it
 /// must never be used on.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Mac<Alg> {
     /// Raw MAC tag bytes produced by `Alg`.
     bytes: Vec<u8>,
     /// Type-level tag binding the value to the MAC algorithm.
     _phantom: PhantomData<Alg>,
+}
+
+impl<Alg> fmt::Debug for Mac<Alg> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Mac({} bytes)", self.bytes.len())
+    }
 }
 
 impl<Alg> Mac<Alg> {
@@ -248,12 +260,18 @@ impl<Alg> Mac<Alg> {
 /// verification against a public key, never by byte-equality with
 /// another signature (ECDSA is randomized, so byte-comparison is
 /// wrong as well as timing-variable).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Signature<Alg> {
     /// Raw signature bytes produced by `Alg`.
     bytes: Vec<u8>,
     /// Type-level tag binding the value to the signature algorithm.
     _phantom: PhantomData<Alg>,
+}
+
+impl<Alg> fmt::Debug for Signature<Alg> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Signature({} bytes)", self.bytes.len())
+    }
 }
 
 impl<Alg> Signature<Alg> {
@@ -299,10 +317,16 @@ impl<Alg> Signature<Alg> {
 /// produces a `Nonce<16>` (AES block size); the encrypted
 /// challenge produced by PACE step 2 is a different role
 /// (ciphertext, not nonce) and uses [`Ciphertext`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Nonce<const N: usize> {
     /// Fixed-length nonce payload; length encoded in the type parameter `N`.
     bytes: [u8; N],
+}
+
+impl<const N: usize> fmt::Debug for Nonce<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Nonce({N} bytes)")
+    }
 }
 
 impl<const N: usize> Nonce<N> {

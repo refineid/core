@@ -20,6 +20,7 @@ refineid-ber.workspace = true
 refineid-cms.workspace = true
 refineid-digest.workspace = true
 refineid-pace.workspace = true
+refineid-pkcs15.workspace = true
 
 [dev-dependencies]
 refineid-cms = { workspace = true, features = ["testkit"] }

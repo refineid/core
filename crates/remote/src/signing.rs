@@ -1,13 +1,11 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
+pub use refineid_digest::SHA224_LEN;
 use refineid_digest::{SHA256_LEN, SHA384_LEN, SHA512_LEN};
 
 use crate::error::RemoteOperationError;
 use crate::registry::{RemoteKeyProfile, RemoteSignatureAlgorithm};
-
-/// SHA-224 digest length in bytes (FIPS 180-4 section 1: a 224-bit digest).
-pub const SHA224_LEN: usize = 28;
 
 /// Hash algorithm explicitly named by a signature request.
 ///

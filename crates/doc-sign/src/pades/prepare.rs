@@ -105,13 +105,21 @@ fn prepare_kind(
     let catalog =
         dictionary_reference(trailer, b"/Root").ok_or(PdfError::MissingCatalogReference)?;
     let catalog_number = catalog.number;
-    let next_object = dictionary_integer(trailer, b"/Size").unwrap_or(0).max(1);
+    let min_next_object = index
+        .min_next_object_number()
+        .ok_or(PdfError::MissingTrailer)?;
+    let next_object = dictionary_integer(trailer, b"/Size")
+        .filter(|&size| size >= min_next_object)
+        .ok_or(PdfError::MissingTrailer)?;
 
     // Object numbers for what the update adds.
     let signature_number = next_object;
-    let field_number = next_object.saturating_add(1);
+    let field_number = next_object.checked_add(1).ok_or(PdfError::MissingTrailer)?;
     let rendered_appearance = rendered_signature_appearance(kind, metadata);
-    let new_size = field_number.saturating_add(if rendered_appearance.is_some() { 3 } else { 1 });
+    let extra_objects = if rendered_appearance.is_some() { 3 } else { 1 };
+    let new_size = field_number
+        .checked_add(extra_objects)
+        .ok_or(PdfError::MissingTrailer)?;
     let catalog_reference = catalog;
     let catalog = index
         .object_body_reference(catalog_reference)
@@ -121,7 +129,6 @@ fn prepare_kind(
 
     let mut update = Vec::new();
     let mut offsets: Vec<(PdfObjectReference, usize)> = Vec::new();
-    let base = pdf.len();
 
     // The original file must end with a newline before the update, or
     // the first appended token joins the last existing one.
@@ -223,7 +230,6 @@ fn prepare_kind(
     )?;
 
     out.extend_from_slice(&update);
-    let _ = base;
     Ok(finish_placeholder(
         out,
         byte_range_at,
@@ -312,9 +318,7 @@ fn push_dictionary_head(
     push_optional_text(out, "/Location", metadata.location.as_deref());
     push_optional_text(out, "/ContactInfo", metadata.contact.as_deref());
     push_optional_text(out, "/Name", metadata.name.as_deref());
-    if let Some(time) = metadata.signing_time.as_deref() {
-        out.extend_from_slice(format!("/M ({time})\n").as_bytes());
-    }
+    push_optional_text(out, "/M", metadata.signing_time.as_deref());
 }
 
 /// `/Key (text)` when the text is present, with PDF string escaping.

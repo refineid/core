@@ -47,7 +47,7 @@ mod puk;
 
 pub use counter::{counter_after_unanswered, counter_after_verify, lowered_counter};
 pub use pin1::{Pin1PaceChannel, Pin1PaceChannelOps};
-pub use pin2::{Pin2ChangeError, Pin2PaceChannel, Pin2PaceChannelOps};
+pub use pin2::{Pin2ChangeError, Pin2PaceChannel, Pin2PaceChannelOps, Pin2VerifyWitness};
 pub use puk::{PukPaceChannel, PukPaceChannelOps};
 
 use crate::verify::PinReferenceScheme;

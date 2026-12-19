@@ -113,14 +113,14 @@ pub(super) fn proxy_dispatch(
             ..RappBridgeAction::for_operation(RappBridgeActionKind::AwaitUserApproval, operation_id)
         },
         ProxyDispatch::ExecuteSafeRead { operation_id, read } => RappBridgeAction {
-            operation: Some((&read.operation).into()),
+            operation: Some(read.operation().into()),
             ..RappBridgeAction::for_operation(RappBridgeActionKind::ExecuteSafeRead, operation_id)
         },
         ProxyDispatch::ExecuteCardCommand {
             operation_id,
             command,
         } => {
-            let operation = command.execute(|command: AuthorizedCardCommand| command.operation);
+            let operation = command.execute(AuthorizedCardCommand::into_operation);
             RappBridgeAction {
                 operation: Some((&operation).into()),
                 ..RappBridgeAction::for_operation(

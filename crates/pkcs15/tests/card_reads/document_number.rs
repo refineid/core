@@ -71,12 +71,57 @@ fn document_number_retries_with_le_256_after_empty_end_of_file() {
             read_wire(0, READ_LE_256_LEN),
             ok_response(PRINTED_NUMBER.as_bytes()),
         ),
+        (
+            read_wire(
+                PRINTED_NUMBER.len(),
+                u8::try_from(DOCUMENT_NUMBER_PROBE_SLACK).expect("fits u8"),
+            ),
+            response(&[], StatusWord::EndOfFile),
+        ),
+        (
+            read_wire(PRINTED_NUMBER.len(), READ_LE_256_LEN),
+            response(&[], StatusWord::EndOfFile),
+        ),
     ]);
 
     let number = transport
         .read_document_number()
         .expect("the full-window retry reads the document number");
     assert_eq!(number.as_str(), PRINTED_NUMBER);
+    transport.assert_drained();
+}
+
+#[test]
+fn document_number_rejects_short_chunk_followed_by_extra_byte() {
+    /// Synthetic nine-byte prefix returned before the tenth byte reveals an overlong file.
+    const PREFIX: &[u8] = b"AB1234567";
+    const EXTRA_BYTE: &[u8] = b"0";
+
+    let mut transport = ScriptedTransport::new(vec![
+        (
+            select_path_wire(&[
+                DF_ESTONIAN_PERSONAL_DATA_FID,
+                EF_ESTONIAN_DOCUMENT_NUMBER_FID,
+            ]),
+            ok_response(&[]),
+        ),
+        (
+            read_wire(0, document_number_probe_len()),
+            ok_response(PREFIX),
+        ),
+        (
+            read_wire(
+                PREFIX.len(),
+                u8::try_from(DOCUMENT_NUMBER_PROBE_SLACK).expect("fits u8"),
+            ),
+            ok_response(EXTRA_BYTE),
+        ),
+    ]);
+
+    let error = transport
+        .read_document_number()
+        .expect_err("a short 9000 chunk hiding a tenth byte must be rejected");
+    assert!(matches!(error, Pkcs15Error::InvalidData("EF.5007")));
     transport.assert_drained();
 }
 

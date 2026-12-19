@@ -28,37 +28,52 @@ pub fn decrypt(
     let text = core::str::from_utf8(compact)
         .map_err(|_| TransactionError::bad_request("JWE body is not UTF-8"))?;
     let parts: Vec<&str> = text.split('.').collect();
-    if parts.len() != values::JWE_SEGMENT_COUNT || !parts[1].is_empty() {
+    let Ok([header_seg, key_seg, iv_seg, ciphertext_seg, tag_seg]): Result<
+        [&str; values::JWE_SEGMENT_COUNT],
+        _,
+    > = parts.try_into() else {
+        return Err(TransactionError::bad_request(
+            "execute transaction must be compact direct-encryption JWE",
+        ));
+    };
+    if !key_seg.is_empty() {
         return Err(TransactionError::bad_request(
             "execute transaction must be compact direct-encryption JWE",
         ));
     }
-    let header_data = base64::decode_url(parts[0])
+    let header_data = base64::decode_url(header_seg)
         .map_err(|_| TransactionError::bad_request("JWE must use alg=dir and enc=A256GCM"))?;
     let header = crate::codec::parse_json_strict(&header_data)
         .map_err(|()| TransactionError::bad_request("JWE must use alg=dir and enc=A256GCM"))?;
-    if header.get("crit").is_some() || header.get("zip").is_some() {
+    let Some(header_map) = header.as_object() else {
         return Err(TransactionError::bad_request(
             "JWE must use alg=dir and enc=A256GCM",
         ));
-    }
-    let direct = header.get("alg").and_then(serde_json::Value::as_str) == Some("dir")
-        && header.get("enc").and_then(serde_json::Value::as_str) == Some("A256GCM");
+    };
+    /// Only `alg` and `enc` are allowed in the SCS direct-encryption JWE
+    /// protected header (RFC 7516 sec.4.1.1, sec.4.1.2; DVV SCS v1.3).
+    const EXPECTED_HEADER_FIELDS: usize = 2;
+    let only_alg_and_enc = header_map.len() == EXPECTED_HEADER_FIELDS
+        && header_map.contains_key("alg")
+        && header_map.contains_key("enc");
+    let direct = only_alg_and_enc
+        && header_map.get("alg").and_then(serde_json::Value::as_str) == Some("dir")
+        && header_map.get("enc").and_then(serde_json::Value::as_str) == Some("A256GCM");
     if !direct {
         return Err(TransactionError::bad_request(
             "JWE must use alg=dir and enc=A256GCM",
         ));
     }
-    let initialization_vector = base64::decode_url(parts[values::JWE_INITIALIZATION_VECTOR_INDEX])
+    let initialization_vector = base64::decode_url(iv_seg)
         .map_err(|_| TransactionError::bad_request("JWE IV must be 96 bits of base64url"))?;
     if initialization_vector.len() != values::JWE_INITIALIZATION_VECTOR_LENGTH {
         return Err(TransactionError::bad_request(
             "JWE IV must be 96 bits of base64url",
         ));
     }
-    let ciphertext = base64::decode_url(parts[values::JWE_CIPHERTEXT_INDEX])
+    let ciphertext = base64::decode_url(ciphertext_seg)
         .map_err(|_| TransactionError::bad_request("JWE ciphertext is not base64url"))?;
-    let tag = base64::decode_url(parts[values::JWE_TAG_INDEX]).map_err(|_| {
+    let tag = base64::decode_url(tag_seg).map_err(|_| {
         TransactionError::bad_request("JWE authentication tag must be 128 bits of base64url")
     })?;
     if tag.len() != values::JWE_TAG_LENGTH {
@@ -74,7 +89,7 @@ pub fn decrypt(
     combined.extend_from_slice(&tag);
     let payload = aes_gcm::aead::Payload {
         msg: &combined,
-        aad: parts[0].as_bytes(),
+        aad: header_seg.as_bytes(),
     };
     cipher
         .decrypt(&nonce, payload)

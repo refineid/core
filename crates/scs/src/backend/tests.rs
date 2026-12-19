@@ -17,6 +17,7 @@ fn sign_request_effective_digest_prefers_consent_digest() {
         origin: Some("https://example.com".to_owned()),
         operation: SignOperation::CmsPades,
         consent_digest: Some(explicit.clone()),
+        expected_leaf_cert_sha256: None,
     };
     assert_eq!(request.effective_digest(), explicit);
 }
@@ -30,9 +31,10 @@ fn sign_request_effective_digest_falls_back_to_data_digest() {
         origin: Some("https://example.com".to_owned()),
         operation: SignOperation::AuthenticationChallenge,
         consent_digest: None,
+        expected_leaf_cert_sha256: None,
     };
     assert_eq!(
         request.effective_digest(),
-        HashAlg::Sha256.digest(b"challenge-data")
+        HashAlg::Sha256.digest(b"challenge-data").as_bytes()
     );
 }

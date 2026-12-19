@@ -54,7 +54,7 @@ pub struct RappRandomByteCounts {
 pub const fn rapp_random_byte_counts() -> RappRandomByteCounts {
     RappRandomByteCounts {
         offer_id: super::OFFER_ID_SIZE as u64,
-        cpace_random: 64,
+        cpace_random: super::CPACE_RANDOM_SIZE as u64,
         session_ready_nonce: super::SESSION_READY_NONCE_SIZE as u64,
         operation_id: super::OPERATION_ID_SIZE as u64,
         liveness_challenge: super::LIVENESS_CHALLENGE_SIZE as u64,

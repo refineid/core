@@ -225,9 +225,6 @@ pub(super) fn unlock_err_to_kind<TE: fmt::Display>(
     e: QualifiedUnlockError<TE>,
 ) -> ReaderSignError {
     match e {
-        QualifiedUnlockError::UnsupportedScheme(scheme) => ReaderSignError::Transport(format!(
-            "qualified signing is not supported under {scheme:?}"
-        )),
         QualifiedUnlockError::Pin2ChangeRequired
         | QualifiedUnlockError::Verify(AuthError::Pin2ChangeRequired) => {
             ReaderSignError::Pin2ChangeRequired

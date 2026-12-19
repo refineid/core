@@ -9,7 +9,7 @@ use refineid_auth::{
 };
 
 use super::{ORGANIZATIONAL_PIN_INITIAL_TRIES, ORGANIZATIONAL_PUK_INITIAL_TRIES, PASSWORD_REF_CAN};
-use crate::can::Can;
+use crate::can::{Can, Personal, UnknownCan};
 use crate::crypto::symmetric::{AES_KEY_LEN, Aes256Key};
 
 /// A password a PACE handshake authenticates the channel with: the
@@ -186,7 +186,11 @@ impl OpenedByPin2 {
     }
 }
 
-impl<K> PacePassword for Can<K> {
+impl PacePassword for Can<UnknownCan> {
+    type OpenedBy = OpenedByCan;
+}
+
+impl PacePassword for Can<Personal> {
     type OpenedBy = OpenedByCan;
 }
 
@@ -202,12 +206,22 @@ impl PacePassword for Puk {
     type OpenedBy = OpenedByPuk;
 }
 
-impl<K> sealed::Sealed for Can<K> {
+impl sealed::Sealed for Can<UnknownCan> {
     fn password(&self) -> Password<'_> {
         Password::Can(self.secret())
     }
 
-    fn opened_by(&self, _counter: Option<PinStatus>) -> <Can<K> as super::PacePassword>::OpenedBy {
+    fn opened_by(&self, _counter: Option<PinStatus>) -> OpenedByCan {
+        OpenedByCan(())
+    }
+}
+
+impl sealed::Sealed for Can<Personal> {
+    fn password(&self) -> Password<'_> {
+        Password::Can(self.secret())
+    }
+
+    fn opened_by(&self, _counter: Option<PinStatus>) -> OpenedByCan {
         OpenedByCan(())
     }
 }
@@ -253,9 +267,11 @@ impl Password<'_> {
     /// The `MSE:Set AT` password reference. The organizational card
     /// enables PACE under the security-data-object identifier of the
     /// credential (FINEID S4-2 v4.0 section 6), the PIN AUTH, PIN SIG and
-    /// PIN PUK identifiers its VERIFY uses (sections 4.2 and 4.3); BSI
-    /// TR-03110-3 section B.14.1 assigns the same two PIN references.
-    /// The PUK has a reference only under the organizational numbering.
+    /// PIN PUK identifiers its VERIFY uses (sections 4.2 and 4.3). Only
+    /// PIN AUTH matches BSI TR-03110-3 section B.14.1's PIN reference;
+    /// PIN SIG uses FINEID S4-2 v4.0's identifier (which collides with
+    /// BSI TR-03110-3's PUK identifier). The PUK has a reference only
+    /// under the organizational numbering.
     pub(super) const fn reference(&self) -> u8 {
         match self {
             Self::Can(_) => PASSWORD_REF_CAN,

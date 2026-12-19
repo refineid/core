@@ -111,7 +111,7 @@ impl RsaPublicKey {
         let mut message = Vec::with_capacity(m1.len().saturating_add(challenge_m2.len()));
         message.extend_from_slice(&m1);
         message.extend_from_slice(challenge_m2);
-        if hash.digest(&message) != embedded_hash {
+        if hash.digest(&message).as_bytes() != embedded_hash {
             return Err(RsaVerifyError::BadDigest);
         }
         Ok(Iso9796Ds1Recovered { m1, hash })

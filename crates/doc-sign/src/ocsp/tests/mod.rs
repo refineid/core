@@ -452,45 +452,4 @@ fn a_next_update_is_read_when_the_responder_gives_one() {
     );
 }
 
-#[test]
-fn a_responder_nonce_is_read_back_from_the_response() {
-    let serial = fixture_serial(SERIAL_ID_NONCE);
-    let single = single_response_der(&serial, &tlv(TAG_CONTEXT_0_PRIMITIVE, &[]));
-    let mut extension = tlv(TAG_OID, OID_OCSP_NONCE.as_bytes());
-    extension.extend_from_slice(&tlv(
-        TAG_OCTET_STRING,
-        &tlv(TAG_OCTET_STRING, RESPONDER_NONCE_BYTES),
-    ));
-    let extensions = tlv(TAG_SEQUENCE, &tlv(TAG_SEQUENCE, &extension));
-    let der = wrap_response(response_data(&single, Some(extensions)));
-    let resp = super::OcspResponse::parse(&der).expect("parses");
-    let basic = resp.basic.expect("basic present");
-    assert_eq!(
-        basic.nonce.as_ref().map(super::ResponseNonce::as_bytes),
-        Some(RESPONDER_NONCE_BYTES)
-    );
-}
-
-#[test]
-fn a_responder_id_before_produced_at_is_not_read_as_extensions() {
-    // Both are [1]; only position separates them. A parser that
-    // matched on the tag alone would read the responder's name as
-    // an extension list and lose the nonce.
-    let serial = fixture_serial(SERIAL_ID_RESPONDER_ID);
-    let single = single_response_der(&serial, &tlv(TAG_CONTEXT_0_PRIMITIVE, &[]));
-    let mut extension = tlv(TAG_OID, OID_OCSP_NONCE.as_bytes());
-    extension.extend_from_slice(&tlv(
-        TAG_OCTET_STRING,
-        &tlv(TAG_OCTET_STRING, SHORT_NONCE_BYTES),
-    ));
-    let extensions = tlv(TAG_SEQUENCE, &tlv(TAG_SEQUENCE, &extension));
-    let der = wrap_response(response_data(&single, Some(extensions)));
-    let basic = super::OcspResponse::parse(&der)
-        .expect("parses")
-        .basic
-        .expect("basic present");
-    assert_eq!(
-        basic.nonce.as_ref().map(super::ResponseNonce::as_bytes),
-        Some(SHORT_NONCE_BYTES)
-    );
-}
+mod part_1;

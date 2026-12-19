@@ -319,6 +319,12 @@ pub(super) unsafe extern "C" fn c_set_pin(
         let Some(kind) = module.slot_kind(slot_id).cloned() else {
             return CKR_DEVICE_ERROR;
         };
+        // PIN1 for a paired device lives in that device's protected
+        // storage; this computer has no PIN1 to change. Reject before
+        // clearing any slot login state.
+        let Some(reader) = kind.local_reader().cloned() else {
+            return CKR_FUNCTION_NOT_SUPPORTED;
+        };
         // Invalidate the cached login PIN1 *before* the card round trip.
         // The module re-verifies the cached PIN inside every sign; once
         // CHANGE REFERENCE DATA runs, the old cached value is dead, so a
@@ -330,11 +336,6 @@ pub(super) unsafe extern "C" fn c_set_pin(
         // C_Login with the new PIN, so the module never *assumes* a PIN
         // it has not seen the card accept via a real VERIFY.
         module.logout(slot_id);
-        // PIN1 for a paired device lives in that device's protected
-        // storage; this computer has no PIN1 to change.
-        let Some(reader) = kind.local_reader().cloned() else {
-            return CKR_FUNCTION_NOT_SUPPORTED;
-        };
         let profile = match module.ensure_token(slot_id) {
             Ok(objects) => objects.session_profile().clone(),
             Err(error) => return error,

@@ -31,10 +31,14 @@ const MIN_EXACT_READ_LEN: u8 = 1;
 const MAX_EXACT_READ_LEN: u8 = u8::MAX;
 /// Divisor for binary-search midpoint calculation.
 const BINARY_SEARCH_DIVISOR: u8 = 2;
-/// Length of an ISO/IEC 7816-4 status word (SW1, SW2) in bytes.
-const STATUS_WORD_BYTES: usize = 2;
-/// Status word bytes for `6282` (`StatusWord::EndOfFile`).
-const SW_END_OF_FILE_BYTES: [u8; STATUS_WORD_BYTES] = StatusWord::EndOfFile.as_u16().to_be_bytes();
+
+/// One chunk read together with whether the EOF binary search inferred
+/// end-of-file after a short `9000` response was not directly emitted by
+/// the card.
+struct ReadChunk {
+    response: ResponseApdu,
+    inferred_eof: bool,
+}
 
 /// The DER length field was malformed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,21 +108,29 @@ pub(super) fn read_binary_to_end<T: CardTransport + ?Sized>(
         let remaining = cap.checked_sub(offset).ok_or(Pkcs15Error::TooLarge)?;
         let want_usize = remaining.min(usize::from(READ_CHUNK));
         let want = u8::try_from(want_usize).map_err(|_| Pkcs15Error::TooLarge)?;
-        let response = read_chunk_with_eof_retry(transport, offset, want)?;
-        let end_of_file = matches!(response.status_word(), StatusWord::EndOfFile);
-        if !response.is_ok() && !end_of_file {
-            return Err(Pkcs15Error::Status(response.status_word()));
-        }
-        let body_len = response.body.len();
-        collected.extend_from_slice(&response.body);
-        if collected.len() >= cap {
-            collected.truncate(cap);
+        let chunk = read_chunk_with_eof_retry(transport, offset, want)?;
+        let end_of_file = matches!(chunk.response.status_word(), StatusWord::EndOfFile);
+        if matches!(
+            chunk.response.status_word(),
+            StatusWord::WrongParametersP1P2
+        ) && chunk.response.body.is_empty()
+            && offset > 0
+        {
             break;
         }
-        if body_len == 0 || body_len < usize::from(want) || end_of_file {
+        if !chunk.response.is_ok() && !end_of_file {
+            return Err(Pkcs15Error::Status(chunk.response.status_word()));
+        }
+        let body_len = chunk.response.body.len();
+        if body_len == 0 {
             break;
         }
-        offset = offset.checked_add(body_len).ok_or(Pkcs15Error::TooLarge)?;
+        let take = body_len.min(remaining);
+        collected.extend_from_slice(&chunk.response.body[..take]);
+        if collected.len() >= cap || end_of_file {
+            break;
+        }
+        offset = offset.checked_add(take).ok_or(Pkcs15Error::TooLarge)?;
     }
     if collected.is_empty() {
         return Err(Pkcs15Error::Empty);
@@ -161,12 +173,12 @@ pub(super) fn read_binary_der_object<T: CardTransport + ?Sized>(
             .ok_or(Pkcs15Error::TooLarge)?;
         let want_usize = remaining.min(usize::from(READ_CHUNK));
         let want = u8::try_from(want_usize).map_err(|_| Pkcs15Error::TooLarge)?;
-        let response = read_chunk_with_eof_retry(transport, collected.len(), want)?;
-        let end_of_file = matches!(response.status_word(), StatusWord::EndOfFile);
-        if !response.is_ok() && !end_of_file {
-            return Err(Pkcs15Error::Status(response.status_word()));
+        let chunk = read_chunk_with_eof_retry(transport, collected.len(), want)?;
+        let end_of_file = matches!(chunk.response.status_word(), StatusWord::EndOfFile);
+        if !chunk.response.is_ok() && !end_of_file {
+            return Err(Pkcs15Error::Status(chunk.response.status_word()));
         }
-        if response.body.is_empty() {
+        if chunk.response.body.is_empty() {
             return if collected.is_empty() {
                 Err(Pkcs15Error::Empty)
             } else {
@@ -174,8 +186,8 @@ pub(super) fn read_binary_der_object<T: CardTransport + ?Sized>(
             };
         }
 
-        let body_len = response.body.len();
-        collected.extend_from_slice(&response.body);
+        let take = chunk.response.body.len().min(remaining);
+        collected.extend_from_slice(&chunk.response.body[..take]);
 
         if total_length.is_none() {
             let parsed = der_object_total_length(&collected)
@@ -195,7 +207,7 @@ pub(super) fn read_binary_der_object<T: CardTransport + ?Sized>(
             return Ok(collected);
         }
 
-        if body_len < usize::from(want) || end_of_file {
+        if end_of_file {
             return Err(Pkcs15Error::InvalidData(what));
         }
     }
@@ -213,30 +225,53 @@ pub(super) fn read_binary_confirmed<T: CardTransport + ?Sized>(
             .ok_or(Pkcs15Error::TooLarge)?;
         let want_usize = remaining.min(usize::from(READ_CHUNK));
         let want = u8::try_from(want_usize).map_err(|_| Pkcs15Error::TooLarge)?;
-        let response = read_chunk_with_eof_retry(transport, collected.len(), want)?;
-        match response.status_word() {
+        let chunk = read_chunk_with_eof_retry(transport, collected.len(), want)?;
+        let status = if chunk.inferred_eof {
+            StatusWord::EndOfFile
+        } else {
+            chunk.response.status_word()
+        };
+        match status {
             StatusWord::EndOfFile => {
-                if collected.len().saturating_add(response.body.len()) > MAX_OBJECT_BYTES {
+                if collected.len().saturating_add(chunk.response.body.len()) > MAX_OBJECT_BYTES {
                     let take = MAX_OBJECT_BYTES.saturating_sub(collected.len());
-                    collected.extend_from_slice(&response.body[..take]);
+                    collected.extend_from_slice(&chunk.response.body[..take]);
                     return Ok(FileContent::from_read(collected, FileEnd::Incomplete));
                 }
-                collected.extend_from_slice(&response.body);
+                collected.extend_from_slice(&chunk.response.body);
+                if chunk.inferred_eof {
+                    // A binary-search hit infers EOF from larger reads failing;
+                    // confirm at the next offset before certifying completeness.
+                    let probe = read_chunk(transport, collected.len(), ONE_BYTE_EOF_PROBE)?;
+                    return match probe.status_word() {
+                        StatusWord::EndOfFile
+                        | StatusWord::WrongParametersP1P2
+                        | StatusWord::Success
+                            if probe.body.is_empty() =>
+                        {
+                            Ok(FileContent::from_read(collected, FileEnd::Confirmed))
+                        }
+                        StatusWord::EndOfFile | StatusWord::Success => {
+                            Ok(FileContent::from_read(collected, FileEnd::Incomplete))
+                        }
+                        other => Err(Pkcs15Error::Status(other)),
+                    };
+                }
                 return Ok(FileContent::from_read(collected, FileEnd::Confirmed));
             }
-            StatusWord::WrongParametersP1P2 if response.body.is_empty() => {
+            StatusWord::WrongParametersP1P2 if chunk.response.body.is_empty() => {
                 return Ok(FileContent::from_read(collected, FileEnd::Confirmed));
             }
             StatusWord::Success => {
-                if response.body.is_empty() {
+                if chunk.response.body.is_empty() {
                     return Ok(FileContent::from_read(collected, FileEnd::Confirmed));
                 }
-                if collected.len().saturating_add(response.body.len()) > MAX_OBJECT_BYTES {
+                if collected.len().saturating_add(chunk.response.body.len()) > MAX_OBJECT_BYTES {
                     let take = MAX_OBJECT_BYTES.saturating_sub(collected.len());
-                    collected.extend_from_slice(&response.body[..take]);
+                    collected.extend_from_slice(&chunk.response.body[..take]);
                     return Ok(FileContent::from_read(collected, FileEnd::Incomplete));
                 }
-                collected.extend_from_slice(&response.body);
+                collected.extend_from_slice(&chunk.response.body);
             }
             other => return Err(Pkcs15Error::Status(other)),
         }
@@ -274,21 +309,30 @@ fn read_chunk_with_eof_retry<T: CardTransport + ?Sized>(
     transport: &mut T,
     offset: usize,
     want: u8,
-) -> Result<ResponseApdu, Pkcs15Error<T::Error>> {
+) -> Result<ReadChunk, Pkcs15Error<T::Error>> {
     let response = read_chunk(transport, offset, want)?;
     if !(response.body.is_empty() && matches!(response.status_word(), StatusWord::EndOfFile)) {
-        return Ok(response);
+        return Ok(ReadChunk {
+            response,
+            inferred_eof: false,
+        });
     }
     if want != READ_LE_256 {
         let retry = read_chunk(transport, offset, READ_LE_256)?;
         if !(retry.body.is_empty() && matches!(retry.status_word(), StatusWord::EndOfFile)) {
-            return Ok(retry);
+            return Ok(ReadChunk {
+                response: retry,
+                inferred_eof: false,
+            });
         }
     }
     let upper_bound = if want == READ_LE_256 {
         MAX_EXACT_READ_LEN
     } else if want <= MIN_EXACT_READ_LEN {
-        return Ok(response);
+        return Ok(ReadChunk {
+            response,
+            inferred_eof: false,
+        });
     } else {
         want - 1
     };
@@ -302,7 +346,7 @@ fn read_exact_remaining_by_binary_search<T: CardTransport + ?Sized>(
     offset: usize,
     upper_bound: u8,
     empty_eof: ResponseApdu,
-) -> Result<ResponseApdu, Pkcs15Error<T::Error>> {
+) -> Result<ReadChunk, Pkcs15Error<T::Error>> {
     let mut lo = MIN_EXACT_READ_LEN;
     let mut hi = upper_bound;
     let mut best: Option<(u8, ResponseApdu, bool)> = None;
@@ -314,7 +358,16 @@ fn read_exact_remaining_by_binary_search<T: CardTransport + ?Sized>(
         match probe.status_word() {
             StatusWord::Success => {
                 if probe.body.is_empty() {
-                    return Ok(probe);
+                    if let Some((_, found, _)) = best {
+                        return Ok(ReadChunk {
+                            response: found,
+                            inferred_eof: false,
+                        });
+                    }
+                    return Ok(ReadChunk {
+                        response: probe,
+                        inferred_eof: false,
+                    });
                 }
                 let got_short = probe.body.len() < usize::from(mid);
                 best = Some((mid, probe, got_short));
@@ -330,19 +383,24 @@ fn read_exact_remaining_by_binary_search<T: CardTransport + ?Sized>(
                 }
                 hi = mid - 1;
             }
-            _ => return Ok(probe),
+            _ => {
+                return Ok(ReadChunk {
+                    response: probe,
+                    inferred_eof: false,
+                });
+            }
         }
     }
 
     match best {
-        Some((best_mid, mut found, got_short)) => {
-            if !got_short && (saw_eof_above_best || best_mid == upper_bound) {
-                found.sw1 = SW_END_OF_FILE_BYTES[0];
-                found.sw2 = SW_END_OF_FILE_BYTES[1];
-            }
-            Ok(found)
-        }
-        None => Ok(empty_eof),
+        Some((best_mid, found, got_short)) => Ok(ReadChunk {
+            response: found,
+            inferred_eof: !got_short && (saw_eof_above_best || best_mid == upper_bound),
+        }),
+        None => Ok(ReadChunk {
+            response: empty_eof,
+            inferred_eof: false,
+        }),
     }
 }
 

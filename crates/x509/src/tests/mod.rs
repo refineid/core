@@ -1,13 +1,16 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
+mod rejections;
+
 use const_oid::ObjectIdentifier;
 use refineid_ber::Integer;
 
 use super::der::{DerElement, ExplicitVersionTag, UnusedBits};
+use super::key::{OID_PRIME256V1, OID_SECP384R1, SEC1_UNCOMPRESSED};
 use super::{
-    EcCurve, EcPublicKey, OID_EC_PUBLIC_KEY, OID_PRIME256V1, OID_RSA_ENCRYPTION, OID_RSASSA_PSS,
-    OID_SECP384R1, PublicKey, RsaPublicKey, SEC1_UNCOMPRESSED, UnvalidatedCertificate, X509Error,
+    EcCurve, EcPublicKey, OID_EC_PUBLIC_KEY, OID_RSA_ENCRYPTION, OID_RSASSA_PSS, PublicKey,
+    RsaPublicKey, UnvalidatedCertificate,
 };
 
 /// RSA-3072 modulus width in bytes.
@@ -36,11 +39,6 @@ const SEC1_COMPRESSED_EVEN: u8 = 0x02;
 const SERIAL_BYTES: &[u8] = &[0x2A];
 /// The TBS version value for a v3 certificate.
 const VERSION_V3_BYTES: &[u8] = &[0x02];
-/// A byte appended past a well-formed certificate, to exercise the
-/// trailing-bytes rejection.
-const TRAILING_BYTE: u8 = 0xFF;
-/// Divisor used to slice a certificate in half for truncation testing.
-const HALF_DIVISOR: usize = 2;
 
 /// Typed DER `INTEGER` content octets for fixture construction, allowing
 /// both canonical positive values and deliberate malformed encodings
@@ -51,6 +49,14 @@ impl DerIntegerValue {
     fn canonical_rsa_3072_modulus() -> Self {
         let mut bytes = vec![SIGN_BYTE, MODULUS_TOP_BYTE];
         bytes.resize(1 + RSA_3072_BYTES, FILL);
+        Self(bytes)
+    }
+
+    fn even_rsa_3072_modulus() -> Self {
+        let mut bytes = Self::canonical_rsa_3072_modulus().0;
+        if let Some(last) = bytes.last_mut() {
+            *last &= !1;
+        }
         Self(bytes)
     }
 
@@ -236,17 +242,6 @@ fn build_certificate(
     UnvalidatedCertificate::new(cert.into_bytes())
 }
 
-fn truncate_half(certificate: &UnvalidatedCertificate) -> UnvalidatedCertificate {
-    let bytes = certificate.as_bytes();
-    UnvalidatedCertificate::new(bytes[..bytes.len() / HALF_DIVISOR].to_vec())
-}
-
-fn append_trailing_byte(certificate: &UnvalidatedCertificate) -> UnvalidatedCertificate {
-    let mut bytes = certificate.as_bytes().to_vec();
-    bytes.push(TRAILING_BYTE);
-    UnvalidatedCertificate::new(bytes)
-}
-
 fn expect_rsa(parsed: PublicKey) -> RsaPublicKey {
     match parsed {
         PublicKey::Rsa(rsa) => Some(rsa),
@@ -323,132 +318,6 @@ fn reserializes_the_ec_spki_from_the_typed_meaning() {
 }
 
 #[test]
-fn rejects_truncated_der() {
-    let cert = build_certificate(
-        &SubjectPublicKeyInfoDer::rsa_3072(),
-        CertificateVersion::ExplicitV3,
-    );
-    assert!(PublicKey::from_certificate(truncate_half(&cert)).is_err());
-}
-
-#[test]
-fn rejects_an_unknown_curve() {
-    let spki =
-        SubjectPublicKeyInfoDer::ec(&OID_RSA_ENCRYPTION, &Sec1Point::uncompressed(EcCurve::P256));
-    let cert = build_certificate(&spki, CertificateVersion::ExplicitV3);
-    assert_eq!(
-        PublicKey::from_certificate(cert),
-        Err(X509Error::UnsupportedCurve)
-    );
-}
-
-#[test]
-fn rejects_an_unknown_algorithm() {
-    let point = Sec1Point::uncompressed(EcCurve::P384);
-    let spki = SubjectPublicKeyInfoDer::from_parts(
-        &AlgorithmIdentifierDer::unknown(&OID_SECP384R1),
-        UnusedBits::ZERO,
-        point.as_bytes(),
-    );
-    let cert = build_certificate(&spki, CertificateVersion::ExplicitV3);
-    assert_eq!(
-        PublicKey::from_certificate(cert),
-        Err(X509Error::UnsupportedAlgorithm)
-    );
-}
-
-#[test]
-fn rejects_an_even_public_exponent() {
-    let spki = SubjectPublicKeyInfoDer::rsa_3072_with_exponent(&DerIntegerValue::exponent_even());
-    let cert = build_certificate(&spki, CertificateVersion::ExplicitV3);
-    assert_eq!(
-        PublicKey::from_certificate(cert),
-        Err(X509Error::InvalidKey("even RSA public exponent"))
-    );
-}
-
-#[test]
-fn rejects_trailing_bytes_after_the_certificate() {
-    let cert = build_certificate(
-        &SubjectPublicKeyInfoDer::rsa_3072(),
-        CertificateVersion::ExplicitV3,
-    );
-    assert_eq!(
-        PublicKey::from_certificate(append_trailing_byte(&cert)),
-        Err(X509Error::Malformed("trailing bytes after value"))
-    );
-}
-
-#[test]
-fn rejects_extra_integers_in_the_rsa_public_key() {
-    let modulus = DerIntegerValue::canonical_rsa_3072_modulus();
-    let exponent = DerIntegerValue::exponent_65537();
-    let extra = DerIntegerValue::serial();
-    let spki = SubjectPublicKeyInfoDer::rsa_from_integers(
-        &AlgorithmIdentifierDer::rsa_encryption(),
-        &[&modulus, &exponent, &extra],
-    );
-    let cert = build_certificate(&spki, CertificateVersion::ExplicitV3);
-    assert_eq!(
-        PublicKey::from_certificate(cert),
-        Err(X509Error::Malformed("extra children after the structure"))
-    );
-}
-
-#[test]
-fn rejects_a_non_canonical_rsa_modulus() {
-    let negative_modulus = DerIntegerValue::unpadded_negative_rsa_modulus();
-    let exponent = DerIntegerValue::exponent_65537();
-    let spki = SubjectPublicKeyInfoDer::rsa_from_integers(
-        &AlgorithmIdentifierDer::rsa_encryption(),
-        &[&negative_modulus, &exponent],
-    );
-    let cert = build_certificate(&spki, CertificateVersion::ExplicitV3);
-    assert_eq!(
-        PublicKey::from_certificate(cert),
-        Err(X509Error::InvalidKey("negative RSA integer"))
-    );
-}
-
-#[test]
-fn rejects_a_compressed_ec_point() {
-    let spki =
-        SubjectPublicKeyInfoDer::ec(&OID_SECP384R1, &Sec1Point::compressed_even(EcCurve::P384));
-    let cert = build_certificate(&spki, CertificateVersion::ExplicitV3);
-    assert_eq!(
-        PublicKey::from_certificate(cert),
-        Err(X509Error::InvalidKey("EC point is not uncompressed"))
-    );
-}
-
-#[test]
-fn rejects_a_point_off_its_curve_width() {
-    let spki = SubjectPublicKeyInfoDer::ec(&OID_SECP384R1, &Sec1Point::uncompressed(EcCurve::P256));
-    let cert = build_certificate(&spki, CertificateVersion::ExplicitV3);
-    assert!(matches!(
-        PublicKey::from_certificate(cert),
-        Err(X509Error::InvalidKey(_))
-    ));
-}
-
-#[test]
-fn rejects_unused_bits_in_the_key_bit_string() {
-    let modulus = DerIntegerValue::canonical_rsa_3072_modulus().encode();
-    let exponent = DerIntegerValue::exponent_65537().encode();
-    let rsa_public_key = DerElement::sequence(&[&modulus, &exponent]).expect("RSAPublicKey");
-    let spki = SubjectPublicKeyInfoDer::from_parts(
-        &AlgorithmIdentifierDer::rsa_encryption(),
-        UnusedBits::new(1),
-        rsa_public_key.as_bytes(),
-    );
-    let cert = build_certificate(&spki, CertificateVersion::ExplicitV3);
-    assert_eq!(
-        PublicKey::from_certificate(cert),
-        Err(X509Error::Malformed("subjectPublicKey with unused bits"))
-    );
-}
-
-#[test]
 fn rsassa_pss_spki_preserves_oid_and_parameters() {
     let modulus = DerIntegerValue::canonical_rsa_3072_modulus();
     let exponent = DerIntegerValue::exponent_65537();
@@ -481,4 +350,5 @@ fn rsassa_pss_spki_preserves_oid_and_parameters() {
         parsed_params.to_spki_der().expect("encodes"),
         pss_with_params.as_bytes()
     );
+    assert!(expect_rsa(parsed_params).is_rsassa_pss());
 }

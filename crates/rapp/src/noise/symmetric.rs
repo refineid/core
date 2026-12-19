@@ -385,7 +385,7 @@ impl NoiseTransport {
             return Err(CryptoError::NoiseHandshake);
         }
         let ciphertext = self.send.encrypt(AssociatedData::EMPTY, payload)?;
-        debug_assert_eq!(ciphertext.len(), required);
+        assert_eq!(ciphertext.len(), required);
         message[..ciphertext.len()].copy_from_slice(&ciphertext);
         Ok(ciphertext.len())
     }
@@ -411,7 +411,7 @@ impl NoiseTransport {
             return Err(CryptoError::NoiseHandshake);
         }
         let plaintext = Zeroizing::new(self.receive.decrypt(AssociatedData::EMPTY, payload)?);
-        debug_assert_eq!(plaintext.len(), required);
+        assert_eq!(plaintext.len(), required);
         message[..plaintext.len()].copy_from_slice(&plaintext);
         Ok(plaintext.len())
     }

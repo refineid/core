@@ -40,10 +40,10 @@ pub const TAG_CONTEXT_ZERO_PRIMITIVE: u8 = 0x80;
 /// DER tag: explicit [3], constructed.
 pub const TAG_CONTEXT_THREE: u8 = 0xA3;
 
-/// DER tag: explicit [2], primitive (a DNS name).
+/// DER tag: implicit [2], primitive (a DNS name, RFC 5280 sec.4.2.1.6).
 pub const TAG_CONTEXT_TWO: u8 = 0x82;
 
-/// DER tag: explicit [7], primitive (an IP address).
+/// DER tag: implicit [7], primitive (an IP address, RFC 5280 sec.4.2.1.6).
 pub const TAG_CONTEXT_SEVEN: u8 = 0x87;
 
 /// BOOLEAN TRUE; DER never writes a default FALSE.
@@ -87,7 +87,10 @@ pub fn retag(replacement: u8, encoded: &[u8]) -> Result<Vec<u8>, ()> {
         return Err(());
     }
     let mut out = encoded.to_vec();
-    out[0] = replacement;
+    let Some(head) = out.first_mut() else {
+        return Err(());
+    };
+    *head = replacement;
     Ok(out)
 }
 
@@ -148,7 +151,10 @@ pub fn unsigned_integer(magnitude: &[u8]) -> Result<Vec<u8>, ()> {
         .skip_while(|byte| *byte == 0)
         .collect();
     let mut bytes = Vec::with_capacity(stripped.len() + 1);
-    if stripped.is_empty() || stripped[0] & SIGN_BIT_MASK != 0 {
+    if stripped
+        .first()
+        .is_none_or(|&first| first & SIGN_BIT_MASK != 0)
+    {
         bytes.push(0);
     }
     bytes.extend_from_slice(&stripped);

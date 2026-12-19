@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    CANDIDATE, DEADLINE, DIRECT_BROWSE_TIMEOUT, DNS_COUNT_BYTES, DiscoveryMode, Duration,
-    EXPECTED_TWO_SERVICES, GARBAGE_PREAMBLE, HintMatch, INSTANCE, InstanceName, Instant, Ipv4Addr,
-    LOCAL_PRIVATE, MdnsRecords, OTHER_PRIVATE, OUT_OF_WINDOW_EPOCHS, QUERY_BUFFER_BYTES,
-    RoutingPreamble, StreamAccept, StreamError, StreamListener, StreamService,
-    TEST_EPOCH_MULTIPLIER, TEST_EPOCH_OFFSET_SECONDS, TEST_SESSION_PAYLOAD, TEST_UNIX_SECONDS,
-    TransportProfile, WITHDRAWAL_FILLER_BYTE, WithdrawnRecord, dial, discovery_epoch,
-    discovery_key, hex, name, parse_mdns_response, response, routing, service, session_service,
-    withdrawal_counter, withdrawal_key,
+    CANDIDATE, DEADLINE, DIRECT_BROWSE_TIMEOUT, DiscoveryMode, Duration, EXPECTED_TWO_SERVICES,
+    GARBAGE_PREAMBLE, HintMatch, INSTANCE, InstanceName, Instant, Ipv4Addr, LOCAL_PRIVATE,
+    MdnsRecords, OTHER_PRIVATE, OUT_OF_WINDOW_EPOCHS, QUERY_BUFFER_BYTES, RoutingPreamble,
+    StreamAccept, StreamError, StreamListener, StreamService, TEST_EPOCH_MULTIPLIER,
+    TEST_EPOCH_OFFSET_SECONDS, TEST_SESSION_PAYLOAD, TEST_UNIX_SECONDS, TransportProfile,
+    WITHDRAWAL_FILLER_BYTE, WithdrawnRecord, dial, discovery_epoch, discovery_key, hex, name,
+    parse_mdns_response, response, routing, service, session_service, withdrawal_counter,
+    withdrawal_key,
 };
 use crate::transport::FrameTransport;
 
@@ -58,21 +58,32 @@ fn a_remembered_responder_is_asked_directly() {
 /// the unicast-response bit only on the legacy form.
 #[test]
 fn browse_questions_differ_only_in_the_unicast_response_bit() {
+    /// DNS header length in octets (RFC 1035 section 4.1.1).
+    const EXPECTED_HEADER_BYTES: usize = 12;
+    /// Byte offset of QDCOUNT in the DNS header (RFC 1035 section 4.1.1).
+    const EXPECTED_QDCOUNT_OFFSET: usize = 4;
+    /// Byte width of QDCOUNT (RFC 1035 section 4.1.1).
+    const EXPECTED_COUNT_BYTES: usize = 2;
+    /// Single question in browse query.
+    const EXPECTED_QUESTIONS: u16 = 1;
+    /// PTR record type (RFC 1035 section 3.2.2).
+    const EXPECTED_RR_TYPE_PTR: u16 = 12;
+    /// DNS class IN (RFC 1035 section 3.2.4).
+    const EXPECTED_CLASS_IN: u16 = 1;
+    /// mDNS unicast-response bit (RFC 6762 section 5.4).
+    const EXPECTED_QU_BIT: u16 = 0x8000;
+
     let mut question = name(&["_refineid-stream", "_tcp", "local"]);
-    question.extend_from_slice(&super::super::RR_TYPE_PTR.to_be_bytes());
+    question.extend_from_slice(&EXPECTED_RR_TYPE_PTR.to_be_bytes());
     for (unicast_response, class) in [
-        (false, super::super::DNS_CLASS_IN),
-        (
-            true,
-            super::super::DNS_CLASS_IN | super::super::DNS_UNICAST_RESPONSE,
-        ),
+        (false, EXPECTED_CLASS_IN),
+        (true, EXPECTED_CLASS_IN | EXPECTED_QU_BIT),
     ] {
-        let query = super::super::browse_query(unicast_response);
-        let (header, body) = query.split_at(super::super::DNS_HEADER_BYTES);
-        let mut expected_header = [0u8; super::super::DNS_HEADER_BYTES];
-        expected_header[super::super::DNS_QUESTION_COUNT_OFFSET
-            ..super::super::DNS_QUESTION_COUNT_OFFSET + DNS_COUNT_BYTES]
-            .copy_from_slice(&super::super::BROWSE_QUESTIONS.to_be_bytes());
+        let query = super::super::browse_query(unicast_response).expect("valid browse query");
+        let (header, body) = query.split_at(EXPECTED_HEADER_BYTES);
+        let mut expected_header = [0u8; EXPECTED_HEADER_BYTES];
+        expected_header[EXPECTED_QDCOUNT_OFFSET..EXPECTED_QDCOUNT_OFFSET + EXPECTED_COUNT_BYTES]
+            .copy_from_slice(&EXPECTED_QUESTIONS.to_be_bytes());
         assert_eq!(header, expected_header);
         let mut expected_body = question.clone();
         expected_body.extend_from_slice(&class.to_be_bytes());
@@ -184,6 +195,78 @@ fn truncated_responses_are_ignored() {
     for cut in 0..packet.len() {
         parse_mdns_response(&packet[..cut], None, &mut records);
     }
+    assert!(
+        records.into_services().is_empty(),
+        "no truncated response may produce a complete service"
+    );
+}
+
+#[test]
+fn malformed_dns_names_and_overflowing_txt_records_are_ignored() {
+    /// DNS header length in octets (RFC 1035 section 4.1.1).
+    const HEADER_BYTES: usize = 12;
+    /// Byte offset of QDCOUNT low byte in the DNS header (RFC 1035 section 4.1.1).
+    const QDCOUNT_LOW_INDEX: usize = 5;
+    /// Byte offset of ANCOUNT low byte in the DNS header (RFC 1035 section 4.1.1).
+    const ANCOUNT_LOW_INDEX: usize = 7;
+    /// DNS compression pointer byte pointing back to offset 12 (self-loop).
+    const POINTER_HIGH_SELF: u8 = 0xC0;
+    const POINTER_LOW_SELF: u8 = 12;
+    /// DNS forward pointer past header (RFC 1035 section 4.1.4 violation).
+    const POINTER_LOW_FORWARD: u8 = 20;
+    /// Length byte for the synthetic truncated `"abc"` label.
+    const TRUNCATED_LABEL_LEN: u8 = 3;
+    /// TXT record type (RFC 1035 section 3.2.2).
+    const RR_TXT: u16 = 16;
+    /// One extra entry beyond the 32-entry TXT cap.
+    const OVERFLOW_TXT_COUNT: usize = 33;
+
+    // Self-pointer loop in answer name.
+    let mut self_loop = vec![0u8; HEADER_BYTES];
+    self_loop[ANCOUNT_LOW_INDEX] = 1;
+    self_loop.extend_from_slice(&[POINTER_HIGH_SELF, POINTER_LOW_SELF]);
+    let mut records = MdnsRecords::default();
+    parse_mdns_response(&self_loop, None, &mut records);
+    assert!(records.texts.is_empty());
+
+    // Forward pointer in answer name.
+    let mut forward = vec![0u8; HEADER_BYTES];
+    forward[ANCOUNT_LOW_INDEX] = 1;
+    forward.extend_from_slice(&[POINTER_HIGH_SELF, POINTER_LOW_FORWARD]);
+    parse_mdns_response(&forward, None, &mut records);
+    assert!(records.texts.is_empty());
+
+    // Unterminated label sequence in question section.
+    let mut unterminated = vec![0u8; HEADER_BYTES];
+    unterminated[QDCOUNT_LOW_INDEX] = 1;
+    unterminated.extend_from_slice(&[TRUNCATED_LABEL_LEN, b'a', b'b', b'c']);
+    parse_mdns_response(&unterminated, None, &mut records);
+    assert!(records.instances.is_empty());
+
+    // TXT record exceeding the 32-entry limit must be rejected whole rather than truncated.
+    let mut txt_rdata = Vec::new();
+    for index in 0..OVERFLOW_TXT_COUNT {
+        let entry = format!("k{index}=v");
+        let len = u8::try_from(entry.len()).expect("short entry");
+        txt_rdata.push(len);
+        txt_rdata.extend_from_slice(entry.as_bytes());
+    }
+    let mut txt_packet = vec![0u8; HEADER_BYTES];
+    txt_packet[ANCOUNT_LOW_INDEX] = 1;
+    txt_packet.extend_from_slice(&name(&[
+        "refineid-txt",
+        "_refineid-stream",
+        "_tcp",
+        "local",
+    ]));
+    txt_packet.extend_from_slice(&RR_TXT.to_be_bytes());
+    txt_packet.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
+    txt_packet.extend_from_slice(&0u32.to_be_bytes()); // TTL
+    let rdlen = u16::try_from(txt_rdata.len()).expect("fits u16");
+    txt_packet.extend_from_slice(&rdlen.to_be_bytes());
+    txt_packet.extend_from_slice(&txt_rdata);
+    parse_mdns_response(&txt_packet, None, &mut records);
+    assert!(records.texts.is_empty());
 }
 
 #[test]

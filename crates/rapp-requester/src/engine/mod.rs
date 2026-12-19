@@ -216,14 +216,3 @@ impl PhaseDeadline {
         }
     }
 }
-
-/// Milliseconds since the Unix epoch: the wall clock that dates stored
-/// pairing events, and the receipt time handed to the message decoder.
-#[must_use]
-pub fn current_time_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
-}

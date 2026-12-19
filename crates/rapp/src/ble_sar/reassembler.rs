@@ -181,7 +181,7 @@ impl BleSarReassembler {
         if self.buffer.len() != expected_total.as_usize() {
             return Err(BleSarError::IncompleteAtLast);
         }
-        let message = self.buffer.clone();
+        let message = core::mem::take(&mut self.buffer);
         self.reset();
         Ok(Some(message))
     }

@@ -30,8 +30,11 @@ pub(super) const SHA256_LEN: usize = crate::digest::SHA256_LEN;
 /// the `der` crate reorganises its tag types.
 pub(super) const TAG_INTEGER: u8 = 0x02;
 
-/// Universal BOOLEAN.
+/// Universal BOOLEAN (ITU-T X.680 Table 1).
 pub(super) const TAG_BOOLEAN: u8 = 0x01;
+
+/// Universal ENUMERATED (ITU-T X.680 Table 1).
+pub(super) const TAG_ENUMERATED: u8 = 0x0A;
 
 /// DER BOOLEAN TRUE (X.690 sec.11.1).
 pub(super) const DER_TRUE: u8 = 0xFF;
@@ -67,6 +70,9 @@ pub(super) const TAG_CONTEXT_1: u8 = 0xA1;
 /// `[2]` constructed -- `requestExtensions`, EXPLICIT so the inner
 /// `Extensions` SEQUENCE is written whole inside it.
 pub(super) const TAG_CONTEXT_2: u8 = 0xA2;
+
+/// `[2]` primitive -- `certStatus` `unknown`, an IMPLICIT NULL (RFC 6960 sec.4.2.1).
+pub(super) const TAG_CONTEXT_2_PRIMITIVE: u8 = 0x82;
 
 /// `ResponderID.byKey` (RFC 6960 sec.4.2.1): SHA-1 of the responder's
 /// `subjectPublicKey` BIT STRING value, which the response names its

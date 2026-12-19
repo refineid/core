@@ -11,8 +11,14 @@ pub const DISPLAY_TEXT_MAX: usize = 256;
 
 /// Unicode `Cf` soft hyphen (U+00AD).
 const SOFT_HYPHEN: char = '\u{00AD}';
+/// Unicode `Mn` combining grapheme joiner (U+034F).
+const COMBINING_GRAPHEME_JOINER: char = '\u{034F}';
 /// Unicode `Cf` Arabic letter mark (U+061C).
 const ARABIC_LETTER_MARK: char = '\u{061C}';
+/// Unicode `Lo` Hangul choseong and jungseong fillers (U+115F..=U+1160).
+const HANGUL_FILLERS: RangeInclusive<char> = '\u{115F}'..='\u{1160}';
+/// Unicode `Cf` Khmer vowel inherent AQ and AA (U+17B4..=U+17B5).
+const KHMER_INHERENT_VOWELS: RangeInclusive<char> = '\u{17B4}'..='\u{17B5}';
 /// Unicode `Cf` Mongolian vowel separator (U+180E).
 const MONGOLIAN_VOWEL_SEPARATOR: char = '\u{180E}';
 /// Unicode `Cf` zero-width space, joiners, and direction marks.
@@ -27,8 +33,14 @@ const BIDI_EMBEDDINGS_AND_OVERRIDES: RangeInclusive<char> = '\u{202A}'..='\u{202
 const WORD_JOINER_AND_INVISIBLES: RangeInclusive<char> = '\u{2060}'..='\u{2064}';
 /// Unicode `Cf` bidirectional isolates.
 const BIDI_ISOLATES: RangeInclusive<char> = '\u{2066}'..='\u{2069}';
+/// Unicode `So` Braille pattern blank (U+2800).
+const BRAILLE_PATTERN_BLANK: char = '\u{2800}';
+/// Unicode `Lo` Hangul filler (U+3164).
+const HANGUL_FILLER: char = '\u{3164}';
 /// Unicode `Cf` byte order mark / zero-width no-break space (U+FEFF).
 const BYTE_ORDER_MARK: char = '\u{FEFF}';
+/// Unicode `Lo` halfwidth Hangul filler (U+FFA0).
+const HALFWIDTH_HANGUL_FILLER: char = '\u{FFA0}';
 /// Unicode `Cf` deprecated tag characters.
 const TAG_CHARACTERS: RangeInclusive<char> = '\u{E0000}'..='\u{E007F}';
 
@@ -70,12 +82,18 @@ fn is_forbidden_display_code_point(code_point: char) -> bool {
         || matches!(
             code_point,
             SOFT_HYPHEN
+                | COMBINING_GRAPHEME_JOINER
                 | ARABIC_LETTER_MARK
                 | MONGOLIAN_VOWEL_SEPARATOR
+                | BRAILLE_PATTERN_BLANK
+                | HANGUL_FILLER
+                | HALFWIDTH_HANGUL_FILLER
                 | BYTE_ORDER_MARK
                 | LINE_SEPARATOR
                 | PARAGRAPH_SEPARATOR
         )
+        || HANGUL_FILLERS.contains(&code_point)
+        || KHMER_INHERENT_VOWELS.contains(&code_point)
         || ZERO_WIDTH_AND_MARKS.contains(&code_point)
         || BIDI_EMBEDDINGS_AND_OVERRIDES.contains(&code_point)
         || WORD_JOINER_AND_INVISIBLES.contains(&code_point)

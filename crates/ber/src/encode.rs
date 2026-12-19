@@ -6,12 +6,12 @@
 use core::fmt;
 
 use crate::{
-    LONG_FORM_1B, LONG_FORM_2B, LONG_FORM_3B, LONG_FORM_4B, MULTI_BYTE_TAG_MASK,
-    SHORT_FORM_CEILING, TAG_MORE_OCTETS, U24_MAX,
+    LONG_FORM_1B, LONG_FORM_2B, LONG_FORM_3B, LONG_FORM_4B, MAX_LENGTH_BYTES, MAX_TAG_BYTES,
+    MULTI_BYTE_TAG_MASK, SHORT_FORM_CEILING, TAG_MORE_OCTETS, U24_MAX,
 };
 
-/// Capacity hint covering the tag and length octets of one record.
-const TLV_OVERHEAD_HINT: usize = 6;
+/// Capacity hint covering the largest tag and length octets of one record.
+const TLV_OVERHEAD_HINT: usize = MAX_TAG_BYTES + MAX_LENGTH_BYTES;
 
 /// Encoder-side error: a value or tag that cannot be encoded into a
 /// well-formed BER-TLV record the decoder reads back unchanged.
@@ -111,7 +111,12 @@ impl BerEncoder {
     /// four-byte long form.
     pub fn push_tlv_tag2(&mut self, tag2: u16, value: &[u8]) -> Result<(), BerEncodeError> {
         let [tag_hi, tag_lo] = tag2.to_be_bytes();
-        if tag_hi & MULTI_BYTE_TAG_MASK != MULTI_BYTE_TAG_MASK || tag_lo & TAG_MORE_OCTETS != 0 {
+        // ITU-T X.690 section 8.1.2.4.2 c: bits 7 through 1 of the first
+        // subsequent octet shall not all be zero.
+        if tag_hi & MULTI_BYTE_TAG_MASK != MULTI_BYTE_TAG_MASK
+            || tag_lo & TAG_MORE_OCTETS != 0
+            || tag_lo == 0
+        {
             return Err(BerEncodeError::MalformedTag { tag: tag2 });
         }
         let start = self.out.len();
@@ -139,8 +144,9 @@ impl BerEncoder {
             self.out.extend_from_slice(&short.to_be_bytes());
         } else if len <= U24_MAX {
             let wide = u32::try_from(len).map_err(|_| error)?;
+            let [_, byte_1, byte_2, byte_3] = wide.to_be_bytes();
             self.out.push(LONG_FORM_3B);
-            self.out.extend_from_slice(&wide.to_be_bytes()[1..]);
+            self.out.extend_from_slice(&[byte_1, byte_2, byte_3]);
         } else if let Ok(wide) = u32::try_from(len) {
             self.out.push(LONG_FORM_4B);
             self.out.extend_from_slice(&wide.to_be_bytes());

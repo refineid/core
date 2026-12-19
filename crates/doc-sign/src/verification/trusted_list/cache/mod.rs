@@ -5,36 +5,17 @@
 //! a cache directory the shell names.
 //!
 //! [`super`] reads and verifies the lists and writes no file; this module
-//! fetches them, stores what was fetched and hands it back. The cache is
-//! one directory holding one file per list: its record as `key: value`
-//! lines (`location`, `fetched-at`, `next-update`), one blank line, then
-//! the list's bytes as fetched. Each file is written atomically
-//! (temporary file, `fsync`, rename); on Unix the directory is `0700`
-//! and the files `0600`, elsewhere the directory's inherited access
-//! applies. The lists are public and every signature is verified again
-//! on each read.
-//!
-//! On each run the cached lists are read back, every signature verified
-//! again, and used as they are while none is due: the lists are fetched
-//! afresh when there is no cache, a cached list no longer reads, the
-//! Finnish list is missing, one is past its `NextUpdate`, the cache is
-//! older than [`REFRESH_AFTER`], or the caller asks ([`Refresh::Now`]).
-//! A fetch that leaves them due is not tried again for [`RETRY_AFTER`],
-//! recorded in an `attempted-at` file. A national list that fails in a
-//! refresh keeps its last cached copy; a list of the lists that fails
-//! leaves every cached list in use and the report says how old they are.
-//! With no list at all there is no anchor, and
-//! [`AnchorSource::Unavailable`] says why: the software ships no root.
-//!
-//! The shell brings two things this module has no platform for: the
-//! cache directory ([`ListCache::at`], resolved from the platform's
-//! variables at the shell's edge) and the network, as the `get` closure
-//! [`run_anchors`] fetches through (over the crate's HTTP transport,
-//! which the shell installs) and the progress sink [`prefetching_get`]
-//! counts into. Diagnostics go to the shell's log through the `report`
-//! closure as [`CacheEvent`]s.
+//! fetches them, stores them as content-addressed `.list` entries under an
+//! atomic generation `manifest` with an authenticated LOTL sequence
+//! high-water mark, and serializes commits with a cross-process file lock.
+//! On Unix, directory and file access is descriptor-relative with
+//! `O_NOFOLLOW | O_NONBLOCK`, owner UID checks, and owner-only modes
+//! (`0700` / `0600`). Elsewhere, reparse-point flags protect final opens
+//! and inherited ACLs apply.
 
+mod codec;
 mod fetch;
+mod fs_io;
 mod storage;
 mod types;
 
@@ -44,13 +25,12 @@ use core::time::Duration;
 use std::sync::{Mutex, PoisonError};
 
 use super::super::TrustAnchors;
+use super::{CachedList, TrustedListError, TrustedLists};
 #[cfg(test)]
-use super::{CachedList, LOTL_LOCATION, ListFailure, TrustedList};
-use super::{TrustedListError, TrustedLists};
+use super::{LOTL_LOCATION, ListFailure, TrustedList};
 use crate::uri::Uri;
 use refineid_cms::x509::{DateTime, OwnedCert};
 
-pub use fetch::prefetching_get;
 pub use storage::ListCache;
 pub use types::{
     AnchorSource, CacheEvent, FINNISH_TERRITORY, FinnishListGap, REFRESH_AFTER, RETRY_AFTER,
@@ -58,35 +38,23 @@ pub use types::{
 };
 
 #[cfg(test)]
+use codec::{KEY_LOCATION, KEY_SEPARATOR};
+#[cfg(test)]
 use fetch::{PARALLEL_FETCHES, national_locations, prefetch};
 #[cfg(all(test, unix))]
-use storage::{DIRECTORY_MODE, FILE_MODE};
+use fs_io::{ACCESS_BITS, DIR_MODE_FLAGS, FILE_MODE_FLAGS};
 #[cfg(test)]
-use storage::{
-    KEY_LOCATION, KEY_SEPARATOR, LIST_EXTENSION, MAX_TEMP_ATTEMPTS, temporary_path,
-    write_atomically_with_suffix,
-};
+use fs_io::{MAX_TEMP_ATTEMPTS, temporary_path};
+#[cfg(test)]
+use storage::{LIST_EXTENSION, write_atomically_with_suffix};
 #[cfg(test)]
 use types::{LISTS_OF_THE_LISTS, without_lists};
 
-use fetch::fetch_and_mark;
+use fetch::{FetchContext, fetch_and_mark, fetch_with_prefetch_and_mark};
+use storage::{CacheLoad, CommitOutcome};
 use types::{age, finnish_gap, read_count, without_lists as empty_anchors};
 
 /// The anchors of a run at `now`.
-///
-/// The lists in `cache` are read under `signers`, every signature
-/// verified again, and used as they are unless a fetch is due:
-/// `refresh` is [`Refresh::Now`], there are no lists, or, unless a
-/// fetch was tried within [`RETRY_AFTER`], one no longer reads, the
-/// Finnish list is missing, one is past its `NextUpdate`, or the cache
-/// is older than [`REFRESH_AFTER`]. A due fetch reads the lists again
-/// with `get` and the cache takes the result; a list of the lists that
-/// does not arrive or read leaves the cached lists in use. Under
-/// [`Refresh::CacheOnly`] nothing is fetched and `get` is never
-/// called. Without lists there is no anchor.
-///
-/// What the run carries on past is reported through `report` as
-/// [`CacheEvent`]s, for the shell's log.
 pub fn run_anchors(
     cache: Option<&ListCache>,
     now: DateTime,
@@ -95,10 +63,74 @@ pub fn run_anchors(
     get: impl FnMut(&Uri) -> Option<Vec<u8>>,
     report: &mut dyn FnMut(CacheEvent),
 ) -> RunAnchors {
-    let records = cache.map(ListCache::load).unwrap_or_default();
+    run_anchors_inner(
+        cache,
+        now,
+        refresh,
+        signers,
+        |ctx, report| fetch_and_mark(ctx, get, report),
+        report,
+    )
+}
+
+/// [`run_anchors`] with parallel national-list prefetching performed strictly
+/// after the LOTL passes verification, freshness, and rollback admission.
+pub fn run_anchors_with_prefetch(
+    cache: Option<&ListCache>,
+    now: DateTime,
+    refresh: Refresh,
+    signers: &[OwnedCert],
+    get: &(impl Fn(&Uri) -> Option<Vec<u8>> + Sync),
+    progress: &(dyn Fn(usize, usize) + Sync),
+    report: &mut dyn FnMut(CacheEvent),
+) -> RunAnchors {
+    run_anchors_inner(
+        cache,
+        now,
+        refresh,
+        signers,
+        |ctx, report| fetch_with_prefetch_and_mark(ctx, get, progress, report),
+        report,
+    )
+}
+
+fn run_anchors_inner(
+    cache: Option<&ListCache>,
+    now: DateTime,
+    refresh: Refresh,
+    signers: &[OwnedCert],
+    do_fetch: impl FnOnce(
+        &FetchContext<'_>,
+        &mut dyn FnMut(CacheEvent),
+    ) -> Result<(TrustedLists, Vec<CachedList>), TrustedListError>,
+    report: &mut dyn FnMut(CacheEvent),
+) -> RunAnchors {
+    let loaded = cache.map_or(CacheLoad::Empty, ListCache::load_state);
+    let persisted_lotl_sequence = loaded.lotl_sequence();
+    let records = match loaded {
+        CacheLoad::Empty => Vec::new(),
+        CacheLoad::Ready { records, .. } => records,
+        CacheLoad::Damaged { .. } => {
+            report(CacheEvent::CachedListsUnreadable {
+                error: TrustedListError::NotFetched,
+            });
+            Vec::new()
+        }
+    };
     let cached = (!records.is_empty())
         .then(|| match TrustedLists::from_cache(&records, signers) {
-            Ok(lists) => Some(lists),
+            Ok(lists) => {
+                if let Some(floor) = persisted_lotl_sequence
+                    && lists.list_of_the_lists().sequence_number() < floor
+                {
+                    report(CacheEvent::CachedListsUnreadable {
+                        error: TrustedListError::Rollback,
+                    });
+                    None
+                } else {
+                    Some(lists)
+                }
+            }
             Err(error) => {
                 report(CacheEvent::CachedListsUnreadable { error });
                 None
@@ -123,22 +155,59 @@ pub fn run_anchors(
     let lists = match cached {
         Some(lists) if !due(&lists) => Ok(lists),
         None if refresh == Refresh::CacheOnly => Err(TrustedListError::NotFetched),
-        cached => match fetch_and_mark(cache, get, now, signers, &records, report) {
-            Ok((lists, fetched)) => {
-                if let Some(cache) = cache
-                    && let Err(error) = cache.store(&fetched)
-                {
-                    report(CacheEvent::ListsNotCached {
-                        error: error.kind(),
-                    });
+        cached => {
+            let ctx = FetchContext {
+                cache,
+                now,
+                signers,
+                previous: &records,
+                persisted_lotl_sequence,
+            };
+            match do_fetch(&ctx, report) {
+                Ok((lists, fetched)) => {
+                    if let Some(cache) = cache {
+                        match cache.commit_authenticated(&lists, fetched, signers) {
+                            Ok(CommitOutcome::Committed {
+                                lists: rebuilt,
+                                write_error,
+                            }) => {
+                                if let Some(error) = write_error {
+                                    report(CacheEvent::ListsNotCached { error });
+                                }
+                                Ok(rebuilt.map_or(lists, |boxed| *boxed))
+                            }
+                            Ok(CommitOutcome::RejectedRollback {
+                                committed,
+                                floor_sequence,
+                            }) => {
+                                report(CacheEvent::ListsNotFetched {
+                                    error: TrustedListError::Rollback,
+                                });
+                                let admissible_cached = cached.filter(|prev| {
+                                    prev.list_of_the_lists().sequence_number() >= floor_sequence
+                                });
+                                committed
+                                    .map(|boxed| *boxed)
+                                    .or(admissible_cached)
+                                    .ok_or(TrustedListError::Rollback)
+                            }
+                            Err(error) => {
+                                report(CacheEvent::ListsNotCached {
+                                    error: error.kind(),
+                                });
+                                Ok(lists)
+                            }
+                        }
+                    } else {
+                        Ok(lists)
+                    }
                 }
-                Ok(lists)
+                Err(error) => {
+                    report(CacheEvent::ListsNotFetched { error });
+                    cached.ok_or(error)
+                }
             }
-            Err(error) => {
-                report(CacheEvent::ListsNotFetched { error });
-                cached.ok_or(error)
-            }
-        },
+        }
     };
     match lists {
         Ok(lists) => RunAnchors {

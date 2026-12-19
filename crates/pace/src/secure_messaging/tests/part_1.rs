@@ -31,7 +31,7 @@ fn padding_round_trips() {
         assert!(padded.len().is_multiple_of(AES_BLOCK));
         let grew = padded.len() > case.len();
         assert!(grew);
-        assert_eq!(iso7816_4_unpad(&padded), Some(case.to_vec()));
+        assert_eq!(iso7816_4_unpad(&padded), Some(case));
     }
     assert_eq!(iso7816_4_unpad(&[]), None);
     assert_eq!(iso7816_4_unpad(&[0_u8; AES_BLOCK]), None);
@@ -296,6 +296,16 @@ fn fragment_leaving_its_offset_form_is_rejected() {
     let error =
         split_protected_read::<String>(sfi.as_bytes()).expect_err("an SFI overflow must fail");
     assert!(matches!(error, SmError::Malformed(_)));
+
+    // ISO/IEC 7816-4 section 11.2.3: SFI form has an 8-bit offset in P2; crossing
+    // 255 must be rejected rather than carrying into P1's SFI bits.
+    const SFI_1_P1: u8 = 0x81;
+    const SFI_OFFSET_CROSSING_256: u8 = 0x21;
+    let sfi_cross = read_command(SFI_1_P1, SFI_OFFSET_CROSSING_256, SPLIT_TOTAL_LE);
+    assert!(matches!(
+        split_protected_read::<String>(sfi_cross.as_bytes()),
+        Err(SmError::Malformed(_))
+    ));
 }
 
 #[test]

@@ -176,6 +176,9 @@ pub(crate) fn write_credential_groups(
                 total = end;
             }
             PinBlockEncoding::Bare => {
+                if digits.is_empty() {
+                    return Err(CredentialBodyError::Empty);
+                }
                 let end = total
                     .checked_add(digits.len())
                     .filter(|&len| len <= CREDENTIAL_BODY_MAX)

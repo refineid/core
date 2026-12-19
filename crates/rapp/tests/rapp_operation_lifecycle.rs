@@ -143,7 +143,7 @@ fn a_read_answers_without_consent() {
         _ => None,
     }
     .expect("a read runs once it has the card");
-    assert_eq!(read.operation, request.operation);
+    assert_eq!(read.operation(), &request.operation);
     let answer = CardOperationResult::Inspection(CardInspection {
         answer_to_reset: vec![ANSWER_TO_RESET_BYTE; ANSWER_TO_RESET_SIZE],
     });
@@ -183,7 +183,7 @@ fn an_approved_signature_reaches_the_requester() {
         _ => None,
     }
     .expect("approval of a signature gives the card command");
-    let operation = command.execute(|command| command.operation);
+    let operation = command.execute(|command| command.into_operation());
     assert_eq!(operation, request.operation);
     let answer = CardOperationResult::Signature(vec![SIGNATURE_FILL_BYTE; SHA256_DIGEST_SIZE]);
     let result = sent(

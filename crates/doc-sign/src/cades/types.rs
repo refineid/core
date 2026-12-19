@@ -235,9 +235,9 @@ impl ToBeSigned {
 /// Signing time, as the `UTCTime` CMS wants.
 ///
 /// `YYMMDDHHMMSSZ`, which is what RFC 5652 section 11.3 requires for
-/// years before 2050. The caller supplies the parts rather than a clock:
-/// this crate has no ambient time source, and a signature's claimed time
-/// is the caller's assertion to make.
+/// years before 2050. Callers normally supply the parts explicitly;
+/// [`Self::now`] and `material::now_date_time` read the system clock
+/// where an ambient UTC timestamp is required.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SigningTime {
     /// Year, four digits. Must be 1950..=2049 for the `UTCTime` form.

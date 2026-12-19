@@ -50,7 +50,7 @@ pub use sfi::{
     SFI_EF_COM, SFI_EF_DG1, SFI_EF_DG2, SFI_EF_DG3, SFI_EF_DG7, SFI_EF_DG11, SFI_EF_DG12,
     SFI_EF_DG13, SFI_EF_DG14, SFI_EF_DG15, SFI_EF_SOD, Sfi,
 };
-pub use sod::{EfSod, LdsSecurityObject, SodError};
+pub use sod::{DataGroupNumber, EfSod, LdsSecurityObject, SodError};
 
 #[cfg(kani)]
 mod proofs;

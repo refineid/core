@@ -7,11 +7,11 @@ use refineid_apdu::CardTransport;
 
 use crate::activation::{
     ActivationCode, ActivationReport, ActivationScheme, CardActivationNeeds,
-    CredentialHealthReport, pin_awaits_activation, read_pin_change_record,
+    CredentialHealthReport, pin_awaits_activation, read_pin_change_record_with_scheme,
 };
 use crate::credentials::{Pin1, Pin2};
 use crate::pin_lengths::CardPinLengths;
-use crate::retry_risk::check_last_tries_with_scheme;
+use crate::retry_risk::check_retry_floor_with_scheme;
 use crate::verify::{AuthError, PinOps, PinReferenceScheme, PinSlot, PinStatus};
 
 use super::PinManageOps;
@@ -48,7 +48,7 @@ pub(super) fn read_activation<T: CardTransport>(
     numbering: PinReferenceScheme,
 ) -> Result<ActivationReading, AuthError<T::Error>> {
     let mut read = |slot: PinSlot| -> Result<(bool, PinStatus), AuthError<T::Error>> {
-        let record = read_pin_change_record(transport, slot)?;
+        let record = read_pin_change_record_with_scheme(transport, numbering, slot)?;
         let status = transport.pin_status_with_scheme(numbering, slot)?;
         Ok((pin_awaits_activation(scheme, record, status), status))
     };
@@ -122,7 +122,7 @@ pub(super) fn activate_card<T: CardTransport>(
             // probe.
             for (slot, changed) in changes {
                 if changed {
-                    check_last_tries_with_scheme(slot.into(), reading.status(slot), ref_scheme)
+                    check_retry_floor_with_scheme(slot.into(), reading.status(slot), ref_scheme)
                         .map_err(AuthError::RetryFloor)?;
                 }
             }

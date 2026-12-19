@@ -152,10 +152,9 @@ impl SignerInfo<'_> {
                         EcdsaError::BadSignature | EcdsaError::SigOutOfRange => {
                             CmsError::SignatureShape
                         }
-                        EcdsaError::BadModulus
-                        | EcdsaError::BadPublicKey
-                        | EcdsaError::NotInvertible
-                        | EcdsaError::VerifyFailed => CmsError::Ecdsa(error),
+                        EcdsaError::BadPublicKey | EcdsaError::VerifyFailed => {
+                            CmsError::Ecdsa(error)
+                        }
                     },
                 )
             }

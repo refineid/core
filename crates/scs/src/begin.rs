@@ -35,7 +35,14 @@ pub(crate) struct Outcome {
     pub(crate) state: AgreedTransaction,
 }
 
-/// Run the whole begin step over already-split JWS segments.
+/// Verified `begin` JWS payload awaiting rate-limit admission and key
+/// agreement.
+pub(crate) struct VerifiedBegin {
+    payload: BeginDocument,
+}
+
+/// Verify the compact JWS header, version, `serverCert`, and signature
+/// before reserving the flight slot or consuming rate-limit quota.
 ///
 /// Per DVV SCS specification v1.3 sec.2.7.2, `serverCert` rides in the
 /// JWS payload and verifies the compact JWS over the payload (which
@@ -43,12 +50,10 @@ pub(crate) struct Outcome {
 /// chain is built for `serverCert` and its subject name is never shown
 /// in the consent prompt: the prompt displays the browser-asserted HTTP
 /// `Origin`, and authentication challenges are bound to `origin;nonce;serverKey`.
-pub(crate) fn perform(
+pub(crate) fn verify_and_decode(
     segments: &[&str],
-    origin: &str,
     now: SystemTime,
-    backend: &dyn SigningBackend,
-) -> Result<Outcome, TransactionError> {
+) -> Result<VerifiedBegin, TransactionError> {
     let Ok([header_segment, payload_segment, signature_segment]): Result<
         [&str; values::JWS_SEGMENT_COUNT],
         _,
@@ -81,26 +86,32 @@ pub(crate) fn perform(
     ) {
         return Err(refusal);
     }
-    agreed(&payload, origin, backend)
+    Ok(VerifiedBegin { payload })
 }
 
-/// The key-agreement half, after JWS verification.
-fn agreed(
-    payload: &BeginDocument,
+/// The key-agreement half, after JWS verification and rate-limit admission.
+pub(crate) fn agreed(
+    verified: &VerifiedBegin,
     origin: &str,
     backend: &dyn SigningBackend,
 ) -> Result<Outcome, TransactionError> {
+    let payload = &verified.payload;
     let purpose = codec::purpose_of_selector(payload.selector.as_ref())?;
-    let chain: Vec<String> = backend
-        .certificate_chain(purpose)
-        .iter()
-        .map(|certificate| base64::encode(certificate))
-        .collect();
-    if chain.is_empty() {
+    let raw_chain = backend.certificate_chain(purpose);
+    let Some(leaf_der) = raw_chain.first().filter(|der| !der.is_empty()) else {
         return Err(TransactionError::internal_error(
             "signing backend returned no end-user certificate",
         ));
-    }
+    };
+    let leaf_cert_sha256: [u8; refineid_digest::SHA256_LEN] = refineid_digest::HashAlg::Sha256
+        .digest(leaf_der)
+        .as_bytes()
+        .try_into()
+        .map_err(|_| TransactionError::internal_error("unexpected digest length"))?;
+    let chain: Vec<String> = raw_chain
+        .iter()
+        .map(|certificate| base64::encode(certificate))
+        .collect();
     if let Some(refusal) = codec::selector_refusal(payload, backend.key_algorithm(purpose)) {
         return Err(refusal);
     }
@@ -118,12 +129,13 @@ fn agreed(
         transaction: base64::encode(&public_key_der(&ephemeral_public)?),
         version: values::VERSION.to_owned(),
     };
-    let state = AgreedTransaction {
+    let state = AgreedTransaction::new(
         key,
-        origin: origin.to_owned(),
+        origin.to_owned(),
         purpose,
-        server_key: payload.server_key.clone(),
-    };
+        payload.server_key.clone(),
+        leaf_cert_sha256,
+    );
     signed(&response, purpose, backend, state)
 }
 
@@ -145,8 +157,8 @@ fn draw_scalar() -> Result<Zeroizing<NonZeroScalar<NistP256>>, TransactionError>
         let mut buffer = Zeroizing::new(elliptic_curve::FieldBytes::<NistP256>::default());
         getrandom::fill(&mut buffer)
             .map_err(|_| TransactionError::internal_error("transaction key agreement failed"))?;
-        if let Some(scalar) = NonZeroScalar::<NistP256>::from_repr(*buffer).into_option() {
-            return Ok(Zeroizing::new(scalar));
+        if let Ok(secret) = p256::SecretKey::from_slice(&buffer) {
+            return Ok(Zeroizing::new(secret.to_nonzero_scalar()));
         }
     }
     Err(TransactionError::internal_error(
@@ -202,6 +214,7 @@ fn signed(
             origin: Some(state.origin.clone()),
             operation: SignOperation::BeginHandshake,
             consent_digest: None,
+            expected_leaf_cert_sha256: Some(state.leaf_cert_sha256),
         })
         .map_err(TransactionError::wrapping)?;
     Ok(Outcome {

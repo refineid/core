@@ -128,9 +128,12 @@ fn rejected_pin_cache_bounds_growth_with_oldest_first_eviction() {
     /// Initial rejected PIN recorded before filling the cache to capacity.
     const OLDEST_EVICTED_PIN_DIGITS: &[u8] = b"0000";
 
+    /// Expected per-slot negative cache capacity before oldest-first eviction.
+    const EXPECTED_MAX_REJECTED_PER_SLOT: usize = 64;
+
     let mut cache = cache();
     let card = serial(CARD_A_SERIAL);
-    let cap = PinSafetyCache::MAX_REJECTED_FINGERPRINTS_PER_SLOT;
+    let cap = EXPECTED_MAX_REJECTED_PER_SLOT;
     let first_pin = pin1_with_digits(OLDEST_EVICTED_PIN_DIGITS.to_vec());
     cache.record_rejected_pin1(&card, &first_pin);
 

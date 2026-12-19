@@ -212,7 +212,7 @@ impl AuthenticationObjects {
                 return Err(AuthenticationObjectsError::DataAfterPadding);
             }
             let object = BerTlvAny::parse(rest)?;
-            rest = rest.get(object.size()..).unwrap_or(&[]);
+            rest = rest.get(object.size()..).ok_or(BerError::Truncated)?;
             if object.tag() != <Sequence as BerTag>::TAG {
                 continue;
             }
@@ -245,7 +245,7 @@ fn password_object(content: &[u8]) -> Result<Option<PasswordObject>, Authenticat
         .iter()
         .find(|child| child.tag() == TYPE_ATTRIBUTES_TAG)
         .ok_or(AuthenticationObjectsError::MissingElement("typeAttributes"))?;
-    let attributes = BerTlv::<Sequence>::parse(type_attributes.value())?;
+    let attributes = BerTlv::<Sequence>::parse_exact(type_attributes.value())?;
     password_attributes(attributes.value(), auth_id, protecting_auth_id)
 }
 
@@ -305,18 +305,18 @@ fn password_attributes(
     };
 
     if !matches!(
-        unsigned_octet(password_type.value()),
+        unsigned_minimal_octet(password_type.value()),
         Some(PASSWORD_TYPE_ASCII_NUMERIC | PASSWORD_TYPE_UTF8)
     ) {
         return Ok(None);
     }
     let reference = match reference {
-        Some(field) => unsigned_octet(field.value()),
+        Some(field) => unsigned_reference_octet(field.value()),
         None => Some(PWD_REFERENCE_DEFAULT),
     };
-    let min = unsigned_octet(min_length.value());
-    let stored_length = unsigned_octet(stored_length_tlv.value());
-    let max = unsigned_octet(max_length.unwrap_or(stored_length_tlv).value());
+    let min = unsigned_minimal_octet(min_length.value());
+    let stored_length = unsigned_minimal_octet(stored_length_tlv.value());
+    let max = unsigned_minimal_octet(max_length.unwrap_or(stored_length_tlv).value());
     let (Some(reference), Some(min), Some(stored_length), Some(max)) =
         (reference, min, stored_length, max)
     else {
@@ -335,20 +335,29 @@ fn password_attributes(
     )
 }
 
-/// An INTEGER or ENUMERATED content read as an unsigned magnitude that
-/// fits one octet: leading zero octets are dropped, so both the DER
-/// form of a reference with its high bit set (a zero octet, then the
-/// reference) and the bare octet read as the reference. `None` for an
-/// empty content or a magnitude above one octet.
-fn unsigned_octet(content: &[u8]) -> Option<u8> {
-    let first_significant = content
-        .iter()
-        .position(|&byte| byte != END_OF_CONTENTS_OCTET);
-    match first_significant {
-        None => content.first().copied(),
-        Some(start) => match content.get(start..) {
-            Some([only]) => Some(*only),
-            _ => None,
-        },
+/// Sign bit of a DER INTEGER or ENUMERATED leading octet (ITU-T X.690
+/// section 8.3.3).
+const INTEGER_SIGN_BIT: u8 = 0x80;
+
+/// Strict minimal non-negative DER INTEGER/ENUMERATED content fitting one
+/// octet (ITU-T X.690 section 8.3.2): rejects empty, negative, and
+/// non-minimal leading-zero encodings.
+fn unsigned_minimal_octet(content: &[u8]) -> Option<u8> {
+    match *content {
+        [only] if only & INTEGER_SIGN_BIT == 0 => Some(only),
+        [END_OF_CONTENTS_OCTET, value] if value & INTEGER_SIGN_BIT != 0 => Some(value),
+        _ => None,
+    }
+}
+
+/// `pwdReference [0]` content read as one unsigned octet. Some cards emit
+/// a bare high-bit octet without the DER leading zero sign byte, so both
+/// the zero-prefixed DER form and the bare octet are accepted solely for
+/// `pwdReference` (not for lengths or `pwdType`).
+fn unsigned_reference_octet(content: &[u8]) -> Option<u8> {
+    match *content {
+        [only] => Some(only),
+        [END_OF_CONTENTS_OCTET, value] if value & INTEGER_SIGN_BIT != 0 => Some(value),
+        _ => None,
     }
 }

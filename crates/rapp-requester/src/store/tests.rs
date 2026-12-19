@@ -88,7 +88,39 @@ fn a_record_refuses_a_name_that_fails_to_store_and_keeps_the_old_one() {
 
 #[test]
 fn pairing_record_debug_names_no_key() {
-    let text = format!("{:?}", record(PairId::from_array(PAIR_ID)));
+    /// Synthetic starting octet producing 32 distinct key bytes in Debug checks.
+    const KEY_SEED_BASE: usize = 0xA5;
+    let mut private_bytes = [0u8; refineid_rapp::X25519_KEY_SIZE];
+    let mut hex_chunks = Vec::new();
+    for (idx, byte) in private_bytes.iter_mut().enumerate() {
+        let value = u8::try_from(idx.wrapping_add(KEY_SEED_BASE)).expect("wraps into u8");
+        *byte = value;
+        hex_chunks.push(format!("{value:02x}"));
+    }
+    let local = refineid_rapp::generate_pair_key_material().expect("test fixture");
+    let peer = refineid_rapp::generate_pair_key_material().expect("test fixture");
+    let profiles = vec![ProfileName::CardStatus];
+    let grants_hash = refineid_rapp::compute_grants_hash(&profiles).expect("test fixture");
+    let pairing = PairRecord::new(
+        PairId::from_array(PAIR_ID),
+        EndpointRole::Requester,
+        private_bytes,
+        *local.public_key(),
+        *peer.public_key(),
+        grants_hash,
+        profiles,
+        phone_name(),
+        CREATED_AT_MS,
+    )
+    .expect("test fixture");
+    let entry = PairingRecord::new(pairing, PHONE_PLATFORM.to_owned()).expect("test fixture");
+    let text = format!("{entry:?}");
+    let lower = text.to_ascii_lowercase();
     assert!(text.contains("pair_id"));
-    assert!(!text.contains("private"));
+    assert!(!lower.contains("private"));
+    assert!(!lower.contains(&hex_chunks.concat()));
+    assert!(
+        !lower.contains(&format!("{private_bytes:?}")),
+        "Debug output must not expose private key bytes"
+    );
 }

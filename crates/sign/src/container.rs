@@ -113,9 +113,14 @@ impl SignatureLength for EcdsaP384 {
     const SIG_BYTES: usize = ECDSA_P384_SIG_BYTES;
 
     fn is_degenerate(bytes: &[u8]) -> bool {
+        if bytes.len() != Self::SIG_BYTES {
+            return true;
+        }
         let half = Self::SIG_BYTES / ECDSA_COMPONENT_COUNT;
-        let (r, s) = bytes.split_at(half);
-        r.iter().all(|&b| b == 0) || s.iter().all(|&b| b == 0)
+        let Some((r, s)) = bytes.split_at_checked(half) else {
+            return true;
+        };
+        r.is_empty() || s.is_empty() || r.iter().all(|&b| b == 0) || s.iter().all(|&b| b == 0)
     }
 }
 
@@ -123,9 +128,14 @@ impl SignatureLength for EcdsaP256 {
     const SIG_BYTES: usize = ECDSA_P256_SIG_BYTES;
 
     fn is_degenerate(bytes: &[u8]) -> bool {
+        if bytes.len() != Self::SIG_BYTES {
+            return true;
+        }
         let half = Self::SIG_BYTES / ECDSA_COMPONENT_COUNT;
-        let (r, s) = bytes.split_at(half);
-        r.iter().all(|&b| b == 0) || s.iter().all(|&b| b == 0)
+        let Some((r, s)) = bytes.split_at_checked(half) else {
+            return true;
+        };
+        r.is_empty() || s.is_empty() || r.iter().all(|&b| b == 0) || s.iter().all(|&b| b == 0)
     }
 }
 

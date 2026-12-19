@@ -13,7 +13,7 @@
 //! pins ([`crate::trust::LOTL_SIGNER_DER`]), then to each national list
 //! under the certificates the list of the lists carries in its pointer.
 //! Pointers are followed one level: a national list's own pointers are
-//! read but never fetched. [`TrustAnchors::from_trusted_lists`] turns
+//! read but never fetched. [`TrustAnchors::from_trusted_lists_at`] turns
 //! the qualified certificate-issuing and time-stamping services of the
 //! national lists into anchors granted for the periods their status
 //! history grants.

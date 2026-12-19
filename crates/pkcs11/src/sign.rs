@@ -236,6 +236,23 @@ pub(super) fn parse_sha256_digest_info(input: &[u8]) -> Result<[u8; SHA256_DIGES
     digest.try_into().map_err(|_wrong_len| CKR_DATA_INVALID)
 }
 
+/// Parse a canonical RFC 8017 section 9.2 Note 1 SHA-256 `DigestInfo`
+/// requiring explicit `NULL` algorithm parameters, for exact-input
+/// `CKM_RSA_PKCS` verification.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "private root module helper is used by sibling token module; plain pub would violate the public-surface typing grep"
+)]
+pub(super) fn parse_sha256_digest_info_strict_null(
+    input: &[u8],
+) -> Result<[u8; SHA256_DIGEST_BYTES], CkRv> {
+    let (hash, digest) = parse_digest_info_with_policy(input, true)?;
+    if hash != DigestInfoHash::Sha256 {
+        return Err(CKR_DATA_INVALID);
+    }
+    digest.try_into().map_err(|_wrong_len| CKR_DATA_INVALID)
+}
+
 /// Parse a PKCS#1 v1.5 `DigestInfo` (RFC 8017 s9.2) and return the
 /// hash it names with the embedded digest, whose length is the
 /// hash's own.
@@ -256,6 +273,13 @@ pub(super) fn parse_sha256_digest_info(input: &[u8]) -> Result<[u8; SHA256_DIGES
     reason = "private root module helper is used by sibling token module and tests; plain pub would violate the public-surface typing grep"
 )]
 pub(super) fn parse_digest_info(input: &[u8]) -> Result<(DigestInfoHash, &[u8]), CkRv> {
+    parse_digest_info_with_policy(input, false)
+}
+
+fn parse_digest_info_with_policy(
+    input: &[u8],
+    require_null_params: bool,
+) -> Result<(DigestInfoHash, &[u8]), CkRv> {
     let (outer_tag, outer_body, outer_rest) = read_tlv(input).ok_or(CKR_DATA_INVALID)?;
     if outer_tag != DER_TAG_SEQUENCE || !outer_rest.is_empty() {
         return Err(CKR_DATA_INVALID);
@@ -269,10 +293,10 @@ pub(super) fn parse_digest_info(input: &[u8]) -> Result<(DigestInfoHash, &[u8]),
         return Err(CKR_DATA_INVALID);
     }
     let hash = DigestInfoHash::from_oid_value(oid_body).ok_or(CKR_DATA_INVALID)?;
-    // Algorithm parameters: either absent, or an explicit NULL.
+    // Algorithm parameters: explicit NULL, or absent when relaxed signing accepts legacy callers.
     match read_tlv(after_oid) {
         None => {
-            if !after_oid.is_empty() {
+            if require_null_params || !after_oid.is_empty() {
                 return Err(CKR_DATA_INVALID);
             }
         }

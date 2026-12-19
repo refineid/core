@@ -9,15 +9,8 @@
 //! and cannot verify candidate 6-digit codes offline.
 
 use core::fmt;
-use curve25519_dalek::{
-    ristretto::{CompressedRistretto, RistrettoPoint},
-    scalar::Scalar,
-    traits::Identity,
-};
 use hmac::Hmac;
-use hmac::digest::{KeyInit as HmacKeyInit, Mac};
-use sha2::{Digest, Sha512};
-use subtle::ConstantTimeEq;
+use sha2::Sha512;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::{

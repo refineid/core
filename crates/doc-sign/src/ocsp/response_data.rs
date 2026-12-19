@@ -3,6 +3,8 @@
 
 //! `ResponseData` and inner `SingleResponse` / extension ASN.1 decoders.
 
+use std::collections::HashSet;
+
 use refineid_cms::oid::known;
 use refineid_cms::x509::{DateTime, Name, X509Error};
 use spki::der::asn1::{AnyRef, ObjectIdentifier};
@@ -266,6 +268,11 @@ impl OcspHelpers {
         }
         let serial =
             CertSerial::from_bytes(Self::value_of(serial_tlv, "CertID serialNumber")?.to_vec());
+        if !reader.is_finished() {
+            return Err(X509Error::UnexpectedStructure(
+                "trailing fields in OCSP CertID",
+            ));
+        }
 
         Ok(CertId::new(hashes, serial))
     }
@@ -288,7 +295,14 @@ impl OcspHelpers {
     /// responder vouched for nothing.
     fn parse_cert_status(der: &[u8]) -> Result<CertStatus, X509Error> {
         match der.first() {
-            Some(&TAG_CONTEXT_0_PRIMITIVE) => Ok(CertStatus::Good),
+            Some(&TAG_CONTEXT_0_PRIMITIVE) => {
+                if !Self::value_of(der, "OCSP good CertStatus")?.is_empty() {
+                    return Err(X509Error::UnexpectedStructure(
+                        "non-empty OCSP good CertStatus",
+                    ));
+                }
+                Ok(CertStatus::Good)
+            }
             Some(&TAG_CONTEXT_1) => {
                 let mut reader = SliceReader::new(Self::value_of(der, "OCSP RevokedInfo")?)
                     .map_err(|_ignored| X509Error::UnexpectedStructure("OCSP RevokedInfo body"))?;
@@ -308,42 +322,78 @@ impl OcspHelpers {
                         ));
                     }
                     let enumerated = Self::value_of(field, "revocationReason")?;
-                    reason = Self::value_of(enumerated, "CRLReason")?
-                        .first()
-                        .and_then(|code| crate::crl::CrlReason::from_code(*code));
+                    if enumerated.first() != Some(&super::types::TAG_ENUMERATED) {
+                        return Err(X509Error::UnexpectedStructure(
+                            "OCSP revocationReason not ENUMERATED",
+                        ));
+                    }
+                    let &[code] = Self::value_of(enumerated, "CRLReason")? else {
+                        return Err(X509Error::UnexpectedStructure(
+                            "OCSP CRLReason must be one octet",
+                        ));
+                    };
+                    reason = Some(crate::crl::CrlReason::from_code(code).ok_or(
+                        X509Error::UnexpectedStructure("unknown OCSP CRLReason code"),
+                    )?);
                 }
                 Ok(CertStatus::Revoked { revoked_at, reason })
             }
-            _ => Ok(CertStatus::Unknown),
+            Some(&super::types::TAG_CONTEXT_2_PRIMITIVE) => {
+                if !Self::value_of(der, "OCSP unknown CertStatus")?.is_empty() {
+                    return Err(X509Error::UnexpectedStructure(
+                        "non-empty OCSP unknown CertStatus",
+                    ));
+                }
+                Ok(CertStatus::Unknown)
+            }
+            _ => Err(X509Error::UnexpectedStructure("invalid OCSP CertStatus")),
         }
     }
 
-    /// Validate `singleExtensions` (RFC 6960 sec.4.2.1): every
-    /// `Extension` must be well-formed (RFC 5280 sec.4.1), and any
-    /// critical extension is refused because this verifier processes no
-    /// critical single-response extension.
+    /// Parse one `Extension` (RFC 5280 sec.4.1) into `(oid, critical, value_tlv)`.
+    fn parse_extension(
+        extension: &[u8],
+        malformed: X509Error,
+    ) -> Result<(const_oid::ObjectIdentifier, bool, &[u8]), X509Error> {
+        let mut fields = Self::sequence_reader(extension, "OCSP Extension body")?;
+        let oid_tlv = fields.tlv_bytes().map_err(|_ignored| malformed)?;
+        if oid_tlv.first() != Some(&TAG_OID) {
+            return Err(malformed);
+        }
+        let oid_bytes = Self::value_of(oid_tlv, "OCSP Extension OID")?;
+        let oid =
+            const_oid::ObjectIdentifier::from_bytes(oid_bytes).map_err(|_ignored| malformed)?;
+        let mut value = fields.tlv_bytes().map_err(|_ignored| malformed)?;
+        let mut critical = false;
+        if value.first() == Some(&TAG_BOOLEAN) {
+            if Self::value_of(value, "OCSP Extension critical")? != [DER_TRUE] {
+                return Err(malformed);
+            }
+            critical = true;
+            value = fields.tlv_bytes().map_err(|_ignored| malformed)?;
+        }
+        if value.first() != Some(&TAG_OCTET_STRING) || !fields.is_finished() {
+            return Err(malformed);
+        }
+        Ok((oid, critical, value))
+    }
+
+    /// Validate `singleExtensions` (RFC 6960 sec.4.2.1): well-formed,
+    /// no duplicate OIDs, and no unsupported critical extension.
     fn check_single_extensions(extensions: &[u8]) -> Result<(), X509Error> {
         const MALFORMED: X509Error = X509Error::UnexpectedStructure("OCSP singleExtension");
         let mut reader = Self::sequence_reader(extensions, "OCSP singleExtensions")?;
+        if reader.is_finished() {
+            return Err(MALFORMED);
+        }
+        let mut seen_oids: HashSet<const_oid::ObjectIdentifier> = HashSet::new();
         while !reader.is_finished() {
             let extension = reader.tlv_bytes().map_err(|_ignored| MALFORMED)?;
-            let mut fields = Self::sequence_reader(extension, "OCSP singleExtension body")?;
-            let oid_tlv = fields.tlv_bytes().map_err(|_ignored| MALFORMED)?;
-            if oid_tlv.first() != Some(&TAG_OID) {
-                return Err(MALFORMED);
-            }
-            let _oid = Self::value_of(oid_tlv, "OCSP singleExtension OID")?;
-            let mut value = fields.tlv_bytes().map_err(|_ignored| MALFORMED)?;
-            let mut critical = false;
-            if value.first() == Some(&TAG_BOOLEAN) {
-                if Self::value_of(value, "OCSP singleExtension critical")? != [DER_TRUE] {
-                    return Err(MALFORMED);
-                }
-                critical = true;
-                value = fields.tlv_bytes().map_err(|_ignored| MALFORMED)?;
-            }
-            if value.first() != Some(&TAG_OCTET_STRING) || !fields.is_finished() {
-                return Err(MALFORMED);
+            let (oid, critical, _) = Self::parse_extension(extension, MALFORMED)?;
+            if !seen_oids.insert(oid) {
+                return Err(X509Error::UnexpectedStructure(
+                    "duplicate OCSP single extension OID",
+                ));
             }
             if critical {
                 return Err(X509Error::UnexpectedStructure(
@@ -354,46 +404,28 @@ impl OcspHelpers {
         Ok(())
     }
 
-    /// Read `responseExtensions` (RFC 6960 sec.4.2.1): every
-    /// `Extension` whole (RFC 5280 sec.4.1: OID, `critical` written only
-    /// when TRUE, `extnValue`), the nonce (RFC 8954 sec.2.1) when one
-    /// is present, and a refusal for a critical extension other than the
-    /// nonce, which this reader does not process.
+    /// Read `responseExtensions` (RFC 6960 sec.4.2.1): every `Extension`
+    /// whole (RFC 5280 sec.4.1), the nonce (RFC 8954 sec.2.1) when present,
+    /// and a refusal for duplicates or unsupported critical extensions.
     pub(super) fn nonce_from_extensions(
         extensions: &[u8],
     ) -> Result<Option<ResponseNonce>, X509Error> {
         const MALFORMED: X509Error = X509Error::UnexpectedStructure("OCSP Extension");
         let mut reader = Self::sequence_reader(extensions, "OCSP Extensions")?;
+        if reader.is_finished() {
+            return Err(MALFORMED);
+        }
         let mut nonce = None;
-        let mut seen_oids: Vec<&[u8]> = Vec::new();
+        let mut seen_oids: HashSet<const_oid::ObjectIdentifier> = HashSet::new();
         while !reader.is_finished() {
             let extension = reader.tlv_bytes().map_err(|_ignored| MALFORMED)?;
-            let mut fields = Self::sequence_reader(extension, "OCSP Extension body")?;
-            let oid_tlv = fields.tlv_bytes().map_err(|_ignored| MALFORMED)?;
-            if oid_tlv.first() != Some(&TAG_OID) {
-                return Err(MALFORMED);
-            }
-            let oid_bytes = Self::value_of(oid_tlv, "OCSP Extension OID")?;
-            let is_nonce = oid_bytes == OID_OCSP_NONCE.as_bytes();
-            let mut value = fields.tlv_bytes().map_err(|_ignored| MALFORMED)?;
-            let mut critical = false;
-            if value.first() == Some(&TAG_BOOLEAN) {
-                if Self::value_of(value, "OCSP Extension critical")? != [DER_TRUE] {
-                    return Err(MALFORMED);
-                }
-                critical = true;
-                value = fields.tlv_bytes().map_err(|_ignored| MALFORMED)?;
-            }
-            if value.first() != Some(&TAG_OCTET_STRING) || !fields.is_finished() {
-                return Err(MALFORMED);
-            }
-            if !is_nonce {
-                if seen_oids.contains(&oid_bytes) {
+            let (oid, critical, value) = Self::parse_extension(extension, MALFORMED)?;
+            if oid != OID_OCSP_NONCE {
+                if !seen_oids.insert(oid) {
                     return Err(X509Error::UnexpectedStructure(
                         "duplicate OCSP response extension",
                     ));
                 }
-                seen_oids.push(oid_bytes);
                 if critical {
                     return Err(X509Error::UnexpectedStructure(
                         "unsupported critical OCSP response extension",
@@ -405,9 +437,6 @@ impl OcspHelpers {
                 return Err(X509Error::UnexpectedStructure("duplicate OCSP nonce"));
             }
             let inner = Self::value_of(value, "OCSP extnValue")?;
-            // A responder that omits RFC 8954's inner wrapper is read as
-            // having sent the bytes bare, rather than as having sent
-            // nothing.
             let bytes = if inner.first() == Some(&TAG_OCTET_STRING) {
                 Self::value_of(inner, "OCSP nonce")?
             } else {

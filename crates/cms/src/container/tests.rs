@@ -64,3 +64,33 @@ fn signature_carries_algorithm() {
     assert_eq!(p256.len(), P256_RAW_SIGNATURE_LEN);
     assert_eq!(rsa.len(), RSA_2048_SIGNATURE_LEN);
 }
+
+#[test]
+fn debug_and_display_redact_bytes() {
+    /// Synthetic marker octet verified absent from `Debug` and `Display`.
+    const MARKER: u8 = b'Q';
+    let marker_dec = format!("{MARKER}");
+    let marker_hex = format!("{MARKER:02x}");
+
+    let ct: Ciphertext<AesCbc> = Ciphertext::new(vec![MARKER; CMAC_FULL_LEN]);
+    let mac: Mac<CmacAesTruncated> = Mac::new(vec![MARKER; CMAC_TRUNCATED_LEN]);
+    let sig: Signature<EcdsaP256> = Signature::new(vec![MARKER; P256_RAW_SIGNATURE_LEN]);
+    let nonce: Nonce<NONCE_BLOCK_LEN> = Nonce::new([MARKER; NONCE_BLOCK_LEN]);
+
+    for rendered in [
+        format!("{ct:?}"),
+        format!("{ct}"),
+        format!("{mac:?}"),
+        format!("{mac}"),
+        format!("{sig:?}"),
+        format!("{sig}"),
+        format!("{nonce:?}"),
+        format!("{nonce}"),
+    ] {
+        assert!(
+            !rendered.contains(&marker_dec),
+            "leaked decimal in {rendered}"
+        );
+        assert!(!rendered.contains(&marker_hex), "leaked hex in {rendered}");
+    }
+}

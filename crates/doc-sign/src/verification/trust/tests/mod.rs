@@ -297,9 +297,9 @@ fn junk_responses(
         .collect()
 }
 
-/// `lists` CRLs from `issuer_name`, each signed by `key`, distinct
-/// by `thisUpdate` from `this_day` with `next_day` as `nextUpdate`,
-/// each listing `serial`.
+/// `lists` CRLs from `issuer_name`, each genuinely signed by `key`, distinct
+/// by `thisUpdate` from `this_day` with `next_day` as `nextUpdate`, each
+/// listing `serial`.
 fn junk_crls(
     issuer_name: &str,
     key: &TestKey,
@@ -320,4 +320,60 @@ fn junk_crls(
             )
         })
         .collect()
+}
+
+/// `lists` distinct DER CRLs carrying intentionally invalid signatures from an
+/// untrusted `key`: signs one template CRL and stamps each entry's `thisUpdate`
+/// in place so large adversarial pools avoid hundreds of redundant ECDSA signs.
+fn wrong_key_junk_crls(
+    issuer_name: &str,
+    key: &TestKey,
+    serial: u8,
+    this_day: u8,
+    next_day: Option<u8>,
+    lists: usize,
+) -> Vec<Vec<u8>> {
+    if lists == 0 {
+        return Vec::new();
+    }
+    let first_time = second(this_day, 0);
+    let template = crl(
+        issuer_name,
+        key,
+        first_time,
+        next_day.map(day),
+        &[serial],
+        day(REVOKED),
+    );
+    let base_utc = utc_time_bytes(first_time);
+    let Some(offset) = template
+        .windows(base_utc.len())
+        .position(|window| window == base_utc.as_slice())
+    else {
+        return junk_crls(issuer_name, key, serial, this_day, next_day, lists);
+    };
+    (0..lists)
+        .map(|index| {
+            let mut copy = template.clone();
+            let stamped = utc_time_bytes(second(this_day, index as u64));
+            copy[offset..offset + stamped.len()].copy_from_slice(&stamped);
+            copy
+        })
+        .collect()
+}
+
+/// Format `DateTime` as 13-byte ASN.1 `UTCTime` (`YYMMDDHHMMSSZ`, RFC 5280 sec.4.1.2.5.1).
+fn utc_time_bytes(time: DateTime) -> Vec<u8> {
+    /// Century base subtracted from a four-digit year for two-digit `UTCTime`.
+    const CENTURY_MOD: u16 = 100;
+    format!(
+        "{:02}{:02}{:02}{:02}{:02}{:02}Z",
+        time.year() % CENTURY_MOD,
+        time.month(),
+        time.day(),
+        time.hour(),
+        time.minutes(),
+        time.seconds()
+    )
+    .into_bytes()
 }

@@ -210,22 +210,27 @@ fn check_chain(header: CommandHeader, data: &[u8], le: u8) {
     };
     assert!(!data.is_empty());
     assert!(commands.len() == data.len().div_ceil(SHORT_APDU_DATA_MAX));
-    let chained_header = CommandHeader {
-        class: ApduClass::ChainedFirst,
-        ..header
+    /// ISO/IEC 7816-4 section 5.1.1 CLA byte mappings for command chaining.
+    const CLA_CHAINED_PLAIN: u8 = 0x10;
+    const CLA_CHAINED_SM: u8 = 0x1C;
+    let chained_cla = match header.class {
+        ApduClass::Plain | ApduClass::ChainedFirst => CLA_CHAINED_PLAIN,
+        ApduClass::SecureMessaging | ApduClass::ChainedSecureMessaging => CLA_CHAINED_SM,
     };
+    let mut chained_header_bytes = header.to_bytes();
+    chained_header_bytes[0] = chained_cla;
     let mut carried = 0;
     for (index, command) in commands.iter().enumerate() {
         let is_last = index + 1 == commands.len();
         let chunk_len = (data.len() - carried).min(SHORT_APDU_DATA_MAX);
-        let (expected_header, le_len) = if is_last {
-            (header, LE_LEN)
+        let (expected_header_bytes, le_len) = if is_last {
+            (header.to_bytes(), LE_LEN)
         } else {
-            (chained_header, 0)
+            (chained_header_bytes, 0)
         };
         let wire = command.as_bytes();
         assert!(wire.len() == APDU_HEADER_LEN + LC_LEN + chunk_len + le_len);
-        assert!(wire[..APDU_HEADER_LEN] == expected_header.to_bytes());
+        assert!(wire[..APDU_HEADER_LEN] == expected_header_bytes);
         assert!(usize::from(wire[APDU_HEADER_LEN]) == chunk_len);
         let body_start = APDU_HEADER_LEN + LC_LEN;
         assert!(wire[body_start..body_start + chunk_len] == data[carried..carried + chunk_len]);

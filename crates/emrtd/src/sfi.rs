@@ -1,79 +1,42 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Short File Identifier (SFI) definitions for ICAO 9303 elementary files.
+//! Short File Identifier (SFI) definitions for ICAO Doc 9303 elementary files.
 
-const SFI_BIT_MASK: u8 = 0x1F;
-const SFI_READ_P1_FLAG: u8 = 0x80;
+pub use refineid_apdu::Sfi;
 
-const RAW_SFI_COM: u8 = 0x1E;
-const RAW_SFI_DG1: u8 = 0x01;
-const RAW_SFI_DG2: u8 = 0x02;
-const RAW_SFI_DG3: u8 = 0x03;
-const RAW_SFI_DG7: u8 = 0x07;
-const RAW_SFI_DG11: u8 = 0x0B;
-const RAW_SFI_DG12: u8 = 0x0C;
-const RAW_SFI_DG13: u8 = 0x0D;
-const RAW_SFI_DG14: u8 = 0x0E;
-const RAW_SFI_DG15: u8 = 0x0F;
-const RAW_SFI_SOD: u8 = 0x1D;
+/// EF.COM: Common data and list of available data groups (ICAO Doc 9303-10 section 4.2).
+pub const SFI_EF_COM: Sfi = Sfi::const_new(0x1E);
 
-/// Short File Identifier (5-bit value, ISO 7816-4 section 7.2.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Sfi(u8);
+/// EF.DG1: Machine Readable Zone (MRZ) data (ICAO Doc 9303-10 section 4.2).
+pub const SFI_EF_DG1: Sfi = Sfi::const_new(0x01);
 
-impl Sfi {
-    /// Creates a new `Sfi` from a 5-bit raw value.
-    #[must_use]
-    pub const fn new(value: u8) -> Self {
-        Self(value & SFI_BIT_MASK)
-    }
+/// EF.DG2: Biometric template for facial photograph (ICAO Doc 9303-10 section 4.2).
+pub const SFI_EF_DG2: Sfi = Sfi::const_new(0x02);
 
-    /// The 5-bit numeric value.
-    #[must_use]
-    pub const fn raw(self) -> u8 {
-        self.0
-    }
+/// EF.DG3: Additional biometric fingerprints, EAC protected (ICAO Doc 9303-10 section 4.2).
+pub const SFI_EF_DG3: Sfi = Sfi::const_new(0x03);
 
-    /// The P1 parameter byte for an ISO 7816-4 `READ BINARY` command by SFI.
-    #[must_use]
-    pub const fn p1_for_read_binary(self) -> u8 {
-        SFI_READ_P1_FLAG | self.0
-    }
-}
+/// EF.DG7: Displayed signature or usual mark (ICAO Doc 9303-10 section 4.2).
+pub const SFI_EF_DG7: Sfi = Sfi::const_new(0x07);
 
-/// EF.COM: Common data and list of available data groups.
-pub const SFI_EF_COM: Sfi = Sfi::new(RAW_SFI_COM);
+/// EF.DG11: Additional personal detail(s) (ICAO Doc 9303-10 section 4.2).
+pub const SFI_EF_DG11: Sfi = Sfi::const_new(0x0B);
 
-/// EF.DG1: Machine Readable Zone (MRZ) data.
-pub const SFI_EF_DG1: Sfi = Sfi::new(RAW_SFI_DG1);
+/// EF.DG12: Additional document detail(s) (ICAO Doc 9303-10 section 4.2).
+pub const SFI_EF_DG12: Sfi = Sfi::const_new(0x0C);
 
-/// EF.DG2: Biometric template for facial photograph.
-pub const SFI_EF_DG2: Sfi = Sfi::new(RAW_SFI_DG2);
+/// EF.DG13: Optional detail(s) (ICAO Doc 9303-10 section 4.2).
+pub const SFI_EF_DG13: Sfi = Sfi::const_new(0x0D);
 
-/// EF.DG3: Additional biometric fingerprints (EAC protected).
-pub const SFI_EF_DG3: Sfi = Sfi::new(RAW_SFI_DG3);
+/// EF.DG14: Security options (Chip / Terminal Authentication, PACE; ICAO Doc 9303-10 section 4.2).
+pub const SFI_EF_DG14: Sfi = Sfi::const_new(0x0E);
 
-/// EF.DG7: Displayed signature or usual mark.
-pub const SFI_EF_DG7: Sfi = Sfi::new(RAW_SFI_DG7);
+/// EF.DG15: Active Authentication public key info (ICAO Doc 9303-10 section 4.2).
+pub const SFI_EF_DG15: Sfi = Sfi::const_new(0x0F);
 
-/// EF.DG11: Additional personal detail(s).
-pub const SFI_EF_DG11: Sfi = Sfi::new(RAW_SFI_DG11);
-
-/// EF.DG12: Additional document detail(s).
-pub const SFI_EF_DG12: Sfi = Sfi::new(RAW_SFI_DG12);
-
-/// EF.DG13: Optional detail(s).
-pub const SFI_EF_DG13: Sfi = Sfi::new(RAW_SFI_DG13);
-
-/// EF.DG14: Security options (Chip / Terminal Authentication, PACE).
-pub const SFI_EF_DG14: Sfi = Sfi::new(RAW_SFI_DG14);
-
-/// EF.DG15: Active Authentication public key info.
-pub const SFI_EF_DG15: Sfi = Sfi::new(RAW_SFI_DG15);
-
-/// EF.SOD: Document Security Object (`LDSSecurityObject`).
-pub const SFI_EF_SOD: Sfi = Sfi::new(RAW_SFI_SOD);
+/// EF.SOD: Document Security Object (`LDSSecurityObject`; ICAO Doc 9303-10 section 4.2).
+pub const SFI_EF_SOD: Sfi = Sfi::const_new(0x1D);
 
 #[cfg(test)]
 mod tests;

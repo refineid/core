@@ -389,11 +389,13 @@ fn a_cache_with_a_future_fetch_time_is_fetched_again() -> TestResult {
             )
         })
         .collect();
-    cache.store(&mixed)?;
-    cache.mark_attempt(day(LATER))?;
+    let mixed_dir = TempDir::new("trusted-lists-future-fetched-at-mixed")?;
+    let mixed_cache = ListCache::at(mixed_dir.path().to_path_buf());
+    mixed_cache.store(&mixed)?;
+    mixed_cache.mark_attempt(day(LATER))?;
     let mixed_calls = Cell::new(NOT_FETCHED);
     let _mixed_run = run_anchors(
-        Some(&cache),
+        Some(&mixed_cache),
         day(FETCHED),
         Refresh::WhenDue,
         &world.signers()?,

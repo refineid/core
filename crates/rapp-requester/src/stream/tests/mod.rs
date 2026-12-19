@@ -11,10 +11,11 @@ pub(super) use refineid_rapp::{
 };
 
 pub(super) use super::{
-    DNS_COUNT_BYTES, DiscoveryMode, HintMatch, MdnsRecords, RoutingPreamble, StreamAccept,
-    StreamError, StreamListener, StreamService, dial, parse_mdns_response,
+    DiscoveryMode, HintMatch, MdnsRecords, RoutingPreamble, StreamAccept, StreamError,
+    StreamListener, StreamService, dial, parse_mdns_response,
 };
 
+mod mdns_bounds;
 mod part_1;
 
 const KEY_BYTES: usize = 32;

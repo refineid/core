@@ -197,3 +197,60 @@ fn read_binary_confirmed_propagates_security_error_during_eof_binary_search() {
     ));
     transport.assert_drained();
 }
+
+#[test]
+fn read_binary_confirmed_marks_incomplete_when_next_offset_probe_returns_data() {
+    /// Synthetic card-imposed maximum successful `READ BINARY` length smaller
+    /// than `READ_CHUNK_LEN`.
+    const MAX_CARD_READ_LEN: usize = 32;
+    /// File longer than `MAX_CARD_READ_LEN` so the offset-32 probe sees extra data.
+    const FILE_LEN: usize = 40;
+    let file: Vec<u8> = vec![b'X'; FILE_LEN];
+
+    struct CappedReadCard {
+        file: Vec<u8>,
+    }
+
+    impl CardTransport for CappedReadCard {
+        type Error = &'static str;
+
+        fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+            const P1_INDEX: usize = 2;
+            const P2_INDEX: usize = 3;
+            const LE_INDEX: usize = 4;
+            const FULL_SHORT_WINDOW: usize = 256;
+
+            let bytes = command.as_bytes();
+            let offset = (usize::from(bytes[P1_INDEX]) << u8::BITS) | usize::from(bytes[P2_INDEX]);
+            let want = if bytes[LE_INDEX] == 0 {
+                FULL_SHORT_WINDOW
+            } else {
+                usize::from(bytes[LE_INDEX])
+            };
+            if want > MAX_CARD_READ_LEN {
+                return Ok(TransportOutcome::Response(response(
+                    &[],
+                    StatusWord::EndOfFile,
+                )));
+            }
+            let end = offset.saturating_add(want).min(self.file.len());
+            Ok(TransportOutcome::Response(ok_response(
+                &self.file[offset..end],
+            )))
+        }
+
+        fn transmit_credential(
+            &mut self,
+            _command: CredentialCommand,
+        ) -> Result<TransportOutcome, Self::Error> {
+            Err("no credential command expected")
+        }
+    }
+
+    let mut card = CappedReadCard { file };
+    let content = card
+        .read_binary_confirmed()
+        .expect("probe catches extra bytes without failing");
+    assert_eq!(content.end(), FileEnd::Incomplete);
+    assert_eq!(content.as_bytes().len(), MAX_CARD_READ_LEN);
+}

@@ -233,12 +233,11 @@ fn attribute_reads_never_call_the_source() {
 /// device would throttle the other.
 #[test]
 fn local_and_remote_slots_get_separate_pin_caches() {
-    let mut local = state_with_slots(&["rapp:0123456789abcdef"]);
+    const PAIR_ID_HEX: &str = "0123456789abcdef0123456789abcdef";
+    let mut local = state_with_slots(&[PAIR_ID_HEX]);
     let local_cache = local.pin_cache(1).expect("local cache");
-    let mut remote = ModuleState::from_parts_for_test(
-        vec![remote_slot("0123456789abcdef0123456789abcdef")],
-        SECOND_SLOT_ID,
-    );
+    let mut remote =
+        ModuleState::from_parts_for_test(vec![remote_slot(PAIR_ID_HEX)], SECOND_SLOT_ID);
     let remote_cache = remote.pin_cache(1).expect("remote cache");
     assert!(!Arc::ptr_eq(&local_cache, &remote_cache));
 }

@@ -35,6 +35,7 @@ mod tests;
 pub use password::{
     OpenedByCan, OpenedByPin1, OpenedByPin2, OpenedByPuk, PacePassword, Pin2PresentationSpent,
 };
+pub(crate) use protocol::random_scalar_mod_n;
 pub use protocol::run_pace;
 pub use session::{PaceError, PaceSession, Ssc};
 
@@ -54,8 +55,7 @@ use elliptic_curve::{NonZeroScalar, Scalar};
 use password::sealed::Password;
 #[cfg(test)]
 use protocol::{
-    MAX_SCALAR_DRAW_ATTEMPTS, random_scalar_mod_n, reject_reflection, run_mutual_authentication,
-    run_pace_drawing,
+    MAX_SCALAR_DRAW_ATTEMPTS, reject_reflection, run_mutual_authentication, run_pace_drawing,
 };
 #[cfg(test)]
 use session::{Completed, PaceMidwayState};

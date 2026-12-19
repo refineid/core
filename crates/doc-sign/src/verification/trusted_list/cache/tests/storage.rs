@@ -7,13 +7,13 @@
 use core::cell::Cell;
 use std::fs;
 
+#[cfg(unix)]
+use super::super::{ACCESS_BITS, DIR_MODE_FLAGS, FILE_MODE_FLAGS};
 use super::super::{
     AnchorSource, CachedList, KEY_LOCATION, KEY_SEPARATOR, LIST_EXTENSION, LISTS_OF_THE_LISTS,
     LOTL_LOCATION, ListCache, MAX_TEMP_ATTEMPTS, Refresh, TrustedListError, run_anchors,
     temporary_path, write_atomically_with_suffix,
 };
-#[cfg(unix)]
-use super::super::{DIRECTORY_MODE, FILE_MODE};
 use super::fixture::{
     CA, ENDS, FETCHED, FETCHED_ONCE, LATER, LISTED_ANCHORS, LISTS_DIRECTORY, LOTL_OPERATOR,
     NATIONAL_LOCATION, NOT_FETCHED, OVERDUE, PROVIDER, STORED_FILES, World, discard, offline,
@@ -52,16 +52,14 @@ fn a_first_run_fetches_and_stores_owner_only_files() -> TestResult {
     )?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        /// The permission bits of a mode.
-        const PERMISSION_BITS: u32 = 0o777;
-        let mode = fs::metadata(dir.path().join(LISTS_DIRECTORY))?
-            .permissions()
-            .mode();
-        check(&(mode & PERMISSION_BITS), &DIRECTORY_MODE, "directory mode")?;
+        use rustix::fs::{Mode, stat};
+        let mode = Mode::from_raw_mode(stat(dir.path().join(LISTS_DIRECTORY).as_path())?.st_mode)
+            .intersection(ACCESS_BITS);
+        check(&mode, &DIR_MODE_FLAGS, "directory mode")?;
         for entry in fs::read_dir(dir.path().join(LISTS_DIRECTORY))? {
-            let mode = entry?.metadata()?.permissions().mode();
-            check(&(mode & PERMISSION_BITS), &FILE_MODE, "file mode")?;
+            let mode = Mode::from_raw_mode(stat(entry?.path().as_path())?.st_mode)
+                .intersection(ACCESS_BITS);
+            check(&mode, &FILE_MODE_FLAGS, "file mode")?;
         }
     }
     let entries = fs::read_dir(dir.path().join(LISTS_DIRECTORY))?.collect::<Result<Vec<_>, _>>()?;
@@ -260,17 +258,17 @@ fn a_list_no_longer_pointed_at_leaves_the_cache() -> TestResult {
 fn write_atomically_refuses_colliding_staging_file_and_retries() -> TestResult {
     const COLLIDING_SUFFIX: &str = "colliding";
     const FRESH_SUFFIX: &str = "fresh";
-    const INITIAL_CONTENT: &[u8] = b"preexisting-staging";
-    const PAYLOAD: &[u8] = b"trusted-list-payload";
+    const INITIAL_CONTENT: &str = "preexisting-staging";
+    const PAYLOAD: &str = "trusted-list-payload";
     const FIRST_CALL: usize = 0;
 
     let dir = TempDir::new("trusted-lists-atomic-collision")?;
     let target = dir.path().join("eu.list");
     let colliding = temporary_path(&target, COLLIDING_SUFFIX);
-    fs::write(&colliding, INITIAL_CONTENT)?;
+    fs::write(&colliding, INITIAL_CONTENT.as_bytes())?;
 
     let calls = Cell::new(FIRST_CALL);
-    write_atomically_with_suffix(&target, PAYLOAD, || {
+    write_atomically_with_suffix(&target, PAYLOAD.as_bytes(), || {
         let attempt = calls.get();
         calls.set(attempt.saturating_add(FETCHED_ONCE));
         if attempt == FIRST_CALL {
@@ -281,13 +279,13 @@ fn write_atomically_refuses_colliding_staging_file_and_retries() -> TestResult {
     })?;
 
     check(
-        &fs::read(&target)?,
-        &PAYLOAD.to_vec(),
+        fs::read_to_string(&target)?.as_str(),
+        PAYLOAD,
         "target carries atomic payload",
     )?;
     check(
-        &fs::read(&colliding)?,
-        &INITIAL_CONTENT.to_vec(),
+        fs::read_to_string(&colliding)?.as_str(),
+        INITIAL_CONTENT,
         "preexisting colliding staging file is untouched",
     )?;
 
@@ -309,13 +307,13 @@ fn write_atomically_refuses_colliding_staging_file_and_retries() -> TestResult {
         "exhaustion attempts exactly MAX_TEMP_ATTEMPTS candidates",
     )?;
     check(
-        &fs::read(&target)?,
-        &PAYLOAD.to_vec(),
+        fs::read_to_string(&target)?.as_str(),
+        PAYLOAD,
         "target unchanged after retry exhaustion",
     )?;
     check(
-        &fs::read(&colliding)?,
-        &INITIAL_CONTENT.to_vec(),
+        fs::read_to_string(&colliding)?.as_str(),
+        INITIAL_CONTENT,
         "colliding file unchanged after retry exhaustion",
     )?;
     let mut entries: Vec<String> = fs::read_dir(dir.path())?
@@ -332,14 +330,14 @@ fn write_atomically_refuses_colliding_staging_file_and_retries() -> TestResult {
 #[cfg(unix)]
 #[test]
 fn write_atomically_refuses_exact_candidate_symlink_and_retries() -> TestResult {
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use rustix::fs::{Mode, stat};
+    use std::os::unix::fs::symlink;
 
     const SYMLINK_SUFFIX: &str = "symlink";
     const DANGLING_SUFFIX: &str = "dangling";
     const FRESH_SUFFIX: &str = "fresh";
-    const VICTIM_ORIGINAL: &[u8] = b"victim-original";
-    const PAYLOAD: &[u8] = b"trusted-list-payload";
-    const MODE_MASK: u32 = 0o777;
+    const VICTIM_ORIGINAL: &str = "victim-original";
+    const PAYLOAD: &str = "trusted-list-payload";
     const FIRST_CALL: usize = 0;
     const SECOND_CALL: usize = 1;
 
@@ -347,7 +345,7 @@ fn write_atomically_refuses_exact_candidate_symlink_and_retries() -> TestResult 
     let target = dir.path().join("fi.list");
     let victim = dir.path().join("victim.txt");
     let dangling_victim = dir.path().join("nonexistent-victim.txt");
-    fs::write(&victim, VICTIM_ORIGINAL)?;
+    fs::write(&victim, VICTIM_ORIGINAL.as_bytes())?;
 
     let candidate_link = temporary_path(&target, SYMLINK_SUFFIX);
     symlink(&victim, &candidate_link)?;
@@ -355,7 +353,7 @@ fn write_atomically_refuses_exact_candidate_symlink_and_retries() -> TestResult 
     symlink(&dangling_victim, &dangling_link)?;
 
     let calls = Cell::new(FIRST_CALL);
-    write_atomically_with_suffix(&target, PAYLOAD, || {
+    write_atomically_with_suffix(&target, PAYLOAD.as_bytes(), || {
         let attempt = calls.get();
         calls.set(attempt.saturating_add(FETCHED_ONCE));
         if attempt == FIRST_CALL {
@@ -368,13 +366,13 @@ fn write_atomically_refuses_exact_candidate_symlink_and_retries() -> TestResult 
     })?;
 
     check(
-        &fs::read(&target)?,
-        &PAYLOAD.to_vec(),
+        fs::read_to_string(&target)?.as_str(),
+        PAYLOAD,
         "target carries atomic payload after skipping symlink candidates",
     )?;
     check(
-        &fs::read(&victim)?,
-        &VICTIM_ORIGINAL.to_vec(),
+        fs::read_to_string(&victim)?.as_str(),
+        VICTIM_ORIGINAL,
         "existing symlink target file was never overwritten",
     )?;
     check_true(
@@ -393,6 +391,10 @@ fn write_atomically_refuses_exact_candidate_symlink_and_retries() -> TestResult 
             .is_symlink(),
         "preexisting dangling symlink was not unlinked",
     )?;
-    let mode = fs::metadata(&target)?.permissions().mode() & MODE_MASK;
-    check(&mode, &FILE_MODE, "atomically written file is owner-only")
+    let mode = Mode::from_raw_mode(stat(target.as_path())?.st_mode).intersection(ACCESS_BITS);
+    check(
+        &mode,
+        &FILE_MODE_FLAGS,
+        "atomically written file is owner-only",
+    )
 }

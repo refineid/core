@@ -16,9 +16,6 @@ use crate::{KeyRef, KeyTarget, SignScheme, SigningKey};
 /// Why the qualified-signature key was not made ready to sign.
 #[derive(Debug)]
 pub enum QualifiedUnlockError<E> {
-    /// Qualified signing is not supported for this card family; nothing
-    /// was sent to the card.
-    UnsupportedScheme(SignScheme),
     /// The card requires changing its initial Signature PIN 2 before
     /// qualified signing is allowed (EstEID 2025, `GED24035_015`
     /// sections 3.1, 7.8.1 and 8.3.4: `DF 2F == 00`); PIN 2 was not
@@ -35,9 +32,6 @@ pub enum QualifiedUnlockError<E> {
 impl<E: core::fmt::Display> core::fmt::Display for QualifiedUnlockError<E> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::UnsupportedScheme(scheme) => {
-                write!(f, "qualified signing is not supported under {scheme:?}")
-            }
             Self::Pin2ChangeRequired => {
                 f.write_str("Signature PIN 2 must be changed before signing documents")
             }

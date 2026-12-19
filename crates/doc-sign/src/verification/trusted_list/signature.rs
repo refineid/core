@@ -131,7 +131,9 @@ pub(super) fn verify_enveloped_signature(
     for reference in references {
         let digest = DigestValue::read(reference, "Reference without a readable DigestValue")?
             .ok_or(TrustedListError::Unverifiable("reference digest algorithm"))?;
-        let uri = reference.attribute(ATTRIBUTE_URI).unwrap_or_default();
+        let uri = reference
+            .attribute(ATTRIBUTE_URI)
+            .ok_or(TrustedListError::Unverifiable("reference omits URI"))?;
         let transforms: Vec<ElementRef<'_>> = reference
             .child(NAMESPACE_DSIG, ELEMENT_TRANSFORMS)
             .into_iter()
@@ -173,10 +175,15 @@ pub(super) fn verify_enveloped_signature(
                     .ok_or(TrustedListError::Unverifiable("reference transform"))?,
                 _ => return Err(TrustedListError::Unverifiable("reference transform")),
             };
-            let element = document
+            let mut matching_ids = document
                 .elements()
-                .find(|element| element.attribute(ATTRIBUTE_ID) == Some(id))
+                .filter(|element| element.attribute(ATTRIBUTE_ID) == Some(id));
+            let element = matching_ids
+                .next()
                 .ok_or(TrustedListError::SignatureInvalid)?;
+            if matching_ids.next().is_some() {
+                return Err(TrustedListError::SignatureInvalid);
+            }
             if element != signed_properties || properties_covered {
                 return Err(TrustedListError::SignatureInvalid);
             }

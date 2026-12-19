@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    HEADER_PROBE_LENGTH, HIGH_BIT_SET_FLAG, INS_READ_BINARY, LONG_FORM_LENGTH_FLAG,
-    MAX_EMRTD_FILE_BYTES, MULTI_BYTE_TAG_FLAG, PARAMETER_ZERO, decode_outer_total_length,
-    read_emrtd_file,
+    HIGH_BIT_SET_FLAG, LONG_FORM_LENGTH_FLAG, MAX_EMRTD_FILE_BYTES, MULTI_BYTE_TAG_FLAG,
+    decode_outer_total_length, read_emrtd_file,
 };
 use crate::error::EmrtdError;
 use crate::sfi::SFI_EF_DG2;
@@ -13,6 +12,9 @@ use refineid_apdu::{
     ApduClass, CardTransport, CommandApdu, CredentialCommand, ResponseApdu, StatusWord,
     TransportOutcome,
 };
+
+/// `READ BINARY` instruction byte (ISO/IEC 7816-4 section 11.2.3).
+const EXPECTED_READ_BINARY_INS: u8 = 0xB0;
 
 /// EF.DG2 outer tag (ICAO Doc 9303 Part 10, data group tags).
 const TAG_DG2: u8 = 0x75;
@@ -79,9 +81,11 @@ fn decodes_a_multi_byte_tag() {
 
 #[test]
 fn rejects_length_of_length_above_two_octets() {
+    /// Zero filler octet used for oversized length-of-length bytes.
+    const ZERO_LEN_OCTET: u8 = 0;
     let mut header = vec![TAG_DG2, long_form(THREE_LENGTH_OCTETS)];
     header.extend(core::iter::repeat_n(
-        PARAMETER_ZERO,
+        ZERO_LEN_OCTET,
         usize::from(THREE_LENGTH_OCTETS),
     ));
     assert_eq!(decode_outer_total_length(&header), None);
@@ -162,17 +166,20 @@ impl CardTransport for ScriptedFile {
                 command.as_bytes().len()
             ));
         };
-        if cla != ApduClass::Plain.as_byte() || ins != INS_READ_BINARY {
+        if cla != ApduClass::Plain.as_byte() || ins != EXPECTED_READ_BINARY_INS {
             return Err("not a plain READ BINARY".to_owned());
         }
         let le = usize::from(le);
         let first = self.p1_bytes.is_empty();
         self.p1_bytes.push(p1);
         if first {
-            if p1 != SFI_EF_DG2.p1_for_read_binary()
-                || p2 != PARAMETER_ZERO
-                || le != usize::from(HEADER_PROBE_LENGTH)
-            {
+            /// ISO/IEC 7816-4 section 11.2.3: short-form EF.DG2 SFI in P1.
+            const EXPECTED_DG2_P1: u8 = 0x82;
+            /// Start offset for the outer-length header probe.
+            const EXPECTED_PROBE_OFFSET: u8 = 0x00;
+            /// Four-byte probe covering 1-byte tag + up to 3-byte BER length.
+            const EXPECTED_PROBE_LEN: usize = 4;
+            if p1 != EXPECTED_DG2_P1 || p2 != EXPECTED_PROBE_OFFSET || le != EXPECTED_PROBE_LEN {
                 return Err("the first command is not the EF.DG2 SFI probe".to_owned());
             }
             let served = self.probe_overrun.unwrap_or(le);
@@ -239,7 +246,9 @@ fn chunk_longer_than_requested_is_malformed_data() {
 
 #[test]
 fn probe_beyond_a_short_object_is_cut_to_the_object() {
-    let object = [TAG_DG2, PARAMETER_ZERO];
+    /// Zero content length byte for an empty DG2 TLV fixture.
+    const EMPTY_TLV_LEN: u8 = 0;
+    let object = [TAG_DG2, EMPTY_TLV_LEN];
     let mut file = object.to_vec();
     file.extend(core::iter::repeat_n(FILLER, TRAILING_PADDING));
     let mut card = ScriptedFile::new(file);

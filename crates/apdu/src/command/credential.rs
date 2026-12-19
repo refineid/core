@@ -8,11 +8,12 @@ use zeroize::ZeroizeOnDrop;
 
 use super::apdu::{APDU_HEADER_LEN, CommandHeader, LC_LEN, LE_LEN};
 
+/// Byte width of one stored FINEID PIN block (FINEID S4-1 v4.2 section 4.1).
+const PIN_BLOCK_LEN: usize = 12;
+
 /// Capacity of a credential command's data field: two stored-length
-/// credential blocks. FINEID S4-1 v4.2 section 4.1 stores each PIN in a
-/// twelve-byte block, and the largest credential payload carries an
-/// old-and-new block pair.
-pub const CREDENTIAL_BODY_MAX: usize = 24;
+/// credential blocks (old and new).
+pub const CREDENTIAL_BODY_MAX: usize = 2 * PIN_BLOCK_LEN;
 
 /// Capacity of a plain, unwrapped credential command: header, Lc, and
 /// data field. Credential commands are case 3; they carry no Le.
@@ -31,6 +32,7 @@ pub const CREDENTIAL_WIRE_MAX: usize = 64;
 // hold; a shrink below that would silently truncate an assembled
 // credential command.
 const _CREDENTIAL_WIRE_COVERS_PLAIN: () = assert!(CREDENTIAL_WIRE_MAX >= CREDENTIAL_APDU_MAX);
+const _CREDENTIAL_WIRE_PREFIX_FITS_U8: () = assert!(APDU_HEADER_LEN + LC_LEN <= u8::MAX as usize);
 
 /// Structural reason credential data was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,9 @@ pub enum CredentialBodyError {
     TooLong,
     /// The assembled wire command exceeds [`CREDENTIAL_WIRE_MAX`] bytes.
     WireTooLong,
+    /// A protected credential command was assembled with a class byte
+    /// that does not enable ISO/IEC 7816-4 secure messaging.
+    UnprotectedHeader,
 }
 
 impl fmt::Display for CredentialBodyError {
@@ -55,6 +60,9 @@ impl fmt::Display for CredentialBodyError {
                 f,
                 "credential wire command exceeds the capacity of {CREDENTIAL_WIRE_MAX} bytes"
             ),
+            Self::UnprotectedHeader => {
+                f.write_str("protected credential command requires a secure-messaging class byte")
+            }
         }
     }
 }
@@ -201,7 +209,7 @@ pub struct CredentialCommand {
 
 /// Wire bytes preceding the data field of a credential command: the header
 /// and the Lc byte.
-pub(super) const CREDENTIAL_WIRE_PREFIX: u8 = 5;
+pub(super) const CREDENTIAL_WIRE_PREFIX: u8 = (APDU_HEADER_LEN + LC_LEN).to_le_bytes()[0];
 
 impl CredentialCommand {
     /// Assemble a case-3 credential command from a header and a validated
@@ -232,7 +240,9 @@ impl CredentialCommand {
     ///
     /// # Errors
     ///
-    /// Returns [`CredentialBodyError::Empty`] when `body` is empty, or
+    /// Returns [`CredentialBodyError::UnprotectedHeader`] when `header`
+    /// does not enable ISO/IEC 7816-4 secure messaging,
+    /// [`CredentialBodyError::Empty`] when `body` is empty, or
     /// [`CredentialBodyError::WireTooLong`] when the assembled wire exceeds
     /// [`CREDENTIAL_WIRE_MAX`] bytes.
     pub fn from_protected_parts(
@@ -240,6 +250,9 @@ impl CredentialCommand {
         body: &[u8],
         le: u8,
     ) -> Result<Self, CredentialBodyError> {
+        if !header.class.is_secure_messaging() {
+            return Err(CredentialBodyError::UnprotectedHeader);
+        }
         if body.is_empty() {
             return Err(CredentialBodyError::Empty);
         }

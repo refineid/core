@@ -6,19 +6,20 @@
 use core::cmp::min;
 
 use refineid_apdu::iso7816::{DirectOffset15, ReadBinary, ReadBinaryOffset};
-use refineid_apdu::{ApduClass, CardTransport, CommandApdu, CommandHeader, TransportOutcome};
+use refineid_apdu::{ApduClass, CardTransport, StatusWord, TransportOutcome};
 
 use crate::error::EmrtdError;
 use crate::sfi::Sfi;
 
-const INS_READ_BINARY: u8 = 0xB0;
-const PARAMETER_ZERO: u8 = 0x00;
+/// Initial offset for an SFI-form `READ BINARY` header probe (ISO/IEC 7816-4
+/// section 7.2.2).
+const HEADER_PROBE_OFFSET: u8 = 0x00;
+/// Probe length capturing tag plus short or two-octet long-form BER-TLV length.
 const HEADER_PROBE_LENGTH: u8 = 0x04;
 /// Bytes requested per READ BINARY chunk: the largest span whose
 /// secure-messaging response still fits one short-APDU response, so
 /// protected reads never fragment.
 const READ_CHUNK_MAX_LENGTH: u8 = 0xDF;
-const SW_END_OF_FILE_REACHED: u16 = 0x6282;
 
 const MULTI_BYTE_TAG_FLAG: u8 = 0x1F;
 const HIGH_BIT_SET_FLAG: u8 = 0x80;
@@ -55,22 +56,22 @@ pub fn read_emrtd_file<T: CardTransport + ?Sized>(
     transport: &mut T,
     sfi: Sfi,
 ) -> Result<Vec<u8>, EmrtdError<T::Error>> {
-    let header_cmd = CommandApdu::case_2(
-        CommandHeader {
-            class: ApduClass::Plain,
-            instruction: INS_READ_BINARY,
-            p1: sfi.p1_for_read_binary(),
-            p2: PARAMETER_ZERO,
+    let header_cmd = ReadBinary {
+        class: ApduClass::Plain,
+        offset: ReadBinaryOffset::BySfi {
+            sfi,
+            offset: HEADER_PROBE_OFFSET,
         },
-        HEADER_PROBE_LENGTH,
-    );
+        le: HEADER_PROBE_LENGTH,
+    }
+    .into_apdu();
 
     let header = match transport
         .transmit(&header_cmd)
         .map_err(EmrtdError::Transport)?
     {
         TransportOutcome::Response(response) => {
-            if !response.is_ok() && response.status_word().as_u16() != SW_END_OF_FILE_REACHED {
+            if !response.is_ok() && response.status_word() != StatusWord::EndOfFile {
                 return Err(EmrtdError::Status {
                     operation: "READ BINARY by SFI header probe",
                     sw: response.status_word(),
@@ -120,11 +121,11 @@ pub fn read_emrtd_file<T: CardTransport + ?Sized>(
             non_response => return Err(EmrtdError::from(non_response)),
         };
 
-        let sw = chunk_response.status_word().as_u16();
-        if !chunk_response.is_ok() && sw != SW_END_OF_FILE_REACHED {
+        let sw = chunk_response.status_word();
+        if !chunk_response.is_ok() && sw != StatusWord::EndOfFile {
             return Err(EmrtdError::Status {
                 operation: "READ BINARY by offset chunk",
-                sw: chunk_response.status_word(),
+                sw,
             });
         }
         if chunk_response.body.is_empty() {
@@ -136,7 +137,7 @@ pub fn read_emrtd_file<T: CardTransport + ?Sized>(
         }
         buffer.extend_from_slice(&chunk_response.body);
 
-        if sw == SW_END_OF_FILE_REACHED {
+        if sw == StatusWord::EndOfFile {
             break;
         }
     }

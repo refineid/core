@@ -6,11 +6,10 @@ use super::date::pdf_date;
 use super::error::PdfReadError;
 use crate::ber::{BerTlv, Sequence};
 use crate::pades::index::{
-    ARRAY_CLOSE, ARRAY_OPEN, ObjectDictionary, PdfDictionary, PdfIndex, PdfValueParser, parse_usize,
+    ARRAY_CLOSE, ARRAY_OPEN, ObjectDictionary, PdfDictionary, PdfValueParser, parse_usize,
 };
-use crate::verification::revision::{Revision, later_revisions};
+use crate::verification::revision::Revision;
 use refineid_cms::x509::DateTime;
-use std::collections::HashSet;
 
 /// Signature dictionary key naming the signed spans
 /// (ISO 32000-1 sec.12.8.1, Table 252).
@@ -194,6 +193,8 @@ pub struct PdfSignature {
     /// What the later revisions do to the revision the range ends;
     /// `None` when the range does not end a revision.
     pub(super) revision: Option<Revision>,
+    /// Whether the signed byte range ends immediately after an `%%EOF` marker.
+    ends_revision: bool,
 }
 
 impl PdfSignature {
@@ -248,7 +249,7 @@ impl PdfSignature {
     /// of a revision and is not judged.
     #[must_use]
     pub const fn ends_revision(&self) -> bool {
-        self.revision.is_some()
+        self.ends_revision
     }
 }
 
@@ -257,7 +258,6 @@ impl PdfSignature {
 pub(super) fn signature_from_dictionary(
     object: &ObjectDictionary,
     file: &[u8],
-    index: &PdfIndex<'_>,
 ) -> Result<Option<PdfSignature>, PdfReadError> {
     let dictionary = object.bytes.as_slice();
     let parsed = PdfDictionary::parse(dictionary)
@@ -318,9 +318,8 @@ pub(super) fn signature_from_dictionary(
         cms,
         byte_range,
         signing_time_entry,
-        revision: ends_revision(file, byte_range.end())
-            .then(|| later_revisions(file, byte_range.end(), index, &HashSet::new()))
-            .flatten(),
+        revision: None,
+        ends_revision: ends_revision(file, byte_range.end()),
     }))
 }
 

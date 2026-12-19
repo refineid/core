@@ -8,7 +8,7 @@ use super::fixture::{
     LOTL_OPERATOR, LOTL_POINTER_COUNT, NATIONAL_LIST_POINTER_COUNT, NATIONAL_LOCATION,
     NATIONAL_OPERATOR, NATIONAL_SERVICE_COUNT, NEXT_UPDATE, NO_LOCATION_NATIONAL_INDEX,
     OTHER_SERVICE_INDEX, OTHER_TYPE, PROVIDER, SUPERVISED, TERRITORY, UNSERVED_TERRITORY, World,
-    listed_anchors,
+    listed_anchors_at,
 };
 use super::xml::{national_xml, service, sign_list};
 use super::{
@@ -87,19 +87,22 @@ fn a_synthetic_list_of_the_lists_reads_with_its_national_list() {
 }
 
 #[test]
-fn a_stale_list_still_anchors_and_says_so() {
+fn a_stale_list_withholds_anchors_and_reports_next_update() {
     let world = World::new();
     let (lists, _cache) = world.lists();
     let after_next_update = day(ENDS);
     assert!(lists.is_stale(after_next_update));
     assert!(lists.list_of_the_lists().is_stale(after_next_update));
-    let anchors = listed_anchors(&lists);
-    assert_eq!(
-        anchors.anchors().len(),
-        ANCHORED_SERVICE_COUNT,
-        "anchors from a stale list still count"
+    let anchors = listed_anchors_at(&lists, after_next_update);
+    assert!(
+        anchors.anchors().is_empty(),
+        "anchors from a stale list must be withheld"
     );
     assert_eq!(anchors.lists_valid_until(), Some(day(NEXT_UPDATE)));
+
+    let fresh_anchors = listed_anchors_at(&lists, day(FETCHED));
+    assert_eq!(fresh_anchors.anchors().len(), ANCHORED_SERVICE_COUNT);
+    assert_eq!(fresh_anchors.lists_valid_until(), Some(day(NEXT_UPDATE)));
 
     let national = world.signed_national(&world.services());
     let (closed, _cache) = TrustedLists::read(
@@ -224,5 +227,30 @@ fn duplicate_cached_location_prefers_newest_fetched_record() {
     assert!(
         !national_list.services().is_empty(),
         "newer cached list must not be shadowed by an older duplicate"
+    );
+}
+
+#[test]
+fn next_update_with_unexpected_child_is_refused() {
+    let world = World::new();
+    let national = OwnedCert::from_der(&world.national).expect("national cert");
+    let valid_xml = national_xml(&world.services());
+    let malformed_xml = valid_xml.replace(
+        "<NextUpdate>",
+        "<NextUpdate><UnexpectedElement>bad</UnexpectedElement>",
+    );
+    assert!(
+        malformed_xml != valid_xml,
+        "fixture must contain NextUpdate"
+    );
+    let malformed_signed = sign_list(
+        &malformed_xml,
+        &world.national_key,
+        &world.national,
+        SIGNATURE_METHOD_ECDSA_SHA256,
+    );
+    assert!(
+        TrustedList::read(malformed_signed, &[national]).is_err(),
+        "NextUpdate with unexpected child must fail closed instead of never expiring"
     );
 }

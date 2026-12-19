@@ -162,12 +162,15 @@ impl<'a> PdfValueParser<'a> {
         Err(PdfError::MalformedValue)
     }
 
-    /// The rest of a hexadecimal string after its `<`.
+    /// The rest of a hexadecimal string after its `<` (ISO 32000-1 sec.7.3.4.3).
     pub(crate) fn hex_string_remainder(&mut self) -> Result<(), PdfError> {
         while let Some(byte) = self.bytes.get(self.offset).copied() {
             self.offset = self.offset.saturating_add(1);
             if byte == b'>' {
                 return Ok(());
+            }
+            if !byte.is_ascii_hexdigit() && !Self::is_whitespace(byte) {
+                return Err(PdfError::MalformedValue);
             }
         }
         Err(PdfError::MalformedValue)

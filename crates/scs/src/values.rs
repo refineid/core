@@ -159,16 +159,15 @@ pub const ROOT_CERTIFICATE_VALIDITY_YEARS: i32 = 10;
 /// How long a generated localhost server leaf stays valid, in days.
 pub const LEAF_CERTIFICATE_VALIDITY_DAYS: i64 = 397;
 
-/// Length of the agreed A256GCM transaction key, in bytes.
+/// Length of the agreed A256GCM transaction key, in bytes (RFC 7518 sec.5.3).
 pub const TRANSACTION_KEY_LENGTH: usize = 32;
+
+/// Length of a P-256 private-key scalar, in bytes (FIPS 186-5 / SEC 2 sec.2.4.2).
+pub const P256_SCALAR_LENGTH: usize = 32;
 
 /// How long an agreed transaction waits for its `execute` before it
 /// is dropped, so an abandoned `begin` cannot wedge the service.
 pub const TRANSACTION_TIME_TO_LIVE: std::time::Duration = std::time::Duration::from_secs(300);
-
-/// How long a generated localhost certificate stays valid, in
-/// years; it is persisted and reused, so trust survives restarts.
-pub const CERTIFICATE_VALIDITY_YEARS: i32 = ROOT_CERTIFICATE_VALIDITY_YEARS;
 
 /// Upper-case hex length of a SHA-1 digest: two characters per octet.
 pub const SHA1_HEX_LENGTH: usize = refineid_digest::SHA1_LEN * 2;

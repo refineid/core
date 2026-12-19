@@ -34,8 +34,6 @@ pub use attributes::{
     AuthenticationKeyReference, KeyReference, KeyUsageFlags, ObjectIdentifier, ObjectLabel,
     QualifiedKeyReference,
 };
-#[allow(unused_imports)]
-pub(crate) use attributes::{CommonObjectAttributes, MAXIMUM_IDENTIFIER_OCTETS};
 pub(crate) use ber::{bit_string_flag, validate_bit_string};
 pub use credentials::{
     AuthenticationCredentialLookup, Credential, CredentialDirectory, CredentialPairingError,

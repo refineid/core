@@ -122,7 +122,7 @@ impl fmt::Debug for PairingStorage {
 /// Proof that both endpoints stored the pairing and confirmed it to each
 /// other (section 4.3 item 4). Only [`PairingStorage::into_active`] makes
 /// one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ActivePairing {
     pair_id: PairId,
 }

@@ -28,77 +28,15 @@ const FINEID_OS_VERSION_THALES_V5_0: u8 = 0x05;
 /// Pre-issuing OS-version marker (byte 3) for `MultiApp` v4.2 (Gemalto).
 const FINEID_OS_VERSION_GEMALTO_V4_2: u8 = 0x04;
 
-/// Thales `MultiApp` v5.0 (FINEID S4-1 v4.0), chip-revision v1.0.0,
-/// contact ATR from DVV's ATR/ATS technote v1.0 (2024-08-12).
-const THALES_MULTIAPP_V5_0_REV_1_0_CONTACT_ATR: &[u8] = &[
-    0x3B, 0x7F, 0x96, 0x00, 0x00, 0x80, 0x31, 0xB8, 0x65, 0xB0, 0x85, 0x05, 0x00, 0x11, 0x12, 0x24,
-    0x60, 0x82, 0x90, 0x00,
-];
+mod tables;
 
-/// Thales `MultiApp` v5.0 (FINEID S4-1 v4.0), chip-revision v2.0.0,
-/// contact ATR field-observed 2026-05-24 on a freshly-issued production
-/// card.
-const THALES_MULTIAPP_V5_0_REV_2_0_CONTACT_ATR: &[u8] = &[
-    0x3B, 0x7F, 0x96, 0x00, 0x00, 0x80, 0x31, 0xB8, 0x65, 0xB0, 0x85, 0x05, 0x10, 0x24, 0x12, 0x24,
-    0x60, 0x82, 0x90, 0x00,
-];
-
-/// Gemalto `MultiApp` v4.2 (FINEID S4-1 v3.1) contact ATR from DVV's
-/// ATR/ATS technote v1.0 (2024-08-12).
-const GEMALTO_MULTIAPP_V4_2_CONTACT_ATR: &[u8] = &[
-    0x3B, 0x7F, 0x96, 0x00, 0x00, 0x80, 0x31, 0xB8, 0x65, 0xB0, 0x85, 0x04, 0x02, 0x1B, 0x12, 0x00,
-    0xF6, 0x82, 0x90, 0x00,
-];
-
-/// Idemia Cosmo X contact ATR from DVV's technology note on ATR bytes
-/// (v1.0, 2024-08-12), section "Idemia Cosmo X".
-const IDEMIA_COSMO_X_CONTACT_ATR: &[u8] = &[
-    0x3B, 0xDD, 0x96, 0x00, 0x80, 0x31, 0xFE, 0x45, 0x00, 0x31, 0xB8, 0x64, 0x04, 0x29, 0xEC, 0xC1,
-    0x73, 0x94, 0x01, 0x80, 0x83, 0x49,
-];
-
-/// Thales `MultiApp` v5.0 contactless ATS from DVV's ATR/ATS technote.
-const THALES_MULTIAPP_V5_0_CONTACTLESS_ATS: &[u8] = &[
-    0x14, 0x78, 0x77, 0x95, 0x02, 0x80, 0x31, 0xB8, 0x65, 0xB0, 0x85, 0x05, 0x00, 0x11, 0x12, 0x24,
-    0x60, 0x82, 0x90, 0x00,
-];
-
-/// Gemalto `MultiApp` v4.2 contactless ATS from DVV's ATR/ATS technote.
-const GEMALTO_MULTIAPP_V4_2_CONTACTLESS_ATS: &[u8] = &[
-    0x14, 0x78, 0x77, 0x95, 0x02, 0x80, 0x31, 0xB8, 0x65, 0xB0, 0x85, 0x04, 0x02, 0x1B, 0x12, 0x00,
-    0xF6, 0x82, 0x90, 0x00,
-];
-
-/// Idemia Cosmo X contactless ATR/ATS sequence published verbatim in
-/// DVV's technology note on ATR bytes (v1.0, 2024-08-12), section
-/// "Idemia Cosmo X". Unlike the `MultiApp` entries (which are raw
-/// ISO 14443-4 `TL`-prefixed ATS byte sequences), DVV's note records
-/// the 17-byte PC/SC contactless ATR form for Cosmo X.
-const IDEMIA_COSMO_X_CONTACTLESS_ATS: &[u8] = &[
-    0x3B, 0x89, 0x80, 0x01, 0x00, 0x31, 0xB8, 0x64, 0x04, 0x29, 0xEC, 0xC1, 0x73, 0x94, 0x01, 0x80,
-    0x83,
-];
-
-/// Known contact ATRs for [`FineidCardModel::ThalesMultiAppV5_0`].
-const THALES_MULTIAPP_V5_0_CONTACT_ATRS: &[&[u8]] = &[
-    THALES_MULTIAPP_V5_0_REV_1_0_CONTACT_ATR,
-    THALES_MULTIAPP_V5_0_REV_2_0_CONTACT_ATR,
-];
-
-/// Known contact ATRs for [`FineidCardModel::GemaltoMultiAppV4_2`].
-const GEMALTO_MULTIAPP_V4_2_CONTACT_ATRS: &[&[u8]] = &[GEMALTO_MULTIAPP_V4_2_CONTACT_ATR];
-
-/// Known contact ATRs for [`FineidCardModel::IdemiaCosmoX`].
-const IDEMIA_COSMO_X_CONTACT_ATRS: &[&[u8]] = &[IDEMIA_COSMO_X_CONTACT_ATR];
-
-/// Known contactless ATSs for [`FineidCardModel::ThalesMultiAppV5_0`].
-const THALES_MULTIAPP_V5_0_CONTACTLESS_ATSS: &[&[u8]] = &[THALES_MULTIAPP_V5_0_CONTACTLESS_ATS];
-
-/// Known contactless ATSs for [`FineidCardModel::GemaltoMultiAppV4_2`].
-const GEMALTO_MULTIAPP_V4_2_CONTACTLESS_ATSS: &[&[u8]] = &[GEMALTO_MULTIAPP_V4_2_CONTACTLESS_ATS];
-
-/// Known contactless ATSs for [`FineidCardModel::IdemiaCosmoX`].
-const IDEMIA_COSMO_X_CONTACTLESS_ATSS: &[&[u8]] = &[IDEMIA_COSMO_X_CONTACTLESS_ATS];
+#[cfg(test)]
+use tables::THALES_MULTIAPP_V5_0_REV_1_0_CONTACT_ATR;
+use tables::{
+    GEMALTO_MULTIAPP_V4_2_CONTACT_ATRS, GEMALTO_MULTIAPP_V4_2_CONTACTLESS_ATSS,
+    IDEMIA_COSMO_X_CONTACT_ATR, IDEMIA_COSMO_X_CONTACT_ATRS, THALES_MULTIAPP_V5_0_CONTACT_ATRS,
+    THALES_MULTIAPP_V5_0_CONTACTLESS_ATSS,
+};
 
 /// FINEID interpretation of the ISO 7816-4 pre-issuing data
 /// (compact-TLV tag 6), per FINEID S4-1 §3.3.1.
@@ -188,6 +126,14 @@ pub enum AtsError {
         /// Length of the rejected input in bytes.
         got: usize,
     },
+    /// The leading length byte (`TL`, ISO/IEC 14443-4 section 5.2.2) did
+    /// not match the total ATS length.
+    LengthMismatch {
+        /// Value declared by `TL`.
+        declared: u8,
+        /// Actual byte length received.
+        got: usize,
+    },
 }
 
 impl fmt::Display for AtsError {
@@ -198,6 +144,9 @@ impl fmt::Display for AtsError {
                 f,
                 "ATS too long: got {got} bytes, ISO 14443-4 caps at {ATS_MAX_LEN}"
             ),
+            Self::LengthMismatch { declared, got } => {
+                write!(f, "ATS TL byte declares {declared} bytes, got {got}")
+            }
         }
     }
 }
@@ -205,20 +154,27 @@ impl fmt::Display for AtsError {
 impl core::error::Error for AtsError {}
 
 impl Ats {
-    /// Wrap a byte sequence as an ATS.
+    /// Wrap a byte sequence as an ISO/IEC 14443-4 ATS, validating that
+    /// `TL` (the first byte) equals the total byte length.
     ///
     /// # Errors
     /// Returns [`AtsError::Empty`] for zero-length input,
-    /// [`AtsError::TooLong`] for more than [`ATS_MAX_LEN`] bytes.
-    pub fn new<B: AsRef<[u8]>>(bytes: B) -> Result<Self, AtsError> {
-        let slice = bytes.as_ref();
-        if slice.is_empty() {
+    /// [`AtsError::TooLong`] for more than [`ATS_MAX_LEN`] bytes, or
+    /// [`AtsError::LengthMismatch`] when `TL` does not match `bytes.len()`.
+    pub fn new(bytes: &[u8]) -> Result<Self, AtsError> {
+        let Some(&tl) = bytes.first() else {
             return Err(AtsError::Empty);
+        };
+        if bytes.len() > ATS_MAX_LEN {
+            return Err(AtsError::TooLong { got: bytes.len() });
         }
-        if slice.len() > ATS_MAX_LEN {
-            return Err(AtsError::TooLong { got: slice.len() });
+        if usize::from(tl) != bytes.len() {
+            return Err(AtsError::LengthMismatch {
+                declared: tl,
+                got: bytes.len(),
+            });
         }
-        Ok(Self(slice.to_vec()))
+        Ok(Self(bytes.to_vec()))
     }
 
     /// Borrow the underlying ATS byte sequence (TL + per-protocol
@@ -350,7 +306,7 @@ impl FineidCardModel {
     pub fn from_atr(atr: &Atr) -> Result<Self, CardClassificationError> {
         FineidPreIssuingData::from_atr(atr)
             .and_then(Self::from_pre_issuing)
-            .or_else(|| Self::from_exact_atr(&atr.to_wire_bytes()))
+            .or_else(|| Self::from_exact_atr(atr))
             .ok_or_else(|| CardClassificationError::UnknownOrUnsupportedAtr {
                 observed: atr.clone(),
             })
@@ -359,11 +315,11 @@ impl FineidCardModel {
     /// Identify a model whose ATR carries no FINEID pre-issuing data
     /// by its full contact ATR, as DVV's note lists it.
     #[must_use]
-    pub fn from_exact_atr(atr: &[u8]) -> Option<Self> {
-        Self::IdemiaCosmoX
-            .contact_atr_byte_sets()
-            .contains(&atr)
-            .then_some(Self::IdemiaCosmoX)
+    pub fn from_exact_atr(atr: &Atr) -> Option<Self> {
+        Atr::new(IDEMIA_COSMO_X_CONTACT_ATR)
+            .ok()
+            .filter(|known| known == atr)
+            .map(|_| Self::IdemiaCosmoX)
     }
 
     /// Identify the model from the FINEID pre-issuing data markers
@@ -443,24 +399,30 @@ impl FineidCardModel {
         }
     }
 
-    /// Contact-interface ATR byte sequences this model is known to emit.
+    /// Known valid contact-interface ATRs for this model.
     #[must_use]
-    pub const fn contact_atr_byte_sets(self) -> &'static [&'static [u8]] {
-        match self {
+    pub fn contact_atrs(self) -> Vec<Atr> {
+        let raw = match self {
             Self::ThalesMultiAppV5_0 => THALES_MULTIAPP_V5_0_CONTACT_ATRS,
             Self::GemaltoMultiAppV4_2 => GEMALTO_MULTIAPP_V4_2_CONTACT_ATRS,
             Self::IdemiaCosmoX => IDEMIA_COSMO_X_CONTACT_ATRS,
-        }
+        };
+        raw.iter()
+            .filter_map(|bytes| Atr::new(*bytes).ok())
+            .collect()
     }
 
-    /// Contactless-interface ATS byte sequences this model is known to emit.
+    /// Known valid contactless-interface ISO/IEC 14443-4 ATSs for this model.
     #[must_use]
-    pub const fn contactless_ats_byte_sets(self) -> &'static [&'static [u8]] {
-        match self {
+    pub fn contactless_atss(self) -> Vec<Ats> {
+        let raw = match self {
             Self::ThalesMultiAppV5_0 => THALES_MULTIAPP_V5_0_CONTACTLESS_ATSS,
             Self::GemaltoMultiAppV4_2 => GEMALTO_MULTIAPP_V4_2_CONTACTLESS_ATSS,
-            Self::IdemiaCosmoX => IDEMIA_COSMO_X_CONTACTLESS_ATSS,
-        }
+            Self::IdemiaCosmoX => &[],
+        };
+        raw.iter()
+            .filter_map(|bytes| Ats::new(bytes).ok())
+            .collect()
     }
 }
 

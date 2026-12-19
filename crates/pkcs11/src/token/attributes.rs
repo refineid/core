@@ -21,15 +21,22 @@ use super::ca::CaObject;
 use super::handles::ObjectKind;
 use super::objects::{KeyGate, TokenKeyMaterial, TokenObjects};
 
+/// Width in bytes of a host `CK_ULONG` attribute word (OASIS PKCS#11 v2.40).
+const CK_ULONG_BYTES: usize = core::mem::size_of::<CkUlong>();
+/// Width in bytes of a `CK_BBOOL` attribute byte (OASIS PKCS#11 v2.40).
+const CK_BBOOL_BYTES: usize = core::mem::size_of::<CkBbool>();
+
 /// Result of an attribute lookup: either a borrowed slice from certificate
-/// or token metadata, an inlined scalar byte buffer, or a marker that the
+/// or token metadata, an inlined scalar byte array, or a marker that the
 /// attribute exists but is sensitive (the private key's [`CKA_VALUE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttrValue<'a> {
     /// Borrowed slice from certificate / key DER or token metadata.
     Borrowed(&'a [u8]),
-    /// Inlined scalar bytes (for [`CkUlong`], [`CkBbool`]) with zero heap allocations.
-    Inline([u8; 8], usize),
+    /// Inlined native-endian [`CkUlong`] bytes (zero heap allocations).
+    Ulong([u8; CK_ULONG_BYTES]),
+    /// Inlined [`CkBbool`] byte (zero heap allocations).
+    Bool([u8; CK_BBOOL_BYTES]),
     /// The attribute exists but its value is sensitive and withheld.
     Sensitive,
 }
@@ -37,10 +44,11 @@ pub enum AttrValue<'a> {
 impl AttrValue<'_> {
     /// Borrow the underlying attribute bytes if available.
     #[must_use]
-    pub fn as_bytes(&self) -> Option<&[u8]> {
+    pub const fn as_bytes(&self) -> Option<&[u8]> {
         match self {
             Self::Borrowed(slice) => Some(slice),
-            Self::Inline(buf, len) => Some(&buf[..*len]),
+            Self::Ulong(buf) => Some(buf.as_slice()),
+            Self::Bool(buf) => Some(buf.as_slice()),
             Self::Sensitive => None,
         }
     }
@@ -51,18 +59,13 @@ impl AttrValue<'_> {
     clippy::host_endian_bytes,
     reason = "PKCS#11 CK_ULONG attribute values live in caller memory as a native-endian machine word; NSS reads them back as CK_ULONG, so the on-wire bytes must match the host byte order, not a fixed endianness"
 )]
-pub(super) fn ulong_attr(value: CkUlong) -> AttrValue<'static> {
-    let bytes = value.to_ne_bytes();
-    let mut buf = [0u8; 8];
-    buf[..bytes.len()].copy_from_slice(&bytes);
-    AttrValue::Inline(buf, bytes.len())
+pub(super) const fn ulong_attr(value: CkUlong) -> AttrValue<'static> {
+    AttrValue::Ulong(value.to_ne_bytes())
 }
 
 /// Encode a [`CkBbool`] attribute value into an inline zero-allocation buffer.
-pub(super) fn bool_attr(value: CkBbool) -> AttrValue<'static> {
-    let mut buf = [0u8; 8];
-    buf[0] = value;
-    AttrValue::Inline(buf, 1)
+pub(super) const fn bool_attr(value: CkBbool) -> AttrValue<'static> {
+    AttrValue::Bool([value])
 }
 
 /// Reject empty byte slices by mapping them to `None`.

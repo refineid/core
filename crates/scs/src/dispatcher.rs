@@ -48,9 +48,9 @@ pub fn dispatch(
         return http::preflight(request.origin.as_deref());
     }
     match (request.method.as_str(), request.path.as_str()) {
-        ("GET", "/version") => http::json(
+        ("GET", "/version") => json_response(
             values::HTTP_OK,
-            &encoded(&VersionDocument::current().encode()),
+            &VersionDocument::current().encode(),
             request.origin.as_deref(),
         ),
         ("POST", "/sign") => sign(request, body, now, backend, transactions),
@@ -62,16 +62,24 @@ pub fn dispatch(
     }
 }
 
-/// Encode one response document with stable key order.
-fn encoded(value: &serde_json::Value) -> Vec<u8> {
-    serde_json::to_vec(value).unwrap_or_default()
+/// Encode one response document with stable key order, failing closed
+/// with HTTP 500 rather than emitting an empty HTTP 200 body.
+fn json_response(status: u16, value: &serde_json::Value, origin: Option<&str>) -> Vec<u8> {
+    match serde_json::to_vec(value) {
+        Ok(bytes) => http::json(status, &bytes, origin),
+        Err(_) => http::text(
+            values::REASON_INTERNAL_ERROR,
+            "Internal Server Error",
+            origin,
+        ),
+    }
 }
 
 /// A failed sign, as the specification's always-200 JSON form.
 fn sign_error(reason_code: u16, reason_text: &str, origin: Option<&str>) -> Vec<u8> {
-    http::json(
+    json_response(
         values::HTTP_OK,
-        &encoded(&SignResponseDocument::failed(reason_code, reason_text.to_owned()).encode()),
+        &SignResponseDocument::failed(reason_code, reason_text.to_owned()).encode(),
         origin,
     )
 }
@@ -275,10 +283,11 @@ fn sign_json(
         origin: origin.map(str::to_owned),
         operation,
         consent_digest: None,
+        expected_leaf_cert_sha256: None,
     });
     match signature {
         Ok(signature) => {
-            let signature = match ecdsa_adjust(signature, backend.key_algorithm(purpose)) {
+            let signature = match codec::ecdsa_adjust(signature, backend.key_algorithm(purpose)) {
                 Ok(signature) => signature,
                 Err(error) => return sign_error(error.code, &error.message, origin),
             };
@@ -291,26 +300,13 @@ fn sign_json(
                     .map(|certificate| base64::encode(certificate))
                     .collect(),
             );
-            http::json(values::HTTP_OK, &encoded(&response.encode()), origin)
+            json_response(values::HTTP_OK, &response.encode(), origin)
         }
         Err(failure) => {
             let wrapped = TransactionError::wrapping(failure);
             sign_error(wrapped.code, &wrapped.message, origin)
         }
     }
-}
-
-/// The card's raw signature in the response form: ECDSA signs as
-/// X9.62 DER, RSA as returned (v1.3 sec.2.6.1).
-fn ecdsa_adjust(
-    raw: Vec<u8>,
-    key_algorithm: crate::purpose::KeyAlgorithm,
-) -> Result<Vec<u8>, TransactionError> {
-    if key_algorithm != crate::purpose::KeyAlgorithm::Ecdsa {
-        return Ok(raw);
-    }
-    crate::codec::ecdsa_signature_der(&raw)
-        .map_err(|()| TransactionError::internal_error("encode ECDSA signature"))
 }
 
 #[cfg(test)]

@@ -203,4 +203,28 @@ fn ecdsa_der_becomes_a_padded_coordinate_pair() {
     assert_eq!(ecdsa_signature_to_xml(SAMPLE_DER, 1), None);
     // Not a SEQUENCE of exactly two INTEGERs.
     assert_eq!(ecdsa_signature_to_xml(EMPTY_SEQUENCE, COORDINATE_LEN), None);
+
+    // Trailing bytes after the SEQUENCE must be rejected.
+    const TRAILING_BYTE_DER: &[u8] = &[
+        0x30, 0x08, 0x02, 0x03, 0x00, 0xAA, 0xBB, 0x02, 0x01, 0x01, 0x00,
+    ];
+    assert_eq!(
+        ecdsa_signature_to_xml(TRAILING_BYTE_DER, COORDINATE_LEN),
+        None
+    );
+    // Overlong leading zero pad on INTEGER r must be rejected (X.690 sec.8.3.2).
+    const OVERLONG_ZERO_DER: &[u8] = &[0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01];
+    assert_eq!(
+        ecdsa_signature_to_xml(OVERLONG_ZERO_DER, COORDINATE_LEN),
+        None
+    );
+    // Negative coordinate (high bit set without sign pad) must be rejected.
+    const NEGATIVE_COORD_DER: &[u8] = &[0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01];
+    assert_eq!(
+        ecdsa_signature_to_xml(NEGATIVE_COORD_DER, COORDINATE_LEN),
+        None
+    );
+    // Zero coordinate (`r = 0`) must be rejected (FIPS 186-5).
+    const ZERO_COORD_DER: &[u8] = &[0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01];
+    assert_eq!(ecdsa_signature_to_xml(ZERO_COORD_DER, COORDINATE_LEN), None);
 }

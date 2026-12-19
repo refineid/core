@@ -41,9 +41,12 @@ impl BerTag for ContextImplicit1 {
     const TAG: u16 = 0xA1;
 }
 
-const MIN_DATA_GROUP_NUMBER: u8 = 1;
-const MAX_DATA_GROUP_NUMBER: u8 = 16;
-const SIGN_BIT_MASK: u8 = 0x80;
+mod data_group;
+pub use data_group::DataGroupNumber;
+
+/// `id-ldsSecurityObject` OID content bytes (`2.23.136.1.1.1`; ICAO Doc
+/// 9303-10 section 4.6.2).
+const ID_LDS_SECURITY_OBJECT_OID: &[u8] = &[0x67, 0x81, 0x08, 0x01, 0x01, 0x01];
 
 /// Error returned when decoding an eMRTD `EF.SOD` or `LDSSecurityObject`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +95,7 @@ pub struct LdsSecurityObject<'a> {
     /// Hash algorithm OID mapped to SHA-256, SHA-384, or SHA-512.
     pub hash_algorithm: HashAlgorithm,
     /// Per-data-group `(data_group_number, hash_bytes)` entries.
-    pub data_group_hashes: Vec<(u32, &'a [u8])>,
+    pub data_group_hashes: Vec<(DataGroupNumber, &'a [u8])>,
 }
 
 impl<'a> EfSod<'a> {
@@ -215,6 +218,11 @@ fn parse_signed_data_body(body: &[u8]) -> Result<EfSod<'_>, SodError> {
         .or(Err(SodError::UnexpectedStructure("eContentType not OID")))?;
     let econtent_type_oid = refineid_cms::oid::Oid::new(oid_tlv.value())
         .or(Err(SodError::UnexpectedStructure("eContentType invalid")))?;
+    if econtent_type_oid.as_bytes() != ID_LDS_SECURITY_OBJECT_OID {
+        return Err(SodError::UnexpectedStructure(
+            "eContentType is not id-ldsSecurityObject",
+        ));
+    }
     let econtent_der = match eci_it.next().transpose()? {
         Some(wrapped) => {
             let explicit =
@@ -285,13 +293,16 @@ fn collect_certificates(bytes: &[u8]) -> Result<Vec<&[u8]>, SodError> {
             .get(cursor..)
             .ok_or(SodError::UnexpectedStructure("certificate cursor invalid"))?;
         let item = BerTlvAny::parse(tail)?;
-        if item.tag() == <Sequence as BerTag>::TAG {
-            let end = cursor.saturating_add(item.size());
-            let cert_der = bytes
-                .get(cursor..end)
-                .ok_or(SodError::UnexpectedStructure("certificate truncated"))?;
-            out.push(cert_der);
+        if item.tag() != <Sequence as BerTag>::TAG {
+            return Err(SodError::UnexpectedStructure(
+                "certificate entry in SignedData.certificates is not SEQUENCE",
+            ));
         }
+        let end = cursor.saturating_add(item.size());
+        let cert_der = bytes
+            .get(cursor..end)
+            .ok_or(SodError::UnexpectedStructure("certificate truncated"))?;
+        out.push(cert_der);
         cursor = cursor.saturating_add(item.size());
     }
     Ok(out)
@@ -387,7 +398,7 @@ impl<'a> LdsSecurityObject<'a> {
                     "DG hash number not INTEGER",
                 )))?;
             let num = parse_data_group_number(num_tlv.value())?;
-            let bit = 1_u32 << num;
+            let bit = 1_u32 << num.as_u8();
             if seen_dgs & bit != 0 {
                 return Err(SodError::UnexpectedStructure(
                     "duplicate data group number in LDSSecurityObject",
@@ -403,12 +414,17 @@ impl<'a> LdsSecurityObject<'a> {
                 .or(Err(SodError::UnexpectedStructure(
                     "DG hash value not OCTET STRING",
                 )))?;
+            if hash_tlv.value().len() != hash_algorithm.digest_len() {
+                return Err(SodError::UnexpectedStructure(
+                    "DG hash length does not match hashAlgorithm",
+                ));
+            }
             if dit.next().is_some() {
                 return Err(SodError::UnexpectedStructure(
                     "trailing elements in DataGroupHash",
                 ));
             }
-            data_group_hashes.push((u32::from(num), hash_tlv.value()));
+            data_group_hashes.push((num, hash_tlv.value()));
         }
         Ok(Self {
             hash_algorithm,
@@ -419,19 +435,15 @@ impl<'a> LdsSecurityObject<'a> {
 
 /// Parses an ICAO Doc 9303 `DataGroupNumber ::= INTEGER (1..16)` without
 /// accepting multi-byte integers that could wrap or alias.
-fn parse_data_group_number(bytes: &[u8]) -> Result<u8, SodError> {
+fn parse_data_group_number(bytes: &[u8]) -> Result<DataGroupNumber, SodError> {
     let &[byte] = bytes else {
         return Err(SodError::UnexpectedStructure(
             "DG number out of range (expected single-byte 1..=16)",
         ));
     };
-    if byte & SIGN_BIT_MASK != 0 || !(MIN_DATA_GROUP_NUMBER..=MAX_DATA_GROUP_NUMBER).contains(&byte)
-    {
-        return Err(SodError::UnexpectedStructure(
-            "DG number out of range (expected 1..=16)",
-        ));
-    }
-    Ok(byte)
+    DataGroupNumber::from_u8(byte).ok_or(SodError::UnexpectedStructure(
+        "DG number out of range (expected 1..=16)",
+    ))
 }
 
 #[cfg(test)]

@@ -114,3 +114,24 @@ fn begin_rate_limits_prompt_fatigue_flood_per_origin() {
         .begin(begin_jws.as_bytes(), Some(ORIGIN), later, &backend)
         .expect("recovers after rate window");
 }
+
+#[test]
+fn invalid_begin_jws_does_not_exhaust_origin_rate_limit() {
+    let service = service();
+    let backend = backend();
+    let manager = TransactionManager::new();
+    let now = test_now();
+    let bad_jws = b"e30.e30.invalid";
+
+    for _ in 0..super::super::BEGIN_MAX_PER_WINDOW {
+        assert!(
+            manager.begin(bad_jws, Some(ORIGIN), now, &backend).is_err(),
+            "forged JWS must fail"
+        );
+    }
+
+    let valid_jws = mint_jws(&service.key, &qualified_begin_payload(&service));
+    manager
+        .begin(valid_jws.as_bytes(), Some(ORIGIN), now, &backend)
+        .expect("unauthenticated failures must not consume ORIGIN quota");
+}

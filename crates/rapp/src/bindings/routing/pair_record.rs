@@ -75,26 +75,33 @@ impl RappPairRecord {
         profile: TransportProfile,
         routing: &crate::SessionRouting,
     ) -> Result<bool, RappBindingError> {
+        // Always lock `record` before `cached_routing_key` to match
+        // `RappPairRecord::revoke` and prevent AB-BA lock-order deadlocks.
+        let guard = self
+            .record
+            .lock()
+            .map_err(|_| RappBindingError::LocalStateFailure)?;
         let mut cached = self
             .cached_routing_key
             .lock()
             .map_err(|_| RappBindingError::LocalStateFailure)?;
-        if let Some(key) = cached.as_ref() {
-            // Confirm the record has not been revoked.
-            let active = self
-                .record
-                .lock()
-                .map_err(|_| RappBindingError::LocalStateFailure)?
-                .is_some();
-            if !active {
-                cached.take();
-                return Err(RappBindingError::WrongPhase);
-            }
-            return Ok(bool::from(key.admits(profile, routing)));
-        }
-        let derived = self.routing_key()?;
-        let matched = bool::from(derived.admits(profile, routing));
-        *cached = Some(derived);
+        let Some(record) = guard.as_ref() else {
+            cached.take();
+            return Err(RappBindingError::WrongPhase);
+        };
+        let matched = if let Some(key) = cached.as_ref() {
+            bool::from(key.admits(profile, routing))
+        } else {
+            let derived = crate::RoutingKey::derive(record).map_err(|error| match error {
+                crate::RecordKeyError::StorageUnconfirmed => RappBindingError::StorageUnconfirmed,
+                crate::RecordKeyError::DegenerateAgreement(_) => RappBindingError::InvalidInput,
+            })?;
+            let matched = bool::from(derived.admits(profile, routing));
+            *cached = Some(derived);
+            matched
+        };
+        drop(cached);
+        drop(guard);
         Ok(matched)
     }
 

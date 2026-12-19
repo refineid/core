@@ -185,7 +185,9 @@ impl MaterialPool {
                 continue;
             };
             let single = verified.response_for(certificate)?;
-            if is_post_dated(single.this_update, when.now) {
+            if is_post_dated(single.this_update, when.now)
+                || is_post_dated(basic.produced_at, when.now)
+            {
                 return None;
             }
             return match single.status {

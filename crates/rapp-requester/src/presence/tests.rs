@@ -3,7 +3,7 @@
 
 use refineid_rapp::{CertificateFingerprint, IDENTITY_OFFER_GRACE_MS, PAIR_ID_SIZE};
 
-use super::{CardSighting, LEGACY_WINDOWS_SIGHTING_MAGIC, decode_sighting, encode_sighting};
+use super::{CardSighting, decode_sighting, encode_sighting};
 use crate::ids::PairId;
 
 /// The wall-clock time the card is heard present in these tests.
@@ -37,15 +37,15 @@ fn a_sighting_lapses_when_the_grace_has_passed_and_not_before() {
 }
 
 #[test]
-fn a_sighting_round_trips_and_accepts_legacy_windows_magic() {
+fn a_sighting_round_trips_and_rejects_legacy_windows_magic() {
     let encoded = encode_sighting(FIRST_PAIR, heard());
     assert_eq!(decode_sighting(&encoded), Ok((FIRST_PAIR, heard())));
 
-    let mut legacy = LEGACY_WINDOWS_SIGHTING_MAGIC.to_vec();
+    let mut legacy = b"fi.refineid.windows.card-sighting".to_vec();
     legacy.extend_from_slice(FIRST_PAIR.as_bytes());
     legacy.extend_from_slice(OBSERVED_CARD.as_bytes());
     legacy.extend_from_slice(&HEARD_AT_MS.to_be_bytes());
-    assert_eq!(decode_sighting(&legacy), Ok((FIRST_PAIR, heard())));
+    assert!(decode_sighting(&legacy).is_err());
 }
 
 #[test]

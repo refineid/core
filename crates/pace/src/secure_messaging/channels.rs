@@ -58,7 +58,11 @@ impl<T: CardTransport> Pin2PaceChannel for SmTransport<T, OpenedByPin2> {
         self.opened_by.counter()
     }
 
-    fn settle_pin2_counter(&mut self, answer: VerifyOutcome) {
+    fn settle_pin2_counter(
+        &mut self,
+        answer: VerifyOutcome,
+        _witness: refineid_auth::pace_channel::Pin2VerifyWitness,
+    ) {
         self.opened_by.settle(answer);
     }
 

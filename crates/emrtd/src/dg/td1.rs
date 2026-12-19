@@ -17,18 +17,19 @@ pub enum MrzSex {
     Male,
     /// MRZ byte `F`.
     Female,
-    /// MRZ byte `<` (or any unknown byte).
+    /// MRZ byte `<`.
     Unspecified,
 }
 
 impl MrzSex {
-    /// Decode one MRZ sex byte.
+    /// Decode one MRZ sex byte (`M`, `F`, or `<`).
     #[must_use]
-    pub const fn from_mrz_byte(byte: u8) -> Self {
+    pub const fn from_mrz_byte(byte: u8) -> Option<Self> {
         match byte {
-            b'M' => Self::Male,
-            b'F' => Self::Female,
-            _ => Self::Unspecified,
+            b'M' => Some(Self::Male),
+            b'F' => Some(Self::Female),
+            b'<' => Some(Self::Unspecified),
+            _ => None,
         }
     }
 
@@ -66,8 +67,6 @@ impl fmt::Display for MrzSex {
 /// Typed TD1 MRZ parsed from `EF.DG1` (ICAO 9303-5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedMrz {
-    /// Whitespace-stripped 90-character TD1 MRZ string.
-    pub raw: String,
     /// Document type code (for example `"ID"`).
     pub document_type: String,
     /// ICAO issuing-state country code.
@@ -292,7 +291,8 @@ impl ParsedMrz {
         let sex_byte = *line2_bytes
             .get(SEX_INDEX)
             .ok_or(TypedMrzError::Shape("sex"))?;
-        let sex = MrzSex::from_mrz_byte(sex_byte);
+        let sex = MrzSex::from_mrz_byte(sex_byte)
+            .ok_or(TypedMrzError::Shape("invalid TD1 MRZ sex byte"))?;
 
         let exp_bytes: [u8; MRZ_YYMMDD_LEN] = line2_bytes
             .get(EXPIRY_START..EXPIRY_END)
@@ -306,7 +306,9 @@ impl ParsedMrz {
             .trim_end_matches('<');
         let nationality = IcaoCountry::new(nat_raw).map_err(TypedMrzError::Country)?;
 
-        let (primary_raw, secondary_raw) = line3.split_once("<<").unwrap_or((line3, ""));
+        let (primary_raw, secondary_raw) = line3
+            .split_once("<<")
+            .ok_or(TypedMrzError::Shape("TD1 MRZ line 3 missing << separator"))?;
         let primary_identifier = MrzSurname::new(primary_raw.trim_end_matches('<').to_owned())
             .map_err(TypedMrzError::Name)?;
         let secondary_trimmed = secondary_raw.trim_end_matches('<');
@@ -317,7 +319,6 @@ impl ParsedMrz {
         };
 
         Ok(Self {
-            raw,
             document_type,
             issuing_country,
             document_number,

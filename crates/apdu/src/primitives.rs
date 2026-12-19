@@ -149,6 +149,17 @@ impl Sfi {
         Ok(Self(value))
     }
 
+    /// Construct a validated short file identifier in constant context,
+    /// failing compilation (or panicking at runtime) if outside
+    /// `1..=Sfi::MAX` (ISO/IEC 7816-4 section 5.3.1.1).
+    ///
+    /// Prefer [`Sfi::new`] for runtime values.
+    #[must_use]
+    pub const fn const_new(value: u8) -> Self {
+        assert!(value >= 1 && value <= Self::MAX);
+        Self(value)
+    }
+
     /// Encode as the P1 byte of an SFI-form READ BINARY: the selection
     /// flag with the identifier in the low bits.
     #[must_use]

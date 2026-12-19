@@ -8,7 +8,7 @@
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use refineid_build_number::{build_number, is_build_number};
+use refineid_build_number::BuildNumber;
 
 const BUILD_NUMBER_ENV: &str = "REFINEID_BUILD_NUMBER";
 /// A path that never exists. Cargo reruns a build script on every
@@ -19,15 +19,17 @@ const ALWAYS_RERUN: &str = "refineid-build-number-always-rerun";
 fn main() -> ExitCode {
     println!("cargo:rerun-if-env-changed={BUILD_NUMBER_ENV}");
     let build = match std::env::var(BUILD_NUMBER_ENV) {
-        Ok(build) if is_build_number(&build) => build,
-        Ok(build) => {
-            eprintln!("error: {BUILD_NUMBER_ENV}={build:?} is not hour * 100 + minute");
-            return ExitCode::FAILURE;
-        }
+        Ok(raw) => match BuildNumber::parse(&raw) {
+            Ok(build) => build,
+            Err(_) => {
+                eprintln!("error: {BUILD_NUMBER_ENV}={raw:?} is not hour * 100 + minute");
+                return ExitCode::FAILURE;
+            }
+        },
         Err(_) => {
             println!("cargo:rerun-if-changed={ALWAYS_RERUN}");
             match SystemTime::now().duration_since(UNIX_EPOCH) {
-                Ok(elapsed) => build_number(elapsed.as_secs()).to_string(),
+                Ok(elapsed) => BuildNumber::from_epoch_seconds(elapsed.as_secs()),
                 Err(_) => {
                     eprintln!("error: system clock is before 1970");
                     return ExitCode::FAILURE;

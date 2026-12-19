@@ -110,11 +110,13 @@ fn raw_payload(pdf: &[u8], after: usize, dictionary: &[u8]) -> Result<Vec<u8>, P
     let mut start = after
         .saturating_add(keyword)
         .saturating_add(b"stream".len());
-    if pdf.get(start) == Some(&b'\r') {
-        start = start.saturating_add(1);
-    }
-    if pdf.get(start) == Some(&b'\n') {
-        start = start.saturating_add(1);
+    let rest = pdf.get(start..).ok_or(PdfError::MissingTrailer)?;
+    if rest.starts_with(b"\r\n") {
+        start = start.saturating_add(b"\r\n".len());
+    } else if rest.starts_with(b"\n") {
+        start = start.saturating_add(b"\n".len());
+    } else {
+        return Err(PdfError::MissingTrailer);
     }
     if let Some(length) = direct_length(dictionary)
         && let Some(payload) = pdf.get(start..start.saturating_add(length))

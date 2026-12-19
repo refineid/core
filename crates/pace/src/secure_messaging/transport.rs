@@ -279,7 +279,9 @@ impl<T: CardTransport, O> SmTransport<T, O> {
                 if status.is_some() || mac.is_some() {
                     return Err(SmError::Malformed("cryptogram object out of order"));
                 }
-                cryptogram = Some((tag as u8, tlv.value(), raw_tlv));
+                let tag_byte = u8::try_from(tag)
+                    .map_err(|_overflow| SmError::Malformed("cryptogram tag overflow"))?;
+                cryptogram = Some((tag_byte, tlv.value(), raw_tlv));
             } else if tag == u16::from(TAG_PROTECTED_STATUS) {
                 if status.is_some() {
                     return Err(SmError::Malformed("duplicate protected status object"));
@@ -342,7 +344,9 @@ impl<T: CardTransport, O> SmTransport<T, O> {
                 let plain =
                     aes256_cbc_decrypt_no_padding(self.k_enc.as_bytes(), &block_iv, &cipher)
                         .map_err(|_unaligned| SmError::Malformed("cryptogram not whole blocks"))?;
-                iso7816_4_unpad(&plain).ok_or(SmError::Malformed("cryptogram padding"))?
+                iso7816_4_unpad(&plain)
+                    .ok_or(SmError::Malformed("cryptogram padding"))?
+                    .to_vec()
             }
             None => Vec::new(),
         };

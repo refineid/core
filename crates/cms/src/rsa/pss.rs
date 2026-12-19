@@ -8,8 +8,8 @@ use sha2::{Digest as _, Sha256};
 use super::key::{BITS_PER_BYTE_USIZE, RsaPublicKey, RsaVerifyError};
 use crate::container::{RsaPssSha256, Signature};
 
-/// SHA-256 output width used by the fixed RSA-PSS profile.
-pub(super) const SHA256_OUTPUT_BYTES: usize = 32;
+/// SHA-256 output width used by the fixed RSA-PSS profile (FIPS 180-4 section 1).
+pub(super) const SHA256_OUTPUT_BYTES: usize = refineid_digest::SHA256_LEN;
 
 /// Salt width in the EU trusted-list RSA-PSS profile.
 const PSS_SHA256_SALT_BYTES: usize = SHA256_OUTPUT_BYTES;

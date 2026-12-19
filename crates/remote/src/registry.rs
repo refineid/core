@@ -1,10 +1,9 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use refineid_digest::{SHA256_LEN, SHA384_LEN, SHA512_LEN};
+use refineid_digest::{SHA224_LEN, SHA256_LEN, SHA384_LEN, SHA512_LEN};
 
 use crate::error::RemoteOperationError;
-use crate::signing::SHA224_LEN;
 
 /// The closed public-key profile registry (RAPP v26.11.8 section 9.2).
 ///
@@ -51,7 +50,7 @@ impl RemoteKeyProfile {
     }
 }
 
-/// The closed signature-algorithm registry (RAPP section 13.2.1). A digest
+/// The closed signature-algorithm registry (RAPP v26.11.8 section 13.2.1). A digest
 /// family alone is insufficient: PKCS #1, PSS, and ECDSA are distinct card
 /// commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

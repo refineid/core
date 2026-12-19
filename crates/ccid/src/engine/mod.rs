@@ -90,7 +90,9 @@ pub struct CcidEngine {
     active_deadline_id: u64,
     current_deadline: Option<Deadline>,
     default_timeout: DurationMs,
-    chain_buffer: Vec<u8>,
+    chain_buffer: Option<Zeroizing<Vec<u8>>>,
+    chain_fragment_count: usize,
+    chain_empty_fragments: usize,
     outgoing_chain: VecDeque<Zeroizing<Vec<u8>>>,
     pending_b_wi: WaitingInteger,
     wtx_count: u32,
@@ -163,7 +165,9 @@ impl CcidEngine {
             active_deadline_id: 0,
             current_deadline: None,
             default_timeout: DurationMs::from_millis(DEFAULT_ENGINE_TIMEOUT_MS),
-            chain_buffer: Vec::new(),
+            chain_buffer: None,
+            chain_fragment_count: 0,
+            chain_empty_fragments: 0,
             outgoing_chain: VecDeque::new(),
             pending_b_wi: WaitingInteger::DEFAULT,
             wtx_count: 0,
@@ -315,7 +319,9 @@ impl CcidEngine {
     /// Clear transient state owned by a terminating pending operation.
     pub(super) fn clear_pending_buffers(&mut self) {
         self.current_deadline = None;
-        self.chain_buffer.clear();
+        self.chain_buffer = None;
+        self.chain_fragment_count = 0;
+        self.chain_empty_fragments = 0;
         self.outgoing_chain.clear();
     }
 }

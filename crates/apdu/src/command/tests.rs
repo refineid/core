@@ -316,8 +316,12 @@ fn credential_capacity_covers_a_block_pair_and_nothing_more() {
 #[test]
 fn protected_parts_assemble_the_case_4_wire() {
     let body = [TEST_P1, TEST_P2, TEST_INS];
-    let command =
-        CredentialCommand::from_protected_parts(header(), &body, TEST_LE).expect("within capacity");
+    let sm_header = CommandHeader {
+        class: ApduClass::SecureMessaging,
+        ..header()
+    };
+    let command = CredentialCommand::from_protected_parts(sm_header, &body, TEST_LE)
+        .expect("within capacity");
     assert_eq!(
         command.len(),
         APDU_HEADER_LEN + LC_LEN + body.len() + LE_LEN
@@ -325,7 +329,7 @@ fn protected_parts_assemble_the_case_4_wire() {
     assert!(!command.is_empty());
 
     command.expose_wire(|wire| {
-        let mut expected = expected_prefix();
+        let mut expected = sm_header.to_bytes().to_vec();
         expected.push(u8::try_from(body.len()).expect("fixture body fits an Lc byte"));
         expected.extend_from_slice(&body);
         expected.push(TEST_LE);
@@ -335,8 +339,16 @@ fn protected_parts_assemble_the_case_4_wire() {
 
 #[test]
 fn protected_parts_boundaries_are_enforced() {
+    let sm_header = CommandHeader {
+        class: ApduClass::SecureMessaging,
+        ..header()
+    };
+    assert_eq!(
+        CredentialCommand::from_protected_parts(header(), &[TEST_P1], TEST_LE).err(),
+        Some(CredentialBodyError::UnprotectedHeader)
+    );
     assert!(matches!(
-        CredentialCommand::from_protected_parts(header(), &[], TEST_LE),
+        CredentialCommand::from_protected_parts(sm_header, &[], TEST_LE),
         Err(CredentialBodyError::Empty)
     ));
 
@@ -344,9 +356,34 @@ fn protected_parts_boundaries_are_enforced() {
     // truncated.
     let over = vec![TEST_P1; CREDENTIAL_WIRE_MAX];
     assert!(matches!(
-        CredentialCommand::from_protected_parts(header(), &over, TEST_LE),
+        CredentialCommand::from_protected_parts(sm_header, &over, TEST_LE),
         Err(CredentialBodyError::WireTooLong)
     ));
+}
+
+#[test]
+fn command_chain_preserves_secure_messaging_class() {
+    /// Expected number of APDUs when payload is one octet over short-form max.
+    const EXPECTED_CHAIN_LEN: usize = 2;
+    /// ISO/IEC 7816-4 section 5.1.1: secure messaging + command chaining CLA byte.
+    const EXPECTED_CHAINED_SM_CLA: u8 = 0x1C;
+    /// ISO/IEC 7816-4 section 5.1.1: secure messaging (final block) CLA byte.
+    const EXPECTED_FINAL_SM_CLA: u8 = 0x0C;
+    let sm_header = CommandHeader {
+        class: ApduClass::SecureMessaging,
+        ..header()
+    };
+    let data = vec![b'A'; SHORT_APDU_DATA_MAX + 1];
+    let commands = CommandApdu::command_chain(sm_header, &data, TEST_LE).expect("chain builds");
+    assert_eq!(commands.len(), EXPECTED_CHAIN_LEN);
+    assert_eq!(
+        commands[0].as_bytes().first().copied(),
+        Some(EXPECTED_CHAINED_SM_CLA)
+    );
+    assert_eq!(
+        commands[1].as_bytes().first().copied(),
+        Some(EXPECTED_FINAL_SM_CLA)
+    );
 }
 
 #[test]

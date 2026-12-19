@@ -134,21 +134,26 @@ impl RappSessionRouter {
         // first use so unauthenticated preambles perform only symmetric HMAC
         // checks rather than X25519 + HKDF per attempt, and every confirmed
         // record is checked without short-circuiting.
-        let mut matched: Option<usize> = None;
+        use subtle::{Choice, ConditionallySelectable as _};
+        let mut found = Choice::from(0_u8);
+        let mut matched_index: u64 = 0;
         for (index, record) in records.iter().enumerate() {
+            let candidate_index =
+                u64::try_from(index).map_err(|_| RappBindingError::InvalidInput)?;
             match record.matches_routing(profile, &routing) {
-                Ok(true) => {
-                    if matched.is_none() {
-                        matched = Some(index);
-                    }
+                Ok(is_match) => {
+                    let take = Choice::from(u8::from(is_match)) & !found;
+                    matched_index = u64::conditional_select(&matched_index, &candidate_index, take);
+                    found |= take;
                 }
-                Ok(false) | Err(RappBindingError::StorageUnconfirmed) => {}
+                Err(RappBindingError::StorageUnconfirmed) => {}
                 Err(error) => return Err(error),
             }
         }
-        let Some(index) = matched else {
+        if !bool::from(found) {
             return Ok(RappRoute::Refuse);
-        };
+        }
+        let index = u32::try_from(matched_index).map_err(|_| RappBindingError::InvalidInput)?;
         let fresh = self
             .state
             .lock()
@@ -158,8 +163,6 @@ impl RappSessionRouter {
         if !fresh {
             return Ok(RappRoute::Refuse);
         }
-        Ok(RappRoute::Session {
-            index: u32::try_from(index).map_err(|_| RappBindingError::InvalidInput)?,
-        })
+        Ok(RappRoute::Session { index })
     }
 }

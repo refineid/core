@@ -199,7 +199,11 @@ impl Pin2PaceChannel for UnansweredChannel {
         self.counter
     }
 
-    fn settle_pin2_counter(&mut self, answer: VerifyOutcome) {
+    fn settle_pin2_counter(
+        &mut self,
+        answer: VerifyOutcome,
+        _witness: crate::pace_channel::Pin2VerifyWitness,
+    ) {
         self.counter = counter_after_verify(self.counter, answer);
     }
 

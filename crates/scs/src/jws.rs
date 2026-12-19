@@ -103,15 +103,12 @@ fn ec_refusal(
         signature,
     ) {
         Ok(()) => None,
-        Err(
-            VerifyError::BadIssuerKey
-            | VerifyError::Ecdsa(EcdsaError::BadModulus | EcdsaError::BadPublicKey),
-        ) => Some(TransactionError::bad_request("serverCert is not DER X.509")),
-        Err(VerifyError::Ecdsa(
-            EcdsaError::BadSignature | EcdsaError::SigOutOfRange | EcdsaError::NotInvertible,
-        )) => Some(TransactionError::bad_request(
-            "ES256 signature is not raw r||s",
-        )),
+        Err(VerifyError::BadIssuerKey | VerifyError::Ecdsa(EcdsaError::BadPublicKey)) => {
+            Some(TransactionError::bad_request("serverCert is not DER X.509"))
+        }
+        Err(VerifyError::Ecdsa(EcdsaError::BadSignature | EcdsaError::SigOutOfRange)) => Some(
+            TransactionError::bad_request("ES256 signature is not raw r||s"),
+        ),
         Err(
             VerifyError::Ecdsa(EcdsaError::VerifyFailed)
             | VerifyError::Rsa(_)

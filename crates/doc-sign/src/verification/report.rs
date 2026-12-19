@@ -192,8 +192,9 @@ impl DocumentReport {
     }
 
     /// Whether a list the anchors came from was past its next update
-    /// when the report was made. The anchors counted all the same; the
-    /// shell shows that they come from a stale list.
+    /// when the report was made. When stale, dispatch withholds those
+    /// anchors rather than anchoring verdicts on them, and the shell
+    /// surfaces the staleness.
     #[must_use]
     pub const fn anchors_stale(&self) -> bool {
         self.anchors_stale

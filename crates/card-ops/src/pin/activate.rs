@@ -326,7 +326,12 @@ pub fn activate<B: CardOpsBackend>(
                     (true, true) => ActivationTarget::Both,
                     (true, false) => ActivationTarget::One(PinManageSlot::Pin1),
                     (false, true) => ActivationTarget::One(PinManageSlot::Pin2),
-                    (false, false) => ActivationTarget::Both,
+                    (false, false) => {
+                        return Err(CardPinError::ActivationEntriesMismatch {
+                            pin1_awaits: matches!(pin1_verdict, PinActivation::AwaitsActivation),
+                            pin2_awaits: matches!(pin2_verdict, PinActivation::AwaitsActivation),
+                        });
+                    }
                 };
                 let preflight =
                     classify_preflight(mode, requested_target, pin1_verdict, pin2_verdict);

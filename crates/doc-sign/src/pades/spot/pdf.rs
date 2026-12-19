@@ -98,11 +98,14 @@ fn stream_data(index: &PdfIndex<'_>, reference: PdfObjectReference) -> Option<Ve
         return None;
     }
     cursor = cursor.saturating_add(b"stream".len());
-    if body.get(cursor) == Some(&b'\r') {
-        cursor = cursor.saturating_add(1);
-    }
-    if body.get(cursor) == Some(&b'\n') {
-        cursor = cursor.saturating_add(1);
+    // ISO 32000-1 sec.7.3.8.1: `stream` must be followed by CRLF or LF.
+    let rest = body.get(cursor..)?;
+    if rest.starts_with(b"\r\n") {
+        cursor = cursor.saturating_add(b"\r\n".len());
+    } else if rest.starts_with(b"\n") {
+        cursor = cursor.saturating_add(b"\n".len());
+    } else {
+        return None;
     }
     let length = stream_length(index, &body, &dictionary)?;
     let data = body.get(cursor..cursor.checked_add(length)?)?;

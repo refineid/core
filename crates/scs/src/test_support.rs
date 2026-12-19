@@ -79,6 +79,17 @@ impl SigningBackend for ScriptedBackend {
         if let Some(refusal) = &self.refusal {
             return Err(refusal.clone());
         }
+        if let Some(expected) = request.expected_leaf_cert_sha256 {
+            let actual = self
+                .chain
+                .first()
+                .map(|leaf| refineid_digest::HashAlg::Sha256.digest(leaf));
+            if actual.as_ref().map(|d| d.as_bytes()) != Some(expected.as_slice()) {
+                return Err(BackendFailure::SigningUnavailable(
+                    "signing certificate mismatch".to_owned(),
+                ));
+            }
+        }
         if let Ok(mut held) = self.signed.lock() {
             held.push(request);
         }

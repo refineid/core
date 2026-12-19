@@ -194,14 +194,24 @@ fn ocsp_unknown_translates() {
 
 #[test]
 fn try_later_response_has_no_verifiable_body() {
-    // responseStatus = tryLater (3): no basic body, so it can
-    // never become a VerifiedOcspResponse -- the status is
-    // unreadable by construction, which is stronger than the old
-    // runtime Inapplicable check.
-    let resp_der = build_ocsp_response(SERIAL_ONE, TAG_OCSP_GOOD, &[], None, OCSP_STATUS_TRY_LATER);
-    let resp = OcspResponse::parse(&resp_der).expect("ocsp parse");
+    /// Universal constructed SEQUENCE tag (ITU-T X.680 Table 1).
+    const DER_SEQUENCE_TAG: u8 = 0x30;
+    /// Universal ENUMERATED tag (ITU-T X.680 Table 1).
+    const DER_ENUMERATED_TAG: u8 = 0x0A;
+
+    // Valid RFC 6960 responseStatus = tryLater (3) with no responseBytes.
+    let valid_try_later = wrap(
+        DER_SEQUENCE_TAG,
+        &wrap(DER_ENUMERATED_TAG, &[OCSP_STATUS_TRY_LATER]),
+    );
+    let resp = OcspResponse::parse(&valid_try_later).expect("valid tryLater parses");
     assert!(resp.basic.is_none());
     assert!(resp.status != OcspResponseStatus::Successful);
+
+    // Malformed tryLater carrying trailing responseBytes must be rejected.
+    let malformed =
+        build_ocsp_response(SERIAL_ONE, TAG_OCSP_GOOD, &[], None, OCSP_STATUS_TRY_LATER);
+    assert!(OcspResponse::parse(&malformed).is_err());
 }
 
 #[test]

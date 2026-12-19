@@ -305,7 +305,9 @@ fn package(count: usize) -> OperationRequest {
 /// The smallest package the request bound refuses.
 fn first_refused_count() -> usize {
     let mut low = 1;
-    let mut high = MAX_FRAME_PLAINTEXT;
+    // Each entry is `DISPLAY_NAME_LIMIT` bytes, so `MAX_FRAME_PLAINTEXT / DISPLAY_NAME_LIMIT + 1`
+    // entries strictly exceed one plaintext frame even before CBOR overhead.
+    let mut high = MAX_FRAME_PLAINTEXT / DISPLAY_NAME_LIMIT + 1;
     assert!(package(low).validate().is_ok());
     assert!(package(high).validate().is_err());
     while high - low > 1 {

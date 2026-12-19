@@ -158,7 +158,7 @@ impl RsaSigningKey {
         let mut encoded = Vec::with_capacity(width);
         encoded.push(ISO9796_DS1_LEADING_BYTE);
         encoded.extend_from_slice(&m1);
-        encoded.extend_from_slice(&digest);
+        encoded.extend_from_slice(digest.as_bytes());
         encoded.extend_from_slice(trailer);
         Some(self.private_operation(&encoded))
     }

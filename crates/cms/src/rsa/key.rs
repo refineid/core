@@ -366,7 +366,7 @@ impl core::fmt::Display for RsaVerifyError {
             Self::BadModulus => write!(f, "RSA: malformed modulus"),
             Self::SignatureOutOfRange => write!(f, "RSA: signature out of range vs modulus"),
             Self::BadPadding => write!(f, "RSA: PKCS#1 v1.5 padding mismatch"),
-            Self::BadDigestInfo => write!(f, "RSA: SHA-256 DigestInfo prefix mismatch"),
+            Self::BadDigestInfo => write!(f, "RSA: DigestInfo prefix mismatch"),
             Self::BadDigest => write!(f, "RSA: signature digest does not match message"),
         }
     }

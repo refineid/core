@@ -12,10 +12,10 @@ const DER_SEQUENCE_TAG: u8 = 0x30;
 
 /// Auto-detect a certificate blob's wire form.
 ///
-/// Accepts either raw DER (starts with `0x30` SEQUENCE tag) or a
-/// PEM `CERTIFICATE` block (RFC 7468), and returns the decoded DER
-/// body. Whitespace inside the base64 body is stripped before
-/// decode. Every caller loads certificates, so the PEM label is
+/// Accepts either raw DER (starts with the universal constructed
+/// SEQUENCE tag) or a PEM `CERTIFICATE` block (RFC 7468), and returns
+/// the decoded DER body. Whitespace inside the base64 body is stripped
+/// before decode. Every caller loads certificates, so the PEM label is
 /// fixed rather than a parameter.
 ///
 /// Returns `None` for input that's neither.

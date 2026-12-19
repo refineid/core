@@ -166,6 +166,12 @@ unwrap_used = "deny"
 [profile.dev]
 debug = 1
 
+# Optimize third-party dependencies (including pure-Rust crypto/compression) in
+# dev/test builds while keeping all workspace crates unoptimized with full
+# overflow checks and debug assertions.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 codegen-units = 1
 lto = "fat"

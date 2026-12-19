@@ -12,7 +12,7 @@
 use core::fmt;
 
 use bp384::BrainpoolP384r1;
-use elliptic_curve::{FieldBytes, NonZeroScalar};
+use elliptic_curve::NonZeroScalar;
 use refineid_apdu::iso7816::{ReadBinary, ReadBinaryOffset};
 use refineid_apdu::{
     ApduClass, CardTransport, CommandApdu, CommandDataError, CommandHeader, Sfi, TransportOutcome,
@@ -21,7 +21,11 @@ use zeroize::Zeroizing;
 
 use crate::commands::{GeneralAuthenticate, MSE_INS, MSE_P2_AUTH_TEMPLATE};
 use crate::crypto::curve::Point;
+use crate::handshake::random_scalar_mod_n;
 use crate::secure_messaging::{SmError, SmTransport};
+
+/// `id-CA-ECDH-AES-CBC-CMAC-256` OID content bytes (BSI TR-03110-3 section A.1).
+const OID_CA_ECDH_AES256: &[u8] = &[0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x03, 0x02, 0x04];
 
 /// `MSE:Set AT` P1 for Chip Authentication ("set for computation",
 /// BSI TR-03110-3 Annex B.11.1).
@@ -96,13 +100,10 @@ impl<E: fmt::Debug + fmt::Display + 'static> core::error::Error for CaError<E> {
 
 fn random_brainpool_scalar()
 -> Result<Zeroizing<NonZeroScalar<BrainpoolP384r1>>, crate::rng::Failure> {
-    loop {
-        let mut buffer = Zeroizing::new(FieldBytes::<BrainpoolP384r1>::default());
-        crate::rng::fill(buffer.as_mut_slice())?;
-        if let Some(scalar) = NonZeroScalar::<BrainpoolP384r1>::from_repr(*buffer).into_option() {
-            return Ok(Zeroizing::new(scalar));
-        }
-    }
+    random_scalar_mod_n::<BrainpoolP384r1, ()>(&mut crate::rng::fill).map_err(|err| match err {
+        crate::handshake::PaceError::Random(failure) => failure,
+        _ => crate::rng::Failure::UNEXPECTED,
+    })
 }
 
 /// Drive a Chip Authentication v1 ECDH-AES-256 round-trip over Brainpool P-384
@@ -120,6 +121,9 @@ pub fn run_chip_authentication_brainpool_p384<T: CardTransport, O>(
     q_picc_uncompressed: &[u8],
     probe_sfi: u8,
 ) -> Result<CaOutcome, CaError<T::Error>> {
+    if proto_oid != OID_CA_ECDH_AES256 {
+        return Ok(CaOutcome::NoSupportedProtocol);
+    }
     let Some(q_picc) = Point::<BrainpoolP384r1>::decode_uncompressed(q_picc_uncompressed) else {
         return Ok(CaOutcome::UnsupportedCurve);
     };
@@ -160,6 +164,9 @@ pub fn run_chip_authentication_brainpool_p384<T: CardTransport, O>(
     let Some(q_pcd_encoded) = q_pcd.encode_uncompressed() else {
         return Ok(CaOutcome::UnsupportedCurve);
     };
+    if q_pcd_encoded.as_bytes() == q_picc_uncompressed {
+        return Ok(CaOutcome::UnsupportedCurve);
+    }
 
     let inner_key =
         refineid_ber::tlv(TAG_CA_MECHANISM_OR_KEY, q_pcd_encoded.as_bytes()).map_err(|_| {

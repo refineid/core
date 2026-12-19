@@ -87,8 +87,8 @@ impl<'a> TryFrom<&'a [u8]> for Dg14Bytes<'a> {
     type Error = BerError;
 
     fn try_from(bytes: &'a [u8]) -> Result<Self, Self::Error> {
-        let outer = BerTlv::<Dg14Wrapper>::parse(bytes)?;
-        let security_infos_set = BerTlv::<Set>::parse(outer.value())?;
+        let outer = BerTlv::<Dg14Wrapper>::parse_exact(bytes)?;
+        let security_infos_set = BerTlv::<Set>::parse_exact(outer.value())?;
         Ok(Self { security_infos_set })
     }
 }
@@ -206,14 +206,8 @@ impl<'a> TryFrom<&'a [u8]> for Dg15Bytes<'a> {
     type Error = BerError;
 
     fn try_from(bytes: &'a [u8]) -> Result<Self, Self::Error> {
-        let outer = BerTlv::<Dg15Wrapper>::parse(bytes)?;
-        let first = outer.value().first().copied().unwrap_or(0);
-        if u16::from(first) != <Sequence as BerTag>::TAG {
-            return Err(BerError::UnexpectedTag {
-                expected: <Sequence as BerTag>::TAG,
-                got: u16::from(first),
-            });
-        }
+        let outer = BerTlv::<Dg15Wrapper>::parse_exact(bytes)?;
+        let _spki = BerTlv::<Sequence>::parse_exact(outer.value())?;
         Ok(Self {
             spki_tlv_bytes: outer.value(),
         })

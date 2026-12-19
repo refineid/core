@@ -23,11 +23,24 @@ const CSD_EF_ACCESS_SERVICES_MASK: u8 = 0b0000_0111;
 /// 1 = without).
 const CSD_MASTER_FILE_MASK: u8 = 0b0000_0001;
 
+/// Bit position of the 3-bit `EF.DIR`/`EF.ATR` access-services field (b4..b2)
+/// in ISO/IEC 7816-4 section 8.1.1.2.3.
+const CSD_EF_ACCESS_SERVICES_SHIFT: u8 = 1;
+/// Second byte index in the country/issuer indicator (ISO/IEC 7816-4
+/// section 8.1.1.2.1).
+const COUNTRY_SECOND_BYTE_INDEX: usize = 1;
+/// Minimum byte length of ISO/IEC 7816-4 section 8.1.1.2.7 card capabilities.
+const CARD_CAP_MIN_LEN: usize = 1;
+/// Maximum byte length of ISO/IEC 7816-4 section 8.1.1.2.7 card capabilities.
+const CARD_CAP_MAX_LEN: usize = 3;
+/// Position of the data-coding byte (the second byte) in card capabilities.
+const CARD_CAP_DATA_CODING_INDEX: usize = 1;
+
 /// ISO 7816-4 §8.1.1 card service data byte (compact-TLV tag 3):
 /// one bitfield byte describing how applications and data objects
 /// are selected and accessed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CardServiceData(pub(crate) u8);
+pub struct CardServiceData(u8);
 
 impl CardServiceData {
     /// Wrap the raw card-service-data byte.
@@ -71,7 +84,7 @@ impl CardServiceData {
     /// cards select access by the READ BINARY command.
     #[must_use]
     pub const fn ef_access_services(self) -> u8 {
-        (self.0 >> 1) & CSD_EF_ACCESS_SERVICES_MASK
+        (self.0 >> CSD_EF_ACCESS_SERVICES_SHIFT) & CSD_EF_ACCESS_SERVICES_MASK
     }
 
     /// b1: a master file (MF) is present (`0` = with MF, `1` =
@@ -139,7 +152,7 @@ impl CountryIndicator {
     #[must_use]
     pub fn country_code(&self) -> Option<u16> {
         let first = *self.bytes.first()?;
-        let second = *self.bytes.get(1)?;
+        let second = *self.bytes.get(COUNTRY_SECOND_BYTE_INDEX)?;
         let d0 = first >> NIBBLE_BITS;
         let d1 = first & NIBBLE_MASK;
         let d2 = second >> NIBBLE_BITS;
@@ -174,10 +187,17 @@ const CARD_CAP_CHAINING_BYTE_INDEX: usize = 2;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardCapabilities {
     /// Raw capability bytes (1..=3 per ISO 7816-4).
-    pub(crate) bytes: Vec<u8>,
+    bytes: Vec<u8>,
 }
 
 impl CardCapabilities {
+    /// Wrap 1..=3 capability bytes per ISO/IEC 7816-4 section 8.1.1.2.7.
+    pub(crate) fn new(bytes: Vec<u8>) -> Option<Self> {
+        (CARD_CAP_MIN_LEN..=CARD_CAP_MAX_LEN)
+            .contains(&bytes.len())
+            .then_some(Self { bytes })
+    }
+
     /// Raw capability bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
@@ -197,7 +217,7 @@ impl CardCapabilities {
     /// absent.
     #[must_use]
     pub fn data_coding(&self) -> Option<u8> {
-        self.bytes.get(1).copied()
+        self.bytes.get(CARD_CAP_DATA_CODING_INDEX).copied()
     }
 
     /// Third byte -- command chaining, length fields, and logical

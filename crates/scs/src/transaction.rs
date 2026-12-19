@@ -28,8 +28,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
+use refineid_digest::SHA256_LEN;
 use zeroize::Zeroizing;
 
 use crate::backend::SigningBackend;
@@ -43,7 +44,7 @@ use crate::values;
 /// One agreed SCS transaction awaiting its `execute` (v1.3 sec.2.7).
 pub(crate) struct AgreedTransaction {
     /// The agreed A256GCM transaction key, scrubbed on drop.
-    pub(crate) key: Zeroizing<[u8; values::TRANSACTION_KEY_LENGTH]>,
+    key: Zeroizing<[u8; values::TRANSACTION_KEY_LENGTH]>,
     /// The Origin that began the transaction; `execute` must match.
     pub(crate) origin: String,
     /// The card key the selector chose at `begin`.
@@ -51,6 +52,35 @@ pub(crate) struct AgreedTransaction {
     /// The service's base64 agreement key, which the authentication
     /// challenge is bound to.
     pub(crate) server_key: String,
+    /// SHA-256 fingerprint of the leaf certificate returned at `begin`,
+    /// verified against the backend chain at `execute`.
+    pub(crate) leaf_cert_sha256: [u8; SHA256_LEN],
+}
+
+impl AgreedTransaction {
+    pub(crate) const fn new(
+        key: Zeroizing<[u8; values::TRANSACTION_KEY_LENGTH]>,
+        origin: String,
+        purpose: SignPurpose,
+        server_key: String,
+        leaf_cert_sha256: [u8; SHA256_LEN],
+    ) -> Self {
+        Self {
+            key,
+            origin,
+            purpose,
+            server_key,
+            leaf_cert_sha256,
+        }
+    }
+
+    pub(crate) fn decrypt_execute(&self, compact_jwe: &[u8]) -> Result<Vec<u8>, TransactionError> {
+        jwe::decrypt(compact_jwe, &self.key)
+    }
+
+    pub(crate) fn encrypt_response(self, plaintext: &[u8]) -> Result<String, TransactionError> {
+        jwe::encrypt(plaintext, &self.key)
+    }
 }
 
 /// The single signature flight: idle, reserved across card I/O, or
@@ -141,9 +171,41 @@ impl OriginRateLimiter {
     }
 }
 
-/// The single-flight slot and per-origin prompt-fatigue rate limiter.
+/// Maximum unauthenticated JWS verifications admitted globally across
+/// [`BEGIN_RATE_WINDOW`] before core sheds verification load (local DoS
+/// bound, independent from the per-origin consent-prompt quota).
+const VERIFY_MAX_PER_WINDOW: usize = 120;
+
+/// Global pre-verification admission window backed by a monotonic clock
+/// (`Instant`) so system-clock adjustments cannot stall admission, and kept
+/// independent from per-origin consent-prompt quotas.
+#[derive(Default)]
+struct GlobalVerifyLimiter {
+    timestamps: VecDeque<Instant>,
+}
+
+impl GlobalVerifyLimiter {
+    fn admit(&mut self, now: Instant) -> bool {
+        while self
+            .timestamps
+            .front()
+            .is_some_and(|&ts| now.saturating_duration_since(ts) >= BEGIN_RATE_WINDOW)
+        {
+            self.timestamps.pop_front();
+        }
+        if self.timestamps.len() >= VERIFY_MAX_PER_WINDOW {
+            return false;
+        }
+        self.timestamps.push_back(now);
+        true
+    }
+}
+
+/// The single-flight slot, global pre-verification limiter, and per-origin
+/// prompt-fatigue rate limiter.
 pub struct TransactionManager {
     slot: Mutex<Slot>,
+    verify_limiter: Mutex<GlobalVerifyLimiter>,
     rate_limiter: Mutex<OriginRateLimiter>,
 }
 
@@ -164,6 +226,7 @@ impl Default for TransactionManager {
     fn default() -> Self {
         Self {
             slot: Mutex::new(Slot::Idle),
+            verify_limiter: Mutex::new(GlobalVerifyLimiter::default()),
             rate_limiter: Mutex::new(OriginRateLimiter::default()),
         }
     }
@@ -214,6 +277,22 @@ impl TransactionManager {
                 "begin transaction must be a compact JWS",
             ));
         }
+        // Bound pre-verification admission frequency globally on a monotonic
+        // clock without consuming any origin's consent-prompt quota.
+        let verify_allowed = self
+            .verify_limiter
+            .lock()
+            .map_err(|_| busy())?
+            .admit(Instant::now());
+        if !verify_allowed {
+            return Err(TransactionError::forbidden(
+                "too many signature verification requests",
+            ));
+        }
+        // Verify the JWS before reserving the flight slot or consuming
+        // per-origin rate-limit quota so unauthenticated traffic cannot
+        // exhaust a victim origin's window.
+        let verified = crate::begin::verify_and_decode(&segments, now)?;
         let reservation = self.reserve_sign(now)?;
         let allowed = self
             .rate_limiter
@@ -225,7 +304,7 @@ impl TransactionManager {
                 "too many signature requests from this origin",
             ));
         }
-        match crate::begin::perform(&segments, &request_origin, now, backend) {
+        match crate::begin::agreed(&verified, &request_origin, backend) {
             Ok(outcome) => {
                 reservation.promote(outcome.state, now);
                 Ok(outcome.response)
@@ -276,12 +355,12 @@ impl TransactionManager {
             slot: &self.slot,
             keep: false,
         };
-        let payload_bytes = jwe::decrypt(compact_jwe, &state.key)?;
+        let payload_bytes = state.decrypt_execute(compact_jwe)?;
         let value = codec::parse_json_strict(&payload_bytes)
             .map_err(|()| TransactionError::bad_request("execute payload is not valid JSON"))?;
         let payload = ExecuteDocument::decode(&value)
             .map_err(|()| TransactionError::bad_request("execute payload is not valid JSON"))?;
-        crate::execution::respond(&payload, &state, backend, now)
+        crate::execution::respond(&payload, state, backend, now)
     }
 }
 

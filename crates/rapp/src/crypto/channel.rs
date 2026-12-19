@@ -62,6 +62,9 @@ impl core::fmt::Debug for SecureChannel {
     }
 }
 
+/// Pre-shared key slot index for `Noise_XXpsk3` (Noise rev 34 section 9.2).
+const NOISE_PSK3_INDEX: u8 = 3;
+
 impl HandshakeChannel {
     /// Begin the mandatory `XXpsk3` pairing handshake.
     ///
@@ -76,7 +79,7 @@ impl HandshakeChannel {
         let builder = noise_builder(params)
             .local_private_key(&parameters.local_keys.private_key)
             .map_err(|_| CryptoError::Configuration)?
-            .psk(3, parameters.pairing_secret.expose())
+            .psk(NOISE_PSK3_INDEX, parameters.pairing_secret.expose())
             .map_err(|_| CryptoError::Configuration)?
             .prologue(&prologue)
             .map_err(|_| CryptoError::Configuration)?;
@@ -133,7 +136,7 @@ impl HandshakeChannel {
     /// # Errors
     /// [`CryptoError`] on a failed handshake message or a non-empty payload.
     pub fn read_message(&mut self, frame: &BinaryFrame) -> Result<(), CryptoError> {
-        let mut payload = vec![0_u8; MAX_FRAME_SIZE];
+        let mut payload = zeroize::Zeroizing::new(vec![0_u8; MAX_FRAME_SIZE]);
         let length = match &mut self.state {
             HandshakeChannelState::Snow(state) => state
                 .read_message(frame.as_bytes(), &mut payload)
@@ -247,7 +250,8 @@ impl SecureChannel {
     /// authenticated protocol violations.
     pub fn open(&mut self, frame: &BinaryFrame) -> Result<Envelope, OpenError> {
         let maximum_plaintext = frame.as_bytes().len().saturating_sub(NOISE_TAG_SIZE);
-        let mut plaintext = vec![0_u8; maximum_plaintext.min(MAX_FRAME_PLAINTEXT)];
+        let mut plaintext =
+            zeroize::Zeroizing::new(vec![0_u8; maximum_plaintext.min(MAX_FRAME_PLAINTEXT)]);
         let length = match &mut self.transport {
             TransportMode::Snow(s) => s
                 .read_message(frame.as_bytes(), &mut plaintext)

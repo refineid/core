@@ -30,7 +30,7 @@ const CMS_VERSION: u8 = 1;
 pub struct DetachedCms {
     certificates: Vec<Vec<u8>>,
     digest_oid: &'static [u8],
-    ecdsa: bool,
+    key_algorithm: KeyAlgorithm,
     issuer_name: Vec<u8>,
     serial_number: Vec<u8>,
     signature_algorithm: Vec<u8>,
@@ -47,9 +47,9 @@ impl DetachedCms {
 
     /// Assemble the finished SignedData around the card's signature
     /// over [`signed_attributes`](Self::signed_attributes).
-    pub fn signed_data(&self, signature: &[u8]) -> Result<Vec<u8>, TransactionError> {
+    pub fn signed_data(self, signature: &[u8]) -> Result<Vec<u8>, TransactionError> {
         let fail = || TransactionError::internal_error("assemble CMS SignedData");
-        let signature = if self.ecdsa {
+        let signature = if self.key_algorithm == KeyAlgorithm::Ecdsa {
             crate::codec::ecdsa_signature_der(signature).map_err(|()| fail())?
         } else {
             signature.to_vec()
@@ -107,6 +107,11 @@ pub fn prepare(
     key_algorithm: KeyAlgorithm,
     signed_at_unix: i64,
 ) -> Result<DetachedCms, TransactionError> {
+    if hash == HashAlg::Sha1 {
+        return Err(TransactionError::not_implemented(
+            "unsupported hash algorithm SHA1",
+        ));
+    }
     if digest.len() != hash.digest_len() {
         return Err(TransactionError::bad_request(format!(
             "{} digest must be {} bytes, got {}",
@@ -163,7 +168,7 @@ pub fn prepare(
     Ok(DetachedCms {
         certificates: certificates.to_vec(),
         digest_oid,
-        ecdsa: key_algorithm == KeyAlgorithm::Ecdsa,
+        key_algorithm,
         issuer_name,
         serial_number,
         signature_algorithm,
@@ -190,7 +195,7 @@ fn attribute(oid: &[u8], value_der: &[u8]) -> Result<Vec<u8>, ()> {
 /// hash already pins the leaf uniquely. The hash-algorithm default
 /// (SHA-256) is omitted when it is the value, per DER.
 fn signing_certificate_v2(leaf: &[u8], hash: HashAlg) -> Result<Vec<u8>, ()> {
-    let cert_hash = crate::hash::digest(hash, leaf);
+    let cert_hash = hash.digest(leaf);
     let mut cert_id = Vec::new();
     if hash != HashAlg::Sha256 {
         let oid = match hash {
@@ -201,7 +206,7 @@ fn signing_certificate_v2(leaf: &[u8], hash: HashAlg) -> Result<Vec<u8>, ()> {
         };
         cert_id.extend_from_slice(&der::sequence(&[&der::oid(oid)?])?);
     }
-    cert_id.extend_from_slice(&der::octet_string(&cert_hash)?);
+    cert_id.extend_from_slice(&der::octet_string(cert_hash.as_bytes())?);
     let cert_id = der::sequence(&[cert_id.as_slice()])?;
     der::sequence(&[&der::sequence(&[&cert_id])?])
 }

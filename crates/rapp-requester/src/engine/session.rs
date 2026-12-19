@@ -16,8 +16,8 @@ use crate::message::CloseReason;
 use crate::store::PairingStore;
 use crate::transport::{BinaryFrame, FrameTransport, TransportError};
 
+use super::Requester;
 use super::session_types::{CLOSE_ECHO_WAIT, Session, SessionEnd, SessionError};
-use super::{Requester, current_time_ms};
 
 impl<Store: PairingStore> Requester<Store> {
     /// Opens a session to a paired custodian over a connected transport:
@@ -53,35 +53,36 @@ impl<Store: PairingStore> Requester<Store> {
         let first = transport.receive_frame().map_err(SessionError::Transport)?;
         let first = BinaryFrame::reconstruct(first)
             .map_err(|_| SessionError::Transport(TransportError::Failed))?;
-        let custodian_name = match authentication.receive_ready(&first, current_time_ms()) {
-            Ok(ReadyOutcome::Verified { custodian_name }) => custodian_name,
-            Ok(ReadyOutcome::PeerClosed { reason, echo }) => {
-                if let Some(echo) = echo {
-                    let _ = transport.send_frame(echo.as_bytes());
-                }
-                self.apply_peer_close_reason(pair_id, reason);
-                return Err(SessionError::ClosedByPeer(reason));
-            }
-            Ok(ReadyOutcome::ViolationClosed { notice, .. }) => {
-                if let Some(notice) = notice
-                    && transport.send_frame(notice.as_bytes()).is_ok()
-                {
-                    let crossing = await_close_echo(
-                        &mut authentication,
-                        &mut transport,
-                        Instant::now() + CLOSE_ECHO_WAIT,
-                    );
-                    if let Some(reason) = crossing {
-                        self.apply_peer_close_reason(pair_id, reason);
+        let custodian_name =
+            match authentication.receive_ready(&first, crate::clock::unix_time_ms()) {
+                Ok(ReadyOutcome::Verified { custodian_name }) => custodian_name,
+                Ok(ReadyOutcome::PeerClosed { reason, echo }) => {
+                    if let Some(echo) = echo {
+                        let _ = transport.send_frame(echo.as_bytes());
                     }
+                    self.apply_peer_close_reason(pair_id, reason);
+                    return Err(SessionError::ClosedByPeer(reason));
                 }
-                return Err(SessionError::Violation);
-            }
-            Err(refineid_rapp::SessionError::IntegrityFailure) => {
-                return Err(SessionError::Transport(TransportError::Failed));
-            }
-            Err(_) => return Err(SessionError::EngineFault),
-        };
+                Ok(ReadyOutcome::ViolationClosed { notice, .. }) => {
+                    if let Some(notice) = notice
+                        && transport.send_frame(notice.as_bytes()).is_ok()
+                    {
+                        let crossing = await_close_echo(
+                            &mut authentication,
+                            &mut transport,
+                            Instant::now() + CLOSE_ECHO_WAIT,
+                        );
+                        if let Some(reason) = crossing {
+                            self.apply_peer_close_reason(pair_id, reason);
+                        }
+                    }
+                    return Err(SessionError::Violation);
+                }
+                Err(refineid_rapp::SessionError::IntegrityFailure) => {
+                    return Err(SessionError::Transport(TransportError::Failed));
+                }
+                Err(_) => return Err(SessionError::EngineFault),
+            };
         // The phone's current name replaces the stored one; a store that
         // refuses keeps the old name, and the next session tries again
         // (section 4.3 item 4).
@@ -273,7 +274,7 @@ fn await_close_echo<Transport: FrameTransport>(
             return None;
         }
         let frame = BinaryFrame::reconstruct(transport.receive_frame().ok()?).ok()?;
-        match authentication.receive_close_echo(&frame, current_time_ms()) {
+        match authentication.receive_close_echo(&frame, crate::clock::unix_time_ms()) {
             Ok(CloseEcho::Acknowledged { reason, .. }) => return Some(reason),
             Ok(CloseEcho::Ignored) => {}
             Ok(CloseEcho::Closed) | Err(_) => return None,

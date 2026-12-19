@@ -74,8 +74,9 @@ pub(crate) const NIBBLE_BITS: u32 = 4;
 /// Minimum ATR length per ISO 7816-3 §8.1: TS + T0 = 2 bytes.
 pub const ATR_MIN_LEN: usize = 2;
 
-/// Maximum ATR length per ISO 7816-3 §8.1: TS + T0 + 4 interface
-/// groups of 4 bytes each + 15 historical bytes + TCK = 33 bytes.
+/// Maximum ATR length per ISO/IEC 7816-3 section 8.1: TS, T0, the
+/// interface bytes, up to 15 historical bytes, and TCK together must not
+/// exceed 33 bytes.
 pub const ATR_MAX_LEN: usize = 33;
 
 /// The shortest well-formed ATR (ISO 7816-3 §8.1 minimum: TS + T0).

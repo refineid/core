@@ -5,17 +5,20 @@
 
 use core::fmt;
 
-/// ISO 7816-4 short-form command header length: CLA, INS, P1, P2.
+/// ISO/IEC 7816-4 section 5.1 command header length: CLA, INS, P1, P2.
 pub const APDU_HEADER_LEN: usize = 4;
 
-/// Length of the short-form Lc field.
+/// Length of the short-form Lc field (ISO/IEC 7816-4 section 5.1).
 pub(crate) const LC_LEN: usize = 1;
 
-/// Length of the short-form Le field.
+/// Length of the short-form Le field (ISO/IEC 7816-4 section 5.1).
 pub(crate) const LE_LEN: usize = 1;
 
-/// Maximum data-field length of a short-form command APDU.
+/// Maximum data-field length of a short-form command APDU
+/// (ISO/IEC 7816-4 section 5.1).
 pub const SHORT_APDU_DATA_MAX: usize = 255;
+
+const _SHORT_APDU_DATA_MAX_IS_U8_MAX: () = assert!(SHORT_APDU_DATA_MAX == u8::MAX as usize);
 
 /// Command class byte, per FINEID S1 v4.2 section 3 and ISO 7816-4
 /// section 5.4.
@@ -38,14 +41,18 @@ pub enum ApduClass {
 }
 
 impl ApduClass {
-    /// Class byte for [`ApduClass::Plain`].
+    /// Class byte for [`ApduClass::Plain`] (ISO/IEC 7816-4 section 5.4.1
+    /// table 2).
     const CLA_PLAIN: u8 = 0x00;
-    /// Class byte for [`ApduClass::SecureMessaging`].
+    /// Class byte for [`ApduClass::SecureMessaging`]: header authenticated
+    /// (ISO/IEC 7816-4 section 5.4.1 table 2).
     const CLA_SECURE_MESSAGING: u8 = 0x0C;
-    /// Class byte for [`ApduClass::ChainedFirst`].
+    /// Class byte for [`ApduClass::ChainedFirst`] (ISO/IEC 7816-4
+    /// section 5.4.1 table 2, FINEID S1 v4.2 section 3.6.2).
     const CLA_CHAINED_FIRST: u8 = 0x10;
     /// Class byte for [`ApduClass::ChainedSecureMessaging`]: combines
-    /// command chaining with secure messaging.
+    /// command chaining with secure messaging (ISO/IEC 7816-4 section 5.4.1
+    /// table 2).
     const CLA_CHAINED_SECURE_MESSAGING: u8 = Self::CLA_CHAINED_FIRST | Self::CLA_SECURE_MESSAGING;
 
     /// Wire byte for this class.
@@ -67,6 +74,22 @@ impl ApduClass {
             Self::Plain | Self::SecureMessaging => Self::SecureMessaging,
             Self::ChainedFirst | Self::ChainedSecureMessaging => Self::ChainedSecureMessaging,
         }
+    }
+
+    /// Promote this class byte into its ISO/IEC 7816-4 command-chaining
+    /// counterpart while preserving the secure-messaging bits.
+    #[must_use]
+    pub const fn with_chaining(self) -> Self {
+        match self {
+            Self::Plain | Self::ChainedFirst => Self::ChainedFirst,
+            Self::SecureMessaging | Self::ChainedSecureMessaging => Self::ChainedSecureMessaging,
+        }
+    }
+
+    /// Whether this class byte carries ISO/IEC 7816-4 secure messaging.
+    #[must_use]
+    pub const fn is_secure_messaging(self) -> bool {
+        matches!(self, Self::SecureMessaging | Self::ChainedSecureMessaging)
     }
 }
 
@@ -244,7 +267,7 @@ impl CommandApdu {
         while let Some(chunk) = chunks.next() {
             if chunks.peek().is_some() {
                 let chained = CommandHeader {
-                    class: ApduClass::ChainedFirst,
+                    class: header.class.with_chaining(),
                     ..header
                 };
                 commands.push(Self::case_3(chained, chunk)?);
@@ -260,13 +283,7 @@ impl CommandApdu {
         if data.is_empty() {
             return Err(CommandDataError::Empty);
         }
-        if data.len() > SHORT_APDU_DATA_MAX {
-            return Err(CommandDataError::TooLong { got: data.len() });
-        }
-        match u8::try_from(data.len()) {
-            Ok(lc) => Ok(lc),
-            Err(_) => Err(CommandDataError::TooLong { got: data.len() }),
-        }
+        u8::try_from(data.len()).map_err(|_| CommandDataError::TooLong { got: data.len() })
     }
 
     /// Wrap wire bytes produced by an in-crate typed builder. The builders

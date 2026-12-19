@@ -122,6 +122,9 @@ pub enum CcidProtocolDesync {
     StalledChain,
     /// Repeated 6Cxx wrong-Le status words encountered during chaining.
     RepeatedWrongLe,
+    /// Reader exceeded the bounded CCID chain fragment count or emitted too
+    /// many consecutive empty continuation fragments.
+    ChainFragmentLimitExceeded,
 }
 
 impl fmt::Display for CcidProtocolDesync {
@@ -146,6 +149,9 @@ impl fmt::Display for CcidProtocolDesync {
             }
             Self::ChainCompleteWhileOpen => {
                 write!(f, "Chain Complete received while chain open")
+            }
+            Self::ChainFragmentLimitExceeded => {
+                write!(f, "CCID response chain exceeded fragment limit")
             }
             Self::UnexpectedCommandContinuation => {
                 write!(f, "unexpected CCID command continuation request")

@@ -5,25 +5,17 @@
 
 use refineid_cms::container::{EcdsaP384, RsaPkcs1Sha256, Signature};
 use refineid_cms::x509::extract_rsa_public_key;
-use refineid_digest::{Sha1, Sha224, Sha256, Sha384, Sha512};
+use refineid_digest::{
+    SHA1_LEN, SHA224_LEN, SHA256_LEN, SHA384_LEN, SHA512_LEN, Sha1, Sha224, Sha256, Sha384, Sha512,
+};
 
 use crate::ck::{
-    CKR_DATA_INVALID, CKR_DATA_LEN_RANGE, CKR_DEVICE_ERROR, CKR_OK, CKR_SIGNATURE_INVALID,
-    CKR_SIGNATURE_LEN_RANGE, CkRv,
+    CKR_DATA_LEN_RANGE, CKR_DEVICE_ERROR, CKR_OK, CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE,
+    CkRv,
 };
-use crate::sign::Mechanism;
+use crate::sign::{Mechanism, parse_sha256_digest_info_strict_null};
 
 use super::objects::TokenObjects;
-
-/// ASN.1 `DigestInfo` prefix for SHA-256 (RFC 8017 s9.2 note 1):
-/// `SEQUENCE { SEQUENCE { OID 2.16.840.1.101.3.4.2.1, NULL },
-/// OCTET STRING (32) }` minus the hash bytes. `CKM_RSA_PKCS`
-/// callers pass `DigestInfo || hash` -- the same input shape the
-/// sign path takes to the card.
-const DIGEST_INFO_SHA256_PREFIX: [u8; 19] = [
-    0x30, 0x31, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
-    0x00, 0x04, 0x20,
-];
 
 impl TokenObjects {
     /// Software signature verification against the cached
@@ -51,14 +43,14 @@ impl TokenObjects {
         }
     }
 
-    /// `CKM_RSA_PKCS` software verify: strict `DigestInfo`
-    /// (SHA-256) input, PKCS#1 v1.5 padding check in lib-core.
+    /// `CKM_RSA_PKCS` software verify: requires the canonical RFC 8017
+    /// section 9.2 SHA-256 `DigestInfo` encoding (with explicit `NULL`
+    /// parameters) so `C_Verify` verifies the exact caller input rather
+    /// than collapsing absent- and NULL-parameter encodings.
     fn verify_rsa_pkcs(&self, data: &[u8], signature: &[u8]) -> CkRv {
-        let Some(hash) = data.strip_prefix(&DIGEST_INFO_SHA256_PREFIX) else {
-            return CKR_DATA_INVALID;
-        };
-        let Ok(digest) = <[u8; 32]>::try_from(hash) else {
-            return CKR_DATA_INVALID;
+        let digest = match parse_sha256_digest_info_strict_null(data) {
+            Ok(digest) => digest,
+            Err(rv) => return rv,
         };
         let Some(key) = extract_rsa_public_key(self.auth_cert().view().spki.as_der()) else {
             return CKR_DEVICE_ERROR;
@@ -79,15 +71,15 @@ impl TokenObjects {
             return CKR_DEVICE_ERROR;
         };
         let sig = Signature::<EcdsaP384>::new(signature.to_vec());
-        let outcome = if let Ok(digest) = <[u8; 20]>::try_from(data) {
+        let outcome = if let Ok(digest) = <[u8; SHA1_LEN]>::try_from(data) {
             point.verify_p384_sha1_raw(sig, Sha1::from_bytes(digest))
-        } else if let Ok(digest) = <[u8; 28]>::try_from(data) {
+        } else if let Ok(digest) = <[u8; SHA224_LEN]>::try_from(data) {
             point.verify_p384_sha224_raw(sig, Sha224::from_bytes(digest))
-        } else if let Ok(digest) = <[u8; 32]>::try_from(data) {
+        } else if let Ok(digest) = <[u8; SHA256_LEN]>::try_from(data) {
             point.verify_p384_sha256_raw(sig, Sha256::from_bytes(digest))
-        } else if let Ok(digest) = <[u8; 48]>::try_from(data) {
+        } else if let Ok(digest) = <[u8; SHA384_LEN]>::try_from(data) {
             point.verify_p384_sha384_raw(sig, Sha384::from_bytes(digest))
-        } else if let Ok(digest) = <[u8; 64]>::try_from(data) {
+        } else if let Ok(digest) = <[u8; SHA512_LEN]>::try_from(data) {
             point.verify_p384_sha512_raw(sig, Sha512::from_bytes(digest))
         } else {
             return CKR_DATA_LEN_RANGE;

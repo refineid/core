@@ -9,10 +9,11 @@
 
 use core::fmt;
 
-use refineid_apdu::{CardTransport, StatusWord};
+use refineid_apdu::{CardTransport, StatusWord, TransportOutcome};
 use refineid_cms::x509::extract_rsa_public_key;
 use refineid_pace::chip_auth::{CaOutcome, run_chip_authentication_brainpool_p384};
 use refineid_pace::{Can, PaceError, SmError, SmTransport, read_card_access, run_pace};
+use refineid_pkcs15::Pkcs15Error;
 
 use crate::aa::{AaOutcome, run_active_authentication};
 use crate::applet::select_emrtd_application;
@@ -27,14 +28,7 @@ use crate::sfi::{
     SFI_EF_DG1, SFI_EF_DG2, SFI_EF_DG7, SFI_EF_DG11, SFI_EF_DG12, SFI_EF_DG14, SFI_EF_DG15,
     SFI_EF_SOD, Sfi,
 };
-use crate::sod::{EfSod, LdsSecurityObject};
-
-const DG_NUM_7: u32 = 7;
-const DG_NUM_11: u32 = 11;
-const DG_NUM_12: u32 = 12;
-const DG_NUM_14: u32 = 14;
-const DG_NUM_15: u32 = 15;
-const SW_AUTHENTICATION_FAILED: u16 = 0x6300;
+use crate::sod::{DataGroupNumber, EfSod, LdsSecurityObject};
 
 /// Aggregate of personal data, security objects, and anti-cloning results read
 /// from an eMRTD application.
@@ -55,7 +49,7 @@ pub struct EmrtdPersonalData {
     /// Raw `EF.SOD` wire bytes, when provisioned.
     pub sod_der: Option<Vec<u8>>,
     /// Sorted ICAO data-group numbers listed by `EF.SOD`'s `LDSSecurityObject`.
-    pub data_groups: Vec<u32>,
+    pub data_groups: Vec<DataGroupNumber>,
     /// Raw `EF.DG14` wire bytes, when provisioned.
     pub dg14_der: Option<Vec<u8>>,
     /// Raw `EF.DG15` wire bytes, when provisioned.
@@ -137,20 +131,16 @@ pub fn read_personal_data<T: CardTransport>(
 where
     T::Error: fmt::Display,
 {
-    let card_access = read_card_access(&mut transport).map_err(|err| {
-        let msg = format!("{err}");
-        if msg.contains("CardReset") || msg.contains("card reset") {
-            PersonalDataError::CardReset
-        } else {
-            PersonalDataError::Pace(format!("EF.CardAccess: {msg}"))
-        }
+    let card_access = read_card_access(&mut transport).map_err(|err| match err {
+        PaceError::CardAccessRead(Pkcs15Error::Outcome(TransportOutcome::CardReset))
+        | PaceError::Outcome(TransportOutcome::CardReset) => PersonalDataError::CardReset,
+        other => PersonalDataError::Pace(format!("EF.CardAccess: {other}")),
     })?;
     let session = run_pace(&mut transport, &card_access, can).map_err(|err| match err {
-        PaceError::Status(_, StatusWord::Other(SW_AUTHENTICATION_FAILED))
-        | PaceError::AuthMismatch => PersonalDataError::BadCan,
-        PaceError::Outcome(refineid_apdu::TransportOutcome::CardReset) => {
-            PersonalDataError::CardReset
+        PaceError::Status(_, StatusWord::AuthenticationFailed) | PaceError::AuthMismatch => {
+            PersonalDataError::BadCan
         }
+        PaceError::Outcome(TransportOutcome::CardReset) => PersonalDataError::CardReset,
         other => PersonalDataError::Pace(format!("{other}")),
     })?;
     let mut sm = SmTransport::new(transport, session);
@@ -173,37 +163,37 @@ where
     // Read EF.SOD first so optional DGs are requested only when listed in the
     // SOD inventory (avoids non-provisioned reads that can desync card SM).
     let sod_der = read_optional_dg(&mut sm, SFI_EF_SOD)?;
-    let mut data_groups: Vec<u32> = sod_der
+    let mut data_groups: Vec<DataGroupNumber> = sod_der
         .as_deref()
         .and_then(|s| EfSod::parse(s).ok())
         .and_then(|sod| sod.econtent_der)
         .and_then(|lds| LdsSecurityObject::parse(lds).ok())
         .map(|lds| lds.data_group_hashes.iter().map(|(n, _)| *n).collect())
         .unwrap_or_default();
-    data_groups.sort_unstable();
+    data_groups.sort_unstable_by_key(|dg| dg.as_u8());
 
-    let dg7_der = if data_groups.contains(&DG_NUM_7) {
+    let dg7_der = if data_groups.contains(&DataGroupNumber::Dg7) {
         read_optional_dg(&mut sm, SFI_EF_DG7)?
     } else {
         None
     };
     let signature_image = dg7_der.as_deref().and_then(DocumentImage::extract);
 
-    let dg11_der = if data_groups.contains(&DG_NUM_11) {
+    let dg11_der = if data_groups.contains(&DataGroupNumber::Dg11) {
         read_optional_dg(&mut sm, SFI_EF_DG11)?
     } else {
         None
     };
     let additional_personal = dg11_der.as_deref().and_then(|d| parse_dg11(d).ok());
 
-    let dg12_der = if data_groups.contains(&DG_NUM_12) {
+    let dg12_der = if data_groups.contains(&DataGroupNumber::Dg12) {
         read_optional_dg(&mut sm, SFI_EF_DG12)?
     } else {
         None
     };
     let additional_document = dg12_der.as_deref().and_then(|d| parse_dg12(d).ok());
 
-    let dg14_der = if data_groups.contains(&DG_NUM_14) {
+    let dg14_der = if data_groups.contains(&DataGroupNumber::Dg14) {
         read_optional_dg(&mut sm, SFI_EF_DG14)?
     } else {
         None
@@ -219,12 +209,12 @@ where
             proto_oid.as_bytes(),
             proto_label,
             &q_picc,
-            SFI_EF_DG1.raw(),
+            SFI_EF_DG1.value(),
         )
         .ok()
     });
 
-    let dg15_der = if data_groups.contains(&DG_NUM_15) {
+    let dg15_der = if data_groups.contains(&DataGroupNumber::Dg15) {
         read_optional_dg(&mut sm, SFI_EF_DG15)?
     } else {
         None

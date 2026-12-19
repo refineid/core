@@ -4,13 +4,13 @@
 use super::{
     DateTime, DigestAlgorithm, EXTRA_OBJECT, FIRST_OBJECT, FIXTURE_CAPACITY, FLATE_LEVEL, FREE,
     HIGH_SIZE, IN_USE, LOW_SIZE, PAGE_GENERATION, PAGE_OBJECTS, PdfDocument, PdfIndex,
-    PdfObjectReference, PdfReadError, Revision, Row, SIGNING_TIME_UTC, SYNTHETIC_CERTIFICATE,
-    SYNTHETIC_CRL, SYNTHETIC_OCSP_RESPONSE, SYNTHETIC_SIGNED_DATA, SYNTHETIC_TIMESTAMP_TOKEN,
-    SignatureKind, SubFilter, XREF_TYPE_COMPRESSED, XREF_TYPE_DIRECT, ZERO,
-    append_validation_store, classic_pdf, closed_by, direct_rows, entry_line, exactly, find_first,
-    find_last, free_head_line, object_stream, object_stream_pdf, objects_prefix, only_signature,
-    page_objects, prepare_document_timestamp, read, reflagged, replaced, sequence, signed,
-    stream_pdf, xref_stream,
+    PdfObjectReference, PdfReadError, Revision, Row, SIGNING_TIME_ENTRY, SIGNING_TIME_UTC,
+    SYNTHETIC_CERTIFICATE, SYNTHETIC_CRL, SYNTHETIC_OCSP_RESPONSE, SYNTHETIC_SIGNED_DATA,
+    SYNTHETIC_TIMESTAMP_TOKEN, SignatureKind, SignatureMetadata, SubFilter, XREF_TYPE_COMPRESSED,
+    XREF_TYPE_DIRECT, ZERO, append_validation_store, classic_pdf, closed_by, direct_rows,
+    entry_line, exactly, find_first, find_last, free_head_line, object_stream, object_stream_pdf,
+    objects_prefix, only_signature, page_objects, prepare, prepare_document_timestamp, read,
+    reflagged, replaced, sequence, signed, stream_pdf, xref_stream,
 };
 
 #[test]
@@ -104,11 +104,67 @@ fn signatures_come_back_in_revision_order() {
         format!("/Size {EXTRA_OBJECT} ").as_bytes(),
         format!("/Size {HIGH_SIZE} ").as_bytes(),
     );
-    let (mut once, _digest) = signed(&base);
-    let size_at = find_last(&once, b"/Size ").expect("the update has a trailer") + b"/Size ".len();
+    let (once, _digest) = signed(&base);
+    // An understated trailer `/Size` below existing objects must be refused by `prepare`.
+    let mut forged_low = once.clone();
+    let size_at =
+        find_last(&forged_low, b"/Size ").expect("the update has a trailer") + b"/Size ".len();
     let low = LOW_SIZE.to_string();
-    once[size_at..size_at + low.len()].copy_from_slice(low.as_bytes());
-    let (twice, _digest) = signed(&once);
+    forged_low[size_at..size_at + low.len()].copy_from_slice(low.as_bytes());
+    let metadata = SignatureMetadata {
+        signing_time: Some(SIGNING_TIME_ENTRY.to_owned()),
+        ..SignatureMetadata::default()
+    };
+    assert_eq!(
+        prepare(&forged_low, &metadata, FIXTURE_CAPACITY).err(),
+        Some(crate::pades::PdfError::MissingTrailer),
+        "understated /Size must be refused before allocating object numbers"
+    );
+
+    // Sign cleanly with honest `/Size`, then renumber the second update's objects
+    // (`HIGH_SIZE + 2` -> `LOW_SIZE`, `HIGH_SIZE + 3` -> `LOW_SIZE + 1`) while
+    // keeping `/Size` valid so revision order is tested independently of object
+    // numbers.
+    /// Objects added by one signature without a visible appearance (sig + field).
+    const OBJECTS_PER_SIGNATURE: usize = 2;
+    let (mut twice, _digest) = signed(&once);
+    let second_sig_old = HIGH_SIZE + OBJECTS_PER_SIGNATURE;
+    let second_field_old = second_sig_old + FIRST_OBJECT;
+    let second_sig_new = LOW_SIZE;
+    let second_field_new = LOW_SIZE + FIRST_OBJECT;
+    let tail_text = core::str::from_utf8(&twice[once.len()..]).expect("ASCII PDF update");
+    let rewritten = tail_text
+        .replace(
+            &format!("{second_sig_old} 0 obj"),
+            &format!("{second_sig_new} 0 obj"),
+        )
+        .replace(
+            &format!("{second_field_old} 0 obj"),
+            &format!("{second_field_new} 0 obj"),
+        )
+        .replace(
+            &format!("{second_sig_old} 0 R"),
+            &format!("{second_sig_new} 0 R"),
+        )
+        .replace(
+            &format!("{second_field_old} 0 R"),
+            &format!("{second_field_new} 0 R"),
+        )
+        .replace(
+            &format!("\n{second_sig_old} 1\n"),
+            &format!("\n{second_sig_new} 1\n"),
+        )
+        .replace(
+            &format!("\n{second_field_old} 1\n"),
+            &format!("\n{second_field_new} 1\n"),
+        )
+        .replace(
+            &format!("Signature{second_sig_old}"),
+            &format!("Signature{second_sig_new}"),
+        );
+    twice.truncate(once.len());
+    twice.extend_from_slice(rewritten.as_bytes());
+
     let mut document = PdfDocument::parse(&twice).expect("the twice-signed PDF parses");
     let verified: std::collections::HashSet<u32> = document
         .signatures()

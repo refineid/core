@@ -16,6 +16,18 @@ use crate::pin_lengths::CardPinLengths;
 use crate::retry_risk::{FlooredCredential, check_retry_floor};
 use crate::verify::{AuthError, PinSlot, PinStatus, VerifyOutcome, verify_digits};
 
+/// Unforgeable witness minted exclusively by [`Pin2PaceChannelOps`] after
+/// receiving a card answer to an actual PIN 2 `VERIFY` command, preventing
+/// external callers from raising the tracked PIN 2 retry counter without a
+/// card exchange.
+pub struct Pin2VerifyWitness(());
+
+impl Pin2VerifyWitness {
+    const fn mint() -> Self {
+        Self(())
+    }
+}
+
 /// A secure channel PACE opened with PIN 2.
 ///
 /// Implemented by `refineid-pace` for the channel only a handshake with a
@@ -29,8 +41,9 @@ pub trait Pin2PaceChannel: CardTransport + sealed::Sealed {
     fn pin2_counter(&self) -> PinStatus;
 
     /// Settle the record by the card's answer to a PIN 2 VERIFY on this
-    /// channel; see [`counter_after_verify`].
-    fn settle_pin2_counter(&mut self, answer: VerifyOutcome);
+    /// channel; see [`counter_after_verify`]. Requires a
+    /// [`Pin2VerifyWitness`] minted after a card exchange.
+    fn settle_pin2_counter(&mut self, answer: VerifyOutcome, _witness: Pin2VerifyWitness);
 
     /// Lower the record by the card's answer to a PIN 2 change on this
     /// channel; see [`lowered_counter`]. An accepted change leaves the
@@ -100,7 +113,7 @@ pub trait Pin2PaceChannelOps: Pin2PaceChannel + Sized {
                 return Err(error);
             }
         };
-        self.settle_pin2_counter(outcome);
+        self.settle_pin2_counter(outcome, Pin2VerifyWitness::mint());
         Ok(outcome)
     }
 

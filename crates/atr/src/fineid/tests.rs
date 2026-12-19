@@ -83,20 +83,42 @@ fn classify_rejects_non_fineid_markers() {
 
 #[test]
 fn ats_rejects_empty() {
-    assert_eq!(Ats::new([]), Err(AtsError::Empty));
+    assert_eq!(Ats::new(&[]), Err(AtsError::Empty));
 }
 
 #[test]
 fn ats_rejects_too_long() {
     let overlong = ATS_MAX_LEN + 1;
     let v = vec![0_u8; overlong];
-    assert_eq!(Ats::new(v), Err(AtsError::TooLong { got: overlong }));
+    assert_eq!(Ats::new(&v), Err(AtsError::TooLong { got: overlong }));
+}
+
+#[test]
+fn ats_rejects_mismatched_tl_and_pcsc_contactless_atr() {
+    const DECLARED_LEN: u8 = 4;
+    const SHORT_BODY: &[u8] = &[DECLARED_LEN, b'A'];
+    assert_eq!(
+        Ats::new(SHORT_BODY),
+        Err(AtsError::LengthMismatch {
+            declared: DECLARED_LEN,
+            got: SHORT_BODY.len(),
+        })
+    );
+    assert!(matches!(
+        Ats::new(super::tables::IDEMIA_COSMO_X_CONTACTLESS_NOTE_BYTES),
+        Err(AtsError::LengthMismatch { .. })
+    ));
+    assert!(
+        Atr::new(super::tables::IDEMIA_COSMO_X_CONTACTLESS_NOTE_BYTES).is_err(),
+        "DVV Cosmo X contactless entry has inconsistent T0/TCK and must not pass Atr::new"
+    );
 }
 
 #[test]
 fn every_known_thales_multiapp_v5_atr_classifies() {
-    for bytes in FineidCardModel::ThalesMultiAppV5_0.contact_atr_byte_sets() {
-        let atr = Atr::new(*bytes).expect("known Thales v5.0 ATR parses");
+    let atrs = FineidCardModel::ThalesMultiAppV5_0.contact_atrs();
+    assert_eq!(atrs.len(), super::THALES_MULTIAPP_V5_0_CONTACT_ATRS.len());
+    for atr in atrs {
         assert_eq!(
             FineidCardModel::from_atr(&atr).expect("known Thales v5.0 ATR classifies"),
             FineidCardModel::ThalesMultiAppV5_0,
@@ -107,8 +129,9 @@ fn every_known_thales_multiapp_v5_atr_classifies() {
 
 #[test]
 fn dvv_gemalto_multiapp_v4_2_atr_classifies() {
-    for bytes in FineidCardModel::GemaltoMultiAppV4_2.contact_atr_byte_sets() {
-        let atr = Atr::new(*bytes).expect("known Gemalto v4.2 ATR parses");
+    let atrs = FineidCardModel::GemaltoMultiAppV4_2.contact_atrs();
+    assert_eq!(atrs.len(), super::GEMALTO_MULTIAPP_V4_2_CONTACT_ATRS.len());
+    for atr in atrs {
         assert_eq!(
             FineidCardModel::from_atr(&atr).expect("known Gemalto v4.2 ATR classifies"),
             FineidCardModel::GemaltoMultiAppV4_2
@@ -118,8 +141,9 @@ fn dvv_gemalto_multiapp_v4_2_atr_classifies() {
 
 #[test]
 fn idemia_cosmo_x_atr_classifies() {
-    for bytes in FineidCardModel::IdemiaCosmoX.contact_atr_byte_sets() {
-        let atr = Atr::new(*bytes).expect("Idemia Cosmo X ATR parses");
+    let atrs = FineidCardModel::IdemiaCosmoX.contact_atrs();
+    assert_eq!(atrs.len(), super::IDEMIA_COSMO_X_CONTACT_ATRS.len());
+    for atr in atrs {
         assert_eq!(
             FineidCardModel::from_atr(&atr).expect("Idemia Cosmo X ATR classifies"),
             FineidCardModel::IdemiaCosmoX
@@ -190,16 +214,18 @@ fn all_known_lists_every_model() {
 #[test]
 fn dvv_contact_atrs_and_contactless_atss_are_in_spec_bounds() {
     for &m in FineidCardModel::all_known() {
-        for bytes in m.contact_atr_byte_sets() {
-            let n = bytes.len();
+        for atr in m.contact_atrs() {
+            let n = atr.to_wire_bytes().len();
             assert!(
                 (ATR_MIN_LEN..=ATR_MAX_LEN).contains(&n),
                 "{m:?} ATR length {n} out of ISO 7816-3 window"
             );
         }
-        for bytes in m.contactless_ats_byte_sets() {
-            let ats = Ats::new(*bytes).expect("recorded ATS is within ISO 14443-4 bounds");
-            assert_eq!(ats.as_bytes(), *bytes);
-        }
+        let expected_atss = match m {
+            FineidCardModel::ThalesMultiAppV5_0 => super::THALES_MULTIAPP_V5_0_CONTACTLESS_ATSS,
+            FineidCardModel::GemaltoMultiAppV4_2 => super::GEMALTO_MULTIAPP_V4_2_CONTACTLESS_ATSS,
+            FineidCardModel::IdemiaCosmoX => &[],
+        };
+        assert_eq!(m.contactless_atss().len(), expected_atss.len());
     }
 }

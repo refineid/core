@@ -9,7 +9,7 @@
 //! drives a card session; tests supply canned material so the whole
 //! protocol surface is exercised without hardware.
 
-use refineid_digest::HashAlg;
+use refineid_digest::{HashAlg, SHA256_LEN};
 
 use crate::purpose::{KeyAlgorithm, SignPurpose};
 use crate::values;
@@ -56,6 +56,11 @@ pub struct SignRequest {
     /// The document or payload digest for user consent when signing CMS/PAdES,
     /// or `None` when the card signs raw data or challenges directly.
     pub consent_digest: Option<Vec<u8>>,
+    /// SHA-256 fingerprint of the leaf certificate agreed during `begin`,
+    /// when this sign belongs to a transaction. Backends must verify this
+    /// identity atomically with the signing operation so a swapped card
+    /// cannot sign under a different key.
+    pub expected_leaf_cert_sha256: Option<[u8; SHA256_LEN]>,
 }
 
 impl SignRequest {
@@ -65,7 +70,7 @@ impl SignRequest {
     pub fn effective_digest(&self) -> Vec<u8> {
         self.consent_digest
             .clone()
-            .unwrap_or_else(|| self.hash.digest(&self.data))
+            .unwrap_or_else(|| self.hash.digest(&self.data).as_bytes().to_vec())
     }
 }
 

@@ -264,9 +264,9 @@ impl World {
     }
 }
 
-/// The anchors `lists` yield.
-pub(super) fn listed_anchors(lists: &TrustedLists) -> TrustAnchors {
-    TrustAnchors::from_trusted_lists(lists)
+/// The anchors `lists` yield at `at`.
+pub(super) fn listed_anchors_at(lists: &TrustedLists, at: DateTime) -> TrustAnchors {
+    TrustAnchors::from_trusted_lists_at(lists, at)
 }
 
 /// The signed national list with `edit` applied to its text.

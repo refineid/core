@@ -107,7 +107,7 @@ impl Request {
         };
         if method.is_empty()
             || target.is_empty()
-            || !version.starts_with("HTTP/1.")
+            || !matches!(version, "HTTP/1.0" | "HTTP/1.1")
             || !is_valid_field_name(method)
             || has_control(target, false)
         {
@@ -211,20 +211,25 @@ pub fn assemble(buffer: &[u8]) -> Assembly {
         }
         return Assembly::NeedMoreData;
     };
-    let Some(request) = Request::parse(&buffer[..boundary]) else {
+    let Some((head_bytes, after_head)) = buffer.split_at_checked(boundary) else {
+        return Assembly::Invalid;
+    };
+    let Some(request) = Request::parse(head_bytes) else {
         return Assembly::Invalid;
     };
     if request.body_length > values::HTTP_BODY_MAXIMUM_LENGTH {
         return Assembly::Invalid;
     }
-    let body = &buffer[boundary + HEAD_SEPARATOR.len()..];
+    let Some(body) = after_head.strip_prefix(HEAD_SEPARATOR) else {
+        return Assembly::Invalid;
+    };
     let body_length = request.body_length;
-    if body.len() < body_length {
+    let Some((complete_body, _)) = body.split_at_checked(body_length) else {
         return Assembly::NeedMoreData;
-    }
+    };
     Assembly::Complete(Exchange {
         request,
-        body: body[..body_length].to_vec(),
+        body: complete_body.to_vec(),
     })
 }
 
@@ -294,6 +299,9 @@ pub fn preflight(origin: Option<&str>) -> Vec<u8> {
     build(values::HTTP_OK, &cors_headers(origin), &[])
 }
 
+/// CORS preflight cache lifetime advertised in `Access-Control-Max-Age` (one hour, in seconds; Fetch Standard).
+const CORS_PREFLIGHT_MAX_AGE_SECONDS: &str = "3600";
+
 /// The CORS headers every response carries.
 ///
 /// The specification requires the Access-Control-Allow-Origin header
@@ -318,8 +326,6 @@ fn cors_headers(origin: Option<&str>) -> Vec<(String, String)> {
         "Access-Control-Allow-Headers".to_owned(),
         "Accept, Content-Type".to_owned(),
     ));
-    /// CORS preflight cache lifetime advertised in `Access-Control-Max-Age` (one hour, in seconds).
-    const CORS_PREFLIGHT_MAX_AGE_SECONDS: &str = "3600";
     headers.push((
         "Access-Control-Max-Age".to_owned(),
         CORS_PREFLIGHT_MAX_AGE_SECONDS.to_owned(),

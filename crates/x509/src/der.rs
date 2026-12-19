@@ -4,17 +4,19 @@
 //! Typed DER encoding and structural decoding helpers built on [`refineid_ber`].
 
 use const_oid::ObjectIdentifier;
-use refineid_ber::{BerTag, BerTlv, BerTlvAny, BitString, Integer, Oid, Sequence};
+use refineid_ber::{BerError, BerTag, BerTlv, BerTlvAny, BitString, Integer, Oid, Sequence};
 
 use crate::X509Error;
 
-/// ASN.1 universal `NULL` tag (X.690): the `rsaEncryption` parameters value.
+/// ASN.1 universal `NULL` tag (ITU-T X.680 table 1, X.690 section 8.8):
+/// the `rsaEncryption` parameters value.
 pub(crate) struct NullTag;
 impl BerTag for NullTag {
     const TAG: u16 = 0x05;
 }
 
-/// ASN.1 context-specific `[0]` constructed tag: the explicit TBS version wrapper.
+/// ASN.1 context-specific `[0]` constructed tag: the explicit TBS version
+/// wrapper (RFC 5280 section 4.1.2.1, ITU-T X.690 section 8.1.2.2).
 pub(crate) struct ExplicitVersionTag;
 impl BerTag for ExplicitVersionTag {
     const TAG: u16 = 0xA0;
@@ -22,8 +24,12 @@ impl BerTag for ExplicitVersionTag {
 
 /// The high bit of a DER INTEGER's leading byte: set, it would read as a
 /// sign, so the canonical encoding pads a positive integer with one zero
-/// byte (X.690 section 8.3).
+/// byte (ITU-T X.690 section 8.3.2).
 const INTEGER_HIGH_BIT: u8 = 0x80;
+/// Largest legal unused-bits count in a DER `BIT STRING` (ITU-T X.690
+/// section 8.6.2.2).
+#[cfg(test)]
+const MAX_UNUSED_BITS: u8 = 7;
 
 /// Leading unused-bits count octet opening an ASN.1 DER `BIT STRING`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +42,7 @@ impl UnusedBits {
     /// Construct a custom unused-bits count (used in malformed-input tests).
     #[cfg(test)]
     pub(crate) const fn new(bits: u8) -> Self {
+        assert!(bits <= MAX_UNUSED_BITS);
         Self(bits)
     }
 
@@ -129,6 +136,7 @@ impl DerElement {
 pub(crate) fn positive_integer_magnitude(integer_value: &[u8]) -> Result<&[u8], X509Error> {
     match integer_value {
         [] => Err(X509Error::InvalidKey("empty RSA integer")),
+        [0] => Err(X509Error::InvalidKey("zero RSA integer")),
         [0, rest @ ..]
             if rest
                 .first()
@@ -146,12 +154,11 @@ pub(crate) fn positive_integer_magnitude(integer_value: &[u8]) -> Result<&[u8], 
 
 /// Parse `bytes` as a single typed definite-length TLV consuming all of `bytes`.
 pub(crate) fn parse_exact_typed<T: BerTag>(bytes: &[u8]) -> Result<BerTlv<'_, T>, X509Error> {
-    let tlv = BerTlvAny::parse(bytes).map_err(X509Error::Ber)?;
-    if tlv.size() != bytes.len() {
-        return Err(X509Error::Malformed("trailing bytes after value"));
-    }
-    tlv.expect::<T>()
-        .map_err(|_mismatch| X509Error::Malformed("unexpected tag"))
+    BerTlv::<T>::parse_exact(bytes).map_err(|error| match error {
+        BerError::TrailingBytes => X509Error::Malformed("trailing bytes after value"),
+        BerError::UnexpectedTag { .. } => X509Error::Malformed("unexpected tag"),
+        other => X509Error::Ber(other),
+    })
 }
 
 /// Require a constructed value to hold exactly `count` children and nothing

@@ -21,7 +21,7 @@ use super::pairing_types::{
     CodeConfirmed, PairingCandidateSource, PairingConnection, PairingError, PairingSearchError,
     StepTwoAnswer,
 };
-use super::{PhaseDeadline, Requester, current_time_ms};
+use super::{PhaseDeadline, Requester};
 
 /// The wait of a Custodian that refused `CPace` step 1 and then served its
 /// offer again: it counts as busy with no wait (section 4.2, "Busy Refusal"
@@ -108,7 +108,7 @@ impl<Store: PairingStore> Requester<Store> {
                         Ok(StepTwoAnswer::Confirmed(confirmed)) => {
                             let _ = candidates.accepted();
                             return self
-                                .finish_pairing(offer, &confirmed, transport, confirm)
+                                .finish_pairing(offer, confirmed, transport, confirm)
                                 .map(|pair_id| (pair_id, endpoint))
                                 .map_err(PairingSearchError::Ceremony);
                         }
@@ -207,7 +207,7 @@ impl<Store: PairingStore> Requester<Store> {
     fn finish_pairing<Transport: FrameTransport>(
         &mut self,
         offer: PairingOffer,
-        confirmed: &CodeConfirmed,
+        confirmed: CodeConfirmed,
         mut transport: Transport,
         confirm: impl FnOnce(&PeerIntroduction, &[ProfileName]) -> Option<Vec<ProfileName>>,
     ) -> Result<PairId, PairingError> {
@@ -231,17 +231,22 @@ impl<Store: PairingStore> Requester<Store> {
     /// confirmation channel once the handshake finishes within `deadline`.
     fn run_pairing_noise<Transport: FrameTransport>(
         offer: PairingOffer,
-        confirmed: &CodeConfirmed,
+        confirmed: CodeConfirmed,
         transport: &mut Transport,
         deadline: PhaseDeadline,
     ) -> Result<refineid_rapp::PairingConfirmation, PairingError> {
         let local_keys = generate_pair_key_material().map_err(|_| PairingError::KeyGeneration)?;
+        let CodeConfirmed {
+            candidate_id,
+            pairing_secret,
+            ..
+        } = confirmed;
         let mut handshake = match PairingHandshake::begin(
             EndpointRole::Requester,
             offer,
-            &confirmed.candidate_id,
+            &candidate_id,
             local_keys,
-            &confirmed.pairing_secret,
+            &pairing_secret,
         ) {
             Ok(h) => h,
             Err(fail) => {
@@ -290,7 +295,7 @@ impl<Store: PairingStore> Requester<Store> {
     fn complete_pairing<Transport: FrameTransport>(
         &mut self,
         offer: PairingOffer,
-        confirmed: &CodeConfirmed,
+        confirmed: CodeConfirmed,
         requested_profiles: &[ProfileName],
         mut transport: Transport,
         handshake_deadline: PhaseDeadline,
@@ -314,7 +319,7 @@ impl<Store: PairingStore> Requester<Store> {
         confirmation_deadline.check()?;
         let peer_hello_frame =
             BinaryFrame::reconstruct(peer_hello_bytes).map_err(|_| PairingError::Channel)?;
-        let now_ms = current_time_ms();
+        let now_ms = crate::clock::unix_time_ms();
         let peer_hello = confirmation
             .receive_hello(&peer_hello_frame, now_ms)
             .map_err(|err| match err {
@@ -411,7 +416,7 @@ impl<Store: PairingStore> Requester<Store> {
         let peer_stored_frame =
             BinaryFrame::reconstruct(peer_stored_bytes).map_err(|_| PairingError::Channel)?;
         storage
-            .receive_stored(&peer_stored_frame, current_time_ms())
+            .receive_stored(&peer_stored_frame, crate::clock::unix_time_ms())
             .map_err(|err| match err {
                 refineid_rapp::PairingError::PairIdMismatch => PairingError::ProtocolViolation,
                 _ => PairingError::Channel,

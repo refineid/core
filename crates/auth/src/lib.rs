@@ -47,9 +47,8 @@ pub use pin_lengths::{
 };
 pub use refineid_pkcs15::PasswordLengthRange;
 pub use retry_risk::{
-    FlooredCredential, PinRetryRisk, RetryFloorRefusal, check_last_tries,
-    check_last_tries_with_scheme, check_retry_floor, check_retry_floor_with_scheme,
-    pin1_status_permits_reusable_cache,
+    FlooredCredential, PinRetryRisk, RetryFloorRefusal, check_retry_floor,
+    check_retry_floor_with_scheme, pin1_status_permits_reusable_cache,
 };
 pub use verify::{
     AodPinParametersError, AuthError, CardPinParameters, MAX_PADDED_PIN_BLOCK_LENGTH,

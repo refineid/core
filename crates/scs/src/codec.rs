@@ -406,14 +406,27 @@ pub(crate) fn p256_spki_key(spki_der: &[u8]) -> Result<p256::PublicKey, ()> {
     if curve.is_none() {
         return Err(());
     }
-    let point = spki
-        .subject_public_key
-        .as_bytes()
-        .filter(|point| point.len() == UNCOMPRESSED_POINT_LENGTH && point[0] == UNCOMPRESSED_TAG);
+    let point = spki.subject_public_key.as_bytes().filter(|point| {
+        point.len() == UNCOMPRESSED_POINT_LENGTH
+            && matches!(point, [tag, ..] if *tag == UNCOMPRESSED_TAG)
+    });
     let Some(point) = point else {
         return Err(());
     };
     p256::PublicKey::from_sec1_bytes(point).map_err(|_| ())
+}
+
+/// Convert the card's raw signature to the SCS response form: ECDSA as
+/// X9.62 DER, RSA as returned (DVV SCS v1.3 sec.2.6.1).
+pub(crate) fn ecdsa_adjust(
+    raw: Vec<u8>,
+    key_algorithm: crate::purpose::KeyAlgorithm,
+) -> Result<Vec<u8>, TransactionError> {
+    if key_algorithm != crate::purpose::KeyAlgorithm::Ecdsa {
+        return Ok(raw);
+    }
+    ecdsa_signature_der(&raw)
+        .map_err(|()| TransactionError::internal_error("encode ECDSA signature"))
 }
 
 #[cfg(test)]

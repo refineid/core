@@ -158,12 +158,14 @@ impl PairingRecord {
     pub fn rename_peer(
         &mut self,
         name: &DisplayName,
-        write: impl FnOnce(&[u8]) -> Result<(), StoreError>,
+        write: impl FnOnce(&zeroize::Zeroizing<Vec<u8>>) -> Result<(), StoreError>,
     ) -> Result<bool, RecordStoreError<StoreError>> {
         let Self { pairing, platform } = self;
         pairing.record_peer_display_name(name, |encoded| {
-            let blob = frame_pairing_record(encoded.as_bytes(), platform)
-                .map_err(|_| StoreError::WriteRefused)?;
+            let blob = zeroize::Zeroizing::new(
+                frame_pairing_record(encoded.as_bytes(), platform)
+                    .map_err(|_| StoreError::WriteRefused)?,
+            );
             write(&blob)
         })
     }

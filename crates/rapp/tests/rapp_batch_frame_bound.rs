@@ -113,7 +113,9 @@ fn admitted(count: usize, key_profile: CardKeyProfile) -> bool {
 /// The smallest batch of `key_profile` the admission check refuses.
 fn first_refused_count(key_profile: CardKeyProfile) -> usize {
     let mut low = 1;
-    let mut high = MAX_FRAME_PLAINTEXT;
+    // Every signature in the completed result carries `signature_size()` raw bytes,
+    // so `MAX_FRAME_PLAINTEXT / signature_size() + 1` strictly exceeds one frame.
+    let mut high = MAX_FRAME_PLAINTEXT / key_profile.signature_size() + 1;
     assert!(admitted(low, key_profile));
     assert!(!admitted(high, key_profile));
     while high - low > 1 {

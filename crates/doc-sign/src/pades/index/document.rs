@@ -128,6 +128,15 @@ impl<'a> PdfIndex<'a> {
         &self.trailer
     }
 
+    /// Smallest object number strictly greater than every entry recorded in
+    /// the cross-reference index, or `None` if adding one would overflow `u32`.
+    pub(crate) fn min_next_object_number(&self) -> Option<u32> {
+        match self.objects.keys().copied().max() {
+            Some(max) => max.checked_add(1),
+            None => Some(1),
+        }
+    }
+
     /// The offset the last `startxref` names.
     pub(crate) const fn start_xref(&self) -> usize {
         self.start_xref

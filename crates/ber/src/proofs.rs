@@ -134,7 +134,8 @@ fn two_octet_tag_encodes_and_decodes() {
         let encoded = tlv2(tag, value);
         let [leading, continuation] = tag.to_be_bytes();
         let well_formed = leading & MULTI_BYTE_TAG_MASK == MULTI_BYTE_TAG_MASK
-            && continuation & TAG_MORE_OCTETS == 0;
+            && continuation & TAG_MORE_OCTETS == 0
+            && continuation != 0;
         assert!(encoded.is_ok() == well_formed);
         if let Ok(encoded) = encoded {
             let decoded = BerTlvAny::parse(&encoded);

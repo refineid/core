@@ -13,6 +13,9 @@ use crate::{NIBBLE_BITS, NIBBLE_MASK};
 /// format (ISO 7816-4 §8.1); every FINEID card uses this.
 pub(crate) const CATEGORY_COMPACT_TLV: u8 = 0x80;
 
+/// Length of the historical-bytes category indicator (ISO/IEC 7816-4 section 8.1).
+const CATEGORY_INDICATOR_LEN: usize = 1;
+
 /// Historical bytes per ISO 7816-4 §8 (the trailing K bytes of
 /// the ATR).
 ///
@@ -88,7 +91,7 @@ impl HistoricalBytes {
             return Ok(Vec::new());
         }
         let mut out = Vec::new();
-        let mut idx = 1; // skip the category indicator byte
+        let mut idx = CATEGORY_INDICATOR_LEN;
         while idx < self.bytes.len() {
             let entry_offset = idx;
             let Some(&header) = self.bytes.get(idx) else {
@@ -219,16 +222,15 @@ impl CompactTlv {
             CTLV_TAG_ISSUER_ID => HistoricalDataObject::IssuerIdNumber(self.value.clone()),
             CTLV_TAG_CARD_SERVICE => self.single_byte().map_or_else(
                 || self.proprietary(),
-                |b| HistoricalDataObject::CardServiceData(CardServiceData(b)),
+                |b| HistoricalDataObject::CardServiceData(CardServiceData::from_byte(b)),
             ),
             CTLV_TAG_INITIAL_ACCESS => HistoricalDataObject::InitialAccessData(self.value.clone()),
             CTLV_TAG_CARD_ISSUER => HistoricalDataObject::CardIssuerData(self.value.clone()),
             CTLV_TAG_PRE_ISSUING => HistoricalDataObject::PreIssuingData(self.value.clone()),
-            CTLV_TAG_CARD_CAPABILITIES => {
-                HistoricalDataObject::CardCapabilities(CardCapabilities {
-                    bytes: self.value.clone(),
-                })
-            }
+            CTLV_TAG_CARD_CAPABILITIES => CardCapabilities::new(self.value.clone()).map_or_else(
+                || self.proprietary(),
+                HistoricalDataObject::CardCapabilities,
+            ),
             CTLV_TAG_STATUS => self
                 .status_indicator()
                 .map_or_else(|| self.proprietary(), HistoricalDataObject::StatusIndicator),

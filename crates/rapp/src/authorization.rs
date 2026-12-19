@@ -40,17 +40,45 @@ impl UserApproval {
 /// It carries no CAN, PIN, PUK, or raw APDU. The custodian obtains required
 /// credentials locally and the platform card adapter maps this semantic
 /// operation to the reviewed card protocol implementation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct AuthorizedCardCommand {
     /// Exact semantic operation approved by the holder.
-    pub operation: CardOperation,
+    operation: CardOperation,
+}
+
+impl AuthorizedCardCommand {
+    /// Borrow the approved semantic operation.
+    #[must_use]
+    pub const fn operation(&self) -> &CardOperation {
+        &self.operation
+    }
+
+    /// Consume the command into its approved semantic operation.
+    #[must_use]
+    pub fn into_operation(self) -> CardOperation {
+        self.operation
+    }
 }
 
 /// Registered read that commands no private key and no PIN.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct AuthorizedSafeRead {
     /// Exact semantic read.
-    pub operation: CardOperation,
+    operation: CardOperation,
+}
+
+impl AuthorizedSafeRead {
+    /// Borrow the authorized safe-read operation.
+    #[must_use]
+    pub const fn operation(&self) -> &CardOperation {
+        &self.operation
+    }
+
+    /// Consume the read token into its operation.
+    #[must_use]
+    pub fn into_operation(self) -> CardOperation {
+        self.operation
+    }
 }
 
 /// The one command an approval gives. It is not clonable and executing it

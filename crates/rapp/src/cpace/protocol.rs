@@ -1,7 +1,21 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use core::fmt;
+
+use curve25519_dalek::{
+    ristretto::{CompressedRistretto, RistrettoPoint},
+    scalar::Scalar,
+    traits::Identity,
+};
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+use super::{
+    BinaryFrame, CPACE_POINT_SIZE, CPACE_PSK_SIZE, CPACE_RANDOM_SIZE, CPACE_STEP2_MSG_SIZE,
+    CPACE_TAG_SIZE, CpaceError, OFFER_ID_SIZE, OfferId, PairingCode, PairingSecret,
+    calculate_generator_kc2, calculate_isk, calculate_transcript_hash_v2, derive_kc2_keys,
+    sample_scalar_wide, verify_tag_constant_time,
+};
 
 /// Ephemeral state for the CPace KC2 Initiator (Requester) after Step 1.
 #[derive(Zeroize, ZeroizeOnDrop)]
@@ -267,11 +281,15 @@ impl CpaceKc2Responder {
 }
 
 /// Ephemeral state for the CPace KC2 Responder (Custodian) awaiting Initiator's Step 3 ($T_A$).
-#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct CpaceKc2ResponderWaiting {
-    #[zeroize(skip)]
     expected_tag_a: [u8; CPACE_TAG_SIZE],
     psk: [u8; CPACE_PSK_SIZE],
+}
+
+impl Drop for CpaceKc2ResponderWaiting {
+    fn drop(&mut self) {
+        self.psk.zeroize();
+    }
 }
 
 impl fmt::Debug for CpaceKc2ResponderWaiting {

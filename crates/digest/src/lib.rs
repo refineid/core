@@ -300,6 +300,15 @@ impl core::fmt::Display for Sha1 {
     }
 }
 
+impl core::fmt::Display for Md5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for b in &self.0 {
+            write!(f, "{b:02x}")?;
+        }
+        Ok(())
+    }
+}
+
 impl core::fmt::Display for Sha224 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         for b in &self.0 {
@@ -336,20 +345,69 @@ impl core::fmt::Display for Sha512 {
     }
 }
 
+/// A typed digest output paired with the [`HashAlg`] that produced it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Digest {
+    /// A SHA-1 digest value.
+    Sha1(Sha1),
+    /// A SHA-256 digest value.
+    Sha256(Sha256),
+    /// A SHA-384 digest value.
+    Sha384(Sha384),
+    /// A SHA-512 digest value.
+    Sha512(Sha512),
+}
+
+impl Digest {
+    /// Return the algorithm that produced this digest.
+    #[must_use]
+    pub const fn alg(self) -> HashAlg {
+        match self {
+            Self::Sha1(_) => HashAlg::Sha1,
+            Self::Sha256(_) => HashAlg::Sha256,
+            Self::Sha384(_) => HashAlg::Sha384,
+            Self::Sha512(_) => HashAlg::Sha512,
+        }
+    }
+
+    /// Borrow the digest octets.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Sha1(value) => value.as_bytes(),
+            Self::Sha256(value) => value.as_bytes(),
+            Self::Sha384(value) => value.as_bytes(),
+            Self::Sha512(value) => value.as_bytes(),
+        }
+    }
+}
+
+impl core::fmt::Display for Digest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Sha1(value) => core::fmt::Display::fmt(value, f),
+            Self::Sha256(value) => core::fmt::Display::fmt(value, f),
+            Self::Sha384(value) => core::fmt::Display::fmt(value, f),
+            Self::Sha512(value) => core::fmt::Display::fmt(value, f),
+        }
+    }
+}
+
 /// A SHA-1/SHA-2 hash-algorithm identifier.
 ///
 /// Parsed from a platform-supplied name and used to size or select a
 /// digest. The variant set matches the SHA-1/SHA-2 family named across the
-/// FINEID signing profiles for host-computed digests.
+/// FINEID signing profiles (FINEID S1 v4.2 section 3.7, FINEID S4-1 v4.2)
+/// for host-computed digests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HashAlg {
-    /// SHA-1 (FIPS 180-4).
+    /// SHA-1 (FIPS 180-4 section 1).
     Sha1,
-    /// SHA-256 (FIPS 180-4).
+    /// SHA-256 (FIPS 180-4 section 1).
     Sha256,
-    /// SHA-384 (FIPS 180-4).
+    /// SHA-384 (FIPS 180-4 section 1).
     Sha384,
-    /// SHA-512 (FIPS 180-4).
+    /// SHA-512 (FIPS 180-4 section 1).
     Sha512,
 }
 
@@ -365,14 +423,14 @@ impl HashAlg {
         }
     }
 
-    /// Compute the digest of `data` using this algorithm.
+    /// Compute the typed [`Digest`] of `data` using this algorithm.
     #[must_use]
-    pub fn digest(self, data: &[u8]) -> Vec<u8> {
+    pub fn digest(self, data: &[u8]) -> Digest {
         match self {
-            Self::Sha1 => Sha1::of(data).as_bytes().to_vec(),
-            Self::Sha256 => Sha256::of(data).as_bytes().to_vec(),
-            Self::Sha384 => Sha384::of(data).as_bytes().to_vec(),
-            Self::Sha512 => Sha512::of(data).as_bytes().to_vec(),
+            Self::Sha1 => Digest::Sha1(Sha1::of(data)),
+            Self::Sha256 => Digest::Sha256(Sha256::of(data)),
+            Self::Sha384 => Digest::Sha384(Sha384::of(data)),
+            Self::Sha512 => Digest::Sha512(Sha512::of(data)),
         }
     }
 }

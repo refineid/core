@@ -59,7 +59,7 @@ impl<'a> PdfDocument<'a> {
             .object_dictionaries()
             .map_err(|error| PdfReadError::from_index(error, "object"))?;
         for dictionary in &dictionaries {
-            if let Some(signature) = signature_from_dictionary(dictionary, file, &index)? {
+            if let Some(signature) = signature_from_dictionary(dictionary, file)? {
                 signatures.push(signature);
             }
         }
@@ -74,7 +74,7 @@ impl<'a> PdfDocument<'a> {
             validation_store,
         };
         let verified = document.verified_signatures();
-        document.judge_revisions(&verified)?;
+        document.judge_revisions_with(&index, &verified);
         Ok(document)
     }
 
@@ -129,14 +129,18 @@ impl<'a> PdfDocument<'a> {
     pub fn judge_revisions(&mut self, verified: &HashSet<u32>) -> Result<(), PdfReadError> {
         let index = PdfIndex::parse(self.file)
             .map_err(|error| PdfReadError::from_index(error, "cross-reference chain"))?;
+        self.judge_revisions_with(&index, verified);
+        Ok(())
+    }
+
+    fn judge_revisions_with(&mut self, index: &PdfIndex<'_>, verified: &HashSet<u32>) {
         for signature in &mut self.signatures {
-            if signature.revision.is_none() {
+            if !signature.ends_revision() {
                 continue;
             }
             signature.revision =
-                later_revisions(self.file, signature.byte_range().end(), &index, verified);
+                later_revisions(self.file, signature.byte_range().end(), index, verified);
         }
-        Ok(())
     }
 
     /// Every signature and document timestamp dictionary, in the order

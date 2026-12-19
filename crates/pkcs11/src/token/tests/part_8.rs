@@ -45,6 +45,30 @@ fn estonian_auto_detected_login_falls_back_to_document_number_when_token_info_is
     .into_apdu()
     .as_bytes()
     .to_vec();
+    let doc_len_u16 =
+        u16::try_from(DOC_NUMBER_TEXT.len()).expect("document number length fits u16");
+    let confirm_eof_one_wire = refineid_apdu::iso7816::ReadBinary {
+        class: refineid_apdu::ApduClass::Plain,
+        offset: refineid_apdu::iso7816::ReadBinaryOffset::Direct(
+            refineid_apdu::iso7816::DirectOffset15::try_new(doc_len_u16)
+                .expect("document number offset is valid"),
+        ),
+        le: 1,
+    }
+    .into_apdu()
+    .as_bytes()
+    .to_vec();
+    let confirm_eof_full_wire = refineid_apdu::iso7816::ReadBinary {
+        class: refineid_apdu::ApduClass::Plain,
+        offset: refineid_apdu::iso7816::ReadBinaryOffset::Direct(
+            refineid_apdu::iso7816::DirectOffset15::try_new(doc_len_u16)
+                .expect("document number offset is valid"),
+        ),
+        le: 0,
+    }
+    .into_apdu()
+    .as_bytes()
+    .to_vec();
     let probe_ok = Ok(apdu_response(
         &[],
         StatusWord::PinIncorrect {
@@ -84,6 +108,14 @@ fn estonian_auto_detected_login_falls_back_to_document_number_when_token_info_is
                 DOC_NUMBER_TEXT.as_bytes(),
                 StatusWord::Success,
             )),
+        ),
+        (
+            confirm_eof_one_wire,
+            Ok(apdu_response(&[], StatusWord::EndOfFile)),
+        ),
+        (
+            confirm_eof_full_wire,
+            Ok(apdu_response(&[], StatusWord::EndOfFile)),
         ),
         (
             select_pkcs15_wire(),

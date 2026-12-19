@@ -222,11 +222,10 @@ fn get_encrypted_nonce<T: CardTransport>(
     let ciphertext = Ciphertext::<AesCbc>::new(inner.value().to_vec());
     // The decrypted nonce is the PACE mapping secret; the buffer that
     // carries it is erased on drop.
-    let nonce = Zeroizing::new(
-        aes256_cbc_decrypt_no_padding(k_pi.as_bytes(), &BSI_TR03110_ZERO_IV, &ciphertext).map_err(
-            |_unaligned| PaceError::UnexpectedResponse("encrypted nonce not block-aligned"),
-        )?,
-    );
+    let nonce = aes256_cbc_decrypt_no_padding(k_pi.as_bytes(), &BSI_TR03110_ZERO_IV, &ciphertext)
+        .map_err(|_unaligned| {
+        PaceError::UnexpectedResponse("encrypted nonce not block-aligned")
+    })?;
     if nonce.len() != length {
         return Err(PaceError::UnexpectedResponse(
             "decrypted nonce wrong length",
@@ -388,7 +387,7 @@ pub(super) const MAX_SCALAR_DRAW_ATTEMPTS: usize = 64;
 /// big-endian value is a canonical, nonzero scalar. The draw buffer and
 /// the scalar are both scrubbed owners: the scalar is a private key for
 /// the rest of the handshake.
-pub(super) fn random_scalar_mod_n<C: PaceCurve, E>(
+pub(crate) fn random_scalar_mod_n<C: PaceCurve, E>(
     draw: ScalarSource<'_>,
 ) -> Result<Zeroizing<NonZeroScalar<C>>, PaceError<E>> {
     for _ in 0..MAX_SCALAR_DRAW_ATTEMPTS {

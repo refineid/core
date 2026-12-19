@@ -78,7 +78,7 @@ impl TokenInfo {
     /// [`BerError`] when the outer SEQUENCE or any child does not decode,
     /// or when the mandatory `version` INTEGER is absent.
     pub fn parse(der: &[u8]) -> Result<Self, BerError> {
-        let outer = BerTlv::<Sequence>::parse(der)?;
+        let outer = BerTlv::<Sequence>::parse_exact(der)?;
         let children = BerTlvIter::new(outer.value()).collect::<Result<Vec<_>, _>>()?;
         let mut next = 0;
 
@@ -106,7 +106,9 @@ impl TokenInfo {
         let manufacturer_id = match children.get(next) {
             Some(tlv) if is_label_string(tlv.tag()) => {
                 next += 1;
-                Some(String::from_utf8_lossy(tlv.value()).into_owned())
+                let text =
+                    core::str::from_utf8(tlv.value()).map_err(|_utf8| BerError::InvalidUtf8)?;
+                Some(text.to_owned())
             }
             _ => None,
         };
@@ -116,7 +118,9 @@ impl TokenInfo {
             Some(tlv)
                 if tlv.tag() == TAG_TOKEN_INFO_LABEL_IMPLICIT || is_label_string(tlv.tag()) =>
             {
-                Some(String::from_utf8_lossy(tlv.value()).into_owned())
+                let text =
+                    core::str::from_utf8(tlv.value()).map_err(|_utf8| BerError::InvalidUtf8)?;
+                Some(text.to_owned())
             }
             _ => None,
         };
@@ -130,16 +134,28 @@ impl TokenInfo {
     }
 }
 
-/// The `TokenInfo.version` INTEGER content as a `u32`: one to four
-/// octets with the sign bit clear (ITU-T X.690 section 8.3).
+/// The `TokenInfo.version` INTEGER content as a minimal non-negative `u32`
+/// (ITU-T X.690 section 8.3.2): rejects empty, negative, and non-minimal
+/// leading zero octets while permitting the 5-octet DER form for values
+/// `>= 2^31`.
 pub(crate) fn unsigned_version(content: &[u8]) -> Result<u32, BerError> {
-    let negative = content
-        .first()
-        .is_some_and(|&leading| leading & INTEGER_SIGN_BIT != 0);
-    if content.is_empty() || negative || content.len() > VERSION_OCTETS {
+    let (&first, rest) = content.split_first().ok_or(BerError::IntegerOutOfRange)?;
+    if first & INTEGER_SIGN_BIT != 0 {
         return Err(BerError::IntegerOutOfRange);
     }
-    Ok(content
+    let magnitude = if first == 0 {
+        match rest.first() {
+            None => content,
+            Some(&next) if next & INTEGER_SIGN_BIT != 0 => rest,
+            Some(_) => return Err(BerError::IntegerOutOfRange),
+        }
+    } else {
+        content
+    };
+    if magnitude.len() > VERSION_OCTETS {
+        return Err(BerError::IntegerOutOfRange);
+    }
+    Ok(magnitude
         .iter()
         .fold(0, |version, &byte| (version << u8::BITS) | u32::from(byte)))
 }

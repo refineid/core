@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    COMMON_NAME, IssuedChain, LocalhostError, ROOT_COMMON_NAME, issue_chain, issue_chain_with,
-    make, subject_public_key_info,
+    COMMON_NAME, LocalhostError, ROOT_COMMON_NAME, issue_chain, issue_chain_with,
+    subject_public_key_info,
 };
 use crate::values;
 
@@ -174,10 +174,6 @@ fn deterministic_issuance_and_alias() {
     .expect("deterministic chain 2");
 
     assert_eq!(chain1, chain2);
-
-    // Convenience make alias works.
-    let chain_make: Result<IssuedChain, LocalhostError> = make(server_point.as_bytes(), NOT_BEFORE);
-    assert!(chain_make.is_ok());
 }
 
 #[test]

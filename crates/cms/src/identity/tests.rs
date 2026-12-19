@@ -15,7 +15,6 @@ const SAMPLE_DIGIT_CHECKSUM_PEUIN: &str = "123456789";
 const SHORT_PEUIN: &str = "1234567";
 const SAMPLE_ORG: &str = "Testiorganisaatio Oy";
 const SHORT_PEUIN_LEN: usize = 7;
-const NON_DIGIT_OFFSET: usize = 2;
 
 fn sample_identity() -> SubjectIdentity {
     SubjectIdentity::new()
@@ -79,16 +78,10 @@ fn peuin_validates_shape_and_characters() {
             got: SHORT_PEUIN_LEN
         })
     ));
-    assert!(matches!(
-        Peuin::new("12X45678Y"),
-        Err(PeuinError::NonDigit {
-            at: NON_DIGIT_OFFSET,
-            byte: b'X'
-        })
-    ));
+    assert!(matches!(Peuin::new("12X45678Y"), Err(PeuinError::NonDigit)));
     assert!(matches!(
         Peuin::new("12345678!"),
-        Err(PeuinError::BadChecksum { byte: b'!' })
+        Err(PeuinError::BadChecksum)
     ));
 }
 

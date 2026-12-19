@@ -156,9 +156,13 @@ pub(super) fn read_authentication_objects<T: CardTransport>(
     ops.select_application(&aid)?;
     match ops.select_ef(crate::EF_AOD_FID) {
         Ok(()) => {
-            let bytes = ops.read_binary_to_end(None)?;
-            return AuthenticationObjects::parse(&bytes)
-                .map_err(|_parse_error| Pkcs15Error::InvalidData("EF.AOD"));
+            let content = ops.read_binary_confirmed()?;
+            return match AuthenticationObjects::of(content) {
+                AuthenticationObjectsRead::Parsed(objects) => Ok(objects),
+                AuthenticationObjectsRead::Incomplete | AuthenticationObjectsRead::Malformed(_) => {
+                    Err(Pkcs15Error::InvalidData("EF.AOD"))
+                }
+            };
         }
         Err(Pkcs15Error::Status(StatusWord::FileNotFound)) => {}
         Err(error) => return Err(error),
@@ -214,14 +218,7 @@ pub(super) fn read_document_number<T: CardTransport>(
             return crate::DocumentNumber::from_ascii(&bytes)
                 .map_err(|_parse_error| Pkcs15Error::InvalidData("EF.5007"));
         }
-        Err(
-            error @ (Pkcs15Error::Transport(_)
-            | Pkcs15Error::Outcome(_)
-            | Pkcs15Error::Status(
-                StatusWord::SecurityNotSatisfied | StatusWord::SmDataObjectsIncorrect,
-            )),
-        ) => return Err(error),
-        Err(Pkcs15Error::Status(_)) => {}
+        Err(Pkcs15Error::Status(StatusWord::FileNotFound | StatusWord::WrongParametersP1P2)) => {}
         Err(error) => return Err(error),
     }
     ops.select_mf()?;

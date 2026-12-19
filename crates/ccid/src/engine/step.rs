@@ -174,7 +174,7 @@ impl CcidEngine {
 
         self.wtx_count = 0;
         self.op_started_at = now;
-        self.chain_buffer.clear();
+        self.chain_buffer = None;
         self.outgoing_chain.clear();
         let seq = self.allocate_seq();
 

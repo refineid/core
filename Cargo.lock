@@ -1077,6 +1077,7 @@ dependencies = [
  "refineid-cms",
  "refineid-digest",
  "refineid-pace",
+ "refineid-pkcs15",
 ]
 
 [[package]]

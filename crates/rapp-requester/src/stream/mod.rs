@@ -32,8 +32,7 @@ pub use service::{DiscoveryMode, HintMatch, STREAM_SERVICE_TYPE, StreamService};
 use browse::{BrowseSockets, browse_query, browse_responders};
 #[cfg(test)]
 use mdns::{
-    BROWSE_QUESTIONS, DNS_CLASS_IN, DNS_COUNT_BYTES, DNS_HEADER_BYTES, DNS_QUESTION_COUNT_OFFSET,
-    DNS_UNICAST_RESPONSE, MAX_MDNS_ENTRIES, MDNS_ENTRY_TTL, MDNS_POLL, MDNS_RESPONSE_BYTES,
+    DNS_HEADER_BYTES, MAX_MDNS_ENTRIES, MDNS_ENTRY_TTL, MDNS_POLL, MDNS_RESPONSE_BYTES,
     MdnsRecords, RR_TYPE_A, RR_TYPE_PTR, RR_TYPE_SRV, RR_TYPE_TXT, parse_mdns_response,
 };
 

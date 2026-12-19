@@ -1,19 +1,51 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use core::fmt;
+
+use curve25519_dalek::{ristretto::RistrettoPoint, scalar::Scalar, traits::Identity};
+use hmac::digest::{KeyInit as HmacKeyInit, Mac};
+use sha2::{Digest, Sha512};
+use subtle::ConstantTimeEq;
+use zeroize::{Zeroize, Zeroizing};
+
+use super::{
+    CPACE_CONFIRM_A_TAG_PREFIX, CPACE_CONFIRM_B_TAG_PREFIX, CPACE_CONFIRMATION_KEY_SIZE,
+    CPACE_CONTEXT_DOMAIN, CPACE_HKDF_CONFIRM_A_KEY_INFO, CPACE_HKDF_CONFIRM_B_KEY_INFO,
+    CPACE_HKDF_PSK_INFO, CPACE_ISK_SIZE, CPACE_KC2_SUITE, CPACE_POINT_SIZE, CPACE_PRK_SIZE,
+    CPACE_PSK_SIZE, CPACE_RANDOM_SIZE, CPACE_RISTRETTO255_DSI, CPACE_RISTRETTO255_ISK_DSI,
+    CPACE_TAG_SIZE, CPACE_TRANSCRIPT_HASH_SIZE, CPACE_TRANSCRIPT_PREFIX, CpaceError, HmacSha512,
+    PairingSecret, SHA512_INPUT_BLOCK_SIZE, WIRE_VERSION, WireValue, encode_deterministic_cbor,
+};
+
+/// Single-byte LEB128 upper bound (draft-irtf-cfrg-cpace-21 Appendix A.1.1).
+const LEB128_SINGLE_BYTE_LIMIT: usize = 128;
+/// Lower 7-bit payload mask for LEB128 encoding (draft-irtf-cfrg-cpace-21 Appendix A.1.1).
+const LEB128_PAYLOAD_MASK: usize = 0x7F;
+/// Continuation bit for multi-byte LEB128 encoding (draft-irtf-cfrg-cpace-21 Appendix A.1.1).
+const LEB128_CONTINUATION_BIT: u8 = 0x80;
+/// Bit shift per LEB128 group (draft-irtf-cfrg-cpace-21 Appendix A.1.1).
+const LEB128_PAYLOAD_BITS: u32 = 7;
+/// Elements in the RAPP wire version triple `[year, month, day]` (RAPP v26.11.8 section 2.1).
+const WIRE_VERSION_COMPONENTS: usize = 3;
+/// Byte length of the SHA-256 offer hash (RAPP v26.11.8 section 4.2; FIPS 180-4 section 6.2).
+const OFFER_HASH_SIZE: usize = 32;
+/// Byte length of a canonical Ristretto255 scalar (RFC 9496 / draft-irtf-cfrg-cpace-21 section 8.3).
+const CPACE_SCALAR_SIZE: usize = 32;
+/// Byte length of a SHA-512 digest (FIPS 180-4 section 6.4).
+const SHA512_DIGEST_SIZE: usize = 64;
 
 /// LEB128 encoding of length (draft-irtf-cfrg-cpace-21 Appendix A.1.1).
 #[must_use]
 pub fn encode_leb128_len(mut len: usize) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
-        if len < 128 {
+        if len < LEB128_SINGLE_BYTE_LIMIT {
             out.push(len as u8);
             break;
         }
-        out.push(((len & 0x7f) as u8) | 0x80);
-        len >>= 7;
+        out.push(((len & LEB128_PAYLOAD_MASK) as u8) | LEB128_CONTINUATION_BIT);
+        len >>= LEB128_PAYLOAD_BITS;
     }
     out
 }
@@ -62,6 +94,29 @@ pub fn transcript_ir(ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Feed one length-value item (`LEB128(len) || item`) directly into `hasher`
+/// without allocating an intermediate secret-bearing buffer
+/// (draft-irtf-cfrg-cpace-21 Appendix A.1.3).
+fn hash_lv_item(hasher: &mut Sha512, item: &[u8]) {
+    /// Maximum bytes needed to LEB128-encode a 64-bit length (`ceil(64 / 7)`).
+    const MAX_LEB128_BYTES: usize = 10;
+    let mut len = item.len();
+    let mut encoded = [0_u8; MAX_LEB128_BYTES];
+    let mut count = 0;
+    loop {
+        if len < LEB128_SINGLE_BYTE_LIMIT {
+            encoded[count] = len as u8;
+            count += 1;
+            break;
+        }
+        encoded[count] = ((len & LEB128_PAYLOAD_MASK) as u8) | LEB128_CONTINUATION_BIT;
+        count += 1;
+        len >>= LEB128_PAYLOAD_BITS;
+    }
+    hasher.update(&encoded[..count]);
+    hasher.update(item);
+}
+
 /// Computes the 64-byte intermediate session key (ISK) (draft-irtf-cfrg-cpace-21 Section 7.2).
 #[must_use]
 pub fn calculate_isk(
@@ -72,10 +127,18 @@ pub fn calculate_isk(
     yb: &[u8],
     adb: &[u8],
 ) -> [u8; CPACE_ISK_SIZE] {
-    let mut isk_input = lv_cat(&[CPACE_RISTRETTO255_ISK_DSI, sid, shared_point]);
-    isk_input.extend(transcript_ir(ya, ada, yb, adb));
     let mut hasher = Sha512::new();
-    hasher.update(&isk_input);
+    for part in [
+        CPACE_RISTRETTO255_ISK_DSI,
+        sid,
+        shared_point,
+        ya,
+        ada,
+        yb,
+        adb,
+    ] {
+        hash_lv_item(&mut hasher, part);
+    }
     hasher.finalize().into()
 }
 
@@ -97,20 +160,21 @@ pub fn calculate_isk(
 /// # Errors
 /// [`CpaceError::MalformedFrame`] if CBOR serialization fails.
 pub fn encode_pairing_context_v2(
-    wire_version: [u64; 3],
+    wire_version: [u64; WIRE_VERSION_COMPONENTS],
     suite: &str,
     transport_profile: &str,
     candidate_id: &str,
-    offer_hash: &[u8; 32],
+    offer_hash: &[u8; OFFER_HASH_SIZE],
     initiator_role: &str,
     responder_role: &str,
 ) -> Result<Vec<u8>, CpaceError> {
+    let [version_year, version_month, version_day] = wire_version;
     let wire = WireValue::Array(vec![
         WireValue::Text(CPACE_CONTEXT_DOMAIN.to_owned()),
         WireValue::Array(vec![
-            WireValue::Unsigned(wire_version[0]),
-            WireValue::Unsigned(wire_version[1]),
-            WireValue::Unsigned(wire_version[2]),
+            WireValue::Unsigned(version_year),
+            WireValue::Unsigned(version_month),
+            WireValue::Unsigned(version_day),
         ]),
         WireValue::Text(suite.to_owned()),
         WireValue::Text(transport_profile.to_owned()),
@@ -129,7 +193,7 @@ pub fn encode_pairing_context_v2(
 /// # Errors
 /// [`CpaceError::MalformedFrame`] if CBOR serialization fails.
 pub fn standard_pairing_context_v2(
-    offer_hash: &[u8; 32],
+    offer_hash: &[u8; OFFER_HASH_SIZE],
     transport_profile: &str,
     candidate_id: &str,
 ) -> Result<Vec<u8>, CpaceError> {
@@ -152,7 +216,7 @@ pub fn standard_pairing_context_v2(
 ///
 /// # Errors
 /// [`CpaceError::InvalidScalar`] if the 32-byte representation is non-canonical or zero.
-pub fn sample_scalar_canonical(bytes_32: &[u8; 32]) -> Result<Scalar, CpaceError> {
+pub fn sample_scalar_canonical(bytes_32: &[u8; CPACE_SCALAR_SIZE]) -> Result<Scalar, CpaceError> {
     let scalar_opt: Option<Scalar> = Scalar::from_canonical_bytes(*bytes_32).into();
     let scalar = scalar_opt.ok_or(CpaceError::InvalidScalar)?;
     if scalar == Scalar::ZERO {
@@ -173,6 +237,16 @@ pub fn sample_scalar_wide(bytes_64: &[u8; CPACE_RANDOM_SIZE]) -> Result<Scalar, 
     Ok(scalar)
 }
 
+/// Number of octets needed to LEB128-encode `len` without allocating.
+const fn leb128_encoded_len(mut len: usize) -> usize {
+    let mut count = 1;
+    while len >= LEB128_SINGLE_BYTE_LIMIT {
+        len >>= LEB128_PAYLOAD_BITS;
+        count += 1;
+    }
+    count
+}
+
 /// Computes the CPace generator point $G$ according to the KC2 profile (abort on identity).
 ///
 /// # Errors
@@ -182,16 +256,22 @@ pub fn calculate_generator_kc2(
     context: &[u8],
     sid: &[u8],
 ) -> Result<RistrettoPoint, CpaceError> {
-    let gen_str = generator_string(
+    const ZERO_BLOCK: [u8; SHA512_INPUT_BLOCK_SIZE] = [0_u8; SHA512_INPUT_BLOCK_SIZE];
+    let dsi_len = leb128_encoded_len(CPACE_RISTRETTO255_DSI.len()) + CPACE_RISTRETTO255_DSI.len();
+    let prs_len = leb128_encoded_len(prs.len()) + prs.len();
+    let used = 1 + prs_len + dsi_len;
+    let len_zpad = SHA512_INPUT_BLOCK_SIZE.saturating_sub(used);
+    let mut hasher = Sha512::new();
+    for part in [
         CPACE_RISTRETTO255_DSI,
         prs,
+        &ZERO_BLOCK[..len_zpad],
         context,
         sid,
-        SHA512_INPUT_BLOCK_SIZE,
-    );
-    let mut hasher = Sha512::new();
-    hasher.update(&gen_str);
-    let hash: [u8; 64] = hasher.finalize().into();
+    ] {
+        hash_lv_item(&mut hasher, part);
+    }
+    let hash: Zeroizing<[u8; SHA512_DIGEST_SIZE]> = Zeroizing::new(hasher.finalize().into());
 
     let point = RistrettoPoint::from_uniform_bytes(&hash);
     if point == RistrettoPoint::identity() {
@@ -237,7 +317,7 @@ pub fn hkdf_extract_sha512(salt: &[u8], ikm: &[u8]) -> [u8; CPACE_PRK_SIZE] {
 const HKDF_EXPAND_KEY_SIZE: usize = 32;
 
 /// HKDF-Expand-SHA512 for a single 32-byte output block (N=1) per RFC 5869 Section 2.3:
-/// `OKM = HMAC-SHA512(PRK, info || 0x01)[..32]`.
+/// `OKM = HMAC-SHA512(PRK, info || counter one)[..32]`.
 #[must_use]
 pub fn hkdf_expand_sha512_32(
     prk: &[u8; CPACE_PRK_SIZE],
@@ -283,16 +363,22 @@ pub fn verify_tag_constant_time(
 }
 
 /// Key material derived from CPace KC2 transcript and intermediate session key.
-#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct CpaceKc2Keys {
     prk: [u8; CPACE_PRK_SIZE],
     psk: [u8; CPACE_PSK_SIZE],
     k_a: [u8; CPACE_CONFIRMATION_KEY_SIZE],
     k_b: [u8; CPACE_CONFIRMATION_KEY_SIZE],
-    #[zeroize(skip)]
     tag_a: [u8; CPACE_TAG_SIZE],
-    #[zeroize(skip)]
     tag_b: [u8; CPACE_TAG_SIZE],
+}
+
+impl Drop for CpaceKc2Keys {
+    fn drop(&mut self) {
+        self.prk.zeroize();
+        self.psk.zeroize();
+        self.k_a.zeroize();
+        self.k_b.zeroize();
+    }
 }
 
 impl CpaceKc2Keys {

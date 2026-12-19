@@ -314,7 +314,7 @@ impl Snapshot {
     }
 
     /// One number, inline or indirect, parsed according to PDF numeric
-    /// syntax (ISO 32000-1 sec.7.3.4): optional sign, decimal digits,
+    /// syntax (ISO 32000-1 sec.7.3.3): optional sign, decimal digits,
     /// optional single decimal point, no exponents, finite f64.
     pub(super) fn number(&self, value: &Value) -> Option<f64> {
         let Value::Token(token) = self.resolve(value)? else {

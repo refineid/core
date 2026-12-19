@@ -82,10 +82,9 @@ pub(crate) const YI_TD_BIT: u8 = 0b1000;
 pub struct Yi(u8);
 
 impl Yi {
-    /// Wrap the low 4 bits of a byte as a Yi nibble. Bits above
-    /// b4 are masked off so callers can pass either the raw
-    /// high nibble of T0/TDi (which already lives in bits b8..b5
-    /// of the source byte) or a pre-shifted value.
+    /// Wrap the low 4 bits of a byte as a `Yi` nibble. Callers holding
+    /// a raw T0 or `TDi` byte must right-shift by four bits first; bits
+    /// above b4 are masked off.
     #[must_use]
     pub const fn from_nibble(nibble: u8) -> Self {
         Self(nibble & NIBBLE_MASK)
@@ -182,9 +181,9 @@ impl T0 {
 pub struct TckByte(u8);
 
 impl TckByte {
-    /// Wrap a raw TCK byte.
+    /// Wrap a raw TCK byte verified by the ATR parser.
     #[must_use]
-    pub const fn new(b: u8) -> Self {
+    pub(crate) const fn new(b: u8) -> Self {
         Self(b)
     }
 

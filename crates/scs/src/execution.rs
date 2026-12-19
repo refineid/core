@@ -15,7 +15,6 @@ use crate::document::ExecuteDocument;
 use crate::document::ExecuteResponseDocument;
 use crate::error::TransactionError;
 use crate::hash;
-use crate::jwe;
 use crate::purpose::SignPurpose;
 use crate::transaction::AgreedTransaction;
 use crate::values;
@@ -23,7 +22,7 @@ use crate::values;
 /// Run one decrypted `execute` payload to its encrypted answer.
 pub(crate) fn respond(
     payload: &ExecuteDocument,
-    state: &AgreedTransaction,
+    state: AgreedTransaction,
     backend: &dyn SigningBackend,
     now: SystemTime,
 ) -> Result<String, TransactionError> {
@@ -40,39 +39,48 @@ pub(crate) fn respond(
         .map_err(|_| TransactionError::bad_request("execute content is not base64"))?;
     let now_unix = crate::time::system_unix(now)
         .map_err(|_| TransactionError::internal_error("read the system clock"))?;
-    let produced = signature(
-        &content,
+    let current_chain = backend.certificate_chain(state.purpose);
+    let Some(leaf_der) = current_chain.first().filter(|der| !der.is_empty()) else {
+        return Err(TransactionError::internal_error(
+            "signing backend returned no end-user certificate",
+        ));
+    };
+    let current_leaf_sha256: [u8; refineid_digest::SHA256_LEN] = refineid_digest::HashAlg::Sha256
+        .digest(leaf_der)
+        .as_bytes()
+        .try_into()
+        .map_err(|_| TransactionError::internal_error("unexpected digest length"))?;
+    if current_leaf_sha256 != state.leaf_cert_sha256 {
+        return Err(TransactionError::forbidden(
+            "signing certificate changed during transaction",
+        ));
+    }
+    let sign_ctx = ExecuteSignContext {
+        content: &content,
         payload,
         hash,
         key_algorithm,
-        state,
-        backend,
+        state: &state,
+        certificate_chain: &current_chain,
         now_unix,
-    )?;
-    let effective_algorithm = payload.signature_algorithm.clone().unwrap_or_else(|| {
-        match key_algorithm {
-            crate::purpose::KeyAlgorithm::Ecdsa => "ECDSA",
-            crate::purpose::KeyAlgorithm::Rsa => "RSA",
-        }
-        .to_owned()
-    });
+    };
+    let produced = signature(&sign_ctx, backend)?;
     let response = ExecuteResponseDocument {
-        chain: backend
-            .certificate_chain(state.purpose)
+        chain: current_chain
             .iter()
             .map(|certificate| base64::encode(certificate))
             .collect(),
         reason_code: values::REASON_OK,
         reason_text: "Signature generated".to_owned(),
         signature: base64::encode(&produced),
-        signature_algorithm: payload.hash_algorithm.clone() + "with" + &effective_algorithm,
+        signature_algorithm: key_algorithm.scs_name(hash),
         signature_type: payload.signature_type.clone(),
         status: "ok".to_owned(),
         version: values::VERSION.to_owned(),
     };
     let plaintext = serde_json::to_vec(&response.encode())
         .map_err(|_| TransactionError::internal_error("serialize execute response"))?;
-    jwe::encrypt(&plaintext, &state.key)
+    state.encrypt_response(&plaintext)
 }
 
 /// Why the decrypted `execute` payload is refused, or `None`.
@@ -146,74 +154,73 @@ pub(crate) fn refusal(
     None
 }
 
-/// Produce the signature bytes for one validated `execute`.
-fn signature(
-    content: &[u8],
-    payload: &ExecuteDocument,
+/// Borrowed inputs for producing one validated `execute` signature.
+struct ExecuteSignContext<'a> {
+    content: &'a [u8],
+    payload: &'a ExecuteDocument,
     hash: HashAlg,
     key_algorithm: crate::purpose::KeyAlgorithm,
-    state: &AgreedTransaction,
-    backend: &dyn SigningBackend,
+    state: &'a AgreedTransaction,
+    certificate_chain: &'a [Vec<u8>],
     now_unix: i64,
+}
+
+/// Produce the signature bytes for one validated `execute`.
+fn signature(
+    ctx: &ExecuteSignContext<'_>,
+    backend: &dyn SigningBackend,
 ) -> Result<Vec<u8>, TransactionError> {
-    let purpose = state.purpose;
-    if payload.signature_type != "cms-pades" {
+    let purpose = ctx.state.purpose;
+    if ctx.payload.signature_type != "cms-pades" {
         let (data, operation) = if purpose == SignPurpose::Authentication {
             (
-                bound_challenge(&payload.content, &state.server_key, &state.origin)?,
+                bound_challenge(
+                    &ctx.payload.content,
+                    &ctx.state.server_key,
+                    &ctx.state.origin,
+                )?,
                 SignOperation::AuthenticationChallenge,
             )
         } else {
-            (content.to_vec(), SignOperation::Document)
+            (ctx.content.to_vec(), SignOperation::Document)
         };
         let raw = backend
             .sign(SignRequest {
                 purpose,
-                hash,
+                hash: ctx.hash,
                 data,
-                origin: Some(state.origin.clone()),
+                origin: Some(ctx.state.origin.clone()),
                 operation,
                 consent_digest: None,
+                expected_leaf_cert_sha256: Some(ctx.state.leaf_cert_sha256),
             })
             .map_err(TransactionError::wrapping)?;
-        return ecdsa_adjust(raw, key_algorithm);
+        return crate::codec::ecdsa_adjust(raw, ctx.key_algorithm);
     }
-    let digest = if payload.content_type == "digest" {
-        content.to_vec()
+    let digest = if ctx.payload.content_type == "digest" {
+        ctx.content.to_vec()
     } else {
-        crate::hash::digest(hash, content)
+        ctx.hash.digest(ctx.content).as_bytes().to_vec()
     };
     let prepared = crate::cms::prepare(
         &digest,
-        &backend.certificate_chain(purpose),
-        hash,
-        key_algorithm,
-        now_unix,
+        ctx.certificate_chain,
+        ctx.hash,
+        ctx.key_algorithm,
+        ctx.now_unix,
     )?;
     let card_signature = backend
         .sign(SignRequest {
             purpose,
-            hash,
+            hash: ctx.hash,
             data: prepared.signed_attributes().to_vec(),
-            origin: Some(state.origin.clone()),
+            origin: Some(ctx.state.origin.clone()),
             operation: SignOperation::CmsPades,
             consent_digest: Some(digest),
+            expected_leaf_cert_sha256: Some(ctx.state.leaf_cert_sha256),
         })
         .map_err(TransactionError::wrapping)?;
     prepared.signed_data(&card_signature)
-}
-
-/// The card's raw signature in the response form: ECDSA signs as
-/// X9.62 DER, RSA as returned (v1.3 sec.2.6.1).
-fn ecdsa_adjust(
-    raw: Vec<u8>,
-    key_algorithm: crate::purpose::KeyAlgorithm,
-) -> Result<Vec<u8>, TransactionError> {
-    if key_algorithm != crate::purpose::KeyAlgorithm::Ecdsa {
-        return Ok(raw);
-    }
-    crate::codec::ecdsa_signature_der(&raw)
-        .map_err(|()| TransactionError::internal_error("encode ECDSA signature"))
 }
 
 /// The transaction form of the origin-bound challenge: the caller

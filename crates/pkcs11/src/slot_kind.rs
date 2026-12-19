@@ -75,7 +75,7 @@ impl core::fmt::Display for RemoteSlotIdError {
 /// read it, use it as a slot key, and render it back to hex without
 /// re-checking. The hex form is regenerated from the bytes rather than
 /// kept beside them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RemoteSlotId {
     bytes: [u8; PAIR_ID_SIZE],
 }
@@ -149,6 +149,17 @@ pub enum SlotKind {
     },
 }
 
+/// Tagged key for process-lifetime PIN-rejection state, keeping local PC/SC
+/// readers and remote RAPP pairings in disjoint namespaces even if a USB
+/// reader driver reports a 32-hex name matching a `pair_id`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SlotCacheKey {
+    /// Physical PC/SC reader.
+    Local(ReaderId),
+    /// Paired remote RAPP reader.
+    Remote(RemoteSlotId),
+}
+
 impl SlotKind {
     /// Whether this slot is a paired remote reader rather than a USB one.
     #[must_use]
@@ -174,14 +185,14 @@ impl SlotKind {
         }
     }
 
-    /// A stable key for process-lifetime state that must not outlive
+    /// A tagged key for process-lifetime state that must not outlive
     /// the device it describes, so a local reader and a paired phone
     /// can never share an entry.
     #[must_use]
-    pub fn cache_key(&self) -> String {
+    pub fn cache_key(&self) -> SlotCacheKey {
         match self {
-            Self::Local { reader } => reader.as_str().to_string(),
-            Self::Remote { pair_id, .. } => pair_id.to_hex(),
+            Self::Local { reader } => SlotCacheKey::Local(reader.clone()),
+            Self::Remote { pair_id, .. } => SlotCacheKey::Remote(*pair_id),
         }
     }
 

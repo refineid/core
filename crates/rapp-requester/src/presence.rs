@@ -82,11 +82,8 @@ impl CardSighting {
 }
 
 /// The leading bytes of an encoded sighting; bytes that do not start with
-/// them (or [`LEGACY_WINDOWS_SIGHTING_MAGIC`]) are not one.
+/// them are not one.
 const SIGHTING_MAGIC: &[u8] = b"fi.refineid.rapp.card-sighting";
-
-/// Legacy Windows sighting magic accepted on decode for upgrade continuity.
-const LEGACY_WINDOWS_SIGHTING_MAGIC: &[u8] = b"fi.refineid.windows.card-sighting";
 
 /// Bytes of a sighting's wall-clock time, big-endian.
 const TIME_BYTES: usize = size_of::<u64>();
@@ -127,7 +124,6 @@ pub fn encode_sighting(pair_id: PairId, sighting: CardSighting) -> Vec<u8> {
 pub fn decode_sighting(bytes: &[u8]) -> Result<(PairId, CardSighting), SightingCodecError> {
     let entry: &[u8; SIGHTING_BYTES] = bytes
         .strip_prefix(SIGHTING_MAGIC)
-        .or_else(|| bytes.strip_prefix(LEGACY_WINDOWS_SIGHTING_MAGIC))
         .and_then(|entry| entry.try_into().ok())
         .ok_or(SightingCodecError)?;
     let (pair_id, after) = entry.split_at(PAIR_ID_SIZE);

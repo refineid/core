@@ -7,6 +7,7 @@
 mod events_and_gaps;
 mod fixture;
 mod refresh;
+mod rollback_and_prefetch;
 mod security;
 mod storage;
 mod xml;

@@ -67,7 +67,7 @@ pub(super) fn plan_field_list(
             .get(span.clone())
             .is_some_and(|value| value.starts_with(DICTIONARY_OPEN))
     {
-        let inline = catalog.get(span.clone()).unwrap_or_default();
+        let inline = catalog.get(span.clone()).ok_or(PdfError::MalformedValue)?;
         let edit = field_list_edit(index, inline, &entry)?;
         let mut targets: Vec<FieldListTarget> = edit
             .array
@@ -82,7 +82,7 @@ pub(super) fn plan_field_list(
     }
 
     // Absent: give the catalog a form.
-    let acroform = format!("/AcroForm << /Fields [{entry}] /SigFlags 3 >>");
+    let acroform = format!("/AcroForm << /Fields [{entry}] {SIG_FLAGS_SIGNED} >>");
     Ok(vec![FieldListTarget::Catalog(insert_into_dictionary(
         catalog,
         &acroform,
@@ -188,7 +188,7 @@ pub(super) fn plan_annotation(page: &[u8], reference: u32) -> Result<AnnotsTarge
             b"Annots",
         )?));
     };
-    let value = page.get(span.clone()).unwrap_or_default();
+    let value = page.get(span.clone()).ok_or(PdfError::MalformedValue)?;
     if value.starts_with(ARRAY_OPEN) {
         return Ok(AnnotsTarget::Page(append_to_array_value(
             page, span, &entry,

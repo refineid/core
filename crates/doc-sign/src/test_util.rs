@@ -38,7 +38,22 @@ impl TempDir {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path =
             std::env::temp_dir().join(format!("refineid-test-{tag}-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&path)?;
+        #[cfg(unix)]
+        {
+            // Owner-only test temp dir (`u=rwx,go=`).
+            let mode = rustix::fs::Mode::RUSR
+                .union(rustix::fs::Mode::WUSR)
+                .union(rustix::fs::Mode::XUSR);
+            let parent = path.parent().unwrap_or_else(|| Path::new("."));
+            if !parent.exists() {
+                std::fs::create_dir_all(parent)?;
+            }
+            rustix::fs::mkdir(&path, mode).map_err(std::io::Error::from)?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir_all(&path)?;
+        }
         Ok(Self { path })
     }
 

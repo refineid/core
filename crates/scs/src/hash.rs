@@ -46,11 +46,5 @@ pub const fn scs_name(hash: HashAlg) -> &'static str {
     }
 }
 
-/// Compute the digest of `data` with `hash`.
-#[must_use]
-pub fn digest(hash: HashAlg, data: &[u8]) -> Vec<u8> {
-    hash.digest(data)
-}
-
 #[cfg(test)]
 mod tests;

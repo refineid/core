@@ -60,16 +60,15 @@ const P1_INDEX: usize = 2;
 const P2_INDEX: usize = 3;
 /// Le index in a case-2 command.
 const LE_INDEX: usize = 4;
-/// P1 flag selecting the short-file-identifier offset form.
+/// P1 flag selecting the short-file-identifier offset form (ISO/IEC 7816-4
+/// section 11.2.3). Bits 4..0 hold the 5-bit SFI and P2 holds the 8-bit offset.
 const P1_SFI_FORM_FLAG: u8 = 0x80;
-/// P1 low bits carrying the offset high bits in the SFI form.
-const P1_SFI_OFFSET_HIGH_MASK: u8 = 0x07;
-/// Short-form Le byte meaning "all", 256 bytes.
+/// Short-form Le byte meaning "all", 256 bytes (ISO/IEC 7816-4 section 5.1).
 pub(super) const LE_ALL_BYTES: usize = 256;
-/// Largest direct-form offset: fifteen bits.
+/// Largest direct-form offset: fifteen bits (ISO/IEC 7816-4 section 11.2.3).
 const DIRECT_OFFSET_MAX: u16 = 0x7FFF;
-/// Largest SFI-form offset: eleven bits.
-const SFI_OFFSET_MAX: u16 = 0x07FF;
+/// Largest SFI-form offset: eight bits in P2 (ISO/IEC 7816-4 section 11.2.3).
+const SFI_P2_OFFSET_MAX: u16 = u8::MAX as u16;
 
 /// The command-header length in bytes.
 pub(crate) const HEADER_LEN: usize = 4;
@@ -102,15 +101,16 @@ pub(super) fn split_protected_read<E>(command: &[u8]) -> Result<Option<FragmentP
     }
     let p1 = command[P1_INDEX];
     let p2 = command[P2_INDEX];
-    let offset = if p1 & P1_SFI_FORM_FLAG == 0 {
-        (u16::from(p1) << u8::BITS) | u16::from(p2)
+    let is_sfi_form = p1 & P1_SFI_FORM_FLAG != 0;
+    let offset = if is_sfi_form {
+        u16::from(p2)
     } else {
-        (u16::from(p1 & P1_SFI_OFFSET_HIGH_MASK) << u8::BITS) | u16::from(p2)
+        u16::from_be_bytes([p1, p2])
     };
-    let ceiling = if p1 & P1_SFI_FORM_FLAG == 0 {
-        DIRECT_OFFSET_MAX
+    let ceiling = if is_sfi_form {
+        SFI_P2_OFFSET_MAX
     } else {
-        SFI_OFFSET_MAX
+        DIRECT_OFFSET_MAX
     };
     let second_offset = offset
         .checked_add(u16::from(SM_READ_BINARY_MAX_LE))
@@ -118,14 +118,13 @@ pub(super) fn split_protected_read<E>(command: &[u8]) -> Result<Option<FragmentP
         .ok_or(SmError::Malformed("fragmented read offset out of form"))?;
     let second_le =
         u8::try_from(total - first_len).map_err(|_| SmError::Malformed("fragment too long"))?;
-    let (second_p1, second_p2) = if p1 & P1_SFI_FORM_FLAG == 0 {
-        ((second_offset >> u8::BITS) as u8, second_offset as u8)
+    let (second_p1, second_p2) = if is_sfi_form {
+        let next_p2 = u8::try_from(second_offset)
+            .map_err(|_| SmError::Malformed("fragmented read offset out of form"))?;
+        (p1, next_p2)
     } else {
-        (
-            (p1 & !P1_SFI_OFFSET_HIGH_MASK)
-                | ((second_offset >> u8::BITS) as u8 & P1_SFI_OFFSET_HIGH_MASK),
-            second_offset as u8,
-        )
+        let [next_p1, next_p2] = second_offset.to_be_bytes();
+        (next_p1, next_p2)
     };
     let class = command[CLA_INDEX];
     Ok(Some((
@@ -149,10 +148,11 @@ pub(crate) fn iso7816_4_pad(data: &[u8]) -> Vec<u8> {
 }
 
 /// Inverse of [`iso7816_4_pad`]: strip trailing [`PAD_FILLER`] octets
-/// and the mandatory [`PAD_MARKER`]. Returns `None` on empty input,
-/// non-block length, missing marker, or padding exceeding one cipher
-/// block.
-pub(crate) fn iso7816_4_unpad(data: &[u8]) -> Option<Vec<u8>> {
+/// and the mandatory [`PAD_MARKER`], borrowing directly from `data` so
+/// decrypted plaintext stays in a single zeroizing buffer. Returns
+/// `None` on empty input, non-block length, missing marker, or padding
+/// exceeding one cipher block.
+pub(crate) fn iso7816_4_unpad(data: &[u8]) -> Option<&[u8]> {
     if data.is_empty() || !data.len().is_multiple_of(AES_BLOCK) {
         return None;
     }
@@ -169,7 +169,7 @@ pub(crate) fn iso7816_4_unpad(data: &[u8]) -> Option<Vec<u8>> {
     if data.get(marker_pos) != Some(&PAD_MARKER) {
         return None;
     }
-    Some(data[..marker_pos].to_vec())
+    data.get(..marker_pos)
 }
 
 /// Decode a short-form APDU into its data field and optional

@@ -71,15 +71,14 @@ impl<'der> Oid<'der> {
         self.0
     }
 
-    /// Wrap `bytes` as an OID without the structural check.
+    /// Validate `bytes` as an OID in constant context, failing
+    /// compilation (or panicking at runtime) if empty, unterminated, or
+    /// carrying a non-minimal base-128 arc (ITU-T X.690 section 8.19).
     ///
-    /// Available in const context for static OID tables. The
-    /// caller is responsible for the bytes actually being a
-    /// valid OID; this is fine for hard-coded spec constants
-    /// (e.g. `1.2.840.113549.1.1.13`) where the byte sequence
-    /// is verifiable by inspection.
+    /// Prefer [`Oid::new`] for runtime inputs.
     #[must_use]
     pub const fn const_new(bytes: &'der [u8]) -> Self {
+        assert!(Self::new(bytes).is_ok());
         Self(bytes)
     }
 

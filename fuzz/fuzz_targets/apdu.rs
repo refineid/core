@@ -20,6 +20,7 @@ const CLASSES: &[ApduClass] = &[
     ApduClass::Plain,
     ApduClass::SecureMessaging,
     ApduClass::ChainedFirst,
+    ApduClass::ChainedSecureMessaging,
 ];
 
 libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
@@ -140,13 +141,17 @@ fn check_command_chain(header: CommandHeader, data: &[u8], le: u8) {
         .split_last()
         .expect("a chain holds at least one command");
     let mut reassembled = Vec::new();
-    let chained_header = CommandHeader {
-        class: ApduClass::ChainedFirst,
-        ..header
+    /// ISO/IEC 7816-4 section 5.1.1 CLA byte mappings for command chaining.
+    const CLA_CHAINED_PLAIN: u8 = 0x10;
+    const CLA_CHAINED_SM: u8 = 0x1C;
+    let mut expected_chained = header.to_bytes();
+    expected_chained[0] = match header.class {
+        ApduClass::Plain | ApduClass::ChainedFirst => CLA_CHAINED_PLAIN,
+        ApduClass::SecureMessaging | ApduClass::ChainedSecureMessaging => CLA_CHAINED_SM,
     };
     for command in chained {
         let (wire_header, chunk, _) = decode_short(command.as_bytes(), false);
-        assert_eq!(wire_header, chained_header.to_bytes());
+        assert_eq!(wire_header, expected_chained);
         assert_eq!(chunk.len(), SHORT_APDU_DATA_MAX);
         reassembled.extend_from_slice(chunk);
     }

@@ -1,17 +1,8 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{digest, hash_named, scs_name};
+use super::{hash_named, scs_name};
 use refineid_digest::HashAlg;
-
-/// Digest computation delegates to the shared algorithm.
-#[test]
-fn compute_digest() {
-    assert_eq!(
-        digest(HashAlg::Sha256, b"abc"),
-        refineid_digest::Sha256::of(b"abc").as_bytes()
-    );
-}
 
 /// The three served spellings parse; anything else does not.
 #[test]

@@ -130,11 +130,16 @@ fn sub_seconds_reduces_timestamp() {
     assert!(sub_seconds(0, CLOCK_SKEW_SECONDS).is_err());
 }
 
+/// Expected DER UTCTime tag (ITU-T X.680 Table 1: universal tag 23).
+const EXPECTED_UTC_TIME_TAG: u8 = 0x17;
+/// Expected DER GeneralizedTime tag (ITU-T X.680 Table 1: universal tag 24).
+const EXPECTED_GENERALIZED_TIME_TAG: u8 = 0x18;
+
 /// RFC 5280 formatting switches from UTCTime to GeneralizedTime at year 2050.
 #[test]
 fn format_rfc5280_selects_tag_and_encodes() {
     let (utc_tag, utc_bytes) = super::format_rfc5280_time(SOME_TUESDAY).expect("formats UTCTime");
-    assert_eq!(utc_tag, super::UTC_TIME_TAG);
+    assert_eq!(utc_tag, EXPECTED_UTC_TIME_TAG);
     assert_eq!(
         utc_bytes.as_slice(),
         &format_utc_time(SOME_TUESDAY).expect("formats")
@@ -142,7 +147,7 @@ fn format_rfc5280_selects_tag_and_encodes() {
 
     let (gt_tag, gt_bytes) =
         super::format_rfc5280_time(FIRST_POST_UTC_TIME_SECOND).expect("formats GeneralizedTime");
-    assert_eq!(gt_tag, super::GENERALIZED_TIME_TAG);
+    assert_eq!(gt_tag, EXPECTED_GENERALIZED_TIME_TAG);
     assert_eq!(gt_bytes.as_slice(), b"20500101000000Z");
 
     assert!(super::format_rfc5280_time(-1).is_err());

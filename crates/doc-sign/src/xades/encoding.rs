@@ -20,7 +20,7 @@ pub(crate) fn percent_encode_path(name: &str) -> String {
         if unreserved {
             out.push(char::from(byte));
         } else {
-            let _ignored = core::fmt::Write::write_fmt(&mut out, format_args!("%{byte:02X}"));
+            let _ignored = core::fmt::Write::write_str(&mut out, &format!("%{byte:02X}"));
         }
     }
     out
@@ -85,7 +85,14 @@ pub(super) fn escape_text(value: &str) -> String {
 /// coordinate does not fit in `coordinate_octets`.
 #[must_use]
 pub fn ecdsa_signature_to_xml(der: &[u8], coordinate_octets: usize) -> Option<Vec<u8>> {
-    let sequence = BerTlv::<Sequence>::parse(der).ok()?;
+    /// Two coordinates (`r` and `s`) concatenated in XML-DSig ECDSA signatures (RFC 4051 sec.2.3).
+    const ECDSA_COORDINATE_COUNT: usize = 2;
+    /// Leading zero octet padding a positive DER INTEGER whose high bit is set (ITU-T X.690 sec.8.3.2).
+    const DER_INTEGER_SIGN_PAD: u8 = 0x00;
+    /// Most-significant-bit mask testing the two's-complement sign bit (ITU-T X.690 sec.8.3.2).
+    const DER_SIGN_BIT_MASK: u8 = 0x80;
+
+    let sequence = BerTlv::<Sequence>::parse_exact(der).ok()?;
     let mut children = sequence.iter_children();
     let r = children.next()?.ok()?.expect::<Integer>().ok()?;
     let s = children.next()?.ok()?.expect::<Integer>().ok()?;
@@ -93,14 +100,21 @@ pub fn ecdsa_signature_to_xml(der: &[u8], coordinate_octets: usize) -> Option<Ve
         return None;
     }
 
-    let mut out = Vec::with_capacity(coordinate_octets.saturating_mul(2));
+    let mut out = Vec::with_capacity(coordinate_octets.saturating_mul(ECDSA_COORDINATE_COUNT));
     for coordinate in [r, s] {
-        // DER INTEGERs are signed, so a coordinate whose top bit is set
-        // carries a leading zero that is padding, not magnitude.
-        let magnitude = match coordinate.value() {
-            [0x00, rest @ ..] => rest,
+        let raw = coordinate.value();
+        let magnitude = match raw {
+            // Empty INTEGER or negative sign bit is invalid for positive ECDSA coordinates.
+            [] => return None,
+            [DER_INTEGER_SIGN_PAD, first, ..] if first & DER_SIGN_BIT_MASK != 0 => &raw[1..],
+            [DER_INTEGER_SIGN_PAD, ..] => return None,
+            [first, ..] if first & DER_SIGN_BIT_MASK != 0 => return None,
             whole => whole,
         };
+        // Reject zero coordinates (`r = 0` or `s = 0` is invalid per FIPS 186-5).
+        if magnitude.iter().all(|&byte| byte == 0) {
+            return None;
+        }
         let pad = coordinate_octets.checked_sub(magnitude.len())?;
         out.extend(core::iter::repeat_n(0_u8, pad));
         out.extend_from_slice(magnitude);

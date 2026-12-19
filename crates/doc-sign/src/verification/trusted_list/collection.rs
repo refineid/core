@@ -146,6 +146,24 @@ impl TrustedLists {
         let lotl_location = lotl_location();
         let (list_of_the_lists, used_pivots) =
             read_lotl_with_pivots(lotl.clone(), lotl_signers, &lotl_location, &mut fetch)?;
+        Self::assemble_from_admitted_lotl(
+            lotl,
+            lotl_location,
+            list_of_the_lists,
+            used_pivots,
+            fetch,
+            fetched_at,
+        )
+    }
+
+    pub(super) fn assemble_from_admitted_lotl(
+        lotl: Vec<u8>,
+        lotl_location: Uri,
+        list_of_the_lists: TrustedList,
+        used_pivots: Vec<super::pivots::VerifiedPivot>,
+        mut fetch: impl FnMut(&Uri) -> Option<Vec<u8>>,
+        fetched_at: DateTime,
+    ) -> Result<(Self, Vec<CachedList>), TrustedListError> {
         let pivot_locations: Vec<Uri> = used_pivots
             .iter()
             .map(|pivot| pivot.location.clone())
@@ -322,34 +340,6 @@ impl TrustedLists {
 }
 
 impl TrustAnchors {
-    /// The anchors a relying party takes from `lists`: one anchor per
-    /// certificate of every qualified certificate-issuing and
-    /// time-stamping service the national lists carry, granted for the
-    /// periods its status history grants
-    /// ([`super::TrustService::granted_periods`]), and nothing else: the core
-    /// ships no root beside the list-signing certificates
-    /// ([`crate::trust`]). The anchors are fetched at the lists' fetch
-    /// time and valid until the earliest next update
-    /// ([`TrustedLists::valid_until`]).
-    #[must_use]
-    pub fn from_trusted_lists(lists: &TrustedLists) -> Self {
-        let mut anchors = Vec::new();
-        for list in lists
-            .national
-            .iter()
-            .filter_map(|list| list.outcome.as_ref().ok())
-        {
-            for service in list.services() {
-                anchors.extend(service.anchors());
-            }
-        }
-        let anchors = Self::new(anchors).fetched(lists.fetched_at);
-        match lists.valid_until() {
-            Some(until) => anchors.valid_until(until),
-            None => anchors,
-        }
-    }
-
     /// The anchors a relying party takes from `lists` at `now`,
     /// omitting anchors from any list past its `NextUpdate` at `now`.
     /// When the list of the lists itself is past its `NextUpdate` at
@@ -389,11 +379,22 @@ impl TrustAnchors {
 
 /// The certificates entitled to sign the list of the lists, from
 /// [`LOTL_SIGNER_DER`].
+///
+/// # Panics
+/// Never: every entry in [`LOTL_SIGNER_DER`] is a pinned, compile-time
+/// verified X.509 certificate from OJ C/2026/1944.
 #[must_use]
 pub fn lotl_signers() -> Vec<OwnedCert> {
+    #[expect(
+        clippy::expect_used,
+        reason = "every pinned EU LOTL signer certificate is verified at compile/test time; refusing to shrink silently"
+    )]
     LOTL_SIGNER_DER
         .iter()
-        .filter_map(|(_label, der)| OwnedCert::from_der(der).ok())
+        .map(|(_label, der)| {
+            OwnedCert::from_der(der)
+                .expect("pinned LOTL signer certificate from OJ C/2026/1944 must parse")
+        })
         .collect()
 }
 
@@ -401,7 +402,7 @@ pub fn lotl_signers() -> Vec<OwnedCert> {
 ///
 /// # Panics
 /// Never: the constant is a well-formed HTTPS URL.
-fn lotl_location() -> Uri {
+pub(super) fn lotl_location() -> Uri {
     #[expect(
         clippy::expect_used,
         reason = "LOTL_LOCATION is a static well-formed HTTPS URL constant"

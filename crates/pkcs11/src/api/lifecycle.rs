@@ -150,9 +150,12 @@ pub unsafe extern "C" fn c_get_function_list(list: CkFunctionListPtrPtr) -> CkRv
 pub(super) unsafe extern "C" fn c_wait_for_slot_event(
     flags: CkFlags,
     slot: CkSlotIdPtr,
-    _reserved: CkVoidPtr,
+    reserved: CkVoidPtr,
 ) -> CkRv {
     catch_ffi_panic(|| {
+        if !reserved.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
         if flags & CKF_DONT_BLOCK == 0 {
             return CKR_FUNCTION_NOT_SUPPORTED;
         }

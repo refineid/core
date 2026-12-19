@@ -6,7 +6,7 @@
 
 use super::fixture::{
     DIRECTIVE_YEAR, FETCHED, NATIONAL_LOCATION, NATIONAL_SERIAL, NEXT_UPDATE, REGULATION_YEAR,
-    World, edited_national, listed_anchors, new_year,
+    World, edited_national, listed_anchors_at, new_year,
 };
 use super::xml::{lotl_xml, national_xml, sign_list, status_uri};
 use super::{ListFailure, ServiceStatus, TrustedList, TrustedListError, TrustedLists};
@@ -54,7 +54,7 @@ fn a_list_signed_by_an_unlisted_key_is_refused() {
     );
     assert_eq!(cache.len(), 1, "an unreadable list is not cached");
     assert!(
-        listed_anchors(&lists).anchors().is_empty(),
+        listed_anchors_at(&lists, day(FETCHED)).anchors().is_empty(),
         "no anchor comes from a list that did not read"
     );
 }

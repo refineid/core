@@ -94,11 +94,16 @@ impl BrowseSockets {
     /// Asks the group an ordinary question from the group socket, and the
     /// group and `responders` a legacy one; false when nothing went out.
     fn ask(&self, responders: &[SocketAddrV4]) -> bool {
+        let Some(normal) = browse_query(false) else {
+            return false;
+        };
+        let Some(legacy) = browse_query(true) else {
+            return false;
+        };
         let mut asked = self
             .group
             .as_ref()
-            .is_some_and(|socket| socket.send_to(&browse_query(false), MDNS_GROUP).is_ok());
-        let legacy = browse_query(true);
+            .is_some_and(|socket| socket.send_to(&normal, MDNS_GROUP).is_ok());
         for responder in core::iter::once(&MDNS_GROUP).chain(responders) {
             asked |= self.legacy.send_to(&legacy, responder).is_ok();
         }
@@ -153,15 +158,25 @@ pub(super) fn browse_responders(
 }
 
 /// One PTR question for the stream service type, class IN, with the
-/// unicast-response bit when `unicast_response` is set.
-pub(super) fn browse_query(unicast_response: bool) -> Vec<u8> {
-    let mut query = vec![0u8; DNS_HEADER_BYTES];
-    query[DNS_QUESTION_COUNT_OFFSET..DNS_QUESTION_COUNT_OFFSET + DNS_COUNT_BYTES]
-        .copy_from_slice(&BROWSE_QUESTIONS.to_be_bytes());
+/// unicast-response bit when `unicast_response` is set. Returns `None` if
+/// any label exceeds the RFC 1035 section 2.3.4 63-octet limit.
+pub(super) fn browse_query(unicast_response: bool) -> Option<Vec<u8>> {
+    /// Maximum label length in octets (RFC 1035 section 2.3.4).
+    const MAX_LABEL_LEN: usize = 63;
+    /// Trailing NSCOUNT and ARCOUNT fields (and ANCOUNT) in a query header (RFC 1035 section 4.1.1).
+    const QUERY_TRAILING_HEADER_BYTES: usize =
+        DNS_HEADER_BYTES - DNS_QUESTION_COUNT_OFFSET - DNS_COUNT_BYTES;
+
+    let mut query = Vec::with_capacity(DNS_HEADER_BYTES);
+    query.extend_from_slice(&[0u8; DNS_QUESTION_COUNT_OFFSET]);
+    query.extend_from_slice(&BROWSE_QUESTIONS.to_be_bytes());
+    query.extend_from_slice(&[0u8; QUERY_TRAILING_HEADER_BYTES]);
     for label in STREAM_SERVICE_TYPE.split('.') {
-        if let Ok(len) = u8::try_from(label.len()) {
-            query.push(len);
+        if label.len() > MAX_LABEL_LEN {
+            return None;
         }
+        let len = u8::try_from(label.len()).ok()?;
+        query.push(len);
         query.extend_from_slice(label.as_bytes());
     }
     query.push(0);
@@ -172,7 +187,7 @@ pub(super) fn browse_query(unicast_response: bool) -> Vec<u8> {
         DNS_CLASS_IN
     };
     query.extend_from_slice(&class.to_be_bytes());
-    query
+    Some(query)
 }
 
 /// Browses for custodians advertising `mode`, each with at least one

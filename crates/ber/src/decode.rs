@@ -8,8 +8,8 @@ use core::fmt;
 use core::marker::PhantomData;
 
 use crate::{
-    LONG_FORM_1B, LONG_FORM_2B, LONG_FORM_3B, LONG_FORM_4B, MULTI_BYTE_TAG_MASK,
-    SHORT_FORM_CEILING, TAG_MORE_OCTETS,
+    LENGTH_OCTET_COUNT_MASK, LONG_FORM_1B, LONG_FORM_2B, LONG_FORM_3B, LONG_FORM_4B,
+    MULTI_BYTE_TAG_MASK, SHORT_FORM_CEILING, TAG_MORE_OCTETS,
 };
 
 /// Decoder-side errors for parsing a BER-TLV byte stream.
@@ -45,6 +45,8 @@ pub enum BerError {
     /// Extra bytes remained after the parsed TLV when an exact single
     /// object was required.
     TrailingBytes,
+    /// A BER string TLV whose value bytes are not valid UTF-8.
+    InvalidUtf8,
 }
 
 impl fmt::Display for BerError {
@@ -59,6 +61,7 @@ impl fmt::Display for BerError {
                 write!(f, "BER: expected tag {expected:#X}, got {got:#X}")
             }
             Self::TrailingBytes => f.write_str("BER: trailing bytes after TLV"),
+            Self::InvalidUtf8 => f.write_str("BER: invalid UTF-8 string"),
         }
     }
 }
@@ -213,16 +216,15 @@ impl<'a> BerTlvAny<'a> {
         let first = next(true)?;
         let tag: u16 = if first & MULTI_BYTE_TAG_MASK == MULTI_BYTE_TAG_MASK {
             let second = next(false)?;
-            if second & TAG_MORE_OCTETS != 0 {
+            // ITU-T X.690 section 8.1.2.4.2 c: bits 7 through 1 of the first
+            // subsequent octet shall not all be zero.
+            if second & TAG_MORE_OCTETS != 0 || second == 0 {
                 return Err(BerError::UnsupportedTagForm);
             }
             (u16::from(first) << u8::BITS) | u16::from(second)
         } else {
             u16::from(first)
         };
-
-        /// Low bits of a long-form marker carrying its octet count.
-        const LENGTH_OCTET_COUNT_MASK: u8 = 0x0F;
 
         let len_first = next(false)?;
         let length: usize = if usize::from(len_first) < SHORT_FORM_CEILING {
@@ -347,55 +349,57 @@ impl<'a> Iterator for BerTlvIter<'a> {
     }
 }
 
-/// ASN.1 universal `BOOLEAN`.
+/// ASN.1 universal `BOOLEAN` (ITU-T X.680 table 1, X.690 section 8.2).
 pub struct Boolean;
 impl BerTag for Boolean {
     const TAG: u16 = 0x01;
 }
 
-/// ASN.1 universal `INTEGER`.
+/// ASN.1 universal `INTEGER` (ITU-T X.680 table 1, X.690 section 8.3).
 pub struct Integer;
 impl BerTag for Integer {
     const TAG: u16 = 0x02;
 }
 
-/// ASN.1 universal `BIT STRING`.
+/// ASN.1 universal `BIT STRING` (ITU-T X.680 table 1, X.690 section 8.6).
 pub struct BitString;
 impl BerTag for BitString {
     const TAG: u16 = 0x03;
 }
 
-/// ASN.1 universal `OCTET STRING`.
+/// ASN.1 universal `OCTET STRING` (ITU-T X.680 table 1, X.690 section 8.7).
 pub struct OctetString;
 impl BerTag for OctetString {
     const TAG: u16 = 0x04;
 }
 
-/// ASN.1 universal `OBJECT IDENTIFIER`.
+/// ASN.1 universal `OBJECT IDENTIFIER` (ITU-T X.680 table 1, X.690 section 8.19).
 pub struct Oid;
 impl BerTag for Oid {
     const TAG: u16 = 0x06;
 }
 
-/// ASN.1 universal `UTF8String`.
+/// ASN.1 universal `UTF8String` (ITU-T X.680 table 1, X.690 section 8.23).
 pub struct Utf8String;
 impl BerTag for Utf8String {
     const TAG: u16 = 0x0C;
 }
 
-/// ASN.1 universal `PrintableString`.
+/// ASN.1 universal `PrintableString` (ITU-T X.680 table 1, X.690 section 8.23).
 pub struct PrintableString;
 impl BerTag for PrintableString {
     const TAG: u16 = 0x13;
 }
 
-/// ASN.1 universal `SEQUENCE` and `SEQUENCE OF`, constructed.
+/// ASN.1 universal `SEQUENCE` and `SEQUENCE OF`, constructed
+/// (ITU-T X.680 table 1, X.690 sections 8.9 and 8.10).
 pub struct Sequence;
 impl BerTag for Sequence {
     const TAG: u16 = 0x30;
 }
 
-/// ASN.1 universal `SET` and `SET OF`, constructed.
+/// ASN.1 universal `SET` and `SET OF`, constructed
+/// (ITU-T X.680 table 1, X.690 sections 8.11 and 8.12).
 pub struct Set;
 impl BerTag for Set {
     const TAG: u16 = 0x31;

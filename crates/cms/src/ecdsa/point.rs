@@ -68,8 +68,6 @@ impl NamedCurve {
 /// Error returned from the ECDSA verifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EcdsaError {
-    /// Curve modulus `p` is malformed (retained for API compatibility).
-    BadModulus,
     /// Public key `(Q.x, Q.y)` was not on the curve or had the
     /// wrong encoding (only the uncompressed `04 || X || Y` SEC 1
     /// form of exact field width is accepted).
@@ -81,8 +79,6 @@ pub enum EcdsaError {
     BadSignature,
     /// `r` or `s` not in `[1, n-1]`.
     SigOutOfRange,
-    /// `s` had no inverse mod `n` (retained for API compatibility).
-    NotInvertible,
     /// Final compare: `r' != r mod n` -- the signature does not
     /// verify against the supplied public key and message digest.
     VerifyFailed,
@@ -91,11 +87,9 @@ pub enum EcdsaError {
 impl core::fmt::Display for EcdsaError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::BadModulus => write!(f, "ECDSA: curve modulus malformed"),
             Self::BadPublicKey => write!(f, "ECDSA: public key off-curve or bad encoding"),
             Self::BadSignature => write!(f, "ECDSA: signature SEQUENCE malformed"),
             Self::SigOutOfRange => write!(f, "ECDSA: r or s out of [1, n-1]"),
-            Self::NotInvertible => write!(f, "ECDSA: s has no inverse mod n"),
             Self::VerifyFailed => write!(f, "ECDSA: verification rejected"),
         }
     }

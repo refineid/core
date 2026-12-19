@@ -70,7 +70,7 @@ fn authentication_runs_through_the_pin_prompt_to_its_signature() {
         else {
             fail("an approval gives the card command");
         };
-        command.execute(|authorized| assert_eq!(authorized.operation, request.operation));
+        command.execute(|authorized| assert_eq!(authorized.operation(), &request.operation));
         let result = OperationResultMessage::completed(
             request.operation_id,
             &CardOperationResult::Signature(sent),

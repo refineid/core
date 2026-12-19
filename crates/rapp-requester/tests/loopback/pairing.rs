@@ -355,9 +355,10 @@ fn a_step_one_refusal_re_reads_bootstrap_and_retries_after_busy() {
             Some(requested.to_vec())
         })
         .expect("second attempt succeeds after step-1 busy refusal");
-    let expected_two_attempts: usize = 1 + 1;
+    /// One refused attempt followed by one retry after the wait.
+    const EXPECTED_ATTEMPTS_AFTER_REFUSAL: usize = 2;
     assert_eq!(endpoint, 0);
-    assert_eq!(source.attempts, expected_two_attempts);
+    assert_eq!(source.attempts, EXPECTED_ATTEMPTS_AFTER_REFUSAL);
     assert_eq!(source.rereads, 1);
     let proxy_record = source
         .proxy

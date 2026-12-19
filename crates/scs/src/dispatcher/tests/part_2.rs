@@ -34,6 +34,16 @@ fn json_ecdsa_answers_der() {
         .get("signature")
         .and_then(serde_json::Value::as_str)
         .expect("signature");
+    /// Universal primitive INTEGER tag (ITU-T X.680 Table 1).
+    const DER_INTEGER_TAG: u16 = 0x02;
     let decoded = base64::decode(signature).expect("base64");
-    assert_eq!(decoded.first(), Some(&DER_SEQUENCE_TAG));
+    let seq = refineid_ber::BerTlvAny::parse_exact(&decoded).expect("exact DER SEQUENCE");
+    assert_eq!(seq.tag(), u16::from(DER_SEQUENCE_TAG));
+    let r = refineid_ber::BerTlvAny::parse(seq.value()).expect("valid DER INTEGER r");
+    let rest = seq.value().get(r.size()..).expect("remainder after r");
+    let s = refineid_ber::BerTlvAny::parse_exact(rest).expect("exact DER INTEGER s");
+    assert_eq!(r.tag(), DER_INTEGER_TAG);
+    assert_eq!(s.tag(), DER_INTEGER_TAG);
+    assert_eq!(r.value(), b"card-si");
+    assert_eq!(s.value(), b"gnature");
 }

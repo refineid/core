@@ -27,6 +27,78 @@ use crate::verify::PinSlot;
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct RejectedPinFingerprint([u8; CACHE_FINGERPRINT_LEN]);
 
+/// Maximum rejected-PIN fingerprints retained per PIN slot before
+/// oldest-first eviction.
+const MAX_REJECTED_FINGERPRINTS_PER_SLOT: usize = 64;
+
+/// Fixed-capacity ring buffer of rejected-PIN fingerprints: never reallocates
+/// and never leaves evicted copies in spare capacity behind `len`.
+struct RejectedRing {
+    entries: Box<[Option<RejectedPinFingerprint>; MAX_REJECTED_FINGERPRINTS_PER_SLOT]>,
+    next: usize,
+    len: usize,
+}
+
+impl RejectedRing {
+    fn new() -> Self {
+        Self {
+            entries: Box::new(core::array::from_fn(|_| None)),
+            next: 0,
+            len: 0,
+        }
+    }
+
+    fn contains(&self, candidate: &RejectedPinFingerprint) -> bool {
+        self.entries
+            .iter()
+            .flatten()
+            .fold(subtle::Choice::from(0), |matched, known| {
+                matched | known.0.ct_eq(&candidate.0)
+            })
+            .into()
+    }
+
+    fn insert(&mut self, fingerprint: RejectedPinFingerprint) {
+        if self.contains(&fingerprint) {
+            return;
+        }
+        // Replacing an occupied slot drops and zeroizes the evicted entry
+        // immediately, leaving no copy in spare capacity.
+        let slot = &mut self.entries[self.next];
+        let was_empty = slot.is_none();
+        *slot = Some(fingerprint);
+        self.next = (self.next + 1) % MAX_REJECTED_FINGERPRINTS_PER_SLOT;
+        if was_empty {
+            self.len += 1;
+        }
+    }
+
+    const fn len(&self) -> usize {
+        self.len
+    }
+}
+
+impl Zeroize for RejectedRing {
+    fn zeroize(&mut self) {
+        for slot in self.entries.iter_mut() {
+            if let Some(entry) = slot.as_mut() {
+                entry.zeroize();
+            }
+            *slot = None;
+        }
+        self.next = 0;
+        self.len = 0;
+    }
+}
+
+impl Drop for RejectedRing {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for RejectedRing {}
+
 /// Process-lifetime memory of PIN values a card has already rejected.
 ///
 /// The cache never stores a raw PIN: a rejected value is represented only by an
@@ -37,8 +109,8 @@ struct RejectedPinFingerprint([u8; CACHE_FINGERPRINT_LEN]);
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct PinSafetyCache {
     fingerprint_key: [u8; CACHE_FINGERPRINT_KEY_LEN],
-    rejected_pin1: Vec<RejectedPinFingerprint>,
-    rejected_pin2: Vec<RejectedPinFingerprint>,
+    rejected_pin1: RejectedRing,
+    rejected_pin2: RejectedRing,
 }
 
 impl PinSafetyCache {
@@ -55,8 +127,8 @@ impl PinSafetyCache {
         }
         Ok(Self {
             fingerprint_key,
-            rejected_pin1: Vec::new(),
-            rejected_pin2: Vec::new(),
+            rejected_pin1: RejectedRing::new(),
+            rejected_pin2: RejectedRing::new(),
         })
     }
 
@@ -94,12 +166,7 @@ impl PinSafetyCache {
     }
 
     fn contains_fingerprint(&self, slot: PinSlot, candidate: &RejectedPinFingerprint) -> bool {
-        self.rejected(slot)
-            .iter()
-            .fold(subtle::Choice::from(0), |matched, known| {
-                matched | known.0.ct_eq(&candidate.0)
-            })
-            .into()
+        self.rejected(slot).contains(candidate)
     }
 
     fn record_rejected(&mut self, serial: &ChipSerial, pin: &impl CachedPin) {
@@ -107,18 +174,8 @@ impl PinSafetyCache {
         self.record_fingerprint(pin.slot(), fingerprint);
     }
 
-    /// Maximum rejected-PIN fingerprints retained per PIN slot before
-    /// oldest-first eviction.
-    const MAX_REJECTED_FINGERPRINTS_PER_SLOT: usize = 64;
-
     fn record_fingerprint(&mut self, slot: PinSlot, fingerprint: RejectedPinFingerprint) {
-        if !self.contains_fingerprint(slot, &fingerprint) {
-            let rejected = self.rejected_mut(slot);
-            if rejected.len() >= Self::MAX_REJECTED_FINGERPRINTS_PER_SLOT {
-                rejected.remove(0);
-            }
-            rejected.push(fingerprint);
-        }
+        self.rejected_mut(slot).insert(fingerprint);
     }
 
     /// The keyed mark for `pin` on the card identified by `serial`. Computed
@@ -131,14 +188,14 @@ impl PinSafetyCache {
         )
     }
 
-    fn rejected(&self, slot: PinSlot) -> &[RejectedPinFingerprint] {
+    const fn rejected(&self, slot: PinSlot) -> &RejectedRing {
         match slot {
             PinSlot::Pin1 => &self.rejected_pin1,
             PinSlot::Pin2 => &self.rejected_pin2,
         }
     }
 
-    const fn rejected_mut(&mut self, slot: PinSlot) -> &mut Vec<RejectedPinFingerprint> {
+    const fn rejected_mut(&mut self, slot: PinSlot) -> &mut RejectedRing {
         match slot {
             PinSlot::Pin1 => &mut self.rejected_pin1,
             PinSlot::Pin2 => &mut self.rejected_pin2,
@@ -161,8 +218,8 @@ impl PinSafetyCache {
     fn with_fixed_fingerprint_key(fingerprint_key: [u8; CACHE_FINGERPRINT_KEY_LEN]) -> Self {
         Self {
             fingerprint_key,
-            rejected_pin1: Vec::new(),
-            rejected_pin2: Vec::new(),
+            rejected_pin1: RejectedRing::new(),
+            rejected_pin2: RejectedRing::new(),
         }
     }
 

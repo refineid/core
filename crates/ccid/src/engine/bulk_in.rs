@@ -16,6 +16,12 @@ use crate::error::{CcidError, CcidProtocolDesync};
 use alloc::vec::Vec;
 use zeroize::Zeroizing;
 
+/// Maximum total fragments (Begin + Continue + End) accepted in one
+/// reader-to-host CCID chain (local DoS bound).
+const MAX_CHAIN_FRAGMENTS: usize = 1024;
+/// Maximum consecutive empty fragments tolerated before aborting a stalled chain.
+const MAX_CONSECUTIVE_EMPTY_CHAIN_FRAGMENTS: usize = 4;
+
 impl CcidEngine {
     pub(super) fn handle_bulk_in(
         &mut self,
@@ -148,18 +154,25 @@ impl CcidEngine {
 
         match chain_parameter {
             ChainParameter::Begin => {
-                if !self.chain_buffer.is_empty() {
+                if self.chain_buffer.is_some() {
                     return self.fail_chain_desync(
                         op_id,
                         CcidProtocolDesync::ChainBeginAlreadyOpen,
                         actions,
                     );
                 }
+                // Preallocate full response bound once so chained appends never
+                // reallocate and strand partial response bytes on the heap.
+                self.chain_buffer = Some(Zeroizing::new(Vec::with_capacity(
+                    MAX_RESPONSE_PAYLOAD_SIZE,
+                )));
+                self.chain_fragment_count = 0;
+                self.chain_empty_fragments = 0;
                 self.append_chain_and_request_next(op_id, pending, &payload, actions);
                 None
             }
             ChainParameter::Continue => {
-                if self.chain_buffer.is_empty() {
+                if self.chain_buffer.is_none() {
                     return self.fail_chain_desync(
                         op_id,
                         CcidProtocolDesync::ChainContinueWithoutBegin,
@@ -170,15 +183,22 @@ impl CcidEngine {
                 None
             }
             ChainParameter::End => {
-                if self.chain_buffer.is_empty() {
+                let Some(mut combined) = self.chain_buffer.take() else {
                     return self.fail_chain_desync(
                         op_id,
                         CcidProtocolDesync::ChainEndWithoutBegin,
                         actions,
                     );
+                };
+                self.chain_fragment_count = self.chain_fragment_count.saturating_add(1);
+                if self.chain_fragment_count > MAX_CHAIN_FRAGMENTS {
+                    return self.fail_chain_desync(
+                        op_id,
+                        CcidProtocolDesync::ChainFragmentLimitExceeded,
+                        actions,
+                    );
                 }
-                if self.chain_buffer.len().saturating_add(payload.len()) > MAX_RESPONSE_PAYLOAD_SIZE
-                {
+                if combined.len().saturating_add(payload.len()) > MAX_RESPONSE_PAYLOAD_SIZE {
                     self.clear_pending_buffers();
                     actions.push(Action::Complete {
                         id: op_id,
@@ -186,13 +206,12 @@ impl CcidEngine {
                     });
                     return None;
                 }
-                let mut combined = core::mem::take(&mut self.chain_buffer);
                 combined.extend_from_slice(&payload);
-                self.finish_data_block(op_id, pending, combined, actions);
+                self.finish_data_block(op_id, pending, core::mem::take(&mut *combined), actions);
                 None
             }
             ChainParameter::Complete => {
-                if !self.chain_buffer.is_empty() {
+                if self.chain_buffer.is_some() {
                     return self.fail_chain_desync(
                         op_id,
                         CcidProtocolDesync::ChainCompleteWhileOpen,
@@ -238,7 +257,27 @@ impl CcidEngine {
         payload: &[u8],
         actions: &mut Vec<Action>,
     ) {
-        if self.chain_buffer.len().saturating_add(payload.len()) > MAX_RESPONSE_PAYLOAD_SIZE {
+        self.chain_fragment_count = self.chain_fragment_count.saturating_add(1);
+        if payload.is_empty() {
+            self.chain_empty_fragments = self.chain_empty_fragments.saturating_add(1);
+        } else {
+            self.chain_empty_fragments = 0;
+        }
+        if self.chain_fragment_count > MAX_CHAIN_FRAGMENTS
+            || self.chain_empty_fragments > MAX_CONSECUTIVE_EMPTY_CHAIN_FRAGMENTS
+        {
+            self.fail_chain_desync(
+                op_id,
+                CcidProtocolDesync::ChainFragmentLimitExceeded,
+                actions,
+            );
+            return;
+        }
+
+        let buf = self
+            .chain_buffer
+            .get_or_insert_with(|| Zeroizing::new(Vec::with_capacity(MAX_RESPONSE_PAYLOAD_SIZE)));
+        if buf.len().saturating_add(payload.len()) > MAX_RESPONSE_PAYLOAD_SIZE {
             self.clear_pending_buffers();
             actions.push(Action::Complete {
                 id: op_id,
@@ -246,7 +285,7 @@ impl CcidEngine {
             });
             return;
         }
-        self.chain_buffer.extend_from_slice(payload);
+        buf.extend_from_slice(payload);
         let seq = self.allocate_seq();
         self.pending_op = Some((op_id, pending));
         let cmd = encode_xfr_block(

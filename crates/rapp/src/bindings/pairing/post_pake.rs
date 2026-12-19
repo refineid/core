@@ -60,6 +60,7 @@ impl RappPairingBridge {
         bytes: Vec<u8>,
         now_monotonic_ms: u64,
     ) -> Result<(), RappBindingError> {
+        let frame = BinaryFrame::reconstruct(bytes).map_err(|_| RappBindingError::InvalidInput)?;
         let mut state = self.lock()?;
         state.require_live_offer(now_monotonic_ms)?;
         let previous = core::mem::replace(&mut *state, PairingBridgeState::Failed);
@@ -70,9 +71,6 @@ impl RappPairingBridge {
         else {
             *state = previous;
             return Err(RappBindingError::WrongPhase);
-        };
-        let Ok(frame) = BinaryFrame::reconstruct(bytes) else {
-            return Err(RappBindingError::InvalidInput);
         };
         if matches!(handshake.read_message(&frame), Ok(())) {
             *state = PairingBridgeState::Handshake {

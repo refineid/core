@@ -12,12 +12,13 @@ use super::{
 /// XML 1.0 sec.3) and never rendered; another URI for it is not.
 #[test]
 fn the_xml_prefix_may_be_declared_to_its_own_namespace() {
-    let document = parse(&format!(
+    let xml = format!(
         "<r xmlns:xml=\"{}\" xml:lang=\"fi\"/>",
         super::super::NAMESPACE_XML
-    ));
+    );
+    let _document = parse(&xml);
     assert_eq!(
-        canonical(document.source(), Comments::Omitted),
+        canonical(&xml, Comments::Omitted),
         r#"<r xml:lang="fi"></r>"#
     );
     assert!(matches!(

@@ -171,15 +171,31 @@ impl TrustedList {
         if validity_time < signer_view.not_before || validity_time > signer_view.not_after {
             return Err(TrustedListError::SignatureInvalid);
         }
-        let next_update = scheme
+        let next_update_element = scheme
             .child(NAMESPACE_TSL, ELEMENT_NEXT_UPDATE)
-            .ok_or(TrustedListError::Malformed("no NextUpdate"))?
-            .child(NAMESPACE_TSL, ELEMENT_DATE_TIME)
-            .map(|time| {
-                xml_date_time(&time.text())
-                    .ok_or(TrustedListError::Malformed("NextUpdate is not a dateTime"))
-            })
-            .transpose()?;
+            .ok_or(TrustedListError::Malformed("no NextUpdate"))?;
+        let next_update = {
+            let mut children = next_update_element.children();
+            match (children.next(), children.next()) {
+                (None, None) => {
+                    if !next_update_element.text().trim().is_empty() {
+                        return Err(TrustedListError::Malformed(
+                            "unexpected text inside empty NextUpdate",
+                        ));
+                    }
+                    None
+                }
+                (Some(time), None) if time.is(NAMESPACE_TSL, ELEMENT_DATE_TIME) => Some(
+                    xml_date_time(&time.text())
+                        .ok_or(TrustedListError::Malformed("NextUpdate is not a dateTime"))?,
+                ),
+                _ => {
+                    return Err(TrustedListError::Malformed(
+                        "NextUpdate must be empty or carry one dateTime",
+                    ));
+                }
+            }
+        };
 
         let mut pointers = Vec::new();
         for pointer in scheme

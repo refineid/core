@@ -249,8 +249,7 @@ impl SpkiDer<'_> {
         digest: &[u8],
         signature: &[u8],
     ) -> Result<(), DigestCheckError> {
-        use refineid_digest::{SHA256_LEN, SHA384_LEN, SHA512_LEN};
-        const SHA224_LEN: usize = 28;
+        use refineid_digest::{SHA224_LEN, SHA256_LEN, SHA384_LEN, SHA512_LEN};
 
         if !matches!(
             digest.len(),
@@ -265,11 +264,10 @@ impl SpkiDer<'_> {
         let signature = Signature::<EcdsaDer>::from_raw_concatenation(signature)
             .map_err(|_| DigestCheckError::DoesNotVerify)?;
         verify_prehashed(curve, &public_key, &signature, digest).map_err(|error| match error {
-            EcdsaError::BadModulus | EcdsaError::BadPublicKey => DigestCheckError::Refused,
-            EcdsaError::BadSignature
-            | EcdsaError::NotInvertible
-            | EcdsaError::SigOutOfRange
-            | EcdsaError::VerifyFailed => DigestCheckError::DoesNotVerify,
+            EcdsaError::BadPublicKey => DigestCheckError::Refused,
+            EcdsaError::BadSignature | EcdsaError::SigOutOfRange | EcdsaError::VerifyFailed => {
+                DigestCheckError::DoesNotVerify
+            }
         })
     }
 

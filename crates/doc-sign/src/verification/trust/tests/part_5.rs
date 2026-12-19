@@ -8,7 +8,7 @@ use super::helpers::{
 use super::{
     MAX_REVOCATION_VERIFICATIONS, OwnedCert, ResponderIndex, ResponderName, Revocation,
     RevocationBudget, TestCurve, TestKey, ValidationMaterial, day, junk_certificates, junk_crls,
-    junk_responses, second,
+    junk_responses, second, wrong_key_junk_crls,
 };
 
 const UNRELATED_JUNK_CRLS: usize = 10;
@@ -62,7 +62,7 @@ fn crls_from_the_judged_issuer_are_budgeted_and_others_are_free() {
     pool.add_material(&ValidationMaterial {
         certificates: Vec::new(),
         ocsp_responses: Vec::new(),
-        crls: junk_crls(
+        crls: wrong_key_junk_crls(
             INTERMEDIATE,
             &attacker_key,
             SIGNER_SERIAL,

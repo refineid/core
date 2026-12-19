@@ -28,17 +28,9 @@ pub enum PeuinError {
         got: usize,
     },
     /// One of the leading digit positions was not an ASCII digit.
-    NonDigit {
-        /// Zero-based byte offset where the non-digit was encountered.
-        at: usize,
-        /// The offending byte value.
-        byte: u8,
-    },
+    NonDigit,
     /// The checksum character at the final position was not ASCII alphanumeric.
-    BadChecksum {
-        /// The offending byte value at the checksum position.
-        byte: u8,
-    },
+    BadChecksum,
 }
 
 impl fmt::Display for PeuinError {
@@ -48,13 +40,13 @@ impl fmt::Display for PeuinError {
                 f,
                 "PEUIN must be exactly {PEUIN_LEN} characters ({PEUIN_DIGITS_LEN} digits + 1 checksum), got {got}"
             ),
-            Self::NonDigit { at, byte } => write!(
+            Self::NonDigit => write!(
                 f,
-                "PEUIN positions 0..{PEUIN_DIGITS_LEN} must be ASCII digits; non-digit at offset {at}: {byte:#04x}"
+                "PEUIN positions 0..{PEUIN_DIGITS_LEN} must be ASCII digits"
             ),
-            Self::BadChecksum { byte } => write!(
+            Self::BadChecksum => write!(
                 f,
-                "PEUIN checksum (position {PEUIN_CHECKSUM_INDEX}) must be ASCII alphanumeric; got {byte:#04x}"
+                "PEUIN checksum (position {PEUIN_CHECKSUM_INDEX}) must be ASCII alphanumeric"
             ),
         }
     }
@@ -80,16 +72,14 @@ impl Peuin {
         }
         let mut buf = [0_u8; PEUIN_LEN];
         buf.copy_from_slice(bytes);
-        for (i, &b) in buf.iter().take(PEUIN_DIGITS_LEN).enumerate() {
+        for &b in buf.iter().take(PEUIN_DIGITS_LEN) {
             if !b.is_ascii_digit() {
-                return Err(PeuinError::NonDigit { at: i, byte: b });
+                return Err(PeuinError::NonDigit);
             }
         }
         let checksum_byte = buf[PEUIN_CHECKSUM_INDEX];
         if !checksum_byte.is_ascii_alphanumeric() {
-            return Err(PeuinError::BadChecksum {
-                byte: checksum_byte,
-            });
+            return Err(PeuinError::BadChecksum);
         }
         Ok(Self(buf))
     }
@@ -102,7 +92,7 @@ impl Peuin {
     pub fn as_str(&self) -> &str {
         #[expect(
             clippy::expect_used,
-            reason = "Peuin::parse validates every byte is ASCII digits/uppercase/hyphen at construction"
+            reason = "Peuin::new validates eight ASCII digits followed by one ASCII alphanumeric checksum character"
         )]
         core::str::from_utf8(&self.0).expect("Peuin bytes are ASCII by construction")
     }

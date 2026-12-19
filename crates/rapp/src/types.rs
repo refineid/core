@@ -180,10 +180,19 @@ public_identifier!(
 /// The 256-bit pairing pre-shared key CPace establishes, mixed into
 /// `Noise_XXpsk3` as `psk3`.
 ///
-/// It is non-clonable, always redacted, and zeroized on drop. Only the RAPP
-/// cryptographic layer can borrow its bytes.
-#[derive(PartialEq, Eq, ZeroizeOnDrop)]
+/// It is non-clonable, always redacted, constant-time compared, and zeroized
+/// on drop. Only the RAPP cryptographic layer can borrow its bytes.
+#[derive(ZeroizeOnDrop)]
 pub struct PairingSecret([u8; PAIRING_SECRET_SIZE]);
+
+impl PartialEq for PairingSecret {
+    fn eq(&self, other: &Self) -> bool {
+        use subtle::ConstantTimeEq as _;
+        bool::from(self.0.ct_eq(&other.0))
+    }
+}
+
+impl Eq for PairingSecret {}
 
 impl PairingSecret {
     /// Take ownership of fresh random bytes supplied by a platform CSPRNG.

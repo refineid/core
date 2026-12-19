@@ -246,7 +246,7 @@ impl core::error::Error for RetryFloorRefusal {}
 /// attempt may be sent, given the counter-safe status the card reported
 /// for that credential.
 ///
-/// Every credential follows the last-tries rule ([`check_last_tries`]):
+/// Every credential follows the last-tries rule:
 /// refused at one try left and at an unreadable counter, sent otherwise,
 /// the card answering for itself at zero or blocked. The one reading the
 /// credentials differ on is "verified": a PIN the card reports verified
@@ -302,7 +302,8 @@ pub const fn check_retry_floor_with_scheme(
 /// [`RetryFloorRefusal::TriesBelowFloor`] at one try left;
 /// [`RetryFloorRefusal::CounterUnreadable`] at a count above five or a
 /// status that carries no counter.
-pub const fn check_last_tries(
+#[cfg(test)]
+pub(crate) const fn check_last_tries(
     credential: FlooredCredential,
     status: PinStatus,
 ) -> Result<(), RetryFloorRefusal> {
@@ -317,7 +318,7 @@ pub const fn check_last_tries(
 /// [`RetryFloorRefusal::TriesBelowFloor`] at one try left;
 /// [`RetryFloorRefusal::CounterUnreadable`] at a count above `scheme`'s
 /// limit or a status that carries no counter.
-pub const fn check_last_tries_with_scheme(
+pub(crate) const fn check_last_tries_with_scheme(
     credential: FlooredCredential,
     status: PinStatus,
     scheme: PinReferenceScheme,

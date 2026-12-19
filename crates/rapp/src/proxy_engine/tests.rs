@@ -214,7 +214,7 @@ fn a_read_skips_consent() {
         _ => None,
     }
     .expect("a read runs without consent");
-    assert_eq!(read.operation, request.operation);
+    assert_eq!(read.operation(), &request.operation);
     assert!(
         engine
             .approve(

@@ -154,7 +154,7 @@ impl MaterialPool {
         found: &mut Vec<Vec<OwnedCert>>,
         budget: &mut SearchBudget,
     ) {
-        if path.len() > MAX_PATH_DEPTH || found.len() >= MAX_ANCHORED_PATHS {
+        if path.len() > MAX_PATH_DEPTH.saturating_add(1) || found.len() >= MAX_ANCHORED_PATHS {
             return;
         }
         let Some(top) = path.last().cloned() else {

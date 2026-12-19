@@ -15,7 +15,7 @@ use aes::cipher::{
 };
 use cmac::{Cmac, Mac as _};
 use sha2::{Digest as _, Sha256};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::crypto::container::{AesCbc, Ciphertext, CmacAesTruncated, Mac};
 
@@ -153,10 +153,12 @@ pub fn aes256_cbc_encrypt_no_padding(
         });
     }
     let cipher = Encryptor::new(key.into(), initialization_vector.into());
-    let mut buffer = plaintext.to_vec();
+    let mut buffer = Zeroizing::new(plaintext.to_vec());
     let plaintext_len = plaintext.len();
-    let _in_place = cipher.encrypt_padded::<NoPadding>(&mut buffer, plaintext_len);
-    Ok(Ciphertext::new(buffer))
+    cipher
+        .encrypt_padded::<NoPadding>(buffer.as_mut_slice(), plaintext_len)
+        .map_err(|_pad| UnalignedInput { len: plaintext_len })?;
+    Ok(Ciphertext::new(core::mem::take(&mut *buffer)))
 }
 
 /// AES-256-CBC decryption with no padding.
@@ -169,14 +171,17 @@ pub fn aes256_cbc_decrypt_no_padding(
     key: &[u8; AES_KEY_LEN],
     initialization_vector: &[u8; AES_BLOCK],
     ciphertext: &Ciphertext<AesCbc>,
-) -> Result<Vec<u8>, UnalignedInput> {
+) -> Result<Zeroizing<Vec<u8>>, UnalignedInput> {
     type Decryptor = cbc::Decryptor<aes::Aes256>;
-    let mut buffer = ciphertext.as_bytes().to_vec();
-    if !buffer.len().is_multiple_of(AES_BLOCK) {
-        return Err(UnalignedInput { len: buffer.len() });
+    let mut buffer = Zeroizing::new(ciphertext.as_bytes().to_vec());
+    let buffer_len = buffer.len();
+    if !buffer_len.is_multiple_of(AES_BLOCK) {
+        return Err(UnalignedInput { len: buffer_len });
     }
     let cipher = Decryptor::new(key.into(), initialization_vector.into());
-    let _in_place = cipher.decrypt_padded::<NoPadding>(&mut buffer);
+    cipher
+        .decrypt_padded::<NoPadding>(buffer.as_mut_slice())
+        .map_err(|_unpad| UnalignedInput { len: buffer_len })?;
     Ok(buffer)
 }
 

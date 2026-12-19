@@ -121,5 +121,9 @@ fn reset_after_puk_pace<T: PukPaceChannel>(
             return Ok(verified);
         }
     }
-    reset_new_only(channel, scheme, slot, new)
+    reset_new_only(channel, scheme, slot, new).inspect_err(|error| {
+        if exchange_unanswered(error) {
+            channel.mark_puk_counter_unanswered();
+        }
+    })
 }

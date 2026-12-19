@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::ck::{CKR_DEVICE_ERROR, CkRv};
 use crate::pin_cache::PinSafetyCache;
+use crate::slot_kind::SlotCacheKey;
 
 #[cfg(unix)]
 use super::{MODULE, ModuleState};
@@ -17,12 +18,12 @@ use super::{MODULE, ModuleState};
 /// [`crate::slot_kind::SlotKind::cache_key`], so a local reader and a paired phone can
 /// never share an entry. Finalize clears positive secrets; fork clears
 /// every entry so a child process inherits no parent PIN state.
-static PROCESS_PIN_CACHES: Mutex<BTreeMap<String, Arc<Mutex<PinSafetyCache>>>> =
+static PROCESS_PIN_CACHES: Mutex<BTreeMap<SlotCacheKey, Arc<Mutex<PinSafetyCache>>>> =
     Mutex::new(BTreeMap::new());
 
 /// Look up or create the process-lifetime [`PinSafetyCache`] for `cache_key`.
 pub(super) fn get_or_create_process_pin_cache(
-    cache_key: String,
+    cache_key: SlotCacheKey,
 ) -> Result<Arc<Mutex<PinSafetyCache>>, CkRv> {
     let mut process_caches = PROCESS_PIN_CACHES.lock().map_err(|_| CKR_DEVICE_ERROR)?;
     let cache = if let Some(cache) = process_caches.get(&cache_key) {
@@ -70,7 +71,7 @@ pub(crate) fn register_fork_handlers() {
     use std::sync::{MutexGuard, Once};
 
     type ModuleGuard = MutexGuard<'static, Option<ModuleState>>;
-    type PinCachesGuard = MutexGuard<'static, BTreeMap<String, Arc<Mutex<PinSafetyCache>>>>;
+    type PinCachesGuard = MutexGuard<'static, BTreeMap<SlotCacheKey, Arc<Mutex<PinSafetyCache>>>>;
     type CardLanesGuard = MutexGuard<'static, BTreeMap<String, Arc<Mutex<()>>>>;
 
     struct ForkGuards {

@@ -12,6 +12,12 @@ use crate::historical::HistoricalBytes;
 use crate::interface::{InterfaceByteGroup, TaByte, TbByte, TcByte, TdByte};
 use crate::{ATR_MAX_LEN, ATR_MIN_LEN};
 
+/// Protocol indicator value for character-oriented T=0 (ISO/IEC 7816-3
+/// section 8.2.3).
+const PROTOCOL_T0: u8 = 0;
+/// Width of the leading TS convention byte (ISO/IEC 7816-3 section 8.1).
+const TS_LEN: usize = 1;
+
 /// Parsed ATR (Answer to Reset) per ISO 7816-3 §8.
 ///
 /// Construction via [`Atr::new`] parses the wire bytes into the
@@ -45,29 +51,16 @@ impl Atr {
     /// chain, missing TCK, etc.
     pub fn new<B: AsRef<[u8]>>(input: B) -> Result<Self, AtrError> {
         let bytes = input.as_ref();
-        if bytes.len() < ATR_MIN_LEN {
-            return Err(AtrError::TooShort { got: bytes.len() });
-        }
+        // TS and T0.
+        let (&[ts, t0_byte], _) = bytes
+            .split_first_chunk::<ATR_MIN_LEN>()
+            .ok_or(AtrError::TooShort { got: bytes.len() })?;
         if bytes.len() > ATR_MAX_LEN {
             return Err(AtrError::TooLong { got: bytes.len() });
         }
-
-        let mut idx = 0;
-
-        // TS. Index access is bounded by the `bytes.len() < ATR_MIN_LEN`
-        // check above (ATR_MIN_LEN = 2, indices 0 and 1 are in range).
-        let ts = *bytes
-            .get(idx)
-            .ok_or(AtrError::TooShort { got: bytes.len() })?;
-        idx = idx.saturating_add(1);
         let convention = Convention::from_ts(ts).ok_or(AtrError::InvalidConvention { got: ts })?;
-
-        // T0
-        let t0_byte = *bytes
-            .get(idx)
-            .ok_or(AtrError::TooShort { got: bytes.len() })?;
         let t0 = T0::from_byte(t0_byte);
-        idx = idx.saturating_add(1);
+        let mut idx = ATR_MIN_LEN;
 
         // Interface byte chain. Y_i starts from T0.y1; each
         // TDi.next_yi chains the next group; absent TDi
@@ -98,7 +91,7 @@ impl Atr {
                 let b = *bytes.get(idx).ok_or(AtrError::TruncatedAtInterfaceBytes)?;
                 let td = TdByte::new(b);
                 idx = idx.saturating_add(1);
-                if td.protocol_indicator() != 0 {
+                if td.protocol_indicator() != PROTOCOL_T0 {
                     any_non_t0_protocol = true;
                 }
                 let next = td.next_yi();
@@ -128,7 +121,7 @@ impl Atr {
             // ISO 7816-3 §8.2.5: TCK is chosen so the XOR of T0 through
             // TCK inclusive (TS excluded) is zero. A non-zero residue is a
             // corrupt ATR, not a card we can trust to identify.
-            let checksummed = bytes.get(1..=idx).ok_or(AtrError::MissingTck)?;
+            let checksummed = bytes.get(TS_LEN..=idx).ok_or(AtrError::MissingTck)?;
             let residue = checksummed.iter().fold(0_u8, |acc, &byte| acc ^ byte);
             if residue != 0 {
                 return Err(AtrError::TckMismatch {
@@ -224,9 +217,9 @@ impl Atr {
     /// and the ATR has no TCK byte.
     #[must_use]
     pub fn supports_non_t0_protocol(&self) -> bool {
-        self.interface_groups
-            .iter()
-            .any(|g| g.td.is_some_and(|td| td.protocol_indicator() != 0))
+        self.interface_groups.iter().any(|g| {
+            g.td.is_some_and(|td| td.protocol_indicator() != PROTOCOL_T0)
+        })
     }
 }
 

@@ -142,7 +142,7 @@ fn key_identifier(uncompressed_sec1: &[u8]) -> [u8; refineid_digest::SHA1_LEN] {
 
 /// Draw a fresh ephemeral P-256 key pair from OS entropy, zeroizing the secret buffer.
 fn draw_ephemeral_root_key(
-    buffer: &mut zeroize::Zeroizing<[u8; values::TRANSACTION_KEY_LENGTH]>,
+    buffer: &mut zeroize::Zeroizing<[u8; values::P256_SCALAR_LENGTH]>,
 ) -> Result<p256::ecdsa::SigningKey, LocalhostError> {
     for _ in 0..MAX_KEYGEN_ATTEMPTS {
         getrandom::fill(&mut buffer[..]).map_err(|_| LocalhostError::RandomFailed)?;
@@ -157,9 +157,13 @@ fn draw_ephemeral_root_key(
 fn random_serial() -> Result<[u8; values::SERIAL_OCTET_COUNT], LocalhostError> {
     let mut bytes = [0_u8; values::SERIAL_OCTET_COUNT];
     getrandom::fill(&mut bytes).map_err(|_| LocalhostError::RandomFailed)?;
-    bytes[0] &= values::SERIAL_POSITIVE_MASK;
-    if bytes.iter().all(|&b| b == 0) {
-        bytes[values::SERIAL_OCTET_COUNT - 1] = values::SERIAL_NON_ZERO_BIT;
+    if let Some(first) = bytes.first_mut() {
+        *first &= values::SERIAL_POSITIVE_MASK;
+    }
+    if bytes.iter().all(|&b| b == 0)
+        && let Some(last) = bytes.last_mut()
+    {
+        *last = values::SERIAL_NON_ZERO_BIT;
     }
     Ok(bytes)
 }
@@ -385,7 +389,7 @@ pub fn issue_chain(
     server_public_key: &[u8],
     not_before_unix: i64,
 ) -> Result<IssuedChain, LocalhostError> {
-    let mut root_key_bytes = zeroize::Zeroizing::new([0_u8; values::TRANSACTION_KEY_LENGTH]);
+    let mut root_key_bytes = zeroize::Zeroizing::new([0_u8; values::P256_SCALAR_LENGTH]);
     let root_key = draw_ephemeral_root_key(&mut root_key_bytes)?;
     let root_serial = random_serial()?;
     let leaf_serial = random_serial()?;
@@ -464,13 +468,6 @@ pub fn issue_chain_with(
     let leaf = OwnedCert::from_der(&leaf_der).map_err(|_| LocalhostError::SigningFailed)?;
 
     Ok(IssuedChain { leaf, root })
-}
-
-/// Build and issue a localhost certificate chain.
-///
-/// Convenience alias for [`issue_chain`].
-pub fn make(server_public_key: &[u8], not_before_unix: i64) -> Result<IssuedChain, LocalhostError> {
-    issue_chain(server_public_key, not_before_unix)
 }
 
 #[cfg(test)]

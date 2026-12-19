@@ -96,6 +96,10 @@ fn degenerate_signatures_are_detected() {
             .expect("exact ECDSA width")
             .is_degenerate()
     );
+
+    // Short slices passed directly to SignatureLength::is_degenerate must not panic.
+    assert!(EcdsaP384::is_degenerate(&[]));
+    assert!(crate::container::EcdsaP256::is_degenerate(&[SAMPLE_BYTE]));
 }
 
 #[test]

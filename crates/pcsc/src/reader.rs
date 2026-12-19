@@ -7,7 +7,7 @@
 use refineid_apdu::CardTransport;
 
 /// Stand-in identifier for a PC/SC reader.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReaderId(pub String);
 
 impl ReaderId {

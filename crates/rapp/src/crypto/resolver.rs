@@ -80,9 +80,12 @@ impl Dh25519 {
     }
 }
 
+/// Noise Diffie-Hellman function name for X25519 (Noise rev 34 section 12.1).
+const NOISE_DH_NAME_25519: &str = "25519";
+
 impl Dh for Dh25519 {
     fn name(&self) -> &'static str {
-        "25519"
+        NOISE_DH_NAME_25519
     }
 
     fn pub_len(&self) -> usize {

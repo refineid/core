@@ -69,7 +69,7 @@ pub(super) fn normalized_box(box_: [f64; BOX_CORNERS]) -> [f64; BOX_CORNERS] {
 }
 
 /// Parse a number according to PDF numeric syntax (ISO 32000-1
-/// sec.7.3.4): an integer or real consisting of an optional sign, one
+/// sec.7.3.3): an integer or real consisting of an optional sign, one
 /// or more decimal digits, and at most one decimal point. Rejects
 /// exponents, NaN, infinity, and empty tokens.
 pub(super) fn parse_pdf_number(token: &[u8]) -> Option<f64> {
