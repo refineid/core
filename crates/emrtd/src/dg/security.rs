@@ -4,7 +4,9 @@
 //! Parsers for security data groups: `EF.DG14` (`SecurityInfos`) and
 //! `EF.DG15` (Active Authentication `SubjectPublicKeyInfo`).
 
-use refineid_ber::{BerError, BerTag, BerTlv, BerTlvIter, Integer, Oid, Sequence, Set};
+use refineid_ber::{
+    BerError, BerTag, BerTlv, BerTlvIter, BitString, Integer, OctetString, Oid, Sequence, Set,
+};
 use refineid_cms::oid::{Oid as CmsOid, OwnedOid};
 use refineid_cms::x509::{OwnedSpki, X509Error};
 
@@ -37,9 +39,115 @@ const OID_CA_CIPHER_AES_192: u8 = 0x03;
 const OID_CA_CIPHER_AES_256: u8 = 0x04;
 /// Base-128 subidentifier continuation bit (ITU-T X.690 section 8.19.2).
 const OID_ARC_CONTINUATION_BIT: u8 = 0x80;
+/// `id-ecPublicKey` OID content bytes (1.2.840.10045.2.1; RFC 5480 section 2.1.1).
+const OID_EC_PUBLIC_KEY: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
+/// Explicit `ECParameters.version` value `ecpVer1` (ANSI X9.62 / SEC 1 section C.2;
+/// BSI TR-03110-3 section A.1.1.3).
+const ECP_VERSION_1: &[u8] = &[0x01];
+/// Zero unused-bits leading octet for an octet-aligned DER `BIT STRING`
+/// (ITU-T X.690 section 8.6.2.2).
+const BIT_STRING_ZERO_UNUSED_BITS: u8 = 0x00;
 const CA_ECDH_AES256_LABEL: &str = "id-CA-ECDH-AES-CBC-CMAC-256";
-const SEQUENCE_TAG_BYTE: u8 = 0x30;
 const BITS_PER_BYTE: u32 = 8;
+
+/// Validated `SubjectPublicKeyInfo` extracted from an `EF.DG14`
+/// `ChipAuthenticationPublicKeyInfo` entry (BSI TR-03110-3 section A.1.1.3).
+///
+/// Unlike PKIX X.509 certificates (RFC 5480 section 2.1.1), BSI TR-03110-3
+/// Chip Authentication public keys commonly encode `id-ecPublicKey` with
+/// explicit `ECParameters` domain parameters rather than a `namedCurve` OID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChipAuthPublicKey {
+    algorithm_oid: OwnedOid,
+    subject_public_key_bits: Vec<u8>,
+}
+
+impl ChipAuthPublicKey {
+    /// Validate a `SubjectPublicKeyInfo` `SEQUENCE` from `EF.DG14`.
+    fn from_spki_sequence(seq: BerTlv<'_, Sequence>) -> Option<Self> {
+        let mut children = BerTlvIter::new(seq.value());
+        let alg_seq = children.next()?.ok()?.expect::<Sequence>().ok()?;
+        let key_bits_tlv = children.next()?.ok()?.expect::<BitString>().ok()?;
+        if children.next().is_some() {
+            return None;
+        }
+
+        let (&BIT_STRING_ZERO_UNUSED_BITS, key_bits) = key_bits_tlv.value().split_first()? else {
+            return None;
+        };
+        if key_bits.is_empty() {
+            return None;
+        }
+
+        let mut alg_children = BerTlvIter::new(alg_seq.value());
+        let alg_oid_tlv = alg_children.next()?.ok()?.expect::<Oid>().ok()?;
+        let algorithm_oid = OwnedOid::new(alg_oid_tlv.value()).ok()?;
+        let params = alg_children.next().transpose().ok()?;
+        if alg_children.next().is_some() {
+            return None;
+        }
+
+        if algorithm_oid.as_bytes() == OID_EC_PUBLIC_KEY {
+            let params = params?;
+            if let Ok(curve_oid) = params.expect::<Oid>() {
+                OwnedOid::new(curve_oid.value()).ok()?;
+            } else if let Ok(explicit_params) = params.expect::<Sequence>() {
+                validate_explicit_ec_parameters(explicit_params)?;
+            } else {
+                return None;
+            }
+        }
+
+        Some(Self {
+            algorithm_oid,
+            subject_public_key_bits: key_bits.to_vec(),
+        })
+    }
+
+    /// Validated `AlgorithmIdentifier.algorithm` OID.
+    #[must_use]
+    pub const fn algorithm_oid(&self) -> &OwnedOid {
+        &self.algorithm_oid
+    }
+
+    /// Validated octet-aligned `subjectPublicKey` BIT STRING payload (unused-bits
+    /// leading octet verified zero and stripped).
+    #[must_use]
+    pub fn subject_public_key_bits(&self) -> &[u8] {
+        &self.subject_public_key_bits
+    }
+}
+
+/// Validate explicit `ECParameters` per ANSI X9.62 / SEC 1 section C.2 and
+/// BSI TR-03110-3 section A.1.1.3:
+/// `SEQUENCE { version INTEGER(1), fieldID SEQUENCE, curve SEQUENCE, base OCTET STRING, order INTEGER, cofactor INTEGER OPTIONAL }`.
+fn validate_explicit_ec_parameters(seq: BerTlv<'_, Sequence>) -> Option<()> {
+    let mut fields = BerTlvIter::new(seq.value());
+    let version = fields.next()?.ok()?.expect::<Integer>().ok()?;
+    if version.value() != ECP_VERSION_1 {
+        return None;
+    }
+    let _field_id = fields.next()?.ok()?.expect::<Sequence>().ok()?;
+    let _curve = fields.next()?.ok()?.expect::<Sequence>().ok()?;
+    let base = fields.next()?.ok()?.expect::<OctetString>().ok()?;
+    if base.value().is_empty() {
+        return None;
+    }
+    let order = fields.next()?.ok()?.expect::<Integer>().ok()?;
+    if order.value().is_empty() {
+        return None;
+    }
+    if let Some(cofactor_res) = fields.next() {
+        let cofactor = cofactor_res.ok()?.expect::<Integer>().ok()?;
+        if cofactor.value().is_empty() {
+            return None;
+        }
+    }
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(())
+}
 
 /// One `SecurityInfo` entry recognized from `EF.DG14`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,8 +165,9 @@ pub enum Dg14SecurityInfo {
     ChipAuthenticationPublicKeyInfo {
         /// Validated protocol OID.
         oid: OwnedOid,
-        /// Validated standalone `SubjectPublicKeyInfo` (mandatory per BSI TR-03110-3).
-        spki: OwnedSpki,
+        /// Validated Chip Authentication public key (`SubjectPublicKeyInfo`,
+        /// supporting both `namedCurve` and BSI TR-03110-3 explicit `ECParameters`).
+        public_key: ChipAuthPublicKey,
     },
     /// Terminal Authentication protocol info (`id-TA-*`).
     TerminalAuthenticationInfo {
@@ -143,13 +252,12 @@ fn classify_dg14_entry(oid: OwnedOid, rest: &mut BerTlvIter<'_>) -> Option<Dg14S
         });
     }
     if oid.as_bytes().starts_with(&OID_PREFIX_PK) {
-        let spki = rest
+        let public_key = rest
             .next()
             .and_then(Result::ok)
             .and_then(|item| item.expect::<Sequence>().ok())
-            .and_then(|seq| refineid_ber::tlv(SEQUENCE_TAG_BYTE, seq.value()).ok())
-            .and_then(|der| OwnedSpki::new(&der).ok())?;
-        return Some(Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo { oid, spki });
+            .and_then(ChipAuthPublicKey::from_spki_sequence)?;
+        return Some(Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo { oid, public_key });
     }
     if oid.as_bytes().starts_with(&OID_PREFIX_TA) {
         return Some(Dg14SecurityInfo::TerminalAuthenticationInfo { oid });
@@ -186,10 +294,10 @@ pub fn pick_ca_ecdh_aes256_inputs(
         _ => None,
     })?;
     let point_bytes = entries.iter().find_map(|entry| match entry {
-        Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo { oid, spki }
+        Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo { oid, public_key }
             if oid.as_bytes() == OID_PK_ECDH =>
         {
-            Some(spki.view().subject_public_key_bits().to_vec())
+            Some(public_key.subject_public_key_bits().to_vec())
         }
         _ => None,
     })?;

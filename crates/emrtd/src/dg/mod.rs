@@ -24,7 +24,8 @@ pub use metadata::{
 };
 pub use mrz_names::{MRZ_NAME_MAX_BYTES, MrzGivenName, MrzNameError, MrzSurname};
 pub use security::{
-    Dg14Bytes, Dg14SecurityInfo, Dg15Bytes, parse_dg14, parse_dg15_spki, pick_ca_ecdh_aes256_inputs,
+    ChipAuthPublicKey, Dg14Bytes, Dg14SecurityInfo, Dg15Bytes, parse_dg14, parse_dg15_spki,
+    pick_ca_ecdh_aes256_inputs,
 };
 pub(crate) use td1::verify_td1_check_digits;
 pub use td1::{MrzSex, ParsedMrz, TypedMrzError};
