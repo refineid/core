@@ -29,6 +29,7 @@ What the cards publish:
 | --- | --- | --- |
 | Citizen cards | GM and CAM, AES-256, brainpoolP384r1 (FINEID S4-1 v4.2 §3.2) | GM over brainpoolP384r1 |
 | Idemia Cosmo X organization card | GM and IM, AES-256, each over P-256 and P-384 (FINEID S4-2 v4.0 §6; the observed file lists these four entries) | GM over P-384 |
+| EstEID 2025 | GM, AES-256, brainpoolP384r1 (observed) | GM over brainpoolP384r1 |
 
 The curve arithmetic is the RustCrypto `p256`, `p384` and `bp384`
 crates, with constant-time scalar multiplication.
@@ -175,7 +176,17 @@ families over NFC:
 - **FINEID citizen card** (post-2026-01-13 `PresetActivationPin`) and
   **EstEID 2025**: `EF.CardAccess` read, CAN-PACE over `brainpoolP384r1`
   (`bp384`), protected `EF.TokenInfo` and certificate reads, and Case 1
-  empty `VERIFY` status probes inside secure messaging.
+  empty `VERIFY` status probes inside secure messaging. On EstEID 2025,
+  selecting the PKCS#15 application first inside PACE secure messaging
+  allows absolute-path (`P1=08`) reads of `DF.DD` personal-data files
+  (`EF.5001`–`EF.5010`) and `SELECT` of `"QSCD Application"` (`EF.3421`)
+  without tearing down the channel; probing an absent AID or `DF.DD` path
+  directly after PACE before selecting PKCS#15 answers `6A86`, and
+  probing the GlobalPlatform ISD (`A0 00 00 01 51 00 00 00`) answers
+  `6982` and terminates the secure channel. The observed EstEID 2025 card
+  does not host the ICAO 9303 eMRTD application (`A0 00 00 02 47 10 01`,
+  `6A82` after PKCS#15 selection), so no `DG1`/`DG2` portrait or `EF.SOD`
+  is present on that card.
 - **FINEID organization card** (Idemia Cosmo X): `EF.CardAccess` read,
   generic-mapping PACE over `NIST P-384` with PIN 1, PIN 2, and the PUK,
   protected `EF.TokenInfo` and certificate reads, Case 1 empty `VERIFY`

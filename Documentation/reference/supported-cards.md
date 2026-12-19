@@ -119,3 +119,34 @@ Certificates - G5R", RSA keys):
 
 - ATR: `3B 7B 18 00 00 80 62 01 54 56 46 69 6E 45 49 44`
 - ATS: not applicable
+
+## Estonian eID cards
+
+**EstEID 2025 (Thales)**
+
+Observed on a production EstEID 2025 card (contact and contactless):
+
+- `EF.DIR` (`3F00/2F00`) lists a single application: `"Estonian eID"` with
+  the standard PKCS#15 AID `A0 00 00 00 63 50 4B 43 53 2D 31 35`.
+  `EF.ODF` references `AuthObjects` (`5006`), `PrivateKeys` (`5001`),
+  `Certificates` (`5003`), and `DataObjects` (`5005`, `EF.DODF` carrying
+  Windows CSP key-container metadata).
+- `"QSCD Application"` (`51 53 43 44 20 41 70 70 6C 69 63 61 74 69 6F 6E`)
+  is selectable by AID (not listed in `EF.DIR`) and hosts the qualified-signature
+  certificate (`EF.3421`, P-384).
+- `DF.DD` personal-data files (`EF.5001`–`EF.5009` and `EF.5010`, including
+  plain-ASCII `EF.5007` document number; `EF.500A`–`EF.500F` absent with
+  `6A82`) are readable by absolute path (`P1=08`) both over contact and
+  inside PACE secure messaging after selecting PKCS#15. Child-DF `SELECT`
+  (`P1=01`) under MF answers `6A86`.
+- Contactless: `EF.CardAccess` lists `id-PACE-ECDH-GM-AES-CBC-CMAC-256`
+  over `brainpoolP384r1` with CAN authentication. The observed card does
+  not expose an ICAO 9303 eMRTD LDS1 (`A0 00 00 02 47 10 01`) or LDS2
+  application (`6A82` after PKCS#15 selection; `6A86` if probed before
+  selecting PKCS#15), so no `DG2` facial image or `EF.SOD` is present.
+  Selecting GlobalPlatform ISD (`A0 00 00 01 51 00 00 00`) answers `6982`
+  and drops the PACE secure channel.
+- PIN numbering is Estonian (3 retries for PIN 1, PIN 2, and PUK; `EF.AOD`
+  lists PIN 1 4–12, PIN 2 5–12, PUK 8–12 digits). Both authentication
+  (`ADF1/3411`) and qualified-signature (`ADF2/3421`) certificates use
+  ECDSA P-384 keys.
