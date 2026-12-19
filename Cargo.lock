@@ -1095,6 +1095,7 @@ dependencies = [
  "refineid-apdu",
  "refineid-auth",
  "refineid-ber",
+ "refineid-digest",
  "refineid-pkcs15",
  "serde",
  "sha2",

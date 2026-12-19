@@ -8,9 +8,13 @@ use refineid_auth::{
     PinStatus, Puk, VerifyOutcome, counter_after_unanswered, counter_after_verify, lowered_counter,
 };
 
-use super::{ORGANIZATIONAL_PIN_INITIAL_TRIES, ORGANIZATIONAL_PUK_INITIAL_TRIES, PASSWORD_REF_CAN};
+use super::{
+    ORGANIZATIONAL_PIN_INITIAL_TRIES, ORGANIZATIONAL_PUK_INITIAL_TRIES, PASSWORD_REF_CAN,
+    PASSWORD_REF_MRZ,
+};
 use crate::can::{Can, Personal, UnknownCan};
 use crate::crypto::symmetric::{AES_KEY_LEN, Aes256Key};
+use crate::mrz::MrzKey;
 
 /// A password a PACE handshake authenticates the channel with: the
 /// [`Can`], or a [`Pin1`], [`Pin2`] or [`Puk`] of an organizational card.
@@ -29,15 +33,16 @@ pub trait PacePassword: sealed::Sealed {
 pub(crate) mod sealed {
     use super::{Pin1, Pin2, PinStatus, Puk};
     use crate::can::CanSecret;
+    use crate::mrz::MrzSecret;
 
-    /// Implemented only here, for the four PACE passwords.
+    /// Implemented only here, for the five PACE passwords.
     pub trait Sealed {
         /// The password as the handshake drives it.
         fn password(&self) -> Password<'_>;
 
         /// The proof a session this password opened carries; `counter` is
         /// the state the retry floor served at `MSE:Set AT`, `None` for
-        /// the Card Access Number.
+        /// the Card Access Number or MRZ key.
         fn opened_by(&self, counter: Option<PinStatus>) -> <Self as super::PacePassword>::OpenedBy
         where
             Self: super::PacePassword;
@@ -46,8 +51,10 @@ pub(crate) mod sealed {
     /// The password as the handshake drives it.
     #[derive(Debug)]
     pub enum Password<'a> {
-        /// The Card Access Number printed on a citizen card.
+        /// The Card Access Number printed on a citizen card or passport.
         Can(&'a CanSecret),
+        /// The Machine Readable Zone key of a travel document (`PACE(MRZ)`).
+        Mrz(&'a MrzSecret),
         /// PIN 1 of an organizational card.
         Pin1(&'a Pin1),
         /// PIN 2 of an organizational card.
@@ -63,6 +70,11 @@ use sealed::Password;
 /// no cardholder verification.
 #[derive(Debug)]
 pub struct OpenedByCan(pub(crate) ());
+
+/// Proof that an MRZ key opened a PACE session (`PACE(MRZ)`). It proves
+/// no cardholder verification.
+#[derive(Debug)]
+pub struct OpenedByMrz(pub(crate) ());
 
 /// Proof that PIN 1 opened a PACE session: the organizational card
 /// counts PIN 1 verified in that session (FINEID S4-2 v4.0 section 6).
@@ -194,6 +206,10 @@ impl PacePassword for Can<Personal> {
     type OpenedBy = OpenedByCan;
 }
 
+impl PacePassword for MrzKey {
+    type OpenedBy = OpenedByMrz;
+}
+
 impl PacePassword for Pin1 {
     type OpenedBy = OpenedByPin1;
 }
@@ -223,6 +239,16 @@ impl sealed::Sealed for Can<Personal> {
 
     fn opened_by(&self, _counter: Option<PinStatus>) -> OpenedByCan {
         OpenedByCan(())
+    }
+}
+
+impl sealed::Sealed for MrzKey {
+    fn password(&self) -> Password<'_> {
+        Password::Mrz(self.secret())
+    }
+
+    fn opened_by(&self, _counter: Option<PinStatus>) -> OpenedByMrz {
+        OpenedByMrz(())
     }
 }
 
@@ -275,6 +301,7 @@ impl Password<'_> {
     pub(super) const fn reference(&self) -> u8 {
         match self {
             Self::Can(_) => PASSWORD_REF_CAN,
+            Self::Mrz(_) => PASSWORD_REF_MRZ,
             Self::Pin1(_) => PinReferenceScheme::Organizational.reference(PinSlot::Pin1),
             Self::Pin2(_) => PinReferenceScheme::Organizational.reference(PinSlot::Pin2),
             Self::Puk(_) => PinReferenceScheme::Organizational.puk_reference(),
@@ -282,10 +309,10 @@ impl Password<'_> {
     }
 
     /// The credential whose retry counter a failed handshake spends;
-    /// `None` for the Card Access Number, which has no counter.
+    /// `None` for the Card Access Number and MRZ key, which have no counter.
     pub(super) const fn floored_credential(&self) -> Option<FlooredCredential> {
         match self {
-            Self::Can(_) => None,
+            Self::Can(_) | Self::Mrz(_) => None,
             Self::Pin1(_) => Some(FlooredCredential::Pin1),
             Self::Pin2(_) => Some(FlooredCredential::Pin2),
             Self::Puk(_) => Some(FlooredCredential::Puk),
@@ -298,6 +325,7 @@ impl Password<'_> {
     pub(super) fn key(&self) -> PasswordKey {
         match self {
             Self::Can(can) => PasswordKey::Can(can.pace_password_key()),
+            Self::Mrz(mrz) => PasswordKey::Can(mrz.pace_password_key()),
             Self::Pin1(pin) => PasswordKey::Credential(pin.pace_password_key()),
             Self::Pin2(pin) => PasswordKey::Credential(pin.pace_password_key()),
             Self::Puk(puk) => PasswordKey::Credential(puk.pace_password_key()),

@@ -12,6 +12,7 @@ mod metadata;
 mod mrz_names;
 mod security;
 mod td1;
+mod td3;
 
 pub use consistency::{EmrtdConsistency, EmrtdConsistencyInputs, verify_emrtd_consistency};
 pub use fields::{
@@ -28,7 +29,7 @@ pub use security::{
     parse_dg15_spki, pick_ca_ecdh_aes256_inputs,
 };
 pub(crate) use td1::verify_td1_check_digits;
-pub use td1::{MrzSex, ParsedMrz, TypedMrzError};
+pub use td1::{MrzFormat, MrzSex, ParsedMrz, TypedMrzError};
 
 #[cfg(test)]
 mod tests;

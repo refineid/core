@@ -64,6 +64,13 @@ pub(super) const IDEMIA_COSMO_X_CONTACTLESS_NOTE_BYTES: &[u8] = &[
     0x83,
 ];
 
+/// Thales `MultiApp` v5.0 Finnish Passport (eMRTD-only, `CardServiceData`
+/// `D8h` without `EF.DIR`) PC/SC contactless ATR field-observed 2026-12-19.
+pub(super) const FINNISH_PASSPORT_CONTACTLESS_ATR: &[u8] = &[
+    0x3B, 0x8C, 0x80, 0x01, 0x80, 0x31, 0xD8, 0x65, 0xB0, 0x85, 0x05, 0x00, 0x11, 0x82, 0x90, 0x00,
+    0x32,
+];
+
 /// Known contact ATRs for [`super::FineidCardModel::ThalesMultiAppV5_0`].
 pub(super) const THALES_MULTIAPP_V5_0_CONTACT_ATRS: &[&[u8]] = &[
     THALES_MULTIAPP_V5_0_REV_1_0_CONTACT_ATR,

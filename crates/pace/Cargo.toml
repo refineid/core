@@ -24,6 +24,7 @@ testkit = []
 refineid-apdu.workspace = true
 refineid-auth.workspace = true
 refineid-ber.workspace = true
+refineid-digest.workspace = true
 refineid-pkcs15.workspace = true
 aes.workspace = true
 bp384.workspace = true

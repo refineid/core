@@ -22,6 +22,7 @@ pub mod chip_auth;
 pub mod commands;
 pub(crate) mod crypto;
 pub mod handshake;
+pub mod mrz;
 pub mod rng;
 pub mod secure_messaging;
 #[cfg(any(test, feature = "testkit"))]
@@ -35,8 +36,12 @@ pub use card_access::{
     UnvalidatedCardAccess, read_card_access,
 };
 pub use handshake::{
-    OpenedByCan, OpenedByPin1, OpenedByPin2, OpenedByPuk, PASSWORD_REF_CAN, PaceError,
-    PacePassword, PaceSession, Pin2PresentationSpent, Ssc, run_pace,
+    OpenedByCan, OpenedByMrz, OpenedByPin1, OpenedByPin2, OpenedByPuk, PASSWORD_REF_CAN,
+    PASSWORD_REF_MRZ, PaceError, PacePassword, PaceSession, Pin2PresentationSpent, Ssc, run_pace,
+};
+pub use mrz::{
+    MRZ_DATE_LEN, MRZ_DOC_NUMBER_MAX_LEN, MRZ_DOC_NUMBER_MIN_PADDED_LEN, MRZ_INFO_MAX_LEN,
+    MRZ_INFO_MIN_LEN, MrzKey, MrzKeyError, UnvalidatedMrzKey,
 };
 pub use secure_messaging::{PoisonedTransport, SmError, SmTransport};
 

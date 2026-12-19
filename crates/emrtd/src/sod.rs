@@ -42,7 +42,9 @@ impl BerTag for ContextImplicit1 {
 }
 
 mod data_group;
+mod verify;
 pub use data_group::DataGroupNumber;
+pub use verify::{DataGroupHashStatus, SodHashVerification, verify_sod_hashes};
 
 /// `id-ldsSecurityObject` OID content bytes (`2.23.136.1.1.1`; ICAO Doc
 /// 9303-10 section 4.6.2).

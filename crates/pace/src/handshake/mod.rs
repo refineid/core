@@ -33,7 +33,8 @@ mod session;
 mod tests;
 
 pub use password::{
-    OpenedByCan, OpenedByPin1, OpenedByPin2, OpenedByPuk, PacePassword, Pin2PresentationSpent,
+    OpenedByCan, OpenedByMrz, OpenedByPin1, OpenedByPin2, OpenedByPuk, PacePassword,
+    Pin2PresentationSpent,
 };
 pub(crate) use protocol::random_scalar_mod_n;
 pub use protocol::run_pace;
@@ -94,6 +95,10 @@ pub(crate) struct AuthTokenOut;
 impl BerTag for AuthTokenOut {
     const TAG: u16 = 0x86;
 }
+
+/// Password reference for the Machine Readable Zone (MRZ) key (BSI
+/// TR-03110-3 section B.14.1; ICAO Doc 9303 Part 11 section 4.4.4).
+pub const PASSWORD_REF_MRZ: u8 = 0x01;
 
 /// Password reference for the printed Card Access Number (BSI
 /// TR-03110-3 section B.14.1).
