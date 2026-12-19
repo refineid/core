@@ -135,7 +135,7 @@ snow = { version = "0.10", default-features = false }
 uniffi = "0.33"
 syn = { version = "3", features = ["full", "visit"] }
 trybuild = "1"
-walkdir = "2"
+walkdir = "3"
 zeroize = { version = "1", features = ["zeroize_derive"] }
 
 [workspace.lints.cargo]
