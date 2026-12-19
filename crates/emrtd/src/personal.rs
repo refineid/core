@@ -12,7 +12,7 @@ use core::fmt;
 use refineid_apdu::{CardTransport, StatusWord, TransportOutcome};
 use refineid_cms::x509::extract_rsa_public_key;
 use refineid_pace::chip_auth::{CaOutcome, run_chip_authentication_brainpool_p384};
-use refineid_pace::{Can, PaceError, SmError, SmTransport, read_card_access, run_pace};
+use refineid_pace::{PaceError, PacePassword, SmError, SmTransport, read_card_access, run_pace};
 use refineid_pkcs15::Pkcs15Error;
 
 use crate::aa::{AaOutcome, run_active_authentication};
@@ -28,7 +28,9 @@ use crate::sfi::{
     SFI_EF_DG1, SFI_EF_DG2, SFI_EF_DG7, SFI_EF_DG11, SFI_EF_DG12, SFI_EF_DG14, SFI_EF_DG15,
     SFI_EF_SOD, Sfi,
 };
-use crate::sod::{DataGroupNumber, EfSod, LdsSecurityObject};
+use crate::sod::{
+    DataGroupNumber, EfSod, LdsSecurityObject, SodHashVerification, verify_sod_hashes,
+};
 
 /// ISO/IEC 7816-4 section 5.1.3 Table 5 status word "incorrect parameters
 /// P1-P2", returned by EstEID 2025 when `SELECT eMRTD` is issued right after
@@ -39,7 +41,7 @@ const SW_INCORRECT_P1_P2: u16 = 0x6A86;
 /// from an eMRTD application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmrtdPersonalData {
-    /// Parsed TD1 MRZ from `EF.DG1`.
+    /// Parsed TD1 (ID card) or TD3 (passport) MRZ from `EF.DG1`.
     pub mrz: ParsedMrz,
     /// Facial image extracted from `EF.DG2`, if recognized.
     pub face: Option<DocumentImage>,
@@ -64,6 +66,8 @@ pub struct EmrtdPersonalData {
     /// Chip Authentication round-trip outcome, when DG14 advertised a
     /// supported CA suite and key.
     pub ca_result: Option<CaOutcome>,
+    /// Data-group hash integrity check against `EF.SOD`, when `EF.SOD` parsed.
+    pub sod_verification: Option<SodHashVerification>,
 }
 
 /// Failure during [`read_personal_data`].
@@ -127,17 +131,17 @@ fn map_emrtd_error<E>(err: EmrtdError<SmError<E>>) -> PersonalDataError<E> {
 }
 
 /// Drive the full eMRTD personal-data read against a raw [`CardTransport`]
-/// using `can`.
+/// using any PACE password (`&Can` or `&MrzKey`).
 ///
 /// Consumes `transport` because PACE + Secure Messaging (and optional Chip
 /// Authentication rekeying) alter the card's security state.
 ///
 /// # Errors
-/// Returns [`PersonalDataError`] on wrong CAN, card reset, PACE failure,
+/// Returns [`PersonalDataError`] on wrong CAN/MRZ, card reset, PACE failure,
 /// eMRTD select/read failure, or malformed DG1 MRZ.
-pub fn read_personal_data<T: CardTransport>(
+pub fn read_personal_data<T: CardTransport, P: PacePassword>(
     mut transport: T,
-    can: &Can,
+    password: &P,
 ) -> Result<EmrtdPersonalData, PersonalDataError<T::Error>>
 where
     T::Error: fmt::Display,
@@ -147,7 +151,7 @@ where
         | PaceError::Outcome(TransportOutcome::CardReset) => PersonalDataError::CardReset,
         other => PersonalDataError::Pace(format!("EF.CardAccess: {other}")),
     })?;
-    let session = run_pace(&mut transport, &card_access, can).map_err(|err| match err {
+    let session = run_pace(&mut transport, &card_access, password).map_err(|err| match err {
         PaceError::Status(_, StatusWord::AuthenticationFailed) | PaceError::AuthMismatch => {
             PersonalDataError::BadCan
         }
@@ -170,10 +174,11 @@ where
         what: "DG1 MRZ",
         detail: "missing 5F 1F MRZ element".to_owned(),
     })?;
-    let mrz = ParsedMrz::parse_td1(&mrz_str).map_err(|err| PersonalDataError::ParseFailure {
-        what: "MRZ TD1",
-        detail: err.to_string(),
-    })?;
+    let mrz =
+        ParsedMrz::parse_dg1_mrz(&mrz_str).map_err(|err| PersonalDataError::ParseFailure {
+            what: "MRZ",
+            detail: err.to_string(),
+        })?;
 
     let dg2 = read_emrtd_file(&mut sm, SFI_EF_DG2).map_err(map_emrtd_error)?;
     let face = DocumentImage::extract(&dg2);
@@ -245,6 +250,34 @@ where
         run_active_authentication(&mut sm, &pubkey).ok()
     });
 
+    let sod_verification = sod_der
+        .as_deref()
+        .and_then(|s| EfSod::parse(s).ok())
+        .and_then(|sod| sod.econtent_der)
+        .and_then(|lds| LdsSecurityObject::parse(lds).ok())
+        .map(|lds| {
+            let mut read_groups: Vec<(DataGroupNumber, &[u8])> = vec![
+                (DataGroupNumber::Dg1, dg1.as_slice()),
+                (DataGroupNumber::Dg2, dg2.as_slice()),
+            ];
+            if let Some(bytes) = dg7_der.as_deref() {
+                read_groups.push((DataGroupNumber::Dg7, bytes));
+            }
+            if let Some(bytes) = dg11_der.as_deref() {
+                read_groups.push((DataGroupNumber::Dg11, bytes));
+            }
+            if let Some(bytes) = dg12_der.as_deref() {
+                read_groups.push((DataGroupNumber::Dg12, bytes));
+            }
+            if let Some(bytes) = dg14_der.as_deref() {
+                read_groups.push((DataGroupNumber::Dg14, bytes));
+            }
+            if let Some(bytes) = dg15_der.as_deref() {
+                read_groups.push((DataGroupNumber::Dg15, bytes));
+            }
+            verify_sod_hashes(&lds, &read_groups)
+        });
+
     Ok(EmrtdPersonalData {
         mrz,
         face,
@@ -258,5 +291,6 @@ where
         dg15_der,
         aa_result,
         ca_result,
+        sod_verification,
     })
 }

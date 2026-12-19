@@ -64,14 +64,25 @@ impl fmt::Display for MrzSex {
     }
 }
 
-/// Typed TD1 MRZ parsed from `EF.DG1` (ICAO 9303-5).
+/// ICAO Doc 9303 Machine Readable Zone layout format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MrzFormat {
+    /// TD1: 3 lines × 30 characters (90 bytes), used on ID cards (ICAO Doc 9303 Part 5).
+    Td1,
+    /// TD3: 2 lines × 44 characters (88 bytes), used on passports (ICAO Doc 9303 Part 4).
+    Td3,
+}
+
+/// Typed TD1 or TD3 MRZ parsed from `EF.DG1` (ICAO 9303 Parts 4 and 5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedMrz {
-    /// Document type code (for example `"ID"`).
+    /// Physical MRZ layout (`Td1` ID card or `Td3` passport).
+    pub format: MrzFormat,
+    /// Document type code (for example `"ID"` or `"P"`).
     pub document_type: String,
     /// ICAO issuing-state country code.
     pub issuing_country: IcaoCountry,
-    /// Document number (positions 5..14 of line 1).
+    /// Document number.
     pub document_number: String,
     /// Century-resolved MRZ date of birth.
     pub date_of_birth: MrzDate,
@@ -85,6 +96,9 @@ pub struct ParsedMrz {
     pub primary_identifier: MrzSurname,
     /// Transliterated given names.
     pub secondary_identifier: MrzGivenName,
+    /// Optional personal number / optional data carried in the MRZ (for example
+    /// TD3 line 2 positions 28..42 on Finnish passports), trimmed of `<` fillers.
+    pub optional_data: Option<String>,
 }
 
 /// Failure when parsing a typed TD1 MRZ.
@@ -147,7 +161,7 @@ fn mrz_char_value(byte: u8) -> Option<u32> {
     }
 }
 
-fn verify_mrz_check_digit(
+pub(crate) fn verify_mrz_check_digit(
     chunks: &[&[u8]],
     check_byte: u8,
     field: &'static str,
@@ -318,7 +332,23 @@ impl ParsedMrz {
             MrzGivenName::new(secondary_trimmed.to_owned()).map_err(TypedMrzError::Name)?
         };
 
+        let opt1 = line1
+            .get(OPT_DATA_1_START..TD1_LINE_LEN)
+            .unwrap_or("")
+            .trim_matches('<');
+        let opt2 = line2
+            .get(OPT_DATA_2_START..COMPOSITE_CHECK_INDEX)
+            .unwrap_or("")
+            .trim_matches('<');
+        let optional_data = match (opt1.is_empty(), opt2.is_empty()) {
+            (true, true) => None,
+            (false, true) => Some(opt1.to_owned()),
+            (true, false) => Some(opt2.to_owned()),
+            (false, false) => Some(format!("{opt1} {opt2}")),
+        };
+
         Ok(Self {
+            format: MrzFormat::Td1,
             document_type,
             issuing_country,
             document_number,
@@ -328,7 +358,27 @@ impl ParsedMrz {
             nationality,
             primary_identifier,
             secondary_identifier,
+            optional_data,
         })
+    }
+
+    /// Parse either a TD1 (90-char ID card) or TD3 (88-char passport) MRZ string.
+    ///
+    /// # Errors
+    /// Returns [`TypedMrzError`] if length, check digits, country, dates, or
+    /// names are invalid.
+    pub fn parse_dg1_mrz(raw_input: &str) -> Result<Self, TypedMrzError> {
+        let stripped_len = raw_input
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .count();
+        match stripped_len {
+            TD1_TOTAL_LEN => Self::parse_td1(raw_input),
+            super::td3::TD3_TOTAL_LEN => Self::parse_td3(raw_input),
+            _ => Err(TypedMrzError::Shape(
+                "DG1 MRZ must be 90 ASCII characters (TD1) or 88 ASCII characters (TD3)",
+            )),
+        }
     }
 
     /// Localization selector token for sex.

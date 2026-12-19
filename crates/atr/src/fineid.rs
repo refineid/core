@@ -15,8 +15,8 @@ use crate::{Atr, HistoricalDataObject};
 /// S4-1 §3.3.1).
 pub const FINEID_PRE_ISSUING_LEN: usize = 5;
 
-/// Maximum ATS length per ISO 14443-4.
-pub const ATS_MAX_LEN: usize = 254;
+mod ats;
+pub use ats::{ATS_MAX_LEN, Ats, AtsError};
 
 /// FINEID pre-issuing family-name marker (byte 1) on observed
 /// `MultiApp` cards (FINEID S4-1 §3.3.1).
@@ -28,13 +28,17 @@ const FINEID_OS_VERSION_THALES_V5_0: u8 = 0x05;
 /// Pre-issuing OS-version marker (byte 3) for `MultiApp` v4.2 (Gemalto).
 const FINEID_OS_VERSION_GEMALTO_V4_2: u8 = 0x04;
 
+/// ICAO Doc 9303 edition number for the passport specification.
+const ICAO_9303_EDITION: &str = "8";
+
 mod tables;
 
 #[cfg(test)]
 use tables::THALES_MULTIAPP_V5_0_REV_1_0_CONTACT_ATR;
 use tables::{
-    GEMALTO_MULTIAPP_V4_2_CONTACT_ATRS, GEMALTO_MULTIAPP_V4_2_CONTACTLESS_ATSS,
-    IDEMIA_COSMO_X_CONTACT_ATR, IDEMIA_COSMO_X_CONTACT_ATRS, THALES_MULTIAPP_V5_0_CONTACT_ATRS,
+    FINNISH_PASSPORT_CONTACTLESS_ATR, GEMALTO_MULTIAPP_V4_2_CONTACT_ATRS,
+    GEMALTO_MULTIAPP_V4_2_CONTACTLESS_ATSS, IDEMIA_COSMO_X_CONTACT_ATR,
+    IDEMIA_COSMO_X_CONTACT_ATRS, THALES_MULTIAPP_V5_0_CONTACT_ATRS,
     THALES_MULTIAPP_V5_0_CONTACTLESS_ATSS,
 };
 
@@ -108,95 +112,6 @@ impl FineidPreIssuingData {
     }
 }
 
-/// Answer-To-Select bytes from a contactless (ISO 14443-4) session.
-///
-/// ATS is not bounded by the ATR length window; ISO 14443-4 allows up
-/// to [`ATS_MAX_LEN`] bytes. We still enforce a minimum so an empty
-/// value cannot masquerade as a successful ATS read.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Ats(Vec<u8>);
-
-/// Error returned by [`Ats::new`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AtsError {
-    /// Input was zero bytes (ISO 14443-4 requires at least one byte).
-    Empty,
-    /// Input exceeded the ISO 14443-4 cap ([`ATS_MAX_LEN`] bytes).
-    TooLong {
-        /// Length of the rejected input in bytes.
-        got: usize,
-    },
-    /// The leading length byte (`TL`, ISO/IEC 14443-4 section 5.2.2) did
-    /// not match the total ATS length.
-    LengthMismatch {
-        /// Value declared by `TL`.
-        declared: u8,
-        /// Actual byte length received.
-        got: usize,
-    },
-}
-
-impl fmt::Display for AtsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty => f.write_str("ATS cannot be empty"),
-            Self::TooLong { got } => write!(
-                f,
-                "ATS too long: got {got} bytes, ISO 14443-4 caps at {ATS_MAX_LEN}"
-            ),
-            Self::LengthMismatch { declared, got } => {
-                write!(f, "ATS TL byte declares {declared} bytes, got {got}")
-            }
-        }
-    }
-}
-
-impl core::error::Error for AtsError {}
-
-impl Ats {
-    /// Wrap a byte sequence as an ISO/IEC 14443-4 ATS, validating that
-    /// `TL` (the first byte) equals the total byte length.
-    ///
-    /// # Errors
-    /// Returns [`AtsError::Empty`] for zero-length input,
-    /// [`AtsError::TooLong`] for more than [`ATS_MAX_LEN`] bytes, or
-    /// [`AtsError::LengthMismatch`] when `TL` does not match `bytes.len()`.
-    pub fn new(bytes: &[u8]) -> Result<Self, AtsError> {
-        let Some(&tl) = bytes.first() else {
-            return Err(AtsError::Empty);
-        };
-        if bytes.len() > ATS_MAX_LEN {
-            return Err(AtsError::TooLong { got: bytes.len() });
-        }
-        if usize::from(tl) != bytes.len() {
-            return Err(AtsError::LengthMismatch {
-                declared: tl,
-                got: bytes.len(),
-            });
-        }
-        Ok(Self(bytes.to_vec()))
-    }
-
-    /// Borrow the underlying ATS byte sequence (TL + per-protocol
-    /// interface bytes + historical bytes).
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl fmt::Display for Ats {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, b) in self.0.iter().enumerate() {
-            if i > 0 {
-                f.write_str(" ")?;
-            }
-            write!(f, "{b:02X}")?;
-        }
-        Ok(())
-    }
-}
-
 /// DVV's category label for a certificate card.
 ///
 /// The labels here are the strings DVV uses in the ATR/ATS technology
@@ -209,6 +124,8 @@ pub enum CardType {
     SocialWelfareAndOrganizational,
     /// DVV's "Health care and organizational" category.
     HealthCareAndOrganizational,
+    /// ICAO Doc 9303 eMRTD-only travel document (e.g. Finnish Passport).
+    TravelDocument,
 }
 
 impl CardType {
@@ -219,6 +136,7 @@ impl CardType {
             Self::CitizenEid => "Citizen eID",
             Self::SocialWelfareAndOrganizational => "Social welfare and organizational",
             Self::HealthCareAndOrganizational => "Health care and organizational",
+            Self::TravelDocument => "Travel document",
         }
     }
 }
@@ -278,6 +196,9 @@ pub enum FineidCardModel {
     /// Idemia Cosmo X -- Social welfare and organizational, FINEID
     /// S1 v5.0.
     IdemiaCosmoX,
+    /// Thales `MultiApp` v5.0 Finnish Passport -- ICAO Doc 9303 eMRTD-only
+    /// travel document (`CardServiceData` without `EF.DIR`).
+    FinnishPassport,
 }
 
 impl FineidCardModel {
@@ -288,27 +209,47 @@ impl FineidCardModel {
             Self::ThalesMultiAppV5_0,
             Self::GemaltoMultiAppV4_2,
             Self::IdemiaCosmoX,
+            Self::FinnishPassport,
         ]
     }
 
-    /// Classify an ATR to a known FINEID card model.
+    /// Classify an ATR to a known FINEID card or Finnish Passport model.
     ///
     /// Field-driven (FINEID S4-1 §3.3.1): reads the typed pre-issuing
-    /// data's family / product / OS-version markers rather than
-    /// matching the whole ATR against fixed byte tables, falling back
-    /// to exact contact-ATR matching for models without FINEID
-    /// pre-issuing data (such as [`Self::IdemiaCosmoX`]).
+    /// data's family / product / OS-version markers together with
+    /// `CardServiceData` (`EF.DIR` presence distinguishes FINEID citizen
+    /// cards from eMRTD-only Finnish Passports sharing the Thales v5.0
+    /// platform), falling back to exact contact-ATR matching for models
+    /// without FINEID pre-issuing data (such as [`Self::IdemiaCosmoX`]).
     ///
     /// # Errors
     /// [`CardClassificationError::UnknownOrUnsupportedAtr`] when the
     /// ATR carries no recognised FINEID pre-issuing data or exact
     /// contact ATR.
     pub fn from_atr(atr: &Atr) -> Result<Self, CardClassificationError> {
-        FineidPreIssuingData::from_atr(atr)
-            .and_then(Self::from_pre_issuing)
-            .or_else(|| Self::from_exact_atr(atr))
-            .ok_or_else(|| CardClassificationError::UnknownOrUnsupportedAtr {
-                observed: atr.clone(),
+        if let Some(pre) = FineidPreIssuingData::from_atr(atr)
+            && let Some(model) = Self::from_pre_issuing(pre)
+        {
+            if model == Self::ThalesMultiAppV5_0 && Self::is_passport_service_data(atr) {
+                return Ok(Self::FinnishPassport);
+            }
+            return Ok(model);
+        }
+        Self::from_exact_atr(atr).ok_or_else(|| CardClassificationError::UnknownOrUnsupportedAtr {
+            observed: atr.clone(),
+        })
+    }
+
+    /// Returns `true` when `atr` carries `CardServiceData` explicitly
+    /// advertising no `EF.DIR` (as observed on Thales v5.0 Finnish Passports,
+    /// `31 D8` vs citizen FINEID cards' `31 B8`).
+    fn is_passport_service_data(atr: &Atr) -> bool {
+        atr.historical_bytes()
+            .data_objects()
+            .into_iter()
+            .any(|object| match object {
+                HistoricalDataObject::CardServiceData(csd) => !csd.ber_tlv_in_ef_dir(),
+                _ => false,
             })
     }
 
@@ -347,6 +288,7 @@ impl FineidCardModel {
         match self {
             Self::ThalesMultiAppV5_0 | Self::GemaltoMultiAppV4_2 => CardType::CitizenEid,
             Self::IdemiaCosmoX => CardType::SocialWelfareAndOrganizational,
+            Self::FinnishPassport => CardType::TravelDocument,
         }
     }
 
@@ -354,7 +296,7 @@ impl FineidCardModel {
     #[must_use]
     pub const fn vendor(self) -> CardVendor {
         match self {
-            Self::ThalesMultiAppV5_0 => CardVendor::Thales,
+            Self::ThalesMultiAppV5_0 | Self::FinnishPassport => CardVendor::Thales,
             Self::GemaltoMultiAppV4_2 => CardVendor::Gemalto,
             Self::IdemiaCosmoX => CardVendor::Idemia,
         }
@@ -364,7 +306,9 @@ impl FineidCardModel {
     #[must_use]
     pub const fn vendor_product(self) -> &'static str {
         match self {
-            Self::ThalesMultiAppV5_0 | Self::GemaltoMultiAppV4_2 => "MultiApp",
+            Self::ThalesMultiAppV5_0 | Self::GemaltoMultiAppV4_2 | Self::FinnishPassport => {
+                "MultiApp"
+            }
             Self::IdemiaCosmoX => "Cosmo",
         }
     }
@@ -373,39 +317,55 @@ impl FineidCardModel {
     #[must_use]
     pub const fn vendor_product_version(self) -> &'static str {
         match self {
-            Self::ThalesMultiAppV5_0 => "5.0",
+            Self::ThalesMultiAppV5_0 | Self::FinnishPassport => "5.0",
             Self::GemaltoMultiAppV4_2 => "4.2",
             Self::IdemiaCosmoX => "X",
         }
     }
 
     /// FINEID specification document this model implements
-    /// (DVV canonical identifier, e.g. `"S4-1"` or `"S1"`).
+    /// (DVV canonical identifier, e.g. `"S4-1"`, `"S1"`, or `"ICAO 9303"`).
     #[must_use]
     pub const fn fineid_specification(self) -> &'static str {
         match self {
             Self::ThalesMultiAppV5_0 | Self::GemaltoMultiAppV4_2 => "S4-1",
             Self::IdemiaCosmoX => "S1",
+            Self::FinnishPassport => "ICAO 9303",
         }
     }
 
-    /// Version of the FINEID specification document. Bare, no leading `"v"`.
+    /// Version of the specification document. Bare, no leading `"v"`.
     #[must_use]
     pub const fn fineid_specification_version(self) -> &'static str {
         match self {
             Self::ThalesMultiAppV5_0 => "4.0",
             Self::GemaltoMultiAppV4_2 => "3.1",
             Self::IdemiaCosmoX => "5.0",
+            Self::FinnishPassport => ICAO_9303_EDITION,
         }
     }
 
     /// Known valid contact-interface ATRs for this model.
     #[must_use]
     pub fn contact_atrs(self) -> Vec<Atr> {
-        let raw = match self {
+        let raw: &[&[u8]] = match self {
             Self::ThalesMultiAppV5_0 => THALES_MULTIAPP_V5_0_CONTACT_ATRS,
             Self::GemaltoMultiAppV4_2 => GEMALTO_MULTIAPP_V4_2_CONTACT_ATRS,
             Self::IdemiaCosmoX => IDEMIA_COSMO_X_CONTACT_ATRS,
+            Self::FinnishPassport => &[],
+        };
+        raw.iter()
+            .filter_map(|bytes| Atr::new(*bytes).ok())
+            .collect()
+    }
+
+    /// Known valid PC/SC contactless ATRs for contactless-only models
+    /// (such as [`Self::FinnishPassport`]).
+    #[must_use]
+    pub fn contactless_atrs(self) -> Vec<Atr> {
+        let raw: &[&[u8]] = match self {
+            Self::FinnishPassport => &[FINNISH_PASSPORT_CONTACTLESS_ATR],
+            Self::ThalesMultiAppV5_0 | Self::GemaltoMultiAppV4_2 | Self::IdemiaCosmoX => &[],
         };
         raw.iter()
             .filter_map(|bytes| Atr::new(*bytes).ok())
@@ -415,10 +375,10 @@ impl FineidCardModel {
     /// Known valid contactless-interface ISO/IEC 14443-4 ATSs for this model.
     #[must_use]
     pub fn contactless_atss(self) -> Vec<Ats> {
-        let raw = match self {
+        let raw: &[&[u8]] = match self {
             Self::ThalesMultiAppV5_0 => THALES_MULTIAPP_V5_0_CONTACTLESS_ATSS,
             Self::GemaltoMultiAppV4_2 => GEMALTO_MULTIAPP_V4_2_CONTACTLESS_ATSS,
-            Self::IdemiaCosmoX => &[],
+            Self::IdemiaCosmoX | Self::FinnishPassport => &[],
         };
         raw.iter()
             .filter_map(|bytes| Ats::new(bytes).ok())

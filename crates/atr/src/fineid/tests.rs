@@ -206,9 +206,27 @@ fn all_known_lists_every_model() {
         FineidCardModel::ThalesMultiAppV5_0,
         FineidCardModel::GemaltoMultiAppV4_2,
         FineidCardModel::IdemiaCosmoX,
+        FineidCardModel::FinnishPassport,
     ] {
         assert!(FineidCardModel::all_known().contains(&model));
     }
+}
+
+#[test]
+fn finnish_passport_contactless_atr_classifies_distinctly() {
+    let atrs = FineidCardModel::FinnishPassport.contactless_atrs();
+    assert_eq!(atrs.len(), 1);
+    for atr in atrs {
+        assert_eq!(
+            FineidCardModel::from_atr(&atr).expect("passport ATR classifies"),
+            FineidCardModel::FinnishPassport
+        );
+    }
+    let m = FineidCardModel::FinnishPassport;
+    assert_eq!(m.card_type(), CardType::TravelDocument);
+    assert_eq!(m.card_type().as_dvv_label(), "Travel document");
+    assert_eq!(m.vendor(), CardVendor::Thales);
+    assert_eq!(m.fineid_specification(), "ICAO 9303");
 }
 
 #[test]
@@ -224,7 +242,7 @@ fn dvv_contact_atrs_and_contactless_atss_are_in_spec_bounds() {
         let expected_atss = match m {
             FineidCardModel::ThalesMultiAppV5_0 => super::THALES_MULTIAPP_V5_0_CONTACTLESS_ATSS,
             FineidCardModel::GemaltoMultiAppV4_2 => super::GEMALTO_MULTIAPP_V4_2_CONTACTLESS_ATSS,
-            FineidCardModel::IdemiaCosmoX => &[],
+            FineidCardModel::IdemiaCosmoX | FineidCardModel::FinnishPassport => &[],
         };
         assert_eq!(m.contactless_atss().len(), expected_atss.len());
     }

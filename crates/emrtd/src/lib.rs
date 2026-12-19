@@ -29,8 +29,8 @@ pub use dg::{
     AdditionalDocumentData, AdditionalPersonalData, CaEcdhAes256Inputs, ChipAuthPublicKey,
     CustodyInformation, Dg11FullName, Dg14Bytes, Dg14SecurityInfo, Dg15Bytes, DgText,
     DocumentImage, EmrtdConsistency, EmrtdConsistencyInputs, Endorsements, IssuingAuthority,
-    MRZ_NAME_MAX_BYTES, MrzGivenName, MrzNameError, MrzSex, MrzSurname, OtherName, OtherPerson,
-    OtherTdNumber, ParsedMrz, PermanentAddress, PersonalNumber, PersonalSummary,
+    MRZ_NAME_MAX_BYTES, MrzFormat, MrzGivenName, MrzNameError, MrzSex, MrzSurname, OtherName,
+    OtherPerson, OtherTdNumber, ParsedMrz, PermanentAddress, PersonalNumber, PersonalSummary,
     PersonalisationDeviceSerial, PlaceOfBirth, Profession, TaxExit, Telephone, Title,
     TypedMrzError, extract_dg1_mrz_string, parse_dg11, parse_dg12, parse_dg14, parse_dg15_spki,
     pick_ca_ecdh_aes256_inputs, verify_emrtd_consistency,
@@ -51,7 +51,10 @@ pub use sfi::{
     SFI_EF_COM, SFI_EF_DG1, SFI_EF_DG2, SFI_EF_DG3, SFI_EF_DG7, SFI_EF_DG11, SFI_EF_DG12,
     SFI_EF_DG13, SFI_EF_DG14, SFI_EF_DG15, SFI_EF_SOD, Sfi,
 };
-pub use sod::{DataGroupNumber, EfSod, LdsSecurityObject, SodError};
+pub use sod::{
+    DataGroupHashStatus, DataGroupNumber, EfSod, LdsSecurityObject, SodError, SodHashVerification,
+    verify_sod_hashes,
+};
 
 #[cfg(kani)]
 mod proofs;
