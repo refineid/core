@@ -17,6 +17,7 @@ workspace = true
 [dependencies]
 refineid-apdu.workspace = true
 refineid-auth.workspace = true
+refineid-digest.workspace = true
 refineid-pace.workspace = true
 refineid-pkcs15.workspace = true
 zeroize.workspace = true

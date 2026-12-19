@@ -129,9 +129,8 @@ fn sign_dispatch_by_alg<T: CardTransport>(
 ) -> Result<(Vec<u8>, LocalVerifyOutcome), ReaderSignError> {
     match cert_algorithm {
         PublicKeyAlgorithm::Rsa { .. } => {
-            let core_digest = *input_sha256.as_bytes();
             let signature = key
-                .sign_prehashed_sha256_rsa(core_digest)
+                .sign_prehashed_sha256_rsa(input_sha256)
                 .map_err(sign_err_to_kind)?;
             verify_against_certificate(
                 cert,

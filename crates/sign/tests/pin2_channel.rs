@@ -24,6 +24,7 @@ use refineid_auth::{
     AuthError, FlooredCredential, Pin2, PinReferenceScheme, PinSlot, RetryFloorRefusal,
     UnvalidatedSecret, VerifyOutcome,
 };
+use refineid_digest::Sha256;
 use refineid_pace::testkit::{OrganizationalCard, organizational_card_access};
 use refineid_pace::{OpenedByPin2, Pin2PresentationSpent, SmTransport, run_pace};
 use refineid_pkcs15::ESIGN_AID;
@@ -179,7 +180,7 @@ fn a_pin2_channel_enters_esign_and_signs_inline_with_no_verify_on_the_wire() {
     let result = channel
         .qualified_key_after_pin2_pace()
         .expect("the PIN 2 channel unlocks the qualified key")
-        .sign_prehashed_sha256_rsa(digest)
+        .sign_prehashed_sha256_rsa(Sha256::from_bytes(digest))
         .expect("the synthetic card signs");
     assert_eq!(result.as_bytes(), signature.as_slice());
 
@@ -214,7 +215,7 @@ fn the_presentation_is_spent_once_and_stays_spent_across_a_rebuild() {
     channel
         .qualified_key_after_pin2_pace()
         .expect("first key")
-        .sign_prehashed_sha256_rsa(digest)
+        .sign_prehashed_sha256_rsa(Sha256::from_bytes(digest))
         .expect("first signature");
 
     let error = channel
@@ -267,12 +268,12 @@ fn a_second_signature_on_the_channel_takes_a_protected_verify() {
     channel
         .qualified_key_after_pin2_pace()
         .expect("first key")
-        .sign_prehashed_sha256_rsa(digest)
+        .sign_prehashed_sha256_rsa(Sha256::from_bytes(digest))
         .expect("first signature");
     channel
         .unlock_qualified_key_after_pin2_pace(pin2())
         .expect("the second key verifies PIN 2 on the channel")
-        .sign_prehashed_sha256_rsa(digest)
+        .sign_prehashed_sha256_rsa(Sha256::from_bytes(digest))
         .expect("second signature");
 
     let card = channel
@@ -317,7 +318,7 @@ fn a_channel_recording_two_tries_left_refuses_pin2_with_nothing_sent() {
     channel
         .qualified_key_after_pin2_pace()
         .expect("first key")
-        .sign_prehashed_sha256_rsa(digest)
+        .sign_prehashed_sha256_rsa(Sha256::from_bytes(digest))
         .expect("first signature");
     let refused = channel
         .unlock_qualified_key_after_pin2_pace(pin2())

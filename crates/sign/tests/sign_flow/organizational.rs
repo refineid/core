@@ -8,6 +8,7 @@ use refineid_apdu::{ApduClass, CommandApdu, CommandHeader, PinRetries, ResponseA
 use refineid_auth::{
     AuthError, FlooredCredential, PinReferenceScheme, RetryFloorRefusal, VerifyOutcome,
 };
+use refineid_digest::Sha256;
 use refineid_pkcs15::{DF_ESIGN_FID, Pkcs15Error};
 use refineid_sign::commands::{ExternalHashValue, SHA256_LEN, SHA384_LEN, SignatureAlgRef};
 use refineid_sign::{
@@ -68,7 +69,7 @@ fn organizational_qualified_rsa_enters_esign_verifies_pin2_and_signs_inline() {
     let result = transport
         .unlock_qualified_key(SignScheme::Organizational, pin2())
         .expect("scripted PIN 2 is accepted in DF.ESIGN")
-        .sign_prehashed_sha256_rsa(digest)
+        .sign_prehashed_sha256_rsa(Sha256::from_bytes(digest))
         .expect("scripted organizational RSA sign succeeds");
     assert_eq!(result.as_bytes(), signature.as_slice());
     assert!(
@@ -118,7 +119,7 @@ fn organizational_authentication_key_signs_inline_without_entering_esign() {
 
     let result = transport
         .authentication_key(SignScheme::Organizational)
-        .sign_prehashed_sha256_rsa_pss(digest)
+        .sign_prehashed_sha256_rsa_pss(Sha256::from_bytes(digest))
         .expect("scripted organizational authentication sign succeeds");
     assert_eq!(result.as_bytes(), signature.as_slice());
     assert!(transport.drained());
