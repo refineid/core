@@ -5,6 +5,7 @@
 
 use refineid_apdu::{PinRetries, StatusWord};
 use refineid_auth::{PinReferenceScheme, VerifyOutcome};
+use refineid_digest::Sha256;
 use refineid_sign::commands::{ExternalHashValue, SHA256_LEN, SHA384_LEN, SignatureAlgRef};
 use refineid_sign::{
     ECDSA_P384_SIG_BYTES, KeyRef, QualifiedSignSession, QualifiedUnlockError, SignScheme,
@@ -33,8 +34,8 @@ fn qualified_sign_session_drives_citizen_organizational_cancel_and_refuses_eston
     let org_session = QualifiedSignSession::open(org_transport, SignScheme::Organizational, pin2())
         .expect("organizational PIN 2 verification succeeds");
     assert_eq!(org_session.scheme(), SignScheme::Organizational);
-    let (org_transport, org_sig) =
-        org_session.sign_once(|key| key.sign_prehashed_sha256_ecdsa_p256(digest));
+    let (org_transport, org_sig) = org_session
+        .sign_once(|key| key.sign_prehashed_sha256_ecdsa_p256(Sha256::from_bytes(digest)));
     assert_eq!(
         org_sig
             .expect("split organizational qualified sign succeeds")
@@ -78,8 +79,8 @@ fn qualified_sign_session_drives_citizen_organizational_cancel_and_refuses_eston
         QualifiedSignSession::open(citizen_transport, SignScheme::Citizen, pin2())
             .expect("citizen PIN 2 verification succeeds");
     assert_eq!(citizen_session.scheme(), SignScheme::Citizen);
-    let (citizen_transport, citizen_sig) =
-        citizen_session.sign_once(|key| key.sign_prehashed_sha256_ecdsa_p256(digest));
+    let (citizen_transport, citizen_sig) = citizen_session
+        .sign_once(|key| key.sign_prehashed_sha256_ecdsa_p256(Sha256::from_bytes(digest)));
     assert_eq!(
         citizen_sig
             .expect("split citizen qualified sign succeeds")

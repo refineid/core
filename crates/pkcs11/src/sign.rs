@@ -26,6 +26,7 @@
 //! seam even though we do not ship a full-chain hardware mock.
 
 use refineid_apdu::CardTransport;
+use refineid_digest::Sha256;
 use refineid_pkcs15::AuthenticationKeyReference;
 use refineid_sign::{SignError, SignOps, SignScheme, Signature};
 
@@ -300,7 +301,7 @@ pub(super) fn parse_digest_info(input: &[u8]) -> Result<(DigestInfoHash, &[u8]),
 )]
 pub(super) enum CardSignInput {
     /// The SHA-256 digest a `CKM_RSA_PKCS` `DigestInfo` carries.
-    RsaSha256([u8; SHA256_DIGEST_BYTES]),
+    RsaSha256(Sha256),
     /// A `CKM_ECDSA` digest fitted to the card's 48-byte slot by
     /// [`CkEcdsaDigest`].
     EcdsaP384([u8; SHA384_DIGEST_BYTES]),
@@ -314,7 +315,8 @@ impl CardSignInput {
     /// [`CKR_DATA_INVALID`] / [`CKR_DATA_LEN_RANGE`] on bad input.
     pub(super) fn parse(mechanism: Mechanism, input: &[u8]) -> Result<Self, CkRv> {
         match mechanism {
-            Mechanism::RsaPkcs => parse_sha256_digest_info(input).map(Self::RsaSha256),
+            Mechanism::RsaPkcs => parse_sha256_digest_info(input)
+                .map(|digest| Self::RsaSha256(Sha256::from_bytes(digest))),
             Mechanism::Ecdsa => CkEcdsaDigest::fit_p384(input)
                 .map(|digest| Self::EcdsaP384(digest.into_card_hash())),
         }

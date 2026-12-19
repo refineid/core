@@ -4,10 +4,11 @@
 //! Single-use [`SigningKey`] capability and pre-hashed signature chains.
 
 use refineid_apdu::CardTransport;
+use refineid_digest::{Sha256, Sha384, Sha512};
 
 use crate::commands::{
-    ExternalHashValue, MseSet, PsoComputeDigitalSignature, PsoHashExternal, SHA256_LEN, SHA384_LEN,
-    SHA512_LEN, SignatureAlgRef, expected_length_le,
+    ExternalHashValue, MseSet, PsoComputeDigitalSignature, PsoHashExternal, SHA384_LEN,
+    SignatureAlgRef, expected_length_le,
 };
 use crate::container::{
     EcdsaP256, EcdsaP384, RsaPkcs1Sha256, RsaPkcs1Sha384, RsaPkcs1Sha512, RsaPssSha256,
@@ -73,11 +74,11 @@ impl<T: CardTransport> SigningKey<'_, T> {
     /// [`RSA_3072_SIG_BYTES`].
     pub fn sign_prehashed_sha256_rsa(
         self,
-        digest: [u8; SHA256_LEN],
+        digest: Sha256,
     ) -> Result<Signature<RsaPkcs1Sha256>, SignError<T::Error>> {
         let bytes = self.drive_chain(
             SignatureAlgRef::SHA256_RSA_PKCS1,
-            ExternalHashValue::Sha256(digest),
+            ExternalHashValue::Sha256(digest.into_bytes()),
             expected_length_le(RSA_3072_SIG_BYTES),
         )?;
         finish_signature(bytes)
@@ -95,11 +96,11 @@ impl<T: CardTransport> SigningKey<'_, T> {
     /// [`RSA_3072_SIG_BYTES`].
     pub fn sign_prehashed_sha384_rsa(
         self,
-        digest: [u8; SHA384_LEN],
+        digest: Sha384,
     ) -> Result<Signature<RsaPkcs1Sha384>, SignError<T::Error>> {
         let bytes = self.drive_chain(
             SignatureAlgRef::SHA384_RSA_PKCS1,
-            ExternalHashValue::Sha384(digest),
+            ExternalHashValue::Sha384(digest.into_bytes()),
             expected_length_le(RSA_3072_SIG_BYTES),
         )?;
         finish_signature(bytes)
@@ -114,11 +115,11 @@ impl<T: CardTransport> SigningKey<'_, T> {
     /// [`RSA_3072_SIG_BYTES`].
     pub fn sign_prehashed_sha512_rsa(
         self,
-        digest: [u8; SHA512_LEN],
+        digest: Sha512,
     ) -> Result<Signature<RsaPkcs1Sha512>, SignError<T::Error>> {
         let bytes = self.drive_chain(
             SignatureAlgRef::SHA512_RSA_PKCS1,
-            ExternalHashValue::Sha512(digest),
+            ExternalHashValue::Sha512(digest.into_bytes()),
             expected_length_le(RSA_3072_SIG_BYTES),
         )?;
         finish_signature(bytes)
@@ -139,11 +140,11 @@ impl<T: CardTransport> SigningKey<'_, T> {
     /// [`RSA_3072_SIG_BYTES`].
     pub fn sign_prehashed_sha256_rsa_pss(
         self,
-        digest: [u8; SHA256_LEN],
+        digest: Sha256,
     ) -> Result<Signature<RsaPssSha256>, SignError<T::Error>> {
         let bytes = self.drive_chain(
             SignatureAlgRef::SHA256_RSA_PSS,
-            ExternalHashValue::Sha256(digest),
+            ExternalHashValue::Sha256(digest.into_bytes()),
             expected_length_le(RSA_3072_SIG_BYTES),
         )?;
         finish_signature(bytes)
@@ -161,11 +162,11 @@ impl<T: CardTransport> SigningKey<'_, T> {
     /// [`RSA_3072_SIG_BYTES`].
     pub fn sign_prehashed_sha384_rsa_pss(
         self,
-        digest: [u8; SHA384_LEN],
+        digest: Sha384,
     ) -> Result<Signature<RsaPssSha384>, SignError<T::Error>> {
         let bytes = self.drive_chain(
             SignatureAlgRef::SHA384_RSA_PSS,
-            ExternalHashValue::Sha384(digest),
+            ExternalHashValue::Sha384(digest.into_bytes()),
             expected_length_le(RSA_3072_SIG_BYTES),
         )?;
         finish_signature(bytes)
@@ -183,11 +184,11 @@ impl<T: CardTransport> SigningKey<'_, T> {
     /// [`RSA_3072_SIG_BYTES`].
     pub fn sign_prehashed_sha512_rsa_pss(
         self,
-        digest: [u8; SHA512_LEN],
+        digest: Sha512,
     ) -> Result<Signature<RsaPssSha512>, SignError<T::Error>> {
         let bytes = self.drive_chain(
             SignatureAlgRef::SHA512_RSA_PSS,
-            ExternalHashValue::Sha512(digest),
+            ExternalHashValue::Sha512(digest.into_bytes()),
             expected_length_le(RSA_3072_SIG_BYTES),
         )?;
         finish_signature(bytes)
@@ -202,11 +203,11 @@ impl<T: CardTransport> SigningKey<'_, T> {
     /// [`ECDSA_P256_SIG_BYTES`].
     pub fn sign_prehashed_sha256_ecdsa_p256(
         self,
-        digest: [u8; SHA256_LEN],
+        digest: Sha256,
     ) -> Result<Signature<EcdsaP256>, SignError<T::Error>> {
         let bytes = self.drive_chain(
             SignatureAlgRef::SHA256_ECDSA,
-            ExternalHashValue::Sha256(digest),
+            ExternalHashValue::Sha256(digest.into_bytes()),
             expected_length_le(ECDSA_P256_SIG_BYTES),
         )?;
         finish_signature(bytes)
@@ -226,11 +227,11 @@ impl<T: CardTransport> SigningKey<'_, T> {
     /// [`ECDSA_P384_SIG_BYTES`].
     pub fn sign_prehashed_sha256_ecdsa(
         self,
-        digest: [u8; SHA256_LEN],
+        digest: Sha256,
     ) -> Result<Signature<EcdsaP384>, SignError<T::Error>> {
         let bytes = self.drive_chain(
             SignatureAlgRef::SHA256_ECDSA,
-            ExternalHashValue::Sha256(digest),
+            ExternalHashValue::Sha256(digest.into_bytes()),
             expected_length_le(ECDSA_P384_SIG_BYTES),
         )?;
         finish_signature(bytes)
@@ -264,11 +265,11 @@ impl<T: CardTransport> SigningKey<'_, T> {
     /// [`ECDSA_P384_SIG_BYTES`].
     pub fn sign_prehashed_sha512_ecdsa(
         self,
-        digest: [u8; SHA512_LEN],
+        digest: Sha512,
     ) -> Result<Signature<EcdsaP384>, SignError<T::Error>> {
         let bytes = self.drive_chain(
             SignatureAlgRef::SHA512_ECDSA,
-            ExternalHashValue::Sha512(digest),
+            ExternalHashValue::Sha512(digest.into_bytes()),
             expected_length_le(ECDSA_P384_SIG_BYTES),
         )?;
         finish_signature(bytes)

@@ -5,6 +5,7 @@
 
 use refineid_apdu::{ResponseApdu, StatusWord};
 use refineid_auth::PinReferenceScheme;
+use refineid_digest::{Sha256, Sha384, Sha512};
 use refineid_sign::commands::{
     DecipherAlgRef, ExternalHashValue, MseSetCt, PsoDecipher, SHA256_LEN, SHA384_LEN, SHA512_LEN,
     SignatureAlgRef,
@@ -42,7 +43,7 @@ fn citizen_rsa_sha256_drives_the_three_command_chain() {
 
     let result = transport
         .authentication_key(SignScheme::Citizen)
-        .sign_prehashed_sha256_rsa(digest)
+        .sign_prehashed_sha256_rsa(Sha256::from_bytes(digest))
         .expect("scripted RSA sign succeeds");
     assert_eq!(result.as_bytes(), signature.as_slice());
     assert_eq!(result.len(), RSA_3072_SIG_BYTES);
@@ -71,7 +72,7 @@ fn citizen_rsa_sha384_drives_the_three_command_chain() {
 
     let result = transport
         .authentication_key(SignScheme::Citizen)
-        .sign_prehashed_sha384_rsa(digest)
+        .sign_prehashed_sha384_rsa(Sha384::from_bytes(digest))
         .expect("scripted SHA-384 RSA sign succeeds");
     assert_eq!(result.as_bytes(), signature.as_slice());
     assert_eq!(result.len(), RSA_3072_SIG_BYTES);
@@ -100,7 +101,7 @@ fn citizen_rsa_sha512_drives_the_three_command_chain() {
 
     let result = transport
         .authentication_key(SignScheme::Citizen)
-        .sign_prehashed_sha512_rsa(digest)
+        .sign_prehashed_sha512_rsa(Sha512::from_bytes(digest))
         .expect("scripted SHA-512 RSA sign succeeds");
     assert_eq!(result.as_bytes(), signature.as_slice());
     assert_eq!(result.len(), RSA_3072_SIG_BYTES);
@@ -175,7 +176,7 @@ fn citizen_ecdsa_p384_sha256_uses_the_negotiated_hash_reference() {
 
     let result = transport
         .authentication_key(SignScheme::Citizen)
-        .sign_prehashed_sha256_ecdsa(digest)
+        .sign_prehashed_sha256_ecdsa(Sha256::from_bytes(digest))
         .expect("scripted SHA-256 ECDSA sign succeeds");
     assert_eq!(result.as_bytes(), signature.as_slice());
     assert!(transport.drained());
@@ -203,7 +204,7 @@ fn citizen_rsa_pss_signs_over_the_loaded_hash_under_the_pss_reference() {
 
     let result = transport
         .authentication_key(SignScheme::Citizen)
-        .sign_prehashed_sha256_rsa_pss(digest)
+        .sign_prehashed_sha256_rsa_pss(Sha256::from_bytes(digest))
         .expect("scripted PSS sign succeeds");
     assert_eq!(result.as_bytes(), signature.as_slice());
     assert_eq!(result.len(), RSA_3072_SIG_BYTES);
@@ -232,7 +233,7 @@ fn citizen_rsa_pss_sha384_uses_the_matching_hash_and_pss_reference() {
 
     let result = transport
         .authentication_key(SignScheme::Citizen)
-        .sign_prehashed_sha384_rsa_pss(digest)
+        .sign_prehashed_sha384_rsa_pss(Sha384::from_bytes(digest))
         .expect("scripted SHA-384 PSS sign succeeds");
     assert_eq!(result.as_bytes(), signature.as_slice());
     assert_eq!(result.len(), RSA_3072_SIG_BYTES);
@@ -261,7 +262,7 @@ fn citizen_rsa_pss_sha512_uses_the_matching_hash_and_pss_reference() {
 
     let result = transport
         .authentication_key(SignScheme::Citizen)
-        .sign_prehashed_sha512_rsa_pss(digest)
+        .sign_prehashed_sha512_rsa_pss(Sha512::from_bytes(digest))
         .expect("scripted SHA-512 PSS sign succeeds");
     assert_eq!(result.as_bytes(), signature.as_slice());
     assert_eq!(result.len(), RSA_3072_SIG_BYTES);
@@ -344,7 +345,7 @@ fn an_unexpected_signature_length_is_rejected() {
 
     let error = transport
         .authentication_key(SignScheme::Citizen)
-        .sign_prehashed_sha256_rsa(digest)
+        .sign_prehashed_sha256_rsa(Sha256::from_bytes(digest))
         .expect_err("a short signature is rejected");
     assert!(matches!(
         error,
@@ -375,7 +376,7 @@ fn a_status_word_failure_names_the_stage() {
 
     let error = transport
         .authentication_key(SignScheme::Citizen)
-        .sign_prehashed_sha256_rsa(digest)
+        .sign_prehashed_sha256_rsa(Sha256::from_bytes(digest))
         .expect_err("a rejected MSE fails");
     assert!(matches!(
         error,
@@ -411,7 +412,7 @@ fn citizen_ecdsa_p256_sha256_requests_p256_length_and_checks_signature_width() {
 
     let result = transport
         .authentication_key(SignScheme::Citizen)
-        .sign_prehashed_sha256_ecdsa_p256(digest)
+        .sign_prehashed_sha256_ecdsa_p256(Sha256::from_bytes(digest))
         .expect("scripted P-256 ECDSA sign succeeds");
     assert_eq!(result.as_bytes(), signature.as_slice());
     assert_eq!(result.len(), EXPECTED_P256_SIG_LEN);
@@ -435,7 +436,7 @@ fn citizen_ecdsa_p256_sha256_requests_p256_length_and_checks_signature_width() {
     ]);
     let error = wrong_len_transport
         .authentication_key(SignScheme::Citizen)
-        .sign_prehashed_sha256_ecdsa_p256(digest)
+        .sign_prehashed_sha256_ecdsa_p256(Sha256::from_bytes(digest))
         .expect_err("wrong-length P-256 signature is rejected");
     assert!(matches!(
         error,
