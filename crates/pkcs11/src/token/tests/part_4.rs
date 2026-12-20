@@ -218,6 +218,25 @@ fn a_bad_digest_is_refused_before_the_phone_is_asked() {
     );
     assert_eq!(truncated_res, Err(crate::ck::CKR_DATA_INVALID));
     assert!(source.seen().is_none());
+
+    // Degenerate all-zero RSA DigestInfo is also refused once inside
+    // `SignatureRequest::rsa_pkcs1` before contacting the paired phone.
+    let mut zero_rsa_info = crate::sign::tests::digest_info_sha256_with_null();
+    const SHA256_LEN: usize = 32;
+    let start = zero_rsa_info.len() - SHA256_LEN;
+    zero_rsa_info[start..].fill(0_u8);
+    let rsa_res = super::super::remote_card_sign(
+        &source,
+        &pair_id(),
+        super::super::RemoteKey::Rsa3072,
+        &context(),
+        crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+            crate::sign::Mechanism::RsaPkcs,
+            &zero_rsa_info,
+        ),
+    );
+    assert_eq!(rsa_res, Err(crate::ck::CKR_DATA_INVALID));
+    assert!(source.seen().is_none());
 }
 
 /// `CKA_PRIVATE` on the private key follows the key gate: private

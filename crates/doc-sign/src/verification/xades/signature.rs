@@ -316,7 +316,7 @@ impl XadesSignature {
             .spki
             .verify_message_signature(
                 algorithm,
-                &self.signed_info,
+                refineid_cms::x509::SignedMessage::new(&self.signed_info),
                 refineid_cms::x509::UnvalidatedSignature::new(&self.signature_value),
             )
             .is_ok();

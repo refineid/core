@@ -6,9 +6,9 @@
 use std::time::Instant;
 
 use refineid_cms::x509::OwnedCert;
-use refineid_digest::{DigestLength, EcdsaPrehash, UnnamedDigest};
+use refineid_digest::{DigestLength, UnnamedDigest, UnvalidatedDigest};
 use refineid_remote::{DisplayText, SignatureRequest};
-use refineid_sign::P384PrehashInt;
+use refineid_sign::P384_ORDER_BYTES;
 
 use crate::ck::{
     CKR_DATA_INVALID, CKR_DATA_LEN_RANGE, CKR_DEVICE_ERROR, CKR_MECHANISM_INVALID, CkRv,
@@ -88,14 +88,23 @@ pub(super) fn remote_signature_request(
             ) {
                 return Err(CKR_DATA_LEN_RANGE);
             }
-            // Apply the same P-384 original and truncated-integer sentinel
-            // policy as local card signing before contacting the paired phone,
-            // while preserving the original unnamed digest for RAPP wire
-            // serialization.
-            let prehash = EcdsaPrehash::from_unnamed(&unnamed).map_err(|_| CKR_DATA_INVALID)?;
-            let _fitted =
-                P384PrehashInt::from_ecdsa_prehash(prehash).map_err(|_| CKR_DATA_INVALID)?;
-            SignatureRequest::ecdsa_raw(unnamed).map_err(|_| CKR_DATA_INVALID)
+            // Validate original digest non-degeneracy once inside
+            // `SignatureRequest::ecdsa_raw`, preserving the original unnamed
+            // digest for RAPP wire serialization.
+            let request = SignatureRequest::ecdsa_raw(unnamed).map_err(|_| CKR_DATA_INVALID)?;
+            // For a 64-byte digest wider than P-384's 48-byte subgroup order,
+            // also reject inputs whose leftmost 48 bytes truncate to a
+            // degenerate sentinel (NIST FIPS 186-5 section 6.4 step 3) before
+            // contacting the paired phone, without re-checking the full digest.
+            if unnamed.length() == DigestLength::Bytes64
+                && unnamed
+                    .as_bytes()
+                    .get(..P384_ORDER_BYTES)
+                    .is_some_and(|prefix| UnvalidatedDigest::new(prefix).is_degenerate())
+            {
+                return Err(CKR_DATA_INVALID);
+            }
+            Ok(request)
         }
         (RemoteKey::Rsa3072, UnvalidatedPkcs11Input::Ecdsa(_))
         | (RemoteKey::EcdsaP384, UnvalidatedPkcs11Input::RsaPkcs(_)) => Err(CKR_MECHANISM_INVALID),

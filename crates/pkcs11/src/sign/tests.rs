@@ -8,6 +8,7 @@ use super::{
     CKR_DATA_INVALID, CKR_DATA_LEN_RANGE, CardSignInput, CardSignInputKind,
     ECDSA_P384_SIGNATURE_BYTES, Mechanism, RSA3072_SIGNATURE_BYTES, UnvalidatedDigestInfo,
     UnvalidatedPkcs11Input, parse_digest_info, parse_sha256_digest_info,
+    parse_sha256_digest_info_strict_null,
 };
 
 const SHA1_DIGEST_LEN: usize = 20;
@@ -293,4 +294,60 @@ fn rejects_truncated_and_trailing_garbage() {
 fn mechanism_signature_lengths_match_card_profiles() {
     assert_eq!(Mechanism::RsaPkcs.signature_len(), RSA3072_SIGNATURE_BYTES);
     assert_eq!(Mechanism::Ecdsa.signature_len(), ECDSA_P384_SIGNATURE_BYTES);
+}
+
+#[test]
+fn digest_info_parser_enforces_strict_null_and_rejects_malformed_encodings() {
+    /// DER long-form length marker (X.690 section 8.1.3.5).
+    const LONG_FORM_LEN: u8 = 0x81;
+    /// ASN.1 INTEGER tag (X.690 section 8.3) used as an invalid parameter tag.
+    const DER_INTEGER_TAG: u8 = 0x02;
+    /// Index of the NULL parameter tag in the canonical SHA-256 DigestInfo prefix.
+    const NULL_TAG_INDEX: usize = 15;
+    /// Index of the outer length octet in DigestInfo.
+    const OUTER_LEN_INDEX: usize = 1;
+    /// Index of the inner AlgorithmIdentifier SEQUENCE tag.
+    const ALG_SEQ_TAG_INDEX: usize = 2;
+
+    // Strict-NULL verification rejects absent parameters while accepting canonical NULL.
+    let canonical = digest_info_sha256_with_null();
+    let absent = digest_info_sha256_absent_params();
+    assert!(parse_sha256_digest_info_strict_null(UnvalidatedDigestInfo::new(&canonical)).is_ok());
+    assert_eq!(
+        parse_sha256_digest_info_strict_null(UnvalidatedDigestInfo::new(&absent)),
+        Err(CKR_DATA_INVALID)
+    );
+
+    // Verification parser admits a canonical all-zero DigestInfo without applying
+    // signing-only sentinel refusal, whereas signing (`CardSignInput::parse`) refuses it.
+    let mut all_zero_canonical = canonical.clone();
+    let digest_start = all_zero_canonical.len() - SHA256_DIGEST_LEN;
+    all_zero_canonical[digest_start..].fill(0_u8);
+    assert!(
+        parse_sha256_digest_info_strict_null(UnvalidatedDigestInfo::new(&all_zero_canonical))
+            .is_ok()
+    );
+    assert!(matches!(
+        CardSignInput::parse(UnvalidatedPkcs11Input::RsaPkcs(UnvalidatedDigestInfo::new(
+            &all_zero_canonical
+        ))),
+        Err(CKR_DATA_INVALID)
+    ));
+
+    // Malformed outer tag, long-form length, non-NULL parameter, and wrong inner tag.
+    let mut bad_outer = canonical.clone();
+    bad_outer[0] = DER_INTEGER_TAG;
+    let mut bad_long_len = canonical.clone();
+    bad_long_len.insert(OUTER_LEN_INDEX, LONG_FORM_LEN);
+    let mut bad_alg_tag = canonical.clone();
+    bad_alg_tag[ALG_SEQ_TAG_INDEX] = DER_INTEGER_TAG;
+    let mut bad_param_tag = canonical;
+    bad_param_tag[NULL_TAG_INDEX] = DER_INTEGER_TAG;
+
+    for malformed in [bad_outer, bad_long_len, bad_alg_tag, bad_param_tag] {
+        assert_eq!(
+            parse_digest_info(UnvalidatedDigestInfo::new(&malformed)),
+            Err(CKR_DATA_INVALID)
+        );
+    }
 }

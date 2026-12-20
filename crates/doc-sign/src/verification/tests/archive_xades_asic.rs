@@ -353,7 +353,7 @@ fn an_archive_manifest_whose_digest_does_not_hold_is_invalid() {
         &SignatureMetadata::default(),
     )
     .expect("plans");
-    let signature = key.sign_raw(planned.to_be_signed());
+    let signature = key.sign_raw(planned.to_be_signed().as_bytes());
     let material = world.lt_material(None);
     let mut manifest = planned
         .archive_input(&parameters, &signature, &[], &material)

@@ -9,7 +9,7 @@ use super::algorithm::{
     MessageSignatureAlgorithm, SignatureAlgorithm,
     extract_rsa_pss_public_key_with_absent_parameters, extract_rsa_public_key,
 };
-use super::error::{SignatureOctets, UnvalidatedSignature};
+use super::error::{SignatureOctets, SignedMessage, UnvalidatedSignature};
 use super::spki::SpkiDer;
 use crate::container::{
     EcdsaDer, RsaPkcs1Sha256, RsaPkcs1Sha384, RsaPkcs1Sha512, RsaPssSha256, Signature,
@@ -320,29 +320,30 @@ impl SpkiDer<'_> {
     pub fn verify_message_signature(
         self,
         algorithm: MessageSignatureAlgorithm,
-        message: &[u8],
+        message: SignedMessage<'_>,
         signature: UnvalidatedSignature<'_>,
     ) -> Result<(), VerifyError> {
+        let message_bytes = message.as_bytes();
         match algorithm {
             MessageSignatureAlgorithm::RsaPkcs1Sha256 => {
                 let key = extract_rsa_public_key(self.der).ok_or(VerifyError::BadIssuerKey)?;
                 let sig = checked_rsa_signature::<RsaPkcs1Sha256>(&key, signature.as_bytes())
                     .map_err(VerifyError::Rsa)?;
-                key.verify_pkcs1v15_sha256(message, &sig)
+                key.verify_pkcs1v15_sha256(message_bytes, &sig)
                     .map_err(VerifyError::Rsa)
             }
             MessageSignatureAlgorithm::RsaPkcs1Sha384 => {
                 let key = extract_rsa_public_key(self.der).ok_or(VerifyError::BadIssuerKey)?;
                 let sig = checked_rsa_signature::<RsaPkcs1Sha384>(&key, signature.as_bytes())
                     .map_err(VerifyError::Rsa)?;
-                key.verify_pkcs1v15_sha384(message, &sig)
+                key.verify_pkcs1v15_sha384(message_bytes, &sig)
                     .map_err(VerifyError::Rsa)
             }
             MessageSignatureAlgorithm::RsaPkcs1Sha512 => {
                 let key = extract_rsa_public_key(self.der).ok_or(VerifyError::BadIssuerKey)?;
                 let sig = checked_rsa_signature::<RsaPkcs1Sha512>(&key, signature.as_bytes())
                     .map_err(VerifyError::Rsa)?;
-                key.verify_pkcs1v15_sha512(message, &sig)
+                key.verify_pkcs1v15_sha512(message_bytes, &sig)
                     .map_err(VerifyError::Rsa)
             }
             MessageSignatureAlgorithm::RsaPssSha256 => {
@@ -351,7 +352,7 @@ impl SpkiDer<'_> {
                     .ok_or(VerifyError::BadIssuerKey)?;
                 let sig = checked_rsa_signature::<RsaPssSha256>(&key, signature.as_bytes())
                     .map_err(VerifyError::Rsa)?;
-                key.verify_pss_sha256(message, &sig)
+                key.verify_pss_sha256(message_bytes, &sig)
                     .map_err(VerifyError::Rsa)
             }
             MessageSignatureAlgorithm::EcdsaSha256Raw
@@ -367,11 +368,11 @@ impl SpkiDer<'_> {
                     return Err(VerifyError::Ecdsa(EcdsaError::BadSignature));
                 }
                 let digest = if algorithm == MessageSignatureAlgorithm::EcdsaSha256Raw {
-                    Sha2Digest::Sha256(Sha256::of(message))
+                    Sha2Digest::Sha256(Sha256::of(message_bytes))
                 } else if algorithm == MessageSignatureAlgorithm::EcdsaSha384Raw {
-                    Sha2Digest::Sha384(Sha384::of(message))
+                    Sha2Digest::Sha384(Sha384::of(message_bytes))
                 } else {
-                    Sha2Digest::Sha512(Sha512::of(message))
+                    Sha2Digest::Sha512(Sha512::of(message_bytes))
                 };
                 let signature = Signature::<EcdsaDer>::from_raw_concatenation(signature.as_bytes())
                     .map_err(VerifyError::Ecdsa)?;

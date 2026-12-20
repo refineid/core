@@ -160,7 +160,7 @@ fn a_post_dated_future_timestamp_is_claimed_and_does_not_prove_existence() {
         &SignatureMetadata::default(),
     )
     .expect("plans");
-    let signature = key.sign_raw(planned.to_be_signed());
+    let signature = key.sign_raw(planned.to_be_signed().as_bytes());
     let imprint = planned
         .timestamp_digest(&parameters, &signature, DigestAlgorithm::Sha256)
         .expect("timestamp digest");
@@ -235,7 +235,7 @@ fn ca_issued_tsa_without_ocsp_no_check_requires_good_revocation() {
         &SignatureMetadata::default(),
     )
     .expect("plans");
-    let signature = key.sign_raw(planned.to_be_signed());
+    let signature = key.sign_raw(planned.to_be_signed().as_bytes());
     let imprint = planned
         .timestamp_digest(&parameters, &signature, DigestAlgorithm::Sha256)
         .expect("timestamp digest");
@@ -289,7 +289,7 @@ fn ca_issued_tsa_without_ocsp_no_check_requires_good_revocation() {
         &SignatureMetadata::default(),
     )
     .expect("plans");
-    let signature_again = key.sign_raw(planned_again.to_be_signed());
+    let signature_again = key.sign_raw(planned_again.to_be_signed().as_bytes());
     let pdf_good = planned_again
         .finish(&parameters, &signature_again, &[token], &material_good)
         .expect("finishes");

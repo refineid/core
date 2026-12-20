@@ -351,7 +351,7 @@ pub(super) fn container_archived_by(
         &SignatureMetadata::default(),
     )
     .expect("plans");
-    let signature = key.sign_raw(planned.to_be_signed());
+    let signature = key.sign_raw(planned.to_be_signed().as_bytes());
     let imprint = planned
         .timestamp_digest(&parameters, &signature, DigestAlgorithm::Sha256)
         .expect("timestamp digest");

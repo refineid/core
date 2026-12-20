@@ -51,8 +51,8 @@ pub use eku::{
     extract_extended_key_usage_meta,
 };
 pub use error::{
-    SIGNATURE_BIT_STRING_UNUSED_BITS, SerialNumber, SignatureOctets, UnvalidatedSignature,
-    X509ContextExplicit0, X509ContextExplicit3, X509Error,
+    SIGNATURE_BIT_STRING_UNUSED_BITS, SerialNumber, SignatureOctets, SignedMessage,
+    UnvalidatedSignature, X509ContextExplicit0, X509ContextExplicit3, X509Error,
 };
 pub use extensions::{
     BasicConstraints, ExtensionMeta, KeyUsage, KeyUsageMeta, extract_basic_constraints,

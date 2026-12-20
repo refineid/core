@@ -68,7 +68,14 @@ impl P384PrehashInt {
         let mut fitted = [0_u8; P384_ORDER_BYTES];
         let offset = P384_ORDER_BYTES.saturating_sub(take);
         fitted[offset..].copy_from_slice(src);
-        if UnvalidatedDigest::new(&fitted).is_degenerate() {
+        // `EcdsaPrehash` already proved `input` is non-empty and
+        // non-degenerate. Equal-width inputs are unchanged, and left-padding a
+        // shorter non-degenerate input with leading zeros cannot produce
+        // all-zero, all-ones, little-endian 1 (first byte is 0), or big-endian
+        // 1 (which would have required `input` itself to be big-endian 1).
+        // Only truncation of a wider input creates a genuinely new value that
+        // can reduce to a degenerate sentinel.
+        if input.len() > P384_ORDER_BYTES && UnvalidatedDigest::new(&fitted).is_degenerate() {
             return Err(DegeneratePrehash);
         }
         Ok(Self(fitted))

@@ -70,7 +70,7 @@ fn rsa_refusal(
 ) -> Option<TransactionError> {
     match spki.verify_message_signature(
         MessageSignatureAlgorithm::RsaPkcs1Sha256,
-        signing_input,
+        refineid_cms::x509::SignedMessage::new(signing_input),
         refineid_cms::x509::UnvalidatedSignature::new(signature),
     ) {
         Ok(()) => None,
@@ -99,7 +99,7 @@ fn ec_refusal(
     }
     match spki.verify_message_signature(
         MessageSignatureAlgorithm::EcdsaSha256Raw,
-        signing_input,
+        refineid_cms::x509::SignedMessage::new(signing_input),
         refineid_cms::x509::UnvalidatedSignature::new(signature),
     ) {
         Ok(()) => None,

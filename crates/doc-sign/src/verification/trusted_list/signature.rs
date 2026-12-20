@@ -120,7 +120,7 @@ pub(super) fn verify_enveloped_signature(
         .spki
         .verify_message_signature(
             algorithm,
-            &signed_info.canonicalize(&canonicalization),
+            refineid_cms::x509::SignedMessage::new(&signed_info.canonicalize(&canonicalization)),
             refineid_cms::x509::UnvalidatedSignature::new(&signature_value),
         )
         .map_err(|_ignored| TrustedListError::SignatureInvalid)?;

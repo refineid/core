@@ -1,6 +1,8 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
+use refineid_cms::x509::SignedMessage;
+
 use super::types::DocumentError;
 use crate::asic::{self, ContainerPlan, DataObject};
 use crate::cades::{
@@ -78,13 +80,14 @@ impl DocumentPlan {
     /// it is the document only indirectly -- through a digest -- which
     /// is why nothing here needs the file again.
     #[must_use]
-    pub fn to_be_signed(&self) -> &[u8] {
-        match self.state {
+    pub fn to_be_signed(&self) -> SignedMessage<'_> {
+        let octets = match self.state {
             State::Cades { ref attributes, .. }
             | State::Pades { ref attributes, .. }
             | State::AsicECades { ref attributes, .. } => attributes.as_bytes(),
             State::AsicEXades { ref signature, .. } => signature.signed_info(),
-        }
+        };
+        SignedMessage::new(octets)
     }
 
     /// The digest a Time Stamp Authority must sign for this signature.

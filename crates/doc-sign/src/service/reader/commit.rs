@@ -14,7 +14,7 @@ use crate::service::{LocalVerifyOutcome, SignSlot, verify_against_certificate};
 use refineid_apdu::CardTransport;
 use refineid_auth::{AuthError, PinOps as _, PinReferenceScheme, VerifyOutcome};
 use refineid_cms::x509::{
-    Certificate, EcCurve, MessageSignatureAlgorithm, OwnedCert, PublicKeyAlgorithm,
+    Certificate, EcCurve, MessageSignatureAlgorithm, OwnedCert, PublicKeyAlgorithm, SignedMessage,
     UnvalidatedSignature,
 };
 use refineid_digest::Sha384 as CoreSha384;
@@ -125,7 +125,7 @@ fn sign_dispatch_by_alg<T: CardTransport>(
     slot: SignSlot,
     cert: &Certificate<'_>,
     cert_algorithm: PublicKeyAlgorithm,
-    input_bytes: &[u8],
+    signed_octets: SignedMessage<'_>,
     input_sha256: Sha256,
 ) -> Result<(Vec<u8>, LocalVerifyOutcome), ReaderSignError> {
     match cert_algorithm {
@@ -136,21 +136,21 @@ fn sign_dispatch_by_alg<T: CardTransport>(
             verify_against_certificate(
                 cert,
                 MessageSignatureAlgorithm::RsaPkcs1Sha256,
-                input_bytes,
+                signed_octets,
                 UnvalidatedSignature::new(signature.as_bytes()),
             )
             .map_err(ReaderSignError::LocalVerifyFailed)?;
             Ok((signature.into_bytes(), LocalVerifyOutcome::Ok))
         }
         PublicKeyAlgorithm::Ec(EcCurve::Secp384r1) => {
-            let hash_sha384 = CoreSha384::of(input_bytes);
+            let hash_sha384 = CoreSha384::of(signed_octets.as_bytes());
             let signature = key
                 .sign_prehashed_sha384_ecdsa(hash_sha384)
                 .map_err(sign_err_to_kind)?;
             verify_against_certificate(
                 cert,
                 MessageSignatureAlgorithm::EcdsaSha384Raw,
-                input_bytes,
+                signed_octets,
                 UnvalidatedSignature::new(signature.as_bytes()),
             )
             .map_err(ReaderSignError::LocalVerifyFailed)?;
@@ -204,16 +204,16 @@ fn commit_on_card<T: CardTransport>(
         ));
     }
 
-    let signed_octets: &[u8] = prepared
-        .plan
-        .as_ref()
-        .map_or(input_bytes, DocumentPlan::to_be_signed);
+    let signed_octets = prepared.plan.as_ref().map_or_else(
+        || SignedMessage::new(input_bytes),
+        DocumentPlan::to_be_signed,
+    );
     // The RSA path signs this digest; the ECDSA path recomputes its
     // own SHA-384 from the same octets. Both stay in step with the
     // digest named in `document_signer`.
     let signed_sha256 = match prepared.plan {
         None => input_sha256,
-        Some(_) => Sha256::of(signed_octets),
+        Some(_) => Sha256::of(signed_octets.as_bytes()),
     };
 
     // Branch on cert public-key shape per FINEID S4-1 v4.2 §4.2:

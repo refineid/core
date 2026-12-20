@@ -284,7 +284,7 @@ impl DocumentRequest {
 pub(crate) fn verify_against_certificate(
     cert: &Certificate<'_>,
     algorithm: MessageSignatureAlgorithm,
-    signed_octets: &[u8],
+    signed_octets: refineid_cms::x509::SignedMessage<'_>,
     signature: refineid_cms::x509::UnvalidatedSignature<'_>,
 ) -> Result<(), String> {
     cert.spki

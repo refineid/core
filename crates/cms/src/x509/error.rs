@@ -117,6 +117,44 @@ impl<'a> SignatureOctets<'a> {
     }
 }
 
+/// Borrowed message octets covered by a cryptographic signature (for example
+/// DER-encoded CMS signed attributes, canonicalized XML `ds:SignedInfo`, or
+/// a JWS signing input).
+///
+/// Distinct from [`UnvalidatedSignature`] (the signature octets themselves)
+/// and from arbitrary raw buffers (such as an uncanonicalized source
+/// document), so signed-message and signature arguments cannot be swapped or
+/// silently confused at compile time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignedMessage<'a>(&'a [u8]);
+
+impl<'a> SignedMessage<'a> {
+    /// Wrap borrowed message octets destined for signing or signature
+    /// verification.
+    #[must_use]
+    pub const fn new(bytes: &'a [u8]) -> Self {
+        Self(bytes)
+    }
+
+    /// Borrow the message octets.
+    #[must_use]
+    pub const fn as_bytes(self) -> &'a [u8] {
+        self.0
+    }
+
+    /// Length of the message in octets.
+    #[must_use]
+    pub const fn len(self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the message is empty.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// External unvalidated signature octets entering host-side cryptographic
 /// verification (such as an RSA signature block or fixed-width `r || s`
 /// ECDSA output from a card, phone, XMLDSig, or JWS).

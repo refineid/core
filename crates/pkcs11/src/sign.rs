@@ -130,10 +130,15 @@ enum RsaDigestInfoKind {
     Sha512(Sha512),
 }
 
-/// A parsed, non-degenerate PKCS#1 v1.5 `DigestInfo` (RFC 8017 section 9.2)
+/// A structurally parsed PKCS#1 v1.5 `DigestInfo` (RFC 8017 section 9.2)
 /// carrying one of the three RFC 5754 SHA-2 digests.
 ///
 /// Constructible only through [`parse_digest_info`] in this module.
+/// Signing-only degenerate-sentinel enforcement happens once at each signing
+/// boundary ([`parse_sha256_digest_info`] for local signing,
+/// [`refineid_remote::SignatureRequest::rsa_pkcs1`] for remote signing), so
+/// neither remote signing nor `C_Verify` duplicates or misapplies sentinel
+/// checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RsaDigestInfo(RsaDigestInfoKind);
 
@@ -242,26 +247,32 @@ fn read_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     Some((*tag, value, rest))
 }
 
-/// Parse a PKCS#1 v1.5 `DigestInfo` and return the embedded SHA-256
-/// digest; the local card leg signs SHA-256 only.
+/// Parse a PKCS#1 v1.5 `DigestInfo` for local card signing and return the
+/// embedded non-degenerate SHA-256 digest; the local card leg signs SHA-256
+/// only.
 ///
 /// # Errors
-/// [`CKR_DATA_INVALID`] on any structural mismatch or a hash other
-/// than SHA-256.
+/// [`CKR_DATA_INVALID`] on any structural mismatch, degenerate sentinel, or a
+/// hash other than SHA-256.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helper is used by sibling token module and tests; plain pub would violate the public-surface typing grep"
 )]
 pub(super) fn parse_sha256_digest_info(input: UnvalidatedDigestInfo<'_>) -> Result<Sha256, CkRv> {
     match parse_digest_info(input)?.0 {
-        RsaDigestInfoKind::Sha256(digest) => Ok(digest),
+        RsaDigestInfoKind::Sha256(digest) => {
+            if UnvalidatedDigest::new(digest.as_bytes()).is_degenerate() {
+                return Err(CKR_DATA_INVALID);
+            }
+            Ok(digest)
+        }
         RsaDigestInfoKind::Sha384(_) | RsaDigestInfoKind::Sha512(_) => Err(CKR_DATA_INVALID),
     }
 }
 
 /// Parse a canonical RFC 8017 section 9.2 Note 1 SHA-256 `DigestInfo`
 /// requiring explicit `NULL` algorithm parameters, for exact-input
-/// `CKM_RSA_PKCS` verification.
+/// `CKM_RSA_PKCS` verification (without signing-only sentinel refusal).
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helper is used by sibling token module; plain pub would violate the public-surface typing grep"
@@ -281,14 +292,13 @@ pub(super) fn parse_sha256_digest_info_strict_null(
 /// Accepts both the NULL-parameters and absent-parameters encodings
 /// of the `AlgorithmIdentifier` (RFC 5754 s2 notes both appear in
 /// the wild). A digest OID outside SHA-256 / SHA-384 / SHA-512, a
-/// malformed structure, a degenerate sentinel digest, or a digest of
-/// the wrong length is rejected with [`CKR_DATA_INVALID`]: the
-/// mechanism (`CKM_RSA_PKCS`) is valid; the caller data is not
-/// something this sign-only auth key will produce.
+/// malformed structure, or a digest of the wrong length is rejected
+/// with [`CKR_DATA_INVALID`]: the mechanism (`CKM_RSA_PKCS`) is valid;
+/// the caller data is not something this sign-only auth key will
+/// produce.
 ///
 /// # Errors
-/// [`CKR_DATA_INVALID`] on any structural, sentinel, or
-/// digest-algorithm mismatch.
+/// [`CKR_DATA_INVALID`] on any structural or digest-algorithm mismatch.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helper is used by sibling token module and tests; plain pub would violate the public-surface typing grep"
@@ -333,9 +343,6 @@ fn parse_digest_info_with_policy(
     }
     let digest = Sha2Digest::from_unvalidated(alg, UnvalidatedDigest::new(digest_body))
         .map_err(|_| CKR_DATA_INVALID)?;
-    if digest.is_degenerate() {
-        return Err(CKR_DATA_INVALID);
-    }
     let kind = match digest {
         Sha2Digest::Sha256(value) => RsaDigestInfoKind::Sha256(value),
         Sha2Digest::Sha384(value) => RsaDigestInfoKind::Sha384(value),

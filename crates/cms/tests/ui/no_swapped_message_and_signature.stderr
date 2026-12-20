@@ -1,0 +1,18 @@
+error[E0308]: arguments to this method are incorrect
+  --> tests/ui/no_swapped_message_and_signature.rs:10:10
+   |
+10 |     spki.verify_message_signature(MessageSignatureAlgorithm::EcdsaSha384Raw, signature, message)
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^                                            ---------  ------- expected `UnvalidatedSignature<'_>`, found `SignedMessage<'_>`
+   |                                                                              |
+   |                                                                              expected `SignedMessage<'_>`, found `UnvalidatedSignature<'_>`
+   |
+note: method defined here
+  --> src/x509/verify.rs
+   |
+   |     pub fn verify_message_signature(
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^
+help: swap these arguments
+   |
+10 -     spki.verify_message_signature(MessageSignatureAlgorithm::EcdsaSha384Raw, signature, message)
+10 +     spki.verify_message_signature(MessageSignatureAlgorithm::EcdsaSha384Raw, message, signature)
+   |

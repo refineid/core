@@ -158,6 +158,7 @@ fn a_pades_signature_carries_no_signing_time_attribute() {
     assert!(
         !plan
             .to_be_signed()
+            .as_bytes()
             .windows(SIGNING_TIME_TLV.len())
             .any(|window| window == SIGNING_TIME_TLV),
         "a PAdES signature named the CAdES signing-time attribute"
@@ -268,7 +269,7 @@ fn pades_puts_the_signing_time_in_the_pdf_not_the_attributes() {
 
     // 1.2.840.113549.1.9.5 is signing-time; its DER prefix is the
     // OID's encoded octets. It must not be among the attributes.
-    let attributes = document_plan.to_be_signed();
+    let attributes = document_plan.to_be_signed().as_bytes();
     assert!(
         !attributes
             .windows(SIGNING_TIME_TLV.len())
@@ -309,6 +310,7 @@ fn the_cms_formats_keep_the_signing_time_attribute() {
         assert!(
             document_plan
                 .to_be_signed()
+                .as_bytes()
                 .windows(SIGNING_TIME_TLV.len())
                 .any(|window| window == SIGNING_TIME_TLV),
             "{format:?} must carry signing-time"
@@ -335,7 +337,7 @@ fn a_timestamp_rides_outside_the_signed_attributes() {
     )
     .expect("plan");
     // The octets the card signs must not mention the token.
-    let signed = document_plan.to_be_signed().to_vec();
+    let signed = document_plan.to_be_signed().as_bytes().to_vec();
     assert!(
         !signed.windows(token.len()).any(|window| window == token),
         "the token cannot be inside what the signature covers"

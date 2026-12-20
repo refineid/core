@@ -125,7 +125,7 @@ fn the_rfc_9500_rsa_key_signs_certificates_and_cms() {
             .spki
             .verify_message_signature(
                 algorithm,
-                KIT_CONTENT,
+                crate::x509::SignedMessage::new(KIT_CONTENT),
                 crate::x509::UnvalidatedSignature::new(&signature),
             )
             .expect("the message signature verifies");
@@ -140,7 +140,7 @@ fn the_rfc_9500_rsa_key_signs_certificates_and_cms() {
             .spki
             .verify_message_signature(
                 crate::x509::MessageSignatureAlgorithm::RsaPssSha256,
-                KIT_CONTENT,
+                crate::x509::SignedMessage::new(KIT_CONTENT),
                 crate::x509::UnvalidatedSignature::new(&short_salt),
             )
             .is_err()

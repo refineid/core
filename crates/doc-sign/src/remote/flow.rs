@@ -4,8 +4,8 @@
 //! Signing flow for documents signed through the paired phone's card.
 
 use refineid_cms::x509::{
-    EcCurve, MessageSignatureAlgorithm, OwnedCert, PublicKeyAlgorithm, UnvalidatedSignature,
-    extract_key_usage,
+    EcCurve, MessageSignatureAlgorithm, OwnedCert, PublicKeyAlgorithm, SignedMessage,
+    UnvalidatedSignature, extract_key_usage,
 };
 use refineid_digest::{Sha2Digest, Sha384};
 use refineid_remote::{RemoteKeyProfile, SignatureRequest};
@@ -82,23 +82,24 @@ impl PhoneSignatureCertificate {
 /// answer in the RAPP section 9.2 wire format.
 fn phone_request_and_verifier(
     algorithm: SignatureAlgorithm,
-    to_be_signed: &[u8],
+    to_be_signed: SignedMessage<'_>,
 ) -> Result<(SignatureRequest, MessageSignatureAlgorithm), SignErrorKind> {
+    let signed_bytes = to_be_signed.as_bytes();
     let (request, verifier) = match algorithm {
         SignatureAlgorithm::RsaPkcs1Sha256 => (
-            SignatureRequest::rsa_pkcs1_sha256(Sha256::of(to_be_signed)),
+            SignatureRequest::rsa_pkcs1_sha256(Sha256::of(signed_bytes)),
             MessageSignatureAlgorithm::RsaPkcs1Sha256,
         ),
         SignatureAlgorithm::RsaPkcs1Sha384 => (
-            SignatureRequest::rsa_pkcs1_sha384(Sha384::of(to_be_signed)),
+            SignatureRequest::rsa_pkcs1_sha384(Sha384::of(signed_bytes)),
             MessageSignatureAlgorithm::RsaPkcs1Sha384,
         ),
         SignatureAlgorithm::EcdsaSha256 => (
-            SignatureRequest::ecdsa_hashed(Sha2Digest::Sha256(Sha256::of(to_be_signed))),
+            SignatureRequest::ecdsa_hashed(Sha2Digest::Sha256(Sha256::of(signed_bytes))),
             MessageSignatureAlgorithm::EcdsaSha256Raw,
         ),
         SignatureAlgorithm::EcdsaSha384 => (
-            SignatureRequest::ecdsa_hashed(Sha2Digest::Sha384(Sha384::of(to_be_signed))),
+            SignatureRequest::ecdsa_hashed(Sha2Digest::Sha384(Sha384::of(signed_bytes))),
             MessageSignatureAlgorithm::EcdsaSha384Raw,
         ),
     };

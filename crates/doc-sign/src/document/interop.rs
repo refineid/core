@@ -126,7 +126,7 @@ fn openssl_verifies_a_routed_cades() {
         &SignatureMetadata::default(),
     )
     .expect("plan");
-    let signature = sign_like_a_card(&dir, document_plan.to_be_signed());
+    let signature = sign_like_a_card(&dir, document_plan.to_be_signed().as_bytes());
     let cms = document_plan
         .finish(&parameters, &signature, &[], &ValidationMaterial::default())
         .expect("finish");
@@ -214,7 +214,7 @@ fn xmlsec1_verifies_a_routed_container() {
         &SignatureMetadata::default(),
     )
     .expect("plan");
-    let signature = sign_like_a_card(&dir, document_plan.to_be_signed());
+    let signature = sign_like_a_card(&dir, document_plan.to_be_signed().as_bytes());
     let container = document_plan
         .finish(&parameters, &signature, &[], &ValidationMaterial::default())
         .expect("finish");
