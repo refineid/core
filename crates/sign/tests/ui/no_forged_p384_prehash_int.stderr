@@ -1,0 +1,12 @@
+error[E0423]: cannot initialize a tuple struct which contains private fields
+ --> tests/ui/no_forged_p384_prehash_int.rs:4:5
+  |
+4 |     P384PrehashInt(raw)
+  |     ^^^^^^^^^^^^^^
+  |
+  = note: a struct named `P384PrehashInt` exists in another namespace
+note: constructor is not visible here due to private fields
+ --> src/prehash.rs
+  |
+  | pub struct P384PrehashInt([u8; P384_ORDER_BYTES]);
+  |                           ^^^^^^^^^^^^^^^^^^^^^^ private field

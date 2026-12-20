@@ -5,7 +5,7 @@
 //! parameter validation for CMS `SignedData`.
 
 use refineid_ber::{BerTag, BerTlv, BerTlvAny, BerTlvIter, Oid, Sequence};
-use refineid_digest::{SHA256_LEN, SHA384_LEN, SHA512_LEN};
+use refineid_digest::{SHA256_LEN, SHA384_LEN, SHA512_LEN, Sha2Digest};
 use sha2::{Digest as _, Sha256, Sha384, Sha512};
 
 use super::error::{Asn1Null, CmsError};
@@ -47,6 +47,16 @@ impl HashAlgorithm {
             Self::Sha256 => known::SHA256,
             Self::Sha384 => known::SHA384,
             Self::Sha512 => known::SHA512,
+        }
+    }
+
+    /// Compute the nominal SHA-2 digest of `data` under this algorithm.
+    #[must_use]
+    pub(crate) fn sha2_digest(self, data: &[u8]) -> Sha2Digest {
+        match self {
+            Self::Sha256 => Sha2Digest::Sha256(refineid_digest::Sha256::of(data)),
+            Self::Sha384 => Sha2Digest::Sha384(refineid_digest::Sha384::of(data)),
+            Self::Sha512 => Sha2Digest::Sha512(refineid_digest::Sha512::of(data)),
         }
     }
 

@@ -14,8 +14,12 @@
 //! commands carry no credential material.
 
 use refineid_apdu::{ApduClass, CommandApdu, CommandDataError, CommandHeader};
+pub use refineid_digest::{
+    SHA1_LEN, SHA224_LEN, SHA256_LEN, SHA384_LEN, SHA512_LEN, Sha1, Sha224, Sha256, Sha384, Sha512,
+};
 
 use crate::container::RsaCryptogram;
+pub use crate::prehash::{P384_ORDER_BYTES, P384PrehashInt};
 
 /// MANAGE SECURITY ENVIRONMENT instruction.
 pub const MSE_INS: u8 = 0x22;
@@ -71,17 +75,6 @@ const PSO_DECIPHER_P2: u8 = 0x86;
 const DECIPHER_PADDING_INDICATOR: u8 = 0x81;
 /// Bytes the padding-content indicator occupies ahead of the cryptogram.
 const DECIPHER_INDICATOR_LEN: usize = 1;
-
-/// SHA-1 digest length in bytes.
-pub const SHA1_LEN: usize = 20;
-/// SHA-224 digest length in bytes.
-pub const SHA224_LEN: usize = 28;
-/// SHA-256 digest length in bytes.
-pub const SHA256_LEN: usize = 32;
-/// SHA-384 digest length in bytes.
-pub const SHA384_LEN: usize = 48;
-/// SHA-512 digest length in bytes.
-pub const SHA512_LEN: usize = 64;
 
 /// Algorithm-reference byte for the digital-signature template, per
 /// FINEID S1 v4.2 section 3.6.3 Table 6. The byte packs the hash
@@ -223,20 +216,24 @@ impl MseSetCt {
     }
 }
 
-/// A host-computed digest shipped to the card for signing. Each variant
-/// pins its wire length (FINEID S1 v4.2 section 3.7.2.3).
+/// A host-computed digest or fitted ECDSA prehash integer shipped to the
+/// card for signing. Each variant pins its wire length (FINEID S1 v4.2
+/// section 3.7.2.3; NIST FIPS 186-5 section 6.4 step 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalHashValue {
     /// A SHA-1 digest.
-    Sha1([u8; SHA1_LEN]),
+    Sha1(Sha1),
     /// A SHA-224 digest.
-    Sha224([u8; SHA224_LEN]),
+    Sha224(Sha224),
     /// A SHA-256 digest.
-    Sha256([u8; SHA256_LEN]),
+    Sha256(Sha256),
     /// A SHA-384 digest.
-    Sha384([u8; SHA384_LEN]),
+    Sha384(Sha384),
     /// A SHA-512 digest.
-    Sha512([u8; SHA512_LEN]),
+    Sha512(Sha512),
+    /// An unnamed ECDSA prehash reduced to the P-384 subgroup order width
+    /// (48 bytes) per NIST FIPS 186-5 section 6.4 step 3.
+    P384Prehash(P384PrehashInt),
 }
 
 impl ExternalHashValue {
@@ -244,11 +241,12 @@ impl ExternalHashValue {
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8] {
         match self {
-            Self::Sha1(bytes) => bytes,
-            Self::Sha224(bytes) => bytes,
-            Self::Sha256(bytes) => bytes,
-            Self::Sha384(bytes) => bytes,
-            Self::Sha512(bytes) => bytes,
+            Self::Sha1(value) => value.as_bytes(),
+            Self::Sha224(value) => value.as_bytes(),
+            Self::Sha256(value) => value.as_bytes(),
+            Self::Sha384(value) => value.as_bytes(),
+            Self::Sha512(value) => value.as_bytes(),
+            Self::P384Prehash(value) => value.as_bytes(),
         }
     }
 
@@ -262,6 +260,7 @@ impl ExternalHashValue {
             Self::Sha256(_) => SHA256_LEN as u8,
             Self::Sha384(_) => SHA384_LEN as u8,
             Self::Sha512(_) => SHA512_LEN as u8,
+            Self::P384Prehash(_) => P384_ORDER_BYTES as u8,
         }
     }
 }

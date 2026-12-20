@@ -21,6 +21,17 @@
 //! legacy verification and for lookup keys other software fixes, never
 //! for a decision this software takes.
 
+mod prehash;
+mod sha2_digest;
+
+pub use prehash::{
+    EcdsaPrehash, EcdsaPrehashError, EcdsaVerifyPrehash, EmptyPrehash, UnnamedDigest,
+    UnvalidatedDigest,
+};
+pub use sha2_digest::{
+    DigestLength, DigestLengthMismatch, Sha2Alg, Sha2Digest, UnsupportedDigestLength,
+};
+
 use sha2::Digest as _;
 
 /// SHA-1 digest length in bytes (FIPS 180-4 section 1: a 160-bit digest).

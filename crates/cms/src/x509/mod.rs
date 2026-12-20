@@ -51,8 +51,8 @@ pub use eku::{
     extract_extended_key_usage_meta,
 };
 pub use error::{
-    SIGNATURE_BIT_STRING_UNUSED_BITS, SerialNumber, SignatureOctets, X509ContextExplicit0,
-    X509ContextExplicit3, X509Error,
+    SIGNATURE_BIT_STRING_UNUSED_BITS, SerialNumber, SignatureOctets, UnvalidatedSignature,
+    X509ContextExplicit0, X509ContextExplicit3, X509Error,
 };
 pub use extensions::{
     BasicConstraints, ExtensionMeta, KeyUsage, KeyUsageMeta, extract_basic_constraints,
@@ -61,7 +61,9 @@ pub use extensions::{
 pub use name::Name;
 pub use path_extensions::{PathExtensionError, PathExtensionProfile, path_extension_profile};
 pub use spki::{EcCurve, OwnedSpki, PublicKeyAlgorithm, SpkiDer, parse_subject_public_key_info};
-pub use verify::{DigestCheckError, TbsSignature, VerifyError, verify_tbs_signature};
+pub use verify::{
+    DigestCheckError, TbsSignature, VerifiableDigest, VerifyError, verify_tbs_signature,
+};
 
 #[cfg(test)]
 use crate::oid::{Oid, known};

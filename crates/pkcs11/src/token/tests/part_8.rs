@@ -362,8 +362,11 @@ fn directory_login_and_sign_fail_closed_with_zero_credentials_when_live_aod_drif
         let mut sign_card = ScriptedLoginCard::new(login_steps, None);
         let sign_cache = std::sync::Arc::new(std::sync::Mutex::new(held_login_cache()));
         let request =
-            crate::sign::CardSignInput::parse(crate::sign::Mechanism::Ecdsa, digest.as_bytes())
-                .expect("SHA-384 ECDSA digest parses");
+            crate::sign::CardSignInput::parse(crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                digest.as_bytes(),
+            ))
+            .expect("SHA-384 ECDSA digest parses");
         let sign_res = super::super::run_card_sign_with_profile(
             &mut sign_card,
             || Ok(LOGIN_READER_EVENTS),

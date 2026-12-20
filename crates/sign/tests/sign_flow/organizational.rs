@@ -8,7 +8,7 @@ use refineid_apdu::{ApduClass, CommandApdu, CommandHeader, PinRetries, ResponseA
 use refineid_auth::{
     AuthError, FlooredCredential, PinReferenceScheme, RetryFloorRefusal, VerifyOutcome,
 };
-use refineid_digest::Sha256;
+use refineid_digest::{Sha256, Sha384};
 use refineid_pkcs15::{DF_ESIGN_FID, Pkcs15Error};
 use refineid_sign::commands::{ExternalHashValue, SHA256_LEN, SHA384_LEN, SignatureAlgRef};
 use refineid_sign::{
@@ -61,7 +61,10 @@ fn organizational_qualified_rsa_enters_esign_verifies_pin2_and_signs_inline() {
     let mut steps = organizational_unlock_steps(SignatureAlgRef::SHA256_RSA_PKCS1);
     steps.push((
         Path::Plain,
-        pso_cds_inline_wire(ExternalHashValue::Sha256(digest), rsa_le()),
+        pso_cds_inline_wire(
+            ExternalHashValue::Sha256(Sha256::from_bytes(digest)),
+            rsa_le(),
+        ),
         success(signature.clone()),
     ));
     let mut transport = Scripted::with_paths(steps);
@@ -85,7 +88,10 @@ fn organizational_qualified_ecdsa_skips_pso_hash_and_carries_the_digest_inline()
     let mut steps = organizational_unlock_steps(SignatureAlgRef::SHA384_ECDSA);
     steps.push((
         Path::Plain,
-        pso_cds_inline_wire(ExternalHashValue::Sha384(digest), ecdsa_le()),
+        pso_cds_inline_wire(
+            ExternalHashValue::Sha384(Sha384::from_bytes(digest)),
+            ecdsa_le(),
+        ),
         success(signature.clone()),
     ));
     let mut transport = Scripted::with_paths(steps);
@@ -93,7 +99,7 @@ fn organizational_qualified_ecdsa_skips_pso_hash_and_carries_the_digest_inline()
     let result = transport
         .unlock_qualified_key(SignScheme::Organizational, pin2())
         .expect("scripted PIN 2 is accepted in DF.ESIGN")
-        .sign_prehashed_sha384_ecdsa(digest)
+        .sign_prehashed_sha384_ecdsa(Sha384::from_bytes(digest))
         .expect("scripted organizational sign succeeds");
     assert_eq!(result.as_bytes(), signature.as_slice());
     assert!(transport.drained());
@@ -112,7 +118,10 @@ fn organizational_authentication_key_signs_inline_without_entering_esign() {
     let mut transport = Scripted::new(vec![
         (mse, success(vec![])),
         (
-            pso_cds_inline_wire(ExternalHashValue::Sha256(digest), rsa_le()),
+            pso_cds_inline_wire(
+                ExternalHashValue::Sha256(Sha256::from_bytes(digest)),
+                rsa_le(),
+            ),
             success(signature.clone()),
         ),
     ]);

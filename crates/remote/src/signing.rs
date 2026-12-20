@@ -1,116 +1,122 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-pub use refineid_digest::SHA224_LEN;
-use refineid_digest::{SHA256_LEN, SHA384_LEN, SHA512_LEN};
+pub use refineid_digest::{
+    DigestLength, SHA224_LEN, Sha2Alg, Sha2Digest, Sha256, Sha384, Sha512, UnnamedDigest,
+    UnvalidatedDigest,
+};
 
 use crate::error::RemoteOperationError;
 use crate::registry::{RemoteKeyProfile, RemoteSignatureAlgorithm};
 
-/// Hash algorithm explicitly named by a signature request.
-///
-/// Names a hash function alone, never a key profile, modulus size, or
-/// elliptic curve.
+/// Hash algorithm explicitly named for RSASSA-PKCS1-v1_5 in the closed
+/// remote signing registry (SHA-256, SHA-384, or SHA-512; SHA-224 is
+/// excluded by construction).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DigestHash {
-    /// SHA-224.
-    Sha224,
-    /// SHA-256.
+pub enum RsaPkcs1Hash {
+    /// SHA-256 (32-byte digest).
     Sha256,
-    /// SHA-384.
+    /// SHA-384 (48-byte digest).
     Sha384,
-    /// SHA-512.
+    /// SHA-512 (64-byte digest).
     Sha512,
 }
 
-impl DigestHash {
+impl RsaPkcs1Hash {
+    /// Convert to the general [`Sha2Alg`].
+    #[must_use]
+    pub const fn sha2_alg(self) -> Sha2Alg {
+        match self {
+            Self::Sha256 => Sha2Alg::Sha256,
+            Self::Sha384 => Sha2Alg::Sha384,
+            Self::Sha512 => Sha2Alg::Sha512,
+        }
+    }
+
     /// The exact digest length this hash produces, in bytes.
     #[must_use]
     pub const fn digest_len(self) -> usize {
-        match self {
-            Self::Sha224 => SHA224_LEN,
-            Self::Sha256 => SHA256_LEN,
-            Self::Sha384 => SHA384_LEN,
-            Self::Sha512 => SHA512_LEN,
-        }
+        self.sha2_alg().digest_len()
     }
 
-    /// The digest length as a typed [`DigestLength`].
+    /// The exact digest length as a typed [`DigestLength`].
     #[must_use]
     pub const fn digest_length(self) -> DigestLength {
-        match self {
-            Self::Sha224 => DigestLength::Bytes28,
-            Self::Sha256 => DigestLength::Bytes32,
-            Self::Sha384 => DigestLength::Bytes48,
-            Self::Sha512 => DigestLength::Bytes64,
-        }
+        self.sha2_alg().digest_length()
     }
 }
 
-/// Registered byte length of a pre-hashed digest whose hash algorithm was
-/// not named by the caller (for example PKCS#11 `CKM_ECDSA`).
-///
-/// Carries a byte length only, never an inferred hash function and never
-/// an elliptic curve: a 48-byte digest may be signed by a P-256 key as
-/// well as a P-384 key.
+/// A validated SHA-2 digest admissible under RSASSA-PKCS1-v1_5 in the closed
+/// remote signing registry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DigestLength {
-    /// 28 bytes.
-    Bytes28,
-    /// 32 bytes.
-    Bytes32,
-    /// 48 bytes.
-    Bytes48,
-    /// 64 bytes.
-    Bytes64,
+pub enum RsaPkcs1Digest {
+    /// SHA-256 (32 bytes).
+    Sha256(Sha256),
+    /// SHA-384 (48 bytes).
+    Sha384(Sha384),
+    /// SHA-512 (64 bytes).
+    Sha512(Sha512),
 }
 
-impl DigestLength {
-    /// Classifies a raw digest length in bytes.
-    ///
-    /// # Errors
-    ///
-    /// Fails with [`RemoteOperationError::UnsupportedDigestLength`] when
-    /// `len` is not one of the registered digest lengths.
-    pub const fn from_bytes(len: usize) -> Result<Self, RemoteOperationError> {
-        match len {
-            SHA224_LEN => Ok(Self::Bytes28),
-            SHA256_LEN => Ok(Self::Bytes32),
-            SHA384_LEN => Ok(Self::Bytes48),
-            SHA512_LEN => Ok(Self::Bytes64),
-            got => Err(RemoteOperationError::UnsupportedDigestLength { got }),
+impl RsaPkcs1Digest {
+    /// The explicitly named RSASSA-PKCS1-v1_5 hash algorithm.
+    #[must_use]
+    pub const fn hash(self) -> RsaPkcs1Hash {
+        match self {
+            Self::Sha256(_) => RsaPkcs1Hash::Sha256,
+            Self::Sha384(_) => RsaPkcs1Hash::Sha384,
+            Self::Sha512(_) => RsaPkcs1Hash::Sha512,
         }
     }
 
-    /// The length in bytes.
+    /// Borrow the digest octets.
     #[must_use]
-    pub const fn as_bytes(self) -> usize {
+    pub const fn as_bytes(&self) -> &[u8] {
         match self {
-            Self::Bytes28 => SHA224_LEN,
-            Self::Bytes32 => SHA256_LEN,
-            Self::Bytes48 => SHA384_LEN,
-            Self::Bytes64 => SHA512_LEN,
+            Self::Sha256(digest) => digest.as_bytes(),
+            Self::Sha384(digest) => digest.as_bytes(),
+            Self::Sha512(digest) => digest.as_bytes(),
         }
+    }
+}
+
+impl From<Sha256> for RsaPkcs1Digest {
+    fn from(digest: Sha256) -> Self {
+        Self::Sha256(digest)
+    }
+}
+
+impl From<Sha384> for RsaPkcs1Digest {
+    fn from(digest: Sha384) -> Self {
+        Self::Sha384(digest)
+    }
+}
+
+impl From<Sha512> for RsaPkcs1Digest {
+    fn from(digest: Sha512) -> Self {
+        Self::Sha512(digest)
     }
 }
 
 /// What a signature request knows about how a digest is to be signed,
 /// carrying nothing about the key profile, modulus size, or curve.
 ///
-/// Where the caller explicitly named a hash algorithm (PKCS#11
-/// `CKM_RSA_PKCS` `DigestInfo`, RSA-PSS, or a document signing format),
-/// the variant carries that [`DigestHash`]. Where the caller named no
-/// hash (PKCS#11 `CKM_ECDSA`), the variant carries only the digest's
+/// Every variant belongs to the closed remote signing registry: unregistered
+/// RSA combinations (such as RSA-PKCS1-SHA-224 or RSA-PSS-SHA-384) are
+/// unrepresentable by construction. Where the caller named a hash algorithm
+/// (PKCS#11 `CKM_RSA_PKCS` `DigestInfo`, RSA-PSS, or a document signing
+/// format), the variant carries that hash; where the caller named no hash
+/// (PKCS#11 `CKM_ECDSA`), the variant carries only the digest's
 /// [`DigestLength`] as a length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignatureScheme {
-    /// RSASSA-PKCS1-v1_5 over a digest whose hash algorithm was named.
-    RsaPkcs1(DigestHash),
-    /// RSASSA-PSS over a digest whose hash algorithm was named.
-    RsaPss(DigestHash),
+    /// RSASSA-PKCS1-v1_5 over a digest whose registered SHA-2 hash was named.
+    RsaPkcs1(RsaPkcs1Hash),
+    /// RSASSA-PSS over a SHA-256 digest (the sole registered PSS profile).
+    RsaPssSha256,
     /// ECDSA over a digest whose hash algorithm was explicitly named.
     /// Carries the hash alone, never a curve.
-    EcdsaHashed(DigestHash),
+    EcdsaHashed(Sha2Alg),
     /// ECDSA over a raw digest whose hash algorithm was not named
     /// (for example PKCS#11 `CKM_ECDSA`). Carries only the digest's byte
     /// length, never an inferred hash and never a curve.
@@ -118,18 +124,6 @@ pub enum SignatureScheme {
 }
 
 impl SignatureScheme {
-    /// Whether this scheme and hash combination is in the closed registry.
-    #[must_use]
-    pub const fn is_registered(self) -> bool {
-        matches!(
-            self,
-            Self::RsaPkcs1(DigestHash::Sha256 | DigestHash::Sha384 | DigestHash::Sha512)
-                | Self::RsaPss(DigestHash::Sha256)
-                | Self::EcdsaHashed(_)
-                | Self::EcdsaRaw(_)
-        )
-    }
-
     /// The exact digest length this scheme requires, in bytes.
     #[must_use]
     pub const fn digest_len(self) -> usize {
@@ -140,9 +134,9 @@ impl SignatureScheme {
     #[must_use]
     pub const fn digest_length(self) -> DigestLength {
         match self {
-            Self::RsaPkcs1(hash) | Self::RsaPss(hash) | Self::EcdsaHashed(hash) => {
-                hash.digest_length()
-            }
+            Self::RsaPkcs1(hash) => hash.digest_length(),
+            Self::RsaPssSha256 => DigestLength::Bytes32,
+            Self::EcdsaHashed(hash) => hash.digest_length(),
             Self::EcdsaRaw(length) => length,
         }
     }
@@ -150,9 +144,11 @@ impl SignatureScheme {
     /// The hash algorithm explicitly named by the caller, or `None` when
     /// the caller provided a raw digest with no hash name.
     #[must_use]
-    pub const fn hash(self) -> Option<DigestHash> {
+    pub const fn hash(self) -> Option<Sha2Alg> {
         match self {
-            Self::RsaPkcs1(hash) | Self::RsaPss(hash) | Self::EcdsaHashed(hash) => Some(hash),
+            Self::RsaPkcs1(hash) => Some(hash.sha2_alg()),
+            Self::RsaPssSha256 => Some(Sha2Alg::Sha256),
+            Self::EcdsaHashed(hash) => Some(hash),
             Self::EcdsaRaw(_) => None,
         }
     }
@@ -169,136 +165,219 @@ impl SignatureScheme {
                 Self::EcdsaHashed(_) | Self::EcdsaRaw(_),
                 RemoteKeyProfile::EcdsaP256 | RemoteKeyProfile::EcdsaP384
             ) | (
-                Self::RsaPkcs1(_) | Self::RsaPss(_),
+                Self::RsaPkcs1(_) | Self::RsaPssSha256,
                 RemoteKeyProfile::Rsa2048 | RemoteKeyProfile::Rsa3072
             )
         )
     }
 
     /// The registered RAPP wire algorithm when the caller explicitly named
-    /// the hash, or `None` for raw-length ECDSA or unregistered RSA hashes.
+    /// the hash, or `None` for raw-length ECDSA.
     #[must_use]
     pub const fn named_algorithm(self) -> Option<RemoteSignatureAlgorithm> {
         match self {
-            Self::EcdsaHashed(DigestHash::Sha224) => Some(RemoteSignatureAlgorithm::EcdsaSha224),
-            Self::EcdsaHashed(DigestHash::Sha256) => Some(RemoteSignatureAlgorithm::EcdsaSha256),
-            Self::EcdsaHashed(DigestHash::Sha384) => Some(RemoteSignatureAlgorithm::EcdsaSha384),
-            Self::EcdsaHashed(DigestHash::Sha512) => Some(RemoteSignatureAlgorithm::EcdsaSha512),
-            Self::RsaPkcs1(DigestHash::Sha256) => Some(RemoteSignatureAlgorithm::RsaPkcs1Sha256),
-            Self::RsaPkcs1(DigestHash::Sha384) => Some(RemoteSignatureAlgorithm::RsaPkcs1Sha384),
-            Self::RsaPkcs1(DigestHash::Sha512) => Some(RemoteSignatureAlgorithm::RsaPkcs1Sha512),
-            Self::RsaPss(DigestHash::Sha256) => Some(RemoteSignatureAlgorithm::RsaPssSha256),
-            Self::EcdsaRaw(_)
-            | Self::RsaPkcs1(DigestHash::Sha224)
-            | Self::RsaPss(DigestHash::Sha224 | DigestHash::Sha384 | DigestHash::Sha512) => None,
+            Self::EcdsaHashed(Sha2Alg::Sha224) => Some(RemoteSignatureAlgorithm::EcdsaSha224),
+            Self::EcdsaHashed(Sha2Alg::Sha256) => Some(RemoteSignatureAlgorithm::EcdsaSha256),
+            Self::EcdsaHashed(Sha2Alg::Sha384) => Some(RemoteSignatureAlgorithm::EcdsaSha384),
+            Self::EcdsaHashed(Sha2Alg::Sha512) => Some(RemoteSignatureAlgorithm::EcdsaSha512),
+            Self::RsaPkcs1(RsaPkcs1Hash::Sha256) => Some(RemoteSignatureAlgorithm::RsaPkcs1Sha256),
+            Self::RsaPkcs1(RsaPkcs1Hash::Sha384) => Some(RemoteSignatureAlgorithm::RsaPkcs1Sha384),
+            Self::RsaPkcs1(RsaPkcs1Hash::Sha512) => Some(RemoteSignatureAlgorithm::RsaPkcs1Sha512),
+            Self::RsaPssSha256 => Some(RemoteSignatureAlgorithm::RsaPssSha256),
+            Self::EcdsaRaw(_) => None,
         }
     }
 }
 
-/// One digest-signing request whose invariants held at construction: the
-/// scheme is registered and the digest has the scheme's exact byte length.
+/// The validated signing payload carried inside a [`SignatureRequest`].
+///
+/// Each variant pairs a registered scheme directly with its nominal digest
+/// type, making unregistered hashes and digest-length mismatches
+/// unrepresentable without storing raw bytes alongside a separate scheme tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignaturePayload {
+    /// RSASSA-PKCS1-v1_5 over an explicitly named SHA-256, SHA-384, or SHA-512
+    /// digest.
+    RsaPkcs1(RsaPkcs1Digest),
+    /// RSASSA-PSS over an explicitly named SHA-256 digest.
+    RsaPssSha256(Sha256),
+    /// ECDSA over an explicitly named SHA-2 digest, independent of curve.
+    EcdsaHashed(Sha2Digest),
+    /// ECDSA over a precomputed digest of registered length whose hash
+    /// algorithm was not named by the caller (for example PKCS#11
+    /// `CKM_ECDSA`), independent of curve.
+    EcdsaRaw(UnnamedDigest),
+}
+
+impl SignaturePayload {
+    /// The [`SignatureScheme`] derived from this payload.
+    #[must_use]
+    pub const fn scheme(self) -> SignatureScheme {
+        match self {
+            Self::RsaPkcs1(digest) => SignatureScheme::RsaPkcs1(digest.hash()),
+            Self::RsaPssSha256(_) => SignatureScheme::RsaPssSha256,
+            Self::EcdsaHashed(digest) => SignatureScheme::EcdsaHashed(digest.alg()),
+            Self::EcdsaRaw(digest) => SignatureScheme::EcdsaRaw(digest.length()),
+        }
+    }
+
+    /// Borrow the digest octets for wire serialization.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::RsaPkcs1(digest) => digest.as_bytes(),
+            Self::RsaPssSha256(digest) => digest.as_bytes(),
+            Self::EcdsaHashed(digest) => digest.as_bytes(),
+            Self::EcdsaRaw(digest) => digest.as_bytes(),
+        }
+    }
+
+    /// Whether the digest octets equal a degenerate sentinel (all-zero,
+    /// all-ones, big-endian 1, or little-endian 1).
+    #[must_use]
+    pub fn is_degenerate(&self) -> bool {
+        UnvalidatedDigest::new(self.as_bytes()).is_degenerate()
+    }
+}
+
+/// One digest-signing request whose invariants hold by construction: the
+/// scheme belongs to the closed remote registry, the payload carries its
+/// nominal digest type and exact registered byte width directly, and the
+/// digest is not a degenerate sentinel.
 ///
 /// Carries the digest and, where the caller named a hash, that hash; where
 /// no hash was named, only the digest's length as a [`DigestLength`].
 /// Carries nothing about the key profile, modulus size, or curve.
-/// Documents and unhashed input never enter RAPP; this type cannot carry
-/// them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Constructors that accept a precomputed digest enforce scheme, width, and
+/// sentinel invariants only -- they cannot verify that externally supplied
+/// octets were actually computed by hashing a message. Callers that need
+/// message-digest provenance (such as document signing flows) must compute
+/// the digest themselves before constructing this request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignatureRequest {
-    scheme: SignatureScheme,
-    digest: Vec<u8>,
+    payload: SignaturePayload,
 }
 
 impl SignatureRequest {
-    /// Validates the scheme and digest length once at the boundary.
+    /// Validate a typed [`SignaturePayload`] and wrap it into a
+    /// [`SignatureRequest`].
     ///
     /// # Errors
     ///
-    /// Fails with [`RemoteOperationError::UnsupportedScheme`] when the
-    /// scheme is outside the closed registry, or
-    /// [`RemoteOperationError::DigestLength`] when the digest length does
-    /// not match the scheme.
-    pub fn new(scheme: SignatureScheme, digest: Vec<u8>) -> Result<Self, RemoteOperationError> {
-        if !scheme.is_registered() {
-            return Err(RemoteOperationError::UnsupportedScheme);
+    /// Returns [`RemoteOperationError::DegenerateDigest`] if the digest
+    /// equals a degenerate sentinel (all-zero, all-ones, big-endian 1, or
+    /// little-endian 1).
+    pub fn from_payload(payload: SignaturePayload) -> Result<Self, RemoteOperationError> {
+        if payload.is_degenerate() {
+            return Err(RemoteOperationError::DegenerateDigest);
         }
-        if digest.len() != scheme.digest_len() {
-            return Err(RemoteOperationError::DigestLength {
-                expected: scheme.digest_len(),
-                got: digest.len(),
-            });
-        }
-        Ok(Self { scheme, digest })
+        Ok(Self { payload })
     }
 
-    /// Builds an RSASSA-PKCS1-v1_5 request with an explicitly named hash.
+    /// Build an RSASSA-PKCS1-v1_5 request from a registered [`RsaPkcs1Digest`].
     ///
     /// # Errors
     ///
-    /// Fails on an unregistered hash or a digest of the wrong length.
-    pub fn rsa_pkcs1(hash: DigestHash, digest: Vec<u8>) -> Result<Self, RemoteOperationError> {
-        Self::new(SignatureScheme::RsaPkcs1(hash), digest)
+    /// Returns [`RemoteOperationError::DegenerateDigest`] on a degenerate
+    /// sentinel digest.
+    pub fn rsa_pkcs1(digest: RsaPkcs1Digest) -> Result<Self, RemoteOperationError> {
+        Self::from_payload(SignaturePayload::RsaPkcs1(digest))
     }
 
-    /// Builds an RSASSA-PSS request with an explicitly named hash.
+    /// Build an RSASSA-PKCS1-v1_5 SHA-256 request.
     ///
     /// # Errors
     ///
-    /// Fails on an unregistered hash or a digest of the wrong length.
-    pub fn rsa_pss(hash: DigestHash, digest: Vec<u8>) -> Result<Self, RemoteOperationError> {
-        Self::new(SignatureScheme::RsaPss(hash), digest)
+    /// Returns [`RemoteOperationError::DegenerateDigest`] on a degenerate
+    /// sentinel digest.
+    pub fn rsa_pkcs1_sha256(digest: Sha256) -> Result<Self, RemoteOperationError> {
+        Self::rsa_pkcs1(RsaPkcs1Digest::Sha256(digest))
     }
 
-    /// Builds an ECDSA request where the caller explicitly named the hash.
+    /// Build an RSASSA-PKCS1-v1_5 SHA-384 request.
     ///
     /// # Errors
     ///
-    /// Fails when the digest length does not match `hash`.
-    pub fn ecdsa_hashed(hash: DigestHash, digest: Vec<u8>) -> Result<Self, RemoteOperationError> {
-        Self::new(SignatureScheme::EcdsaHashed(hash), digest)
+    /// Returns [`RemoteOperationError::DegenerateDigest`] on a degenerate
+    /// sentinel digest.
+    pub fn rsa_pkcs1_sha384(digest: Sha384) -> Result<Self, RemoteOperationError> {
+        Self::rsa_pkcs1(RsaPkcs1Digest::Sha384(digest))
     }
 
-    /// Builds an ECDSA request for a raw pre-hashed digest whose hash
-    /// algorithm was not named by the caller (such as PKCS#11 `CKM_ECDSA`).
+    /// Build an RSASSA-PKCS1-v1_5 SHA-512 request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteOperationError::DegenerateDigest`] on a degenerate
+    /// sentinel digest.
+    pub fn rsa_pkcs1_sha512(digest: Sha512) -> Result<Self, RemoteOperationError> {
+        Self::rsa_pkcs1(RsaPkcs1Digest::Sha512(digest))
+    }
+
+    /// Build an RSASSA-PSS SHA-256 request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteOperationError::DegenerateDigest`] on a degenerate
+    /// sentinel digest.
+    pub fn rsa_pss_sha256(digest: Sha256) -> Result<Self, RemoteOperationError> {
+        Self::from_payload(SignaturePayload::RsaPssSha256(digest))
+    }
+
+    /// Build an ECDSA request where the caller explicitly named the SHA-2 hash.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteOperationError::DegenerateDigest`] on a degenerate
+    /// sentinel digest.
+    pub fn ecdsa_hashed(digest: Sha2Digest) -> Result<Self, RemoteOperationError> {
+        Self::from_payload(SignaturePayload::EcdsaHashed(digest))
+    }
+
+    /// Build an ECDSA request for a precomputed digest whose hash algorithm
+    /// was not named by the caller (such as PKCS#11 `CKM_ECDSA`).
     ///
     /// Records only the digest's [`DigestLength`] as a length, without
     /// inferring a hash name or a curve.
     ///
     /// # Errors
     ///
-    /// Fails with [`RemoteOperationError::UnsupportedDigestLength`] when
-    /// `digest.len()` is not one of the registered digest lengths.
-    pub fn ecdsa_raw(digest: Vec<u8>) -> Result<Self, RemoteOperationError> {
-        let length = DigestLength::from_bytes(digest.len())?;
-        Ok(Self {
-            scheme: SignatureScheme::EcdsaRaw(length),
-            digest,
-        })
+    /// Returns [`RemoteOperationError::DegenerateDigest`] on a degenerate
+    /// sentinel digest.
+    pub fn ecdsa_raw(digest: UnnamedDigest) -> Result<Self, RemoteOperationError> {
+        Self::from_payload(SignaturePayload::EcdsaRaw(digest))
+    }
+
+    /// The typed signing payload carried by this request.
+    #[must_use]
+    pub const fn payload(&self) -> SignaturePayload {
+        self.payload
     }
 
     /// The validated signature scheme, carrying either the explicitly named
     /// hash or the raw digest length, and nothing about the key.
     #[must_use]
     pub const fn scheme(&self) -> SignatureScheme {
-        self.scheme
+        self.payload.scheme()
     }
 
     /// The hash algorithm explicitly named by the caller, or `None` when
     /// the request carries a raw digest length only.
     #[must_use]
-    pub const fn hash(&self) -> Option<DigestHash> {
-        self.scheme.hash()
+    pub const fn hash(&self) -> Option<Sha2Alg> {
+        self.scheme().hash()
     }
 
     /// The digest's length as a registered [`DigestLength`].
     #[must_use]
     pub const fn digest_length(&self) -> DigestLength {
-        self.scheme.digest_length()
+        self.scheme().digest_length()
     }
 
     /// The already-hashed input of the registered length.
     #[must_use]
-    pub fn digest(&self) -> &[u8] {
-        &self.digest
+    pub const fn digest(&self) -> &[u8] {
+        self.payload.as_bytes()
     }
 }

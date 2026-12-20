@@ -86,9 +86,12 @@ pub enum ReaderSignError {
         curve: EcCurve,
     },
     /// Cert + signature parsed but the local verify failed -- the card
-    /// returned a signature that doesn't match the on-card public key
+    /// Card returned a signature that doesn't match the on-card public key
     /// over our input.
     LocalVerifyFailed(String),
+    /// Signing input was rejected before transmitting any card command (for
+    /// example a degenerate sentinel digest).
+    InvalidSigningInput(&'static str),
     /// Lower-level transport / APDU failure not covered by the
     /// per-stage variants.
     Transport(String),
@@ -184,6 +187,7 @@ impl fmt::Display for ReaderSignError {
                 )
             }
             Self::LocalVerifyFailed(s) => write!(f, "local verify failed: {s}"),
+            Self::InvalidSigningInput(detail) => write!(f, "invalid signing input: {detail}"),
             Self::Transport(s) => write!(f, "transport: {s}"),
             Self::NeedCan => write!(
                 f,
@@ -277,6 +281,9 @@ pub(super) fn sign_err_to_kind<TE: fmt::Display>(e: SignError<TE>) -> ReaderSign
         }
         SignError::MalformedSignature => {
             ReaderSignError::Transport("card returned a degenerate zero signature".to_owned())
+        }
+        SignError::DegenerateDigest => {
+            ReaderSignError::InvalidSigningInput("digest equals a degenerate sentinel value")
         }
     }
 }

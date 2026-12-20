@@ -1,0 +1,13 @@
+error[E0308]: mismatched types
+ --> tests/ui/no_raw_array_in_ecdsa_p384.rs:6:43
+  |
+6 |     let _ = key.sign_prehashed_ecdsa_p384(raw);
+  |                 ------------------------- ^^^ expected `P384PrehashInt`, found `[u8; 48]`
+  |                 |
+  |                 arguments to this method are incorrect
+  |
+note: method defined here
+ --> src/signing_key.rs
+  |
+  |     pub fn sign_prehashed_ecdsa_p384(
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^

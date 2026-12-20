@@ -13,22 +13,25 @@
 //!   32-byte digest, and the card produces the 384-byte PKCS#1
 //!   signature.
 //! - [`Mechanism::Ecdsa`] ([`crate::ck::CKM_ECDSA`]) for the ECC
-//!   P-384 card (v4.0). NSS hands us the raw digest for whatever
-//!   hash the TLS peer negotiated, fitted to the card's 48-byte
-//!   slot by [`CkEcdsaDigest`]; the card returns the raw
-//!   `r || s` (96 bytes), which is
-//!   already the PKCS#11 `CKM_ECDSA` output format -- no DER
-//!   wrapping (contrast the TLS backend, which DER-wraps for the
-//!   wire).
+//!   P-384 card (v4.0). NSS hands us a precomputed digest whose hash
+//!   algorithm is not named by PKCS#11; we validate it as an
+//!   [`EcdsaPrehash`] and convert it once into a [`P384PrehashInt`]
+//!   before commanding the card. The card returns the raw `r || s`
+//!   (96 bytes), which is already the PKCS#11 `CKM_ECDSA` output
+//!   format -- no DER wrapping (contrast the TLS backend, which
+//!   DER-wraps for the wire).
 //!
 //! The digest parser is pure and unit-tested here; the card leg is
 //! generic over any [`CardTransport`], so it sits behind a mockable
 //! seam even though we do not ship a full-chain hardware mock.
 
 use refineid_apdu::CardTransport;
-use refineid_digest::Sha256;
+use refineid_digest::{
+    EcdsaPrehash, EcdsaPrehashError, Sha2Alg, Sha2Digest, Sha256, Sha384, Sha512, UnvalidatedDigest,
+};
 use refineid_pkcs15::AuthenticationKeyReference;
-use refineid_sign::{SignError, SignOps, SignScheme, Signature};
+use refineid_remote::RsaPkcs1Digest;
+use refineid_sign::{P384PrehashInt, SignError, SignOps, SignScheme, Signature};
 
 use crate::ck::{
     CKM_ECDSA, CKM_RSA_PKCS, CKR_DATA_INVALID, CKR_DATA_LEN_RANGE, CkMechanismType, CkRv, CkUlong,
@@ -44,12 +47,6 @@ pub const RSA3072_SIGNATURE_BYTES: usize = 384;
 /// 48-byte field size (FIPS 186-4 / SEC1). This is the PKCS#11
 /// `CKM_ECDSA` output length.
 pub const ECDSA_P384_SIGNATURE_BYTES: usize = 96;
-/// SHA-256 digest length in bytes (FIPS 180-4).
-const SHA256_DIGEST_BYTES: usize = 32;
-/// SHA-384 digest length in bytes (FIPS 180-4).
-const SHA384_DIGEST_BYTES: usize = 48;
-/// SHA-512 digest length in bytes (FIPS 180-4).
-const SHA512_DIGEST_BYTES: usize = 64;
 
 /// ASN.1 DER tag for `SEQUENCE` (X.690 s8.9; universal 16,
 /// constructed).
@@ -76,40 +73,94 @@ const SHA384_OID_VALUE: [u8; 9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x0
 /// (RFC 5754 s2.4).
 const SHA512_OID_VALUE: [u8; 9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
 
-/// The hash a PKCS#1 v1.5 `DigestInfo` names, of the three RFC 5754
-/// SHA-2 members the sign paths accept.
+/// External DER-encoded PKCS#1 v1.5 `DigestInfo` bytes arriving from a
+/// `CKM_RSA_PKCS` caller prior to ASN.1 structure, OID, length, and
+/// degenerate-sentinel validation.
+///
+/// Distinct from [`UnvalidatedDigest`], which represents bare precomputed
+/// digest octets (such as `CKM_ECDSA` input or the extracted `OCTET STRING`
+/// inside `DigestInfo`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DigestInfoHash {
-    /// SHA-256, a 32-byte digest.
-    Sha256,
-    /// SHA-384, a 48-byte digest.
-    Sha384,
-    /// SHA-512, a 64-byte digest.
-    Sha512,
-}
+pub(crate) struct UnvalidatedDigestInfo<'a>(&'a [u8]);
 
-impl DigestInfoHash {
-    /// The hash whose `AlgorithmIdentifier` carries `oid`, by its DER
-    /// value bytes.
-    const fn from_oid_value(oid: &[u8]) -> Option<Self> {
-        if slices_equal(oid, &SHA256_OID_VALUE) {
-            Some(Self::Sha256)
-        } else if slices_equal(oid, &SHA384_OID_VALUE) {
-            Some(Self::Sha384)
-        } else if slices_equal(oid, &SHA512_OID_VALUE) {
-            Some(Self::Sha512)
-        } else {
-            None
-        }
+impl<'a> UnvalidatedDigestInfo<'a> {
+    /// Wrap unvalidated DER `DigestInfo` octets at the PKCS#11 FFI boundary.
+    #[must_use]
+    pub(crate) const fn new(bytes: &'a [u8]) -> Self {
+        Self(bytes)
     }
 
-    /// The digest length the hash produces (FIPS 180-4).
-    const fn digest_len(self) -> usize {
-        match self {
-            Self::Sha256 => SHA256_DIGEST_BYTES,
-            Self::Sha384 => SHA384_DIGEST_BYTES,
-            Self::Sha512 => SHA512_DIGEST_BYTES,
+    /// Borrow the unvalidated DER octets.
+    #[must_use]
+    const fn as_bytes(self) -> &'a [u8] {
+        self.0
+    }
+}
+
+/// Mechanism-tagged unvalidated caller input arriving from `C_Sign` or
+/// `C_Verify`, separating DER `DigestInfo` framing from raw ECDSA prehashes
+/// at the FFI boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnvalidatedPkcs11Input<'a> {
+    /// DER-encoded PKCS#1 v1.5 `DigestInfo` for `CKM_RSA_PKCS`.
+    RsaPkcs(UnvalidatedDigestInfo<'a>),
+    /// Bare precomputed digest octets for `CKM_ECDSA`.
+    Ecdsa(UnvalidatedDigest<'a>),
+}
+
+impl<'a> UnvalidatedPkcs11Input<'a> {
+    /// Classify caller bytes according to the active [`Mechanism`] at the
+    /// PKCS#11 FFI boundary.
+    #[must_use]
+    pub(crate) const fn for_mechanism(mechanism: Mechanism, bytes: &'a [u8]) -> Self {
+        match mechanism {
+            Mechanism::RsaPkcs => Self::RsaPkcs(UnvalidatedDigestInfo::new(bytes)),
+            Mechanism::Ecdsa => Self::Ecdsa(UnvalidatedDigest::new(bytes)),
         }
+    }
+}
+
+/// Inner representation of a validated PKCS#1 v1.5 `DigestInfo`; kept
+/// private to this module so sibling modules cannot construct an unchecked
+/// [`RsaDigestInfo`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RsaDigestInfoKind {
+    Sha256(Sha256),
+    Sha384(Sha384),
+    Sha512(Sha512),
+}
+
+/// A parsed, non-degenerate PKCS#1 v1.5 `DigestInfo` (RFC 8017 section 9.2)
+/// carrying one of the three RFC 5754 SHA-2 digests.
+///
+/// Constructible only through [`parse_digest_info`] in this module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RsaDigestInfo(RsaDigestInfoKind);
+
+impl RsaDigestInfo {
+    /// Convert the validated digest into the remote-signing RSASSA-PKCS1-v1_5
+    /// digest representation.
+    #[must_use]
+    pub(super) const fn into_rsa_pkcs1_digest(self) -> RsaPkcs1Digest {
+        match self.0 {
+            RsaDigestInfoKind::Sha256(digest) => RsaPkcs1Digest::Sha256(digest),
+            RsaDigestInfoKind::Sha384(digest) => RsaPkcs1Digest::Sha384(digest),
+            RsaDigestInfoKind::Sha512(digest) => RsaPkcs1Digest::Sha512(digest),
+        }
+    }
+}
+
+/// Map a DER OID value slice from a PKCS#1 v1.5 `DigestInfo`
+/// `AlgorithmIdentifier` to its supported SHA-2 algorithm.
+const fn sha2_alg_from_digest_info_oid(oid: &[u8]) -> Option<Sha2Alg> {
+    if slices_equal(oid, &SHA256_OID_VALUE) {
+        Some(Sha2Alg::Sha256)
+    } else if slices_equal(oid, &SHA384_OID_VALUE) {
+        Some(Sha2Alg::Sha384)
+    } else if slices_equal(oid, &SHA512_OID_VALUE) {
+        Some(Sha2Alg::Sha512)
+    } else {
+        None
     }
 }
 
@@ -132,11 +183,13 @@ const fn slices_equal(left: &[u8], right: &[u8]) -> bool {
 /// profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mechanism {
-    /// `CKM_RSA_PKCS`: input is a PKCS#1 v1.5 `DigestInfo`; we accept
-    /// SHA-256 only.
+    /// `CKM_RSA_PKCS`: input is a PKCS#1 v1.5 `DigestInfo`; the local
+    /// card leg accepts SHA-256 and the remote leg accepts SHA-256,
+    /// SHA-384, and SHA-512.
     RsaPkcs,
-    /// `CKM_ECDSA`: input is the raw digest; we accept 48 bytes
-    /// (SHA-384) only.
+    /// `CKM_ECDSA`: input is a precomputed digest whose hash algorithm
+    /// is not named by PKCS#11; validated as an [`EcdsaPrehash`] and
+    /// reduced once to a [`P384PrehashInt`] before card access.
     Ecdsa,
 }
 
@@ -173,35 +226,6 @@ impl Mechanism {
     }
 }
 
-/// Reject a digest whose big-endian integer value is one of the
-/// degenerate sentinels 0, 1 or -1 (all-`0x00`, all-`0x00` ending
-/// `0x01`, all-`0xFF`), plus the little-endian rendering of 1.
-///
-/// No real hash of anything lands on these values -- but a zeroed
-/// buffer (`memset(0)`, uninitialised struct), an off-by-one
-/// length bug or an erased-flash fill does, and a signature over
-/// such a "digest" would otherwise leave the module looking valid.
-/// Same fail-closed posture as `Aes256Key::from_bytes` refusing
-/// the all-zero / all-ones sentinels.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "private root module helper is used by sibling token module; plain pub would violate the public-surface typing grep"
-)]
-pub(super) fn reject_degenerate_digest(digest: &[u8]) -> Result<(), CkRv> {
-    let all_zero = digest.iter().all(|&b| b == 0);
-    let all_ones = digest.iter().all(|&b| b == u8::MAX);
-    let zeros_except_last = digest
-        .split_last()
-        .is_some_and(|(&last, head)| last == 1 && head.iter().all(|&b| b == 0));
-    let zeros_except_first = digest
-        .split_first()
-        .is_some_and(|(&first, tail)| first == 1 && tail.iter().all(|&b| b == 0));
-    if all_zero || all_ones || zeros_except_last || zeros_except_first {
-        return Err(CKR_DATA_INVALID);
-    }
-    Ok(())
-}
-
 /// Split one DER TLV off the front of `data`, returning
 /// `(tag, value, rest)`. Short-form lengths only (see
 /// [`DER_LONG_FORM_FLAG`]); returns `None` on any truncation or
@@ -228,12 +252,11 @@ fn read_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     clippy::redundant_pub_crate,
     reason = "private root module helper is used by sibling token module and tests; plain pub would violate the public-surface typing grep"
 )]
-pub(super) fn parse_sha256_digest_info(input: &[u8]) -> Result<[u8; SHA256_DIGEST_BYTES], CkRv> {
-    let (hash, digest) = parse_digest_info(input)?;
-    if hash != DigestInfoHash::Sha256 {
-        return Err(CKR_DATA_INVALID);
+pub(super) fn parse_sha256_digest_info(input: UnvalidatedDigestInfo<'_>) -> Result<Sha256, CkRv> {
+    match parse_digest_info(input)?.0 {
+        RsaDigestInfoKind::Sha256(digest) => Ok(digest),
+        RsaDigestInfoKind::Sha384(_) | RsaDigestInfoKind::Sha512(_) => Err(CKR_DATA_INVALID),
     }
-    digest.try_into().map_err(|_wrong_len| CKR_DATA_INVALID)
 }
 
 /// Parse a canonical RFC 8017 section 9.2 Note 1 SHA-256 `DigestInfo`
@@ -244,43 +267,41 @@ pub(super) fn parse_sha256_digest_info(input: &[u8]) -> Result<[u8; SHA256_DIGES
     reason = "private root module helper is used by sibling token module; plain pub would violate the public-surface typing grep"
 )]
 pub(super) fn parse_sha256_digest_info_strict_null(
-    input: &[u8],
-) -> Result<[u8; SHA256_DIGEST_BYTES], CkRv> {
-    let (hash, digest) = parse_digest_info_with_policy(input, true)?;
-    if hash != DigestInfoHash::Sha256 {
-        return Err(CKR_DATA_INVALID);
+    input: UnvalidatedDigestInfo<'_>,
+) -> Result<Sha256, CkRv> {
+    match parse_digest_info_with_policy(input, true)?.0 {
+        RsaDigestInfoKind::Sha256(digest) => Ok(digest),
+        RsaDigestInfoKind::Sha384(_) | RsaDigestInfoKind::Sha512(_) => Err(CKR_DATA_INVALID),
     }
-    digest.try_into().map_err(|_wrong_len| CKR_DATA_INVALID)
 }
 
 /// Parse a PKCS#1 v1.5 `DigestInfo` (RFC 8017 s9.2) and return the
-/// hash it names with the embedded digest, whose length is the
-/// hash's own.
+/// validated nominal digest it carries.
 ///
 /// Accepts both the NULL-parameters and absent-parameters encodings
 /// of the `AlgorithmIdentifier` (RFC 5754 s2 notes both appear in
-/// the wild). A digest OID outside [`DigestInfoHash`], a malformed
-/// structure, or a digest of the wrong length is rejected with
-/// [`CKR_DATA_INVALID`]: the mechanism (`CKM_RSA_PKCS`) is valid;
-/// the caller data is not something this sign-only auth key will
-/// produce.
+/// the wild). A digest OID outside SHA-256 / SHA-384 / SHA-512, a
+/// malformed structure, a degenerate sentinel digest, or a digest of
+/// the wrong length is rejected with [`CKR_DATA_INVALID`]: the
+/// mechanism (`CKM_RSA_PKCS`) is valid; the caller data is not
+/// something this sign-only auth key will produce.
 ///
 /// # Errors
-/// [`CKR_DATA_INVALID`] on any structural or digest-algorithm
-/// mismatch.
+/// [`CKR_DATA_INVALID`] on any structural, sentinel, or
+/// digest-algorithm mismatch.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helper is used by sibling token module and tests; plain pub would violate the public-surface typing grep"
 )]
-pub(super) fn parse_digest_info(input: &[u8]) -> Result<(DigestInfoHash, &[u8]), CkRv> {
+pub(super) fn parse_digest_info(input: UnvalidatedDigestInfo<'_>) -> Result<RsaDigestInfo, CkRv> {
     parse_digest_info_with_policy(input, false)
 }
 
 fn parse_digest_info_with_policy(
-    input: &[u8],
+    input: UnvalidatedDigestInfo<'_>,
     require_null_params: bool,
-) -> Result<(DigestInfoHash, &[u8]), CkRv> {
-    let (outer_tag, outer_body, outer_rest) = read_tlv(input).ok_or(CKR_DATA_INVALID)?;
+) -> Result<RsaDigestInfo, CkRv> {
+    let (outer_tag, outer_body, outer_rest) = read_tlv(input.as_bytes()).ok_or(CKR_DATA_INVALID)?;
     if outer_tag != DER_TAG_SEQUENCE || !outer_rest.is_empty() {
         return Err(CKR_DATA_INVALID);
     }
@@ -292,7 +313,7 @@ fn parse_digest_info_with_policy(
     if oid_tag != DER_TAG_OID {
         return Err(CKR_DATA_INVALID);
     }
-    let hash = DigestInfoHash::from_oid_value(oid_body).ok_or(CKR_DATA_INVALID)?;
+    let alg = sha2_alg_from_digest_info_oid(oid_body).ok_or(CKR_DATA_INVALID)?;
     // Algorithm parameters: explicit NULL, or absent when relaxed signing accepts legacy callers.
     match read_tlv(after_oid) {
         None => {
@@ -307,42 +328,63 @@ fn parse_digest_info_with_policy(
         }
     }
     let (digest_tag, digest_body, after_digest) = read_tlv(after_alg).ok_or(CKR_DATA_INVALID)?;
-    if digest_tag != DER_TAG_OCTET_STRING
-        || !after_digest.is_empty()
-        || digest_body.len() != hash.digest_len()
-    {
+    if digest_tag != DER_TAG_OCTET_STRING || !after_digest.is_empty() {
         return Err(CKR_DATA_INVALID);
     }
-    reject_degenerate_digest(digest_body)?;
-    Ok((hash, digest_body))
+    let digest = Sha2Digest::from_unvalidated(alg, UnvalidatedDigest::new(digest_body))
+        .map_err(|_| CKR_DATA_INVALID)?;
+    if digest.is_degenerate() {
+        return Err(CKR_DATA_INVALID);
+    }
+    let kind = match digest {
+        Sha2Digest::Sha256(value) => RsaDigestInfoKind::Sha256(value),
+        Sha2Digest::Sha384(value) => RsaDigestInfoKind::Sha384(value),
+        Sha2Digest::Sha512(value) => RsaDigestInfoKind::Sha512(value),
+        Sha2Digest::Sha224(_) => return Err(CKR_DATA_INVALID),
+    };
+    Ok(RsaDigestInfo(kind))
+}
+
+/// Inner representation of a validated local card signing input; kept
+/// private to this module so sibling modules cannot bypass
+/// [`CardSignInput::parse`].
+enum CardSignInputKind {
+    /// The non-degenerate SHA-256 digest a `CKM_RSA_PKCS` `DigestInfo` carries.
+    RsaSha256(Sha256),
+    /// A validated unnamed `CKM_ECDSA` prehash reduced once to P-384's
+    /// 48-byte subgroup-order integer width.
+    EcdsaP384(P384PrehashInt),
 }
 
 /// A `C_Sign` input checked against its mechanism and ready for the
 /// card, so the card is commanded only for input the module accepts.
+///
+/// Constructible only through [`Self::parse`] in this module.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helper is used by sibling token module; plain pub would violate the public-surface typing grep"
 )]
-pub(super) enum CardSignInput {
-    /// The SHA-256 digest a `CKM_RSA_PKCS` `DigestInfo` carries.
-    RsaSha256(Sha256),
-    /// A `CKM_ECDSA` digest fitted to the card's 48-byte slot by
-    /// [`CkEcdsaDigest`].
-    EcdsaP384([u8; SHA384_DIGEST_BYTES]),
-}
+pub(super) struct CardSignInput(CardSignInputKind);
 
 impl CardSignInput {
-    /// Check `input` against `mechanism`: a `DigestInfo` for RSA, a raw
-    /// digest for ECDSA.
+    /// Check `input` against its mechanism: a DER `DigestInfo` for RSA, or a
+    /// bare precomputed digest reduced once to [`P384PrehashInt`] for ECDSA.
     ///
     /// # Errors
     /// [`CKR_DATA_INVALID`] / [`CKR_DATA_LEN_RANGE`] on bad input.
-    pub(super) fn parse(mechanism: Mechanism, input: &[u8]) -> Result<Self, CkRv> {
-        match mechanism {
-            Mechanism::RsaPkcs => parse_sha256_digest_info(input)
-                .map(|digest| Self::RsaSha256(Sha256::from_bytes(digest))),
-            Mechanism::Ecdsa => CkEcdsaDigest::fit_p384(input)
-                .map(|digest| Self::EcdsaP384(digest.into_card_hash())),
+    pub(super) fn parse(input: UnvalidatedPkcs11Input<'_>) -> Result<Self, CkRv> {
+        match input {
+            UnvalidatedPkcs11Input::RsaPkcs(digest_info) => parse_sha256_digest_info(digest_info)
+                .map(|digest| Self(CardSignInputKind::RsaSha256(digest))),
+            UnvalidatedPkcs11Input::Ecdsa(digest) => {
+                let prehash = EcdsaPrehash::from_unvalidated(digest).map_err(|err| match err {
+                    EcdsaPrehashError::Empty => CKR_DATA_LEN_RANGE,
+                    EcdsaPrehashError::Degenerate => CKR_DATA_INVALID,
+                })?;
+                let fitted =
+                    P384PrehashInt::from_ecdsa_prehash(prehash).map_err(|_| CKR_DATA_INVALID)?;
+                Ok(Self(CardSignInputKind::EcdsaP384(fitted)))
+            }
         }
     }
 }
@@ -371,63 +413,14 @@ pub(super) fn sign_with_card<T: CardTransport>(
         Some(reference) => transport.authentication_key_with_reference(scheme, reference),
         None => transport.authentication_key(scheme),
     };
-    match input {
-        CardSignInput::RsaSha256(digest) => key
+    match input.0 {
+        CardSignInputKind::RsaSha256(digest) => key
             .sign_prehashed_sha256_rsa(digest)
             .map(Signature::into_bytes),
         // Raw r || s -- already the CKM_ECDSA output format.
-        CardSignInput::EcdsaP384(digest) => key
-            .sign_prehashed_sha384_ecdsa(digest)
+        CardSignInputKind::EcdsaP384(prehash) => key
+            .sign_prehashed_ecdsa_p384(prehash)
             .map(Signature::into_bytes),
-    }
-}
-
-/// A `CKM_ECDSA` digest fitted to the 48 bytes the P-384 card leg
-/// signs.
-///
-/// `CKM_ECDSA` (PKCS#11 v2.40 s6.4.1) takes the hash as an opaque
-/// integer and leaves the hash choice to the consumer: NSS pairs
-/// this key with whatever hash the TLS peer negotiated, so SHA-256
-/// (32 bytes) arrives from a TLS 1.2 `CertificateRequest` just as
-/// legitimately as SHA-384. The FINEID card leg is stricter -- its
-/// SHA384-ECDSA algRef takes exactly 48 bytes -- so this type owns
-/// the fit: ECDSA reduces the digest to an integer, meaning a
-/// shorter digest is left-padded with zeros (the same integer) and
-/// a longer one keeps its leftmost 384 bits (the spec's truncation
-/// rule; `OpenSC` pads to the field length the same way). Empty and
-/// degenerate (0 / 1 / -1 sentinel) inputs are refused -- see
-/// [`reject_degenerate_digest`].
-struct CkEcdsaDigest([u8; SHA384_DIGEST_BYTES]);
-
-impl CkEcdsaDigest {
-    /// Fit a raw `CKM_ECDSA` input to the P-384 field length.
-    ///
-    /// # Errors
-    /// [`CKR_DATA_LEN_RANGE`] on an empty input;
-    /// [`CKR_DATA_INVALID`] on a degenerate (0 / 1 / -1 sentinel)
-    /// digest value -- see [`reject_degenerate_digest`].
-    fn fit_p384(input: &[u8]) -> Result<Self, CkRv> {
-        if input.is_empty() {
-            return Err(CKR_DATA_LEN_RANGE);
-        }
-        reject_degenerate_digest(input)?;
-        let mut digest = [0_u8; SHA384_DIGEST_BYTES];
-        let take = input.len().min(SHA384_DIGEST_BYTES);
-        let src = input.get(..take).ok_or(CKR_DATA_LEN_RANGE)?;
-        let dst = digest
-            .get_mut(SHA384_DIGEST_BYTES.saturating_sub(src.len())..)
-            .ok_or(CKR_DATA_LEN_RANGE)?;
-        dst.copy_from_slice(src);
-        Ok(Self(digest))
-    }
-
-    /// Hand the fitted bytes to the card's SHA384-ECDSA leg.
-    ///
-    /// The card treats the 48 bytes as the integer to sign; it
-    /// never re-hashes, so a fitted non-SHA-384 digest rides the
-    /// same algRef and verifies under the consumer's hash choice.
-    fn into_card_hash(self) -> [u8; SHA384_DIGEST_BYTES] {
-        self.0
     }
 }
 

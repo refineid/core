@@ -3,6 +3,8 @@
 
 //! PKCS#11 host-side signature verification entry points (`C_VerifyInit`, `C_Verify`).
 
+use refineid_cms::x509::UnvalidatedSignature;
+
 use super::abi::{catch_ffi_panic, lock_module, usize_from_ulong};
 use crate::ck::{
     CKR_ARGUMENTS_BAD, CKR_CRYPTOKI_NOT_INITIALIZED, CKR_KEY_HANDLE_INVALID, CKR_MECHANISM_INVALID,
@@ -10,7 +12,7 @@ use crate::ck::{
     CkBytePtr, CkMechanismPtr, CkObjectHandle, CkRv, CkSessionHandle, CkUlong,
 };
 use crate::diag::diag;
-use crate::sign::Mechanism;
+use crate::sign::{Mechanism, UnvalidatedPkcs11Input};
 use crate::state::Session;
 use crate::token::ObjectKind;
 
@@ -70,9 +72,9 @@ pub(super) unsafe extern "C" fn c_verify_init(
 
 /// `C_Verify`: single-part software verification (v2.40 s5.10.2).
 /// No card IO and no PIN: the check runs against the cached
-/// certificate public key. Input shapes mirror `C_Sign` exactly
-/// (`CKM_RSA_PKCS`: `DigestInfo || SHA-256 hash`; `CKM_ECDSA`:
-/// raw digest + raw `r || s`).
+/// certificate public key (`CKM_RSA_PKCS`: canonical explicit-`NULL`
+/// SHA-256 `DigestInfo`; `CKM_ECDSA`: SHA-1/SHA-2 width precomputed
+/// digest + raw `r || s`).
 pub(super) unsafe extern "C" fn c_verify(
     session: CkSessionHandle,
     data: CkBytePtr,
@@ -107,22 +109,25 @@ pub(super) unsafe extern "C" fn c_verify(
         }
         drop(guard);
         let input_len = usize_from_ulong(data_len);
-        let input = if data.is_null() || input_len == 0 {
-            Vec::new()
+        let input: &[u8] = if data.is_null() || input_len == 0 {
+            &[]
         } else {
-            // SAFETY: data points to `data_len` readable bytes per the
-            // caller contract.
-            unsafe { core::slice::from_raw_parts(data, input_len) }.to_vec()
+            // SAFETY: data points to `data_len` readable bytes for the
+            // duration of this synchronous `C_Verify` call per PKCS#11.
+            unsafe { core::slice::from_raw_parts(data, input_len) }
         };
         let sig_len = usize_from_ulong(signature_len);
-        let sig = if signature.is_null() || sig_len == 0 {
-            Vec::new()
+        let sig: &[u8] = if signature.is_null() || sig_len == 0 {
+            &[]
         } else {
-            // SAFETY: signature points to `signature_len` readable
-            // bytes per the caller contract.
-            unsafe { core::slice::from_raw_parts(signature, sig_len) }.to_vec()
+            // SAFETY: signature points to `signature_len` readable bytes
+            // for the duration of this synchronous `C_Verify` call per PKCS#11.
+            unsafe { core::slice::from_raw_parts(signature, sig_len) }
         };
-        let rv = token.verify_signature(mechanism, &input, &sig);
+        let rv = token.verify_signature(
+            UnvalidatedPkcs11Input::for_mechanism(mechanism, input),
+            UnvalidatedSignature::new(sig),
+        );
         diag!("C_Verify session={session} data_len={input_len} sig_len={sig_len} rv={rv:#06x}");
         rv
     })

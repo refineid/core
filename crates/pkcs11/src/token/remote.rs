@@ -6,14 +6,16 @@
 use std::time::Instant;
 
 use refineid_cms::x509::OwnedCert;
-use refineid_digest::{SHA256_LEN, SHA384_LEN, SHA512_LEN};
-use refineid_remote::{DigestHash, DisplayText, RemoteOperationError, SignatureRequest};
+use refineid_digest::{DigestLength, EcdsaPrehash, UnnamedDigest};
+use refineid_remote::{DisplayText, SignatureRequest};
+use refineid_sign::P384PrehashInt;
 
-use crate::ck::{CKR_DATA_LEN_RANGE, CKR_DEVICE_ERROR, CKR_MECHANISM_INVALID, CkRv};
+use crate::ck::{
+    CKR_DATA_INVALID, CKR_DATA_LEN_RANGE, CKR_DEVICE_ERROR, CKR_MECHANISM_INVALID, CkRv,
+};
 use crate::remote::{REMOTE_SIGN_DEADLINE, RemoteSignError, RemoteTokenSource, SessionCertificate};
 use crate::sign::{
-    DigestInfoHash, ECDSA_P384_SIGNATURE_BYTES, Mechanism, RSA3072_SIGNATURE_BYTES,
-    parse_digest_info, reject_degenerate_digest,
+    ECDSA_P384_SIGNATURE_BYTES, RSA3072_SIGNATURE_BYTES, UnvalidatedPkcs11Input, parse_digest_info,
 };
 use crate::slot_kind::RemoteSlotId;
 
@@ -42,10 +44,9 @@ pub(crate) fn remote_card_sign(
     pair_id: &RemoteSlotId,
     key: RemoteKey,
     context: &DisplayText,
-    mechanism: Mechanism,
-    input: &[u8],
+    input: UnvalidatedPkcs11Input<'_>,
 ) -> Result<Vec<u8>, CkRv> {
-    let request = remote_signature_request(key, mechanism, input)?;
+    let request = remote_signature_request(key, input)?;
     let started = Instant::now();
     let signature = source
         .sign(pair_id, &request, context, REMOTE_SIGN_DEADLINE)
@@ -70,40 +71,35 @@ pub(crate) fn remote_card_sign(
 /// [`CKR_MECHANISM_INVALID`] when the mechanism does not fit the key.
 pub(super) fn remote_signature_request(
     key: RemoteKey,
-    mechanism: Mechanism,
-    input: &[u8],
+    input: UnvalidatedPkcs11Input<'_>,
 ) -> Result<SignatureRequest, CkRv> {
-    let request = match (key, mechanism) {
-        (RemoteKey::Rsa3072, Mechanism::RsaPkcs) => {
-            let (hash, digest) = parse_digest_info(input)?;
-            let hash = match hash {
-                DigestInfoHash::Sha256 => DigestHash::Sha256,
-                DigestInfoHash::Sha384 => DigestHash::Sha384,
-                DigestInfoHash::Sha512 => DigestHash::Sha512,
-            };
-            SignatureRequest::rsa_pkcs1(hash, digest.to_vec())
+    match (key, input) {
+        (RemoteKey::Rsa3072, UnvalidatedPkcs11Input::RsaPkcs(digest_info)) => {
+            let parsed = parse_digest_info(digest_info)?;
+            SignatureRequest::rsa_pkcs1(parsed.into_rsa_pkcs1_digest())
+                .map_err(|_| CKR_DATA_INVALID)
         }
-        (RemoteKey::EcdsaP384, Mechanism::Ecdsa) => {
-            match input.len() {
-                SHA256_LEN | SHA384_LEN | SHA512_LEN => {}
-                _ => return Err(CKR_DATA_LEN_RANGE),
+        (RemoteKey::EcdsaP384, UnvalidatedPkcs11Input::Ecdsa(digest)) => {
+            let unnamed =
+                UnnamedDigest::from_unvalidated(digest).map_err(|_| CKR_DATA_LEN_RANGE)?;
+            if !matches!(
+                unnamed.length(),
+                DigestLength::Bytes32 | DigestLength::Bytes48 | DigestLength::Bytes64
+            ) {
+                return Err(CKR_DATA_LEN_RANGE);
             }
-            reject_degenerate_digest(input)?;
-            SignatureRequest::ecdsa_raw(input.to_vec())
+            // Apply the same P-384 original and truncated-integer sentinel
+            // policy as local card signing before contacting the paired phone,
+            // while preserving the original unnamed digest for RAPP wire
+            // serialization.
+            let prehash = EcdsaPrehash::from_unnamed(&unnamed).map_err(|_| CKR_DATA_INVALID)?;
+            let _fitted =
+                P384PrehashInt::from_ecdsa_prehash(prehash).map_err(|_| CKR_DATA_INVALID)?;
+            SignatureRequest::ecdsa_raw(unnamed).map_err(|_| CKR_DATA_INVALID)
         }
-        (RemoteKey::Rsa3072, Mechanism::Ecdsa) | (RemoteKey::EcdsaP384, Mechanism::RsaPkcs) => {
-            return Err(CKR_MECHANISM_INVALID);
-        }
-    };
-    request.map_err(|error| match error {
-        RemoteOperationError::UnsupportedScheme => CKR_MECHANISM_INVALID,
-        RemoteOperationError::DigestLength { .. }
-        | RemoteOperationError::UnsupportedDigestLength { .. } => CKR_DATA_LEN_RANGE,
-        RemoteOperationError::UnknownName
-        | RemoteOperationError::EmptyDisplayText
-        | RemoteOperationError::DisplayTextTooLong
-        | RemoteOperationError::InvalidDisplayText => CKR_DEVICE_ERROR,
-    })
+        (RemoteKey::Rsa3072, UnvalidatedPkcs11Input::Ecdsa(_))
+        | (RemoteKey::EcdsaP384, UnvalidatedPkcs11Input::RsaPkcs(_)) => Err(CKR_MECHANISM_INVALID),
+    }
 }
 
 /// The key a remote token serves: one of the two authentication key

@@ -194,7 +194,7 @@ fn a_pin2_channel_enters_esign_and_signs_inline_with_no_verify_on_the_wire() {
             select_mf_wire(),
             select_esign_by_name_wire(),
             qualified_mse_wire(SignatureAlgRef::SHA256_RSA_PKCS1),
-            pso_cds_inline_wire(ExternalHashValue::Sha256(digest), le),
+            pso_cds_inline_wire(ExternalHashValue::Sha256(Sha256::from_bytes(digest)), le),
         ],
         "SELECT MF, SELECT DF.ESIGN by name, MSE:Set and one inline PSO:CDS"
     );

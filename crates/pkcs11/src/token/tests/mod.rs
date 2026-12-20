@@ -66,8 +66,7 @@ impl crate::remote::RemoteTokenSource for AnsweringSource {
         deadline: core::time::Duration,
     ) -> Result<Vec<u8>, crate::remote::RemoteSignError> {
         assert_eq!(deadline, crate::remote::REMOTE_SIGN_DEADLINE);
-        *self.seen.lock().expect("seen lock") =
-            Some((request.clone(), context.as_str().to_owned()));
+        *self.seen.lock().expect("seen lock") = Some((*request, context.as_str().to_owned()));
         self.answer.clone()
     }
 

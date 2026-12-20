@@ -1,0 +1,11 @@
+error[E0308]: mismatched types
+ --> tests/ui/no_raw_sig_in_digest_verify.rs:5:84
+  |
+5 |     let _ = spki.verify_digest_signature(VerifiableDigest::RsaPkcs1Sha256(digest), raw_sig);
+  |                  ----------------------- arguments to this method are incorrect    ^^^^^^^ expected `UnvalidatedSignature<'_>`, found `&[u8]`
+  |
+note: method defined here
+ --> src/x509/verify.rs
+  |
+  |     pub fn verify_digest_signature(
+  |            ^^^^^^^^^^^^^^^^^^^^^^^

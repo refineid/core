@@ -187,8 +187,10 @@ fn session_open_failures_clear_held_pin1_across_sign_and_login() {
     let sign_res = super::super::card_sign(
         &impersonating_local_kind(),
         &sign_cache,
-        crate::sign::Mechanism::Ecdsa,
-        digest.as_bytes(),
+        crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+            crate::sign::Mechanism::Ecdsa,
+            digest.as_bytes(),
+        ),
     );
     assert_eq!(sign_res, Err(CKR_DEVICE_ERROR));
     assert!(
@@ -282,8 +284,11 @@ fn run_card_sign_clears_held_pin1_on_disqualifying_or_failed_probes() {
         let mut card = ScriptedLoginCard::new(steps, None);
         let pin_cache = std::sync::Arc::new(std::sync::Mutex::new(held_login_cache()));
         let request =
-            crate::sign::CardSignInput::parse(crate::sign::Mechanism::Ecdsa, digest.as_bytes())
-                .expect("non-degenerate SHA-256 ECDSA digest parses");
+            crate::sign::CardSignInput::parse(crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                digest.as_bytes(),
+            ))
+            .expect("non-degenerate SHA-256 ECDSA digest parses");
         let res = super::super::run_card_sign(&mut card, || read_events_res, &pin_cache, request);
         assert_eq!(res, Err(expected_rv));
         card.assert_drained();

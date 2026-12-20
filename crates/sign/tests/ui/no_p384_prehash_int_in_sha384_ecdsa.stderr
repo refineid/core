@@ -1,0 +1,13 @@
+error[E0308]: mismatched types
+ --> tests/ui/no_p384_prehash_int_in_sha384_ecdsa.rs:5:45
+  |
+5 |     let _ = key.sign_prehashed_sha384_ecdsa(prehash);
+  |                 --------------------------- ^^^^^^^ expected `Sha384`, found `P384PrehashInt`
+  |                 |
+  |                 arguments to this method are incorrect
+  |
+note: method defined here
+ --> src/signing_key.rs
+  |
+  |     pub fn sign_prehashed_sha384_ecdsa(
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^

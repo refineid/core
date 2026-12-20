@@ -35,7 +35,7 @@ fn citizen_rsa_sha256_drives_the_three_command_chain() {
             success(vec![]),
         ),
         (
-            pso_hash_wire(ExternalHashValue::Sha256(digest)),
+            pso_hash_wire(ExternalHashValue::Sha256(Sha256::from_bytes(digest))),
             success(vec![]),
         ),
         (pso_cds_empty_wire(rsa_le()), success(signature.clone())),
@@ -64,7 +64,7 @@ fn citizen_rsa_sha384_drives_the_three_command_chain() {
             success(vec![]),
         ),
         (
-            pso_hash_wire(ExternalHashValue::Sha384(digest)),
+            pso_hash_wire(ExternalHashValue::Sha384(Sha384::from_bytes(digest))),
             success(vec![]),
         ),
         (pso_cds_empty_wire(rsa_le()), success(signature.clone())),
@@ -93,7 +93,7 @@ fn citizen_rsa_sha512_drives_the_three_command_chain() {
             success(vec![]),
         ),
         (
-            pso_hash_wire(ExternalHashValue::Sha512(digest)),
+            pso_hash_wire(ExternalHashValue::Sha512(Sha512::from_bytes(digest))),
             success(vec![]),
         ),
         (pso_cds_empty_wire(rsa_le()), success(signature.clone())),
@@ -135,7 +135,7 @@ fn citizen_qualified_ecdsa_p384_verifies_pin2_in_place_and_signs_over_the_loaded
         (Path::Plain, mse, success(vec![])),
         (
             Path::Plain,
-            pso_hash_wire(ExternalHashValue::Sha384(digest)),
+            pso_hash_wire(ExternalHashValue::Sha384(Sha384::from_bytes(digest))),
             success(vec![]),
         ),
         (
@@ -148,7 +148,7 @@ fn citizen_qualified_ecdsa_p384_verifies_pin2_in_place_and_signs_over_the_loaded
     let result = transport
         .unlock_qualified_key(SignScheme::Citizen, pin2())
         .expect("scripted PIN 2 is accepted")
-        .sign_prehashed_sha384_ecdsa(digest)
+        .sign_prehashed_sha384_ecdsa(Sha384::from_bytes(digest))
         .expect("scripted ECDSA sign succeeds");
     assert_eq!(result.as_bytes(), signature.as_slice());
     assert!(transport.drained());
@@ -168,7 +168,7 @@ fn citizen_ecdsa_p384_sha256_uses_the_negotiated_hash_reference() {
             success(vec![]),
         ),
         (
-            pso_hash_wire(ExternalHashValue::Sha256(digest)),
+            pso_hash_wire(ExternalHashValue::Sha256(Sha256::from_bytes(digest))),
             success(vec![]),
         ),
         (pso_cds_empty_wire(ecdsa_le()), success(signature.clone())),
@@ -196,7 +196,7 @@ fn citizen_rsa_pss_signs_over_the_loaded_hash_under_the_pss_reference() {
             success(vec![]),
         ),
         (
-            pso_hash_wire(ExternalHashValue::Sha256(digest)),
+            pso_hash_wire(ExternalHashValue::Sha256(Sha256::from_bytes(digest))),
             success(vec![]),
         ),
         (pso_cds_empty_wire(rsa_le()), success(signature.clone())),
@@ -225,7 +225,7 @@ fn citizen_rsa_pss_sha384_uses_the_matching_hash_and_pss_reference() {
             success(vec![]),
         ),
         (
-            pso_hash_wire(ExternalHashValue::Sha384(digest)),
+            pso_hash_wire(ExternalHashValue::Sha384(Sha384::from_bytes(digest))),
             success(vec![]),
         ),
         (pso_cds_empty_wire(rsa_le()), success(signature.clone())),
@@ -254,7 +254,7 @@ fn citizen_rsa_pss_sha512_uses_the_matching_hash_and_pss_reference() {
             success(vec![]),
         ),
         (
-            pso_hash_wire(ExternalHashValue::Sha512(digest)),
+            pso_hash_wire(ExternalHashValue::Sha512(Sha512::from_bytes(digest))),
             success(vec![]),
         ),
         (pso_cds_empty_wire(rsa_le()), success(signature.clone())),
@@ -337,7 +337,7 @@ fn an_unexpected_signature_length_is_rejected() {
             success(vec![]),
         ),
         (
-            pso_hash_wire(ExternalHashValue::Sha256(digest)),
+            pso_hash_wire(ExternalHashValue::Sha256(Sha256::from_bytes(digest))),
             success(vec![]),
         ),
         (pso_cds_empty_wire(rsa_le()), success(short)),
@@ -401,7 +401,7 @@ fn citizen_ecdsa_p256_sha256_requests_p256_length_and_checks_signature_width() {
             success(vec![]),
         ),
         (
-            pso_hash_wire(ExternalHashValue::Sha256(digest)),
+            pso_hash_wire(ExternalHashValue::Sha256(Sha256::from_bytes(digest))),
             success(vec![]),
         ),
         (
@@ -429,7 +429,7 @@ fn citizen_ecdsa_p256_sha256_requests_p256_length_and_checks_signature_width() {
             success(vec![]),
         ),
         (
-            pso_hash_wire(ExternalHashValue::Sha256(digest)),
+            pso_hash_wire(ExternalHashValue::Sha256(Sha256::from_bytes(digest))),
             success(vec![]),
         ),
         (pso_cds_empty_wire(EXPECTED_P256_LE), success(wrong_len)),

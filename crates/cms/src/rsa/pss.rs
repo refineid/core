@@ -3,6 +3,7 @@
 
 //! RSASSA-PSS-SHA256 signature verification (RFC 8017 §8.1 / §9.1).
 
+use refineid_digest::Sha256 as DigestSha256;
 use sha2::{Digest as _, Sha256};
 
 use super::key::{BITS_PER_BYTE_USIZE, RsaPublicKey, RsaVerifyError};
@@ -48,8 +49,7 @@ impl RsaPublicKey {
         message: &[u8],
         signature: &Signature<RsaPssSha256>,
     ) -> Result<(), RsaVerifyError> {
-        let digest = Sha256::digest(message);
-        self.verify_pss_sha256_digest(digest.as_ref(), signature)
+        self.verify_pss_sha256_digest(DigestSha256::of(message), signature)
     }
 
     /// Verify the fixed RSA-PSS profile against an existing SHA-256
@@ -59,12 +59,9 @@ impl RsaPublicKey {
     /// As for [`Self::verify_pss_sha256`].
     pub fn verify_pss_sha256_digest(
         &self,
-        digest: &[u8],
+        digest: DigestSha256,
         signature: &Signature<RsaPssSha256>,
     ) -> Result<(), RsaVerifyError> {
-        if digest.len() != SHA256_OUTPUT_BYTES {
-            return Err(RsaVerifyError::BadDigest);
-        }
         let recovered = self.raw_recover(signature.as_bytes())?;
         let modulus_bits = self.modulus.bit_length();
         let encoded_bits = modulus_bits
@@ -94,7 +91,7 @@ impl RsaPublicKey {
 pub(super) fn verify_pss_encoded_sha256(
     encoded: &[u8],
     encoded_bits: usize,
-    message_digest: &[u8],
+    message_digest: DigestSha256,
 ) -> Result<(), RsaVerifyError> {
     let minimum = SHA256_OUTPUT_BYTES
         .checked_add(PSS_SHA256_SALT_BYTES)
@@ -162,7 +159,7 @@ pub(super) fn verify_pss_encoded_sha256(
         .ok_or(RsaVerifyError::BadPadding)?;
     let mut hasher = Sha256::new();
     hasher.update([0_u8; PSS_ZERO_PREFIX_BYTES]);
-    hasher.update(message_digest);
+    hasher.update(message_digest.as_bytes());
     hasher.update(salt);
     if hasher.finalize().as_slice() != hash {
         return Err(RsaVerifyError::BadDigest);

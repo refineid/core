@@ -17,3 +17,6 @@ workspace = true
 
 [dependencies]
 refineid-digest.workspace = true
+
+[dev-dependencies]
+trybuild.workspace = true

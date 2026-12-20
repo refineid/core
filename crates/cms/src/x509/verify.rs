@@ -3,18 +3,20 @@
 
 //! X.509 TBS, message, and prehashed-digest signature verification.
 
+use refineid_digest::{Sha2Digest, Sha256, Sha384, Sha512, UnnamedDigest};
+
 use super::algorithm::{
     MessageSignatureAlgorithm, SignatureAlgorithm,
     extract_rsa_pss_public_key_with_absent_parameters, extract_rsa_public_key,
 };
-use super::error::SignatureOctets;
+use super::error::{SignatureOctets, UnvalidatedSignature};
 use super::spki::SpkiDer;
 use crate::container::{
     EcdsaDer, RsaPkcs1Sha256, RsaPkcs1Sha384, RsaPkcs1Sha512, RsaPssSha256, Signature,
 };
-use crate::ecdsa::{EcdsaError, extract_ec_pubkey, verify_prehashed};
+use crate::ecdsa::{EcdsaDigest, EcdsaError, extract_ec_pubkey, verify_prehashed};
 use crate::oid::Oid;
-use crate::rsa::{RsaVerifyError, verify_pkcs1v15_sha384, verify_pkcs1v15_sha512};
+use crate::rsa::{RsaPublicKey, RsaVerifyError, verify_pkcs1v15_sha384, verify_pkcs1v15_sha512};
 
 /// Outcome of a signature verification attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +53,7 @@ impl core::error::Error for VerifyError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigestCheckError {
     /// The check cannot run: the key is not of the algorithm's kind or
-    /// does not decode, or the digest is not the hash's length.
+    /// does not decode.
     Refused,
     /// The signature is not one the key made over the digest.
     DoesNotVerify,
@@ -67,6 +69,52 @@ impl core::fmt::Display for DigestCheckError {
 }
 
 impl core::error::Error for DigestCheckError {}
+
+/// A precomputed digest paired with the external signature profile under
+/// which [`SpkiDer::verify_digest_signature`] verifies it.
+///
+/// Every variant binds the signature profile directly to its exact nominal
+/// digest type, making mismatched algorithm-and-digest-length pairs
+/// unrepresentable at compile time. The named ECDSA variants match the
+/// closed browser/document SHA-256/384/512 verification set (SHA-224 is
+/// excluded from the named profile and admitted only via
+/// [`Self::EcdsaRaw`] / [`SpkiDer::verify_ecdsa_digest_signature`]).
+/// ECDSA variants carry the hash or registered length alone -- never an
+/// elliptic curve, which is determined solely by the verifying [`SpkiDer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifiableDigest {
+    /// RSASSA-PKCS1-v1_5 with SHA-256.
+    RsaPkcs1Sha256(Sha256),
+    /// RSASSA-PKCS1-v1_5 with SHA-384.
+    RsaPkcs1Sha384(Sha384),
+    /// RSASSA-PKCS1-v1_5 with SHA-512.
+    RsaPkcs1Sha512(Sha512),
+    /// Fixed RSASSA-PSS with SHA-256, MGF1-SHA-256, and 32-byte salt.
+    RsaPssSha256(Sha256),
+    /// ECDSA raw `r || s` over an explicitly named SHA-256 digest.
+    EcdsaSha256(Sha256),
+    /// ECDSA raw `r || s` over an explicitly named SHA-384 digest.
+    EcdsaSha384(Sha384),
+    /// ECDSA raw `r || s` over an explicitly named SHA-512 digest.
+    EcdsaSha512(Sha512),
+    /// ECDSA raw `r || s` over an unnamed digest of registered length
+    /// (28, 32, 48, or 64 bytes).
+    EcdsaRaw(UnnamedDigest),
+}
+
+/// Check that an unvalidated RSA signature has the exact modulus width of
+/// `key` before copying it into a typed [`Signature`], avoiding unbounded
+/// heap allocation on oversized malformed signatures (RFC 8017 section 8.2.2
+/// step 1).
+fn checked_rsa_signature<Alg>(
+    key: &RsaPublicKey,
+    signature: &[u8],
+) -> Result<Signature<Alg>, RsaVerifyError> {
+    if signature.len() != key.modulus.byte_len() {
+        return Err(RsaVerifyError::SignatureOutOfRange);
+    }
+    Ok(Signature::<Alg>::new(signature.to_vec()))
+}
 
 /// Inputs needed to verify one TBS signature.
 pub struct TbsSignature<'a> {
@@ -98,26 +146,28 @@ pub fn verify_tbs_signature(
         issuer_spki,
     }: TbsSignature<'_>,
 ) -> Result<(), VerifyError> {
-    use sha2::{Digest as _, Sha256, Sha384, Sha512};
     let alg = SignatureAlgorithm::from_oid(signature_alg_oid);
     match alg {
         SignatureAlgorithm::Sha256WithRsa => {
             let k =
                 extract_rsa_public_key(issuer_spki.as_der()).ok_or(VerifyError::BadIssuerKey)?;
-            let sig = Signature::<RsaPkcs1Sha256>::new(signature_bits.as_bytes().to_vec());
+            let sig = checked_rsa_signature::<RsaPkcs1Sha256>(&k, signature_bits.as_bytes())
+                .map_err(VerifyError::Rsa)?;
             k.verify_pkcs1v15_sha256(tbs_der, &sig)
                 .map_err(VerifyError::Rsa)
         }
         SignatureAlgorithm::Sha384WithRsa => {
             let k =
                 extract_rsa_public_key(issuer_spki.as_der()).ok_or(VerifyError::BadIssuerKey)?;
-            let sig = Signature::<RsaPkcs1Sha384>::new(signature_bits.as_bytes().to_vec());
+            let sig = checked_rsa_signature::<RsaPkcs1Sha384>(&k, signature_bits.as_bytes())
+                .map_err(VerifyError::Rsa)?;
             verify_pkcs1v15_sha384(&k, tbs_der, &sig).map_err(VerifyError::Rsa)
         }
         SignatureAlgorithm::Sha512WithRsa => {
             let k =
                 extract_rsa_public_key(issuer_spki.as_der()).ok_or(VerifyError::BadIssuerKey)?;
-            let sig = Signature::<RsaPkcs1Sha512>::new(signature_bits.as_bytes().to_vec());
+            let sig = checked_rsa_signature::<RsaPkcs1Sha512>(&k, signature_bits.as_bytes())
+                .map_err(VerifyError::Rsa)?;
             verify_pkcs1v15_sha512(&k, tbs_der, &sig).map_err(VerifyError::Rsa)
         }
         SignatureAlgorithm::EcdsaWithSha256
@@ -125,28 +175,44 @@ pub fn verify_tbs_signature(
         | SignatureAlgorithm::EcdsaWithSha512 => {
             let (curve, pubkey) =
                 extract_ec_pubkey(issuer_spki.as_der()).ok_or(VerifyError::BadIssuerKey)?;
-            // Caller picks the hash via the signature-alg OID;
-            // we feed `verify_prehashed` the digest of the TBS
-            // bytes under that hash. Only the three ECDSA
-            // variants reach this arm, so the hash choice needs
-            // no RSA cases.
-            let digest: Vec<u8> = if alg == SignatureAlgorithm::EcdsaWithSha256 {
-                Sha256::digest(tbs_der).to_vec()
+            let digest = if alg == SignatureAlgorithm::EcdsaWithSha256 {
+                Sha2Digest::Sha256(Sha256::of(tbs_der))
             } else if alg == SignatureAlgorithm::EcdsaWithSha384 {
-                Sha384::digest(tbs_der).to_vec()
+                Sha2Digest::Sha384(Sha384::of(tbs_der))
             } else {
-                Sha512::digest(tbs_der).to_vec()
+                Sha2Digest::Sha512(Sha512::of(tbs_der))
             };
             let sig = Signature::<EcdsaDer>::new(signature_bits.as_bytes().to_vec());
-            verify_prehashed(curve, &pubkey, &sig, &digest).map_err(VerifyError::Ecdsa)
+            verify_prehashed(curve, &pubkey, &sig, EcdsaDigest::from(digest))
+                .map_err(VerifyError::Ecdsa)
         }
         SignatureAlgorithm::Other => Err(VerifyError::Unsupported(alg)),
     }
 }
 
+/// Shared ECDSA raw `r || s` prehash verification core for validated
+/// ECDSA digests against a typed [`SpkiDer`].
+fn verify_ecdsa_digest(
+    spki: SpkiDer<'_>,
+    digest: EcdsaDigest<'_>,
+    signature: UnvalidatedSignature<'_>,
+) -> Result<(), DigestCheckError> {
+    let (curve, public_key) = extract_ec_pubkey(spki.as_der()).ok_or(DigestCheckError::Refused)?;
+    if signature.len() != curve.raw_signature_len() {
+        return Err(DigestCheckError::DoesNotVerify);
+    }
+    let signature = Signature::<EcdsaDer>::from_raw_concatenation(signature.as_bytes())
+        .map_err(|_| DigestCheckError::DoesNotVerify)?;
+    verify_prehashed(curve, &public_key, &signature, digest).map_err(|error| match error {
+        EcdsaError::BadPublicKey => DigestCheckError::Refused,
+        EcdsaError::BadSignature | EcdsaError::SigOutOfRange | EcdsaError::VerifyFailed => {
+            DigestCheckError::DoesNotVerify
+        }
+    })
+}
+
 impl SpkiDer<'_> {
-    /// Verify a signature made over an already-computed `digest` under a
-    /// strictly selected external signature profile.
+    /// Verify a signature made over a typed precomputed [`VerifiableDigest`].
     ///
     /// Used when a remote signer (such as a card or phone) signs a
     /// precomputed digest on behalf of the host and the host checks the
@@ -155,29 +221,14 @@ impl SpkiDer<'_> {
     ///
     /// # Errors
     /// [`DigestCheckError::Refused`] when the check cannot run (key kind
-    /// mismatch, undecodable key, or digest width mismatch).
-    /// [`DigestCheckError::DoesNotVerify`] when the signature was not made
-    /// by this key over `digest`.
+    /// mismatch or undecodable key).
+    /// [`DigestCheckError::DoesNotVerify`] when `signature` was not made by
+    /// this key over `digest`.
     pub fn verify_digest_signature(
         self,
-        algorithm: MessageSignatureAlgorithm,
-        digest: &[u8],
-        signature: &[u8],
+        digest: VerifiableDigest,
+        signature: UnvalidatedSignature<'_>,
     ) -> Result<(), DigestCheckError> {
-        use refineid_digest::{SHA256_LEN, SHA384_LEN, SHA512_LEN};
-
-        let digest_len = match algorithm {
-            MessageSignatureAlgorithm::RsaPkcs1Sha256
-            | MessageSignatureAlgorithm::RsaPssSha256
-            | MessageSignatureAlgorithm::EcdsaSha256Raw => SHA256_LEN,
-            MessageSignatureAlgorithm::RsaPkcs1Sha384
-            | MessageSignatureAlgorithm::EcdsaSha384Raw => SHA384_LEN,
-            MessageSignatureAlgorithm::RsaPkcs1Sha512
-            | MessageSignatureAlgorithm::EcdsaSha512Raw => SHA512_LEN,
-        };
-        if digest.len() != digest_len {
-            return Err(DigestCheckError::Refused);
-        }
         let rsa_key = || extract_rsa_public_key(self.der).ok_or(DigestCheckError::Refused);
         let rsa_outcome = |result: Result<(), RsaVerifyError>| {
             result.map_err(|error| match error {
@@ -188,87 +239,72 @@ impl SpkiDer<'_> {
                 | RsaVerifyError::SignatureOutOfRange => DigestCheckError::DoesNotVerify,
             })
         };
-        match algorithm {
-            MessageSignatureAlgorithm::RsaPkcs1Sha256 => {
-                let digest: &[u8; SHA256_LEN] =
-                    digest.try_into().map_err(|_| DigestCheckError::Refused)?;
-                rsa_outcome(rsa_key()?.verify_pkcs1v15_sha256_digest(
-                    digest,
-                    &Signature::<RsaPkcs1Sha256>::new(signature.to_vec()),
-                ))
+        match digest {
+            VerifiableDigest::RsaPkcs1Sha256(digest) => {
+                let key = rsa_key()?;
+                rsa_outcome(
+                    checked_rsa_signature::<RsaPkcs1Sha256>(&key, signature.as_bytes())
+                        .and_then(|sig| key.verify_pkcs1v15_sha256_digest(digest, &sig)),
+                )
             }
-            MessageSignatureAlgorithm::RsaPkcs1Sha384 => {
-                let digest: &[u8; SHA384_LEN] =
-                    digest.try_into().map_err(|_| DigestCheckError::Refused)?;
-                rsa_outcome(rsa_key()?.verify_pkcs1v15_sha384_digest(
-                    digest,
-                    &Signature::<RsaPkcs1Sha384>::new(signature.to_vec()),
-                ))
+            VerifiableDigest::RsaPkcs1Sha384(digest) => {
+                let key = rsa_key()?;
+                rsa_outcome(
+                    checked_rsa_signature::<RsaPkcs1Sha384>(&key, signature.as_bytes())
+                        .and_then(|sig| key.verify_pkcs1v15_sha384_digest(digest, &sig)),
+                )
             }
-            MessageSignatureAlgorithm::RsaPkcs1Sha512 => {
-                let digest: &[u8; SHA512_LEN] =
-                    digest.try_into().map_err(|_| DigestCheckError::Refused)?;
-                rsa_outcome(rsa_key()?.verify_pkcs1v15_sha512_digest(
-                    digest,
-                    &Signature::<RsaPkcs1Sha512>::new(signature.to_vec()),
-                ))
+            VerifiableDigest::RsaPkcs1Sha512(digest) => {
+                let key = rsa_key()?;
+                rsa_outcome(
+                    checked_rsa_signature::<RsaPkcs1Sha512>(&key, signature.as_bytes())
+                        .and_then(|sig| key.verify_pkcs1v15_sha512_digest(digest, &sig)),
+                )
             }
-            MessageSignatureAlgorithm::RsaPssSha256 => {
+            VerifiableDigest::RsaPssSha256(digest) => {
                 let key = extract_rsa_public_key(self.der)
                     .or_else(|| extract_rsa_pss_public_key_with_absent_parameters(self.der))
                     .ok_or(DigestCheckError::Refused)?;
-                rsa_outcome(key.verify_pss_sha256_digest(
-                    digest,
-                    &Signature::<RsaPssSha256>::new(signature.to_vec()),
-                ))
+                rsa_outcome(
+                    checked_rsa_signature::<RsaPssSha256>(&key, signature.as_bytes())
+                        .and_then(|sig| key.verify_pss_sha256_digest(digest, &sig)),
+                )
             }
-            MessageSignatureAlgorithm::EcdsaSha256Raw
-            | MessageSignatureAlgorithm::EcdsaSha384Raw
-            | MessageSignatureAlgorithm::EcdsaSha512Raw => {
+            VerifiableDigest::EcdsaSha256(digest) => {
+                verify_ecdsa_digest(self, EcdsaDigest::Sha256(digest), signature)
+            }
+            VerifiableDigest::EcdsaSha384(digest) => {
+                verify_ecdsa_digest(self, EcdsaDigest::Sha384(digest), signature)
+            }
+            VerifiableDigest::EcdsaSha512(digest) => {
+                verify_ecdsa_digest(self, EcdsaDigest::Sha512(digest), signature)
+            }
+            VerifiableDigest::EcdsaRaw(digest) => {
                 self.verify_ecdsa_digest_signature(digest, signature)
             }
         }
     }
 
-    /// Verify a raw-concatenation (`r || s`) ECDSA signature over an
-    /// already-computed digest against this SPKI's elliptic-curve public key.
+    /// Verify a raw-concatenation (`r || s`) ECDSA signature over a validated
+    /// unnamed precomputed digest ([`UnnamedDigest`]) against this SPKI's
+    /// elliptic-curve public key.
     ///
     /// Takes no hash algorithm and names no curve: the curve comes solely
-    /// from the SPKI itself, and `digest` is verified at its byte length
-    /// (any registered SHA-2 digest length: 28, 32, 48, or 64 bytes — for
-    /// example a 48-byte digest signed by a P-256 key, or a 32-byte digest
-    /// signed by a P-384 key).
+    /// from the SPKI itself, and `digest` is verified at its registered byte
+    /// length (28, 32, 48, or 64 bytes -- for example a 48-byte digest signed
+    /// by a P-256 key, or a 32-byte digest signed by a P-384 key).
     ///
     /// # Errors
     /// [`DigestCheckError::Refused`] when the SPKI is not a supported EC
-    /// public key or `digest` does not have a supported digest length.
+    /// public key.
     /// [`DigestCheckError::DoesNotVerify`] when `signature` does not verify
     /// under this key over `digest`.
     pub fn verify_ecdsa_digest_signature(
         self,
-        digest: &[u8],
-        signature: &[u8],
+        digest: UnnamedDigest,
+        signature: UnvalidatedSignature<'_>,
     ) -> Result<(), DigestCheckError> {
-        use refineid_digest::{SHA224_LEN, SHA256_LEN, SHA384_LEN, SHA512_LEN};
-
-        if !matches!(
-            digest.len(),
-            SHA224_LEN | SHA256_LEN | SHA384_LEN | SHA512_LEN
-        ) {
-            return Err(DigestCheckError::Refused);
-        }
-        let (curve, public_key) = extract_ec_pubkey(self.der).ok_or(DigestCheckError::Refused)?;
-        if signature.len() != curve.raw_signature_len() {
-            return Err(DigestCheckError::DoesNotVerify);
-        }
-        let signature = Signature::<EcdsaDer>::from_raw_concatenation(signature)
-            .map_err(|_| DigestCheckError::DoesNotVerify)?;
-        verify_prehashed(curve, &public_key, &signature, digest).map_err(|error| match error {
-            EcdsaError::BadPublicKey => DigestCheckError::Refused,
-            EcdsaError::BadSignature | EcdsaError::SigOutOfRange | EcdsaError::VerifyFailed => {
-                DigestCheckError::DoesNotVerify
-            }
-        })
+        verify_ecdsa_digest(self, EcdsaDigest::Unnamed(digest), signature)
     }
 
     /// Verify a message signature under a strictly selected external
@@ -285,40 +321,37 @@ impl SpkiDer<'_> {
         self,
         algorithm: MessageSignatureAlgorithm,
         message: &[u8],
-        signature: &[u8],
+        signature: UnvalidatedSignature<'_>,
     ) -> Result<(), VerifyError> {
-        use sha2::{Digest as _, Sha256, Sha384, Sha512};
-
         match algorithm {
             MessageSignatureAlgorithm::RsaPkcs1Sha256 => {
                 let key = extract_rsa_public_key(self.der).ok_or(VerifyError::BadIssuerKey)?;
-                key.verify_pkcs1v15_sha256(
-                    message,
-                    &Signature::<RsaPkcs1Sha256>::new(signature.to_vec()),
-                )
-                .map_err(VerifyError::Rsa)
+                let sig = checked_rsa_signature::<RsaPkcs1Sha256>(&key, signature.as_bytes())
+                    .map_err(VerifyError::Rsa)?;
+                key.verify_pkcs1v15_sha256(message, &sig)
+                    .map_err(VerifyError::Rsa)
             }
             MessageSignatureAlgorithm::RsaPkcs1Sha384 => {
                 let key = extract_rsa_public_key(self.der).ok_or(VerifyError::BadIssuerKey)?;
-                key.verify_pkcs1v15_sha384(
-                    message,
-                    &Signature::<RsaPkcs1Sha384>::new(signature.to_vec()),
-                )
-                .map_err(VerifyError::Rsa)
+                let sig = checked_rsa_signature::<RsaPkcs1Sha384>(&key, signature.as_bytes())
+                    .map_err(VerifyError::Rsa)?;
+                key.verify_pkcs1v15_sha384(message, &sig)
+                    .map_err(VerifyError::Rsa)
             }
             MessageSignatureAlgorithm::RsaPkcs1Sha512 => {
                 let key = extract_rsa_public_key(self.der).ok_or(VerifyError::BadIssuerKey)?;
-                key.verify_pkcs1v15_sha512(
-                    message,
-                    &Signature::<RsaPkcs1Sha512>::new(signature.to_vec()),
-                )
-                .map_err(VerifyError::Rsa)
+                let sig = checked_rsa_signature::<RsaPkcs1Sha512>(&key, signature.as_bytes())
+                    .map_err(VerifyError::Rsa)?;
+                key.verify_pkcs1v15_sha512(message, &sig)
+                    .map_err(VerifyError::Rsa)
             }
             MessageSignatureAlgorithm::RsaPssSha256 => {
                 let key = extract_rsa_public_key(self.der)
                     .or_else(|| extract_rsa_pss_public_key_with_absent_parameters(self.der))
                     .ok_or(VerifyError::BadIssuerKey)?;
-                key.verify_pss_sha256(message, &Signature::<RsaPssSha256>::new(signature.to_vec()))
+                let sig = checked_rsa_signature::<RsaPssSha256>(&key, signature.as_bytes())
+                    .map_err(VerifyError::Rsa)?;
+                key.verify_pss_sha256(message, &sig)
                     .map_err(VerifyError::Rsa)
             }
             MessageSignatureAlgorithm::EcdsaSha256Raw
@@ -333,18 +366,16 @@ impl SpkiDer<'_> {
                 if signature.len() != expected_raw_len {
                     return Err(VerifyError::Ecdsa(EcdsaError::BadSignature));
                 }
-                // Only the three raw-ECDSA profiles reach this
-                // arm, so the hash choice needs no RSA cases.
                 let digest = if algorithm == MessageSignatureAlgorithm::EcdsaSha256Raw {
-                    Sha256::digest(message).to_vec()
+                    Sha2Digest::Sha256(Sha256::of(message))
                 } else if algorithm == MessageSignatureAlgorithm::EcdsaSha384Raw {
-                    Sha384::digest(message).to_vec()
+                    Sha2Digest::Sha384(Sha384::of(message))
                 } else {
-                    Sha512::digest(message).to_vec()
+                    Sha2Digest::Sha512(Sha512::of(message))
                 };
-                let signature = Signature::<EcdsaDer>::from_raw_concatenation(signature)
+                let signature = Signature::<EcdsaDer>::from_raw_concatenation(signature.as_bytes())
                     .map_err(VerifyError::Ecdsa)?;
-                verify_prehashed(curve, &public_key, &signature, &digest)
+                verify_prehashed(curve, &public_key, &signature, EcdsaDigest::from(digest))
                     .map_err(VerifyError::Ecdsa)
             }
         }

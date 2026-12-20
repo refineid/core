@@ -1,0 +1,13 @@
+error[E0308]: mismatched types
+ --> tests/ui/no_sha512_in_rsa_pss.rs:5:38
+  |
+5 |     SignatureRequest::rsa_pss_sha256(digest)
+  |     -------------------------------- ^^^^^^ expected `Sha256`, found `Sha512`
+  |     |
+  |     arguments to this function are incorrect
+  |
+note: associated function defined here
+ --> src/signing.rs
+  |
+  |     pub fn rsa_pss_sha256(digest: Sha256) -> Result<Self, RemoteOperationError> {
+  |            ^^^^^^^^^^^^^^

@@ -1,0 +1,17 @@
+error[E0277]: the trait bound `RsaPkcs1Digest: From<refineid_digest::Sha224>` is not satisfied
+ --> tests/ui/no_sha224_in_rsa_pkcs1_digest.rs:5:5
+  |
+5 |     RsaPkcs1Digest::from(digest)
+  |     ^^^^^^^^^^^^^^ the trait `From<refineid_digest::Sha224>` is not implemented for `RsaPkcs1Digest`
+  |
+help: `RsaPkcs1Digest` implements trait `From<T>`
+ --> src/signing.rs
+  |
+  | impl From<Sha256> for RsaPkcs1Digest {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<refineid_digest::Sha256>`
+...
+  | impl From<Sha384> for RsaPkcs1Digest {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<refineid_digest::Sha384>`
+...
+  | impl From<Sha512> for RsaPkcs1Digest {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<refineid_digest::Sha512>`

@@ -18,20 +18,9 @@ pub enum RemoteOperationError {
     /// Consent display text contained a forbidden control, separator,
     /// bidirectional, or invisible format character.
     InvalidDisplayText,
-    /// The signature scheme and hash combination is outside the closed registry.
-    UnsupportedScheme,
-    /// The digest length is not the scheme's registered length.
-    DigestLength {
-        /// The scheme's registered digest length.
-        expected: usize,
-        /// The rejected input length.
-        got: usize,
-    },
-    /// A raw digest's byte length is not one of the registered lengths.
-    UnsupportedDigestLength {
-        /// The rejected input length.
-        got: usize,
-    },
+    /// The digest equaled a degenerate sentinel (all-zero, all-ones,
+    /// big-endian 1, or little-endian 1).
+    DegenerateDigest,
 }
 
 impl fmt::Display for RemoteOperationError {
@@ -45,17 +34,8 @@ impl fmt::Display for RemoteOperationError {
             Self::InvalidDisplayText => {
                 formatter.write_str("consent display text contains a forbidden character")
             }
-            Self::UnsupportedScheme => {
-                formatter.write_str("signature scheme is outside the closed registry")
-            }
-            Self::DigestLength { expected, got } => {
-                write!(
-                    formatter,
-                    "digest length {got} where {expected} is registered"
-                )
-            }
-            Self::UnsupportedDigestLength { got } => {
-                write!(formatter, "raw digest length {got} is not registered")
+            Self::DegenerateDigest => {
+                formatter.write_str("digest equals a degenerate sentinel value")
             }
         }
     }

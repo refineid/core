@@ -1,0 +1,13 @@
+error[E0308]: mismatched types
+ --> tests/ui/no_sha384_in_p384_prehash_int.rs:5:48
+  |
+5 |     let _ = P384PrehashInt::from_ecdsa_prehash(digest);
+  |             ---------------------------------- ^^^^^^ expected `EcdsaPrehash<'_>`, found `Sha384`
+  |             |
+  |             arguments to this function are incorrect
+  |
+note: associated function defined here
+ --> src/prehash.rs
+  |
+  |     pub fn from_ecdsa_prehash(prehash: EcdsaPrehash<'_>) -> Result<Self, DegeneratePrehash> {
+  |            ^^^^^^^^^^^^^^^^^^

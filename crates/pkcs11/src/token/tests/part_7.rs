@@ -342,7 +342,7 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     .as_bytes()
     .to_vec();
     let hash_wire = refineid_sign::commands::PsoHashExternal {
-        hash: refineid_sign::commands::ExternalHashValue::Sha384(*digest.as_bytes()),
+        hash: refineid_sign::commands::ExternalHashValue::Sha384(digest),
     }
     .into_apdu()
     .expect("PSO:HASH encodes")
@@ -387,8 +387,11 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     ];
     let mut sign_card = ScriptedLoginCard::new(sign_steps, Some(Ok(StatusWord::Success)));
     let request =
-        crate::sign::CardSignInput::parse(crate::sign::Mechanism::Ecdsa, digest.as_bytes())
-            .expect("SHA-384 ECDSA digest parses");
+        crate::sign::CardSignInput::parse(crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+            crate::sign::Mechanism::Ecdsa,
+            digest.as_bytes(),
+        ))
+        .expect("SHA-384 ECDSA digest parses");
     let signed = super::super::run_card_sign_with_profile(
         &mut sign_card,
         || Ok(LOGIN_READER_EVENTS),

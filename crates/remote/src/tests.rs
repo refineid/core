@@ -1,12 +1,24 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use refineid_digest::{SHA256_LEN, SHA384_LEN, SHA512_LEN, Sha256};
+use refineid_digest::{Sha256, Sha384, Sha512, UnvalidatedDigest};
 
 use super::{
-    DigestHash, DigestLength, DisplayText, RemoteKeyProfile, RemoteOperationError,
-    RemoteSignatureAlgorithm, SHA224_LEN, SignatureRequest, SignatureScheme,
+    DigestLength, DisplayText, RemoteKeyProfile, RemoteOperationError, RemoteSignatureAlgorithm,
+    RsaPkcs1Digest, RsaPkcs1Hash, Sha2Alg, Sha2Digest, SignaturePayload, SignatureRequest,
+    SignatureScheme, UnnamedDigest,
 };
+
+/// Independent expected SHA-224 digest length in octets (FIPS 180-4 section 1).
+const EXPECTED_SHA224_LEN: usize = 28;
+/// Independent expected SHA-256 digest length in octets (FIPS 180-4 section 1).
+const EXPECTED_SHA256_LEN: usize = 32;
+/// Independent expected SHA-384 digest length in octets (FIPS 180-4 section 1).
+const EXPECTED_SHA384_LEN: usize = 48;
+/// Independent expected SHA-512 digest length in octets (FIPS 180-4 section 1).
+const EXPECTED_SHA512_LEN: usize = 64;
+/// Sentinel least-significant byte value `1` for big-endian 1 fixture.
+const SENTINEL_ONE_BYTE: u8 = 1;
 
 /// Deterministic non-secret test digest input.
 const DIGEST_INPUT: &[u8] = b"refineid-remote vocabulary test input";
@@ -21,11 +33,7 @@ const SYNTHETIC_DIGEST_BYTE: u8 = 0x5a;
 const BIDI_RLO: char = '\u{202E}';
 
 fn valid_request() -> SignatureRequest {
-    SignatureRequest::rsa_pkcs1(
-        DigestHash::Sha256,
-        Sha256::of(DIGEST_INPUT).into_bytes().to_vec(),
-    )
-    .expect("registered combination")
+    SignatureRequest::rsa_pkcs1_sha256(Sha256::of(DIGEST_INPUT)).expect("non-degenerate digest")
 }
 
 #[test]
@@ -68,50 +76,97 @@ fn signature_requests_hold_their_invariants_by_construction() {
     let request = valid_request();
     assert_eq!(
         request.scheme(),
-        SignatureScheme::RsaPkcs1(DigestHash::Sha256)
+        SignatureScheme::RsaPkcs1(RsaPkcs1Hash::Sha256)
     );
-    assert_eq!(request.hash(), Some(DigestHash::Sha256));
+    assert_eq!(request.hash(), Some(Sha2Alg::Sha256));
     assert_eq!(request.digest_length(), DigestLength::Bytes32);
-    assert_eq!(request.digest().len(), request.scheme().digest_len());
+    assert_eq!(request.digest().len(), EXPECTED_SHA256_LEN);
     assert_eq!(
         request.scheme().named_algorithm(),
         Some(RemoteSignatureAlgorithm::RsaPkcs1Sha256)
     );
 
-    let unregistered = SignatureRequest::rsa_pss(DigestHash::Sha384, vec![1_u8; SHA384_LEN]);
-    assert_eq!(unregistered, Err(RemoteOperationError::UnsupportedScheme));
-
-    let unregistered_rsa_224 =
-        SignatureRequest::rsa_pkcs1(DigestHash::Sha224, vec![1_u8; SHA224_LEN]);
+    let rsa384 = SignatureRequest::rsa_pkcs1_sha384(Sha384::of(DIGEST_INPUT)).expect("sha384");
     assert_eq!(
-        unregistered_rsa_224,
-        Err(RemoteOperationError::UnsupportedScheme)
+        rsa384.scheme(),
+        SignatureScheme::RsaPkcs1(RsaPkcs1Hash::Sha384)
     );
+    assert_eq!(rsa384.digest().len(), EXPECTED_SHA384_LEN);
 
-    let truncated = {
-        let mut digest = Sha256::of(DIGEST_INPUT).into_bytes().to_vec();
-        digest.pop();
-        SignatureRequest::rsa_pkcs1(DigestHash::Sha256, digest)
-    };
-    assert!(matches!(
-        truncated,
-        Err(RemoteOperationError::DigestLength { .. })
-    ));
+    let rsa512 = SignatureRequest::rsa_pkcs1_sha512(Sha512::of(DIGEST_INPUT)).expect("sha512");
+    assert_eq!(
+        rsa512.scheme(),
+        SignatureScheme::RsaPkcs1(RsaPkcs1Hash::Sha512)
+    );
+    assert_eq!(rsa512.digest().len(), EXPECTED_SHA512_LEN);
+
+    let pss = SignatureRequest::rsa_pss_sha256(Sha256::of(DIGEST_INPUT)).expect("pss");
+    assert_eq!(pss.scheme(), SignatureScheme::RsaPssSha256);
+    assert_eq!(pss.hash(), Some(Sha2Alg::Sha256));
+    assert_eq!(
+        pss.scheme().named_algorithm(),
+        Some(RemoteSignatureAlgorithm::RsaPssSha256)
+    );
+    assert!(matches!(pss.payload(), SignaturePayload::RsaPssSha256(_)));
+}
+
+#[test]
+fn signature_requests_reject_degenerate_digests_on_every_constructor() {
+    let zero_32 = Sha256::from_bytes([0_u8; EXPECTED_SHA256_LEN]);
+    let ones_48 = Sha384::from_bytes([u8::MAX; EXPECTED_SHA384_LEN]);
+    let mut be_one_64 = [0_u8; EXPECTED_SHA512_LEN];
+    be_one_64[EXPECTED_SHA512_LEN - 1] = SENTINEL_ONE_BYTE;
+    let be_one_512 = Sha512::from_bytes(be_one_64);
+    let zero_unnamed =
+        UnnamedDigest::from_unvalidated(UnvalidatedDigest::new(&[0_u8; EXPECTED_SHA384_LEN]))
+            .expect("48 bytes is a registered width");
+
+    assert_eq!(
+        SignatureRequest::rsa_pkcs1_sha256(zero_32),
+        Err(RemoteOperationError::DegenerateDigest)
+    );
+    assert_eq!(
+        SignatureRequest::rsa_pkcs1_sha384(ones_48),
+        Err(RemoteOperationError::DegenerateDigest)
+    );
+    assert_eq!(
+        SignatureRequest::rsa_pkcs1_sha512(be_one_512),
+        Err(RemoteOperationError::DegenerateDigest)
+    );
+    assert_eq!(
+        SignatureRequest::rsa_pss_sha256(zero_32),
+        Err(RemoteOperationError::DegenerateDigest)
+    );
+    assert_eq!(
+        SignatureRequest::ecdsa_hashed(Sha2Digest::Sha384(ones_48)),
+        Err(RemoteOperationError::DegenerateDigest)
+    );
+    assert_eq!(
+        SignatureRequest::ecdsa_raw(zero_unnamed),
+        Err(RemoteOperationError::DegenerateDigest)
+    );
+    assert_eq!(
+        SignatureRequest::from_payload(SignaturePayload::EcdsaRaw(zero_unnamed)),
+        Err(RemoteOperationError::DegenerateDigest)
+    );
 }
 
 #[test]
 fn raw_ecdsa_request_carries_length_without_naming_hash_or_curve() {
     for (len, expected_length) in [
-        (SHA224_LEN, DigestLength::Bytes28),
-        (SHA256_LEN, DigestLength::Bytes32),
-        (SHA384_LEN, DigestLength::Bytes48),
-        (SHA512_LEN, DigestLength::Bytes64),
+        (EXPECTED_SHA224_LEN, DigestLength::Bytes28),
+        (EXPECTED_SHA256_LEN, DigestLength::Bytes32),
+        (EXPECTED_SHA384_LEN, DigestLength::Bytes48),
+        (EXPECTED_SHA512_LEN, DigestLength::Bytes64),
     ] {
-        let request = SignatureRequest::ecdsa_raw(vec![SYNTHETIC_DIGEST_BYTE; len])
+        let raw = vec![SYNTHETIC_DIGEST_BYTE; len];
+        let unnamed = UnnamedDigest::from_unvalidated(UnvalidatedDigest::new(&raw))
             .expect("registered raw length");
+        let request = SignatureRequest::ecdsa_raw(unnamed).expect("non-degenerate raw digest");
         assert_eq!(request.scheme(), SignatureScheme::EcdsaRaw(expected_length));
         assert_eq!(request.hash(), None);
         assert_eq!(request.digest_length(), expected_length);
+        assert_eq!(request.digest(), raw.as_slice());
         assert_eq!(request.scheme().named_algorithm(), None);
         assert!(
             request
@@ -135,20 +190,21 @@ fn raw_ecdsa_request_carries_length_without_naming_hash_or_curve() {
         );
     }
 
-    assert_eq!(
-        SignatureRequest::ecdsa_raw(vec![SYNTHETIC_DIGEST_BYTE; ODD_DIGEST_LEN]),
-        Err(RemoteOperationError::UnsupportedDigestLength {
-            got: ODD_DIGEST_LEN,
-        })
+    assert!(
+        UnnamedDigest::from_unvalidated(UnvalidatedDigest::new(
+            &[SYNTHETIC_DIGEST_BYTE; ODD_DIGEST_LEN]
+        ))
+        .is_err()
     );
 }
 
 #[test]
 fn hashed_ecdsa_scheme_is_independent_of_curve() {
-    let request =
-        SignatureRequest::ecdsa_hashed(DigestHash::Sha384, vec![SYNTHETIC_DIGEST_BYTE; SHA384_LEN])
-            .expect("registered hashed ECDSA");
-    assert_eq!(request.hash(), Some(DigestHash::Sha384));
+    let request = SignatureRequest::ecdsa_hashed(Sha2Digest::Sha384(Sha384::from_bytes(
+        [SYNTHETIC_DIGEST_BYTE; EXPECTED_SHA384_LEN],
+    )))
+    .expect("non-degenerate hashed ECDSA");
+    assert_eq!(request.hash(), Some(Sha2Alg::Sha384));
     assert_eq!(request.digest_length(), DigestLength::Bytes48);
     assert_eq!(
         request.scheme().named_algorithm(),
@@ -197,4 +253,53 @@ fn display_text_is_bounded_single_line_and_non_blank() {
     );
     let origin = DisplayText::new("Firefox on work-laptop".to_owned()).expect("bounded text");
     assert_eq!(origin.as_str(), "Firefox on work-laptop");
+}
+
+/// Exhaustive compile-time guard pinning the closed remote RSA and ECDSA
+/// signing registries (excluding SHA-224 for RSA-PKCS#1 and SHA-384/512 for
+/// RSA-PSS).
+#[test]
+fn remote_signing_registries_are_closed() {
+    fn rsa_hash_tag(hash: RsaPkcs1Hash) -> &'static str {
+        match hash {
+            RsaPkcs1Hash::Sha256 => "sha256",
+            RsaPkcs1Hash::Sha384 => "sha384",
+            RsaPkcs1Hash::Sha512 => "sha512",
+        }
+    }
+
+    fn rsa_digest_tag(digest: RsaPkcs1Digest) -> &'static str {
+        match digest {
+            RsaPkcs1Digest::Sha256(_) => "sha256",
+            RsaPkcs1Digest::Sha384(_) => "sha384",
+            RsaPkcs1Digest::Sha512(_) => "sha512",
+        }
+    }
+
+    fn scheme_tag(scheme: SignatureScheme) -> &'static str {
+        match scheme {
+            SignatureScheme::RsaPkcs1(_) => "rsa_pkcs1",
+            SignatureScheme::RsaPssSha256 => "rsa_pss_sha256",
+            SignatureScheme::EcdsaHashed(_) => "ecdsa_hashed",
+            SignatureScheme::EcdsaRaw(_) => "ecdsa_raw",
+        }
+    }
+
+    fn payload_tag(payload: SignaturePayload) -> &'static str {
+        match payload {
+            SignaturePayload::RsaPkcs1(_) => "rsa_pkcs1",
+            SignaturePayload::RsaPssSha256(_) => "rsa_pss_sha256",
+            SignaturePayload::EcdsaHashed(_) => "ecdsa_hashed",
+            SignaturePayload::EcdsaRaw(_) => "ecdsa_raw",
+        }
+    }
+
+    let request = valid_request();
+    assert_eq!(rsa_hash_tag(RsaPkcs1Hash::Sha256), "sha256");
+    assert_eq!(
+        rsa_digest_tag(RsaPkcs1Digest::Sha256(Sha256::of(DIGEST_INPUT))),
+        "sha256"
+    );
+    assert_eq!(scheme_tag(request.scheme()), "rsa_pkcs1");
+    assert_eq!(payload_tag(request.payload()), "rsa_pkcs1");
 }

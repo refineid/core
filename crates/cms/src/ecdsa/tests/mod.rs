@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub(super) use super::{
-    EcdsaError, NamedCurve, P256_FIELD_LEN, P384_FIELD_LEN, SEC1_UNCOMPRESSED_TAG,
+    EcdsaDigest, EcdsaError, NamedCurve, P256_FIELD_LEN, P384_FIELD_LEN, SEC1_UNCOMPRESSED_TAG,
     Sec1UncompressedPoint, VerifiedPublicKey, verify_prehashed,
 };
 

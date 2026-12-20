@@ -23,7 +23,7 @@ use crate::ck::{CKR_FUNCTION_NOT_SUPPORTED, CKR_PIN_LEN_RANGE};
 use crate::diag::diag;
 #[cfg(feature = "pin-change")]
 use crate::pin::PinBytes;
-use crate::sign::Mechanism;
+use crate::sign::{Mechanism, UnvalidatedPkcs11Input};
 use crate::slot_kind::SlotKind;
 use crate::state::{ModuleState, Session};
 #[cfg(feature = "pin-change")]
@@ -188,14 +188,15 @@ pub(super) unsafe extern "C" fn c_sign(
         clear_sign(module, session);
         drop(guard);
         let input_len = usize_from_ulong(data_len);
-        let input = if data.is_null() || input_len == 0 {
-            Vec::new()
+        let input: &[u8] = if data.is_null() || input_len == 0 {
+            &[]
         } else {
-            // SAFETY: data points to `data_len` readable bytes per the
-            // caller contract.
-            unsafe { core::slice::from_raw_parts(data, input_len) }.to_vec()
+            // SAFETY: data points to `data_len` readable bytes for the
+            // duration of this synchronous `C_Sign` call per PKCS#11.
+            unsafe { core::slice::from_raw_parts(data, input_len) }
         };
         diag!("C_Sign session={session} data_len={input_len}");
+        let pkcs11_input = UnvalidatedPkcs11Input::for_mechanism(mechanism, input);
         let outcome = match (&kind, remote_key) {
             (
                 SlotKind::Remote {
@@ -204,7 +205,7 @@ pub(super) unsafe extern "C" fn c_sign(
                 Some(key),
             ) => match crate::remote::installed() {
                 Some(source) => {
-                    crate::token::remote_card_sign(source, pair_id, key, context, mechanism, &input)
+                    crate::token::remote_card_sign(source, pair_id, key, context, pkcs11_input)
                 }
                 None => Err(CKR_DEVICE_REMOVED),
             },
@@ -212,8 +213,7 @@ pub(super) unsafe extern "C" fn c_sign(
             (SlotKind::Local { .. }, _) => crate::token::card_sign_with_profile(
                 &kind,
                 &pin_cache,
-                mechanism,
-                &input,
+                pkcs11_input,
                 &session_profile,
             ),
         };

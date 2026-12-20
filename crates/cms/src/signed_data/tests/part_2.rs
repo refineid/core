@@ -123,7 +123,11 @@ fn the_rfc_9500_rsa_key_signs_certificates_and_cms() {
         };
         parsed
             .spki
-            .verify_message_signature(algorithm, KIT_CONTENT, &signature)
+            .verify_message_signature(
+                algorithm,
+                KIT_CONTENT,
+                crate::x509::UnvalidatedSignature::new(&signature),
+            )
             .expect("the message signature verifies");
     }
     // RFC 6931 sec.2.3.10 fixes the salt at the digest length; a
@@ -137,7 +141,7 @@ fn the_rfc_9500_rsa_key_signs_certificates_and_cms() {
             .verify_message_signature(
                 crate::x509::MessageSignatureAlgorithm::RsaPssSha256,
                 KIT_CONTENT,
-                &short_salt
+                crate::x509::UnvalidatedSignature::new(&short_salt),
             )
             .is_err()
     );

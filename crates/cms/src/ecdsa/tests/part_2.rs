@@ -4,11 +4,11 @@
 use p256::elliptic_curve::Curve;
 
 use super::{
-    ASN1_INTEGER_TAG, ASN1_SEQUENCE_TAG, BoxedUint, CAVP_MESSAGE, EcdsaDer, EcdsaError, EcdsaP256,
-    EcdsaP384, Hex, NamedCurve, P256_CAVP_QX, P256_CAVP_QY, P256_CAVP_R, P256_CAVP_S,
-    P256_FIELD_LEN, P384_CAVP_QX, P384_CAVP_QY, P384_CAVP_R, P384_CAVP_S, P384_FIELD_LEN,
-    P384_RAW_SIGNATURE_LEN, RFC6979_P256_X, RFC6979_P384_X, Sec1UncompressedPoint, Signature,
-    components, sec1, verify_prehashed,
+    ASN1_INTEGER_TAG, ASN1_SEQUENCE_TAG, BoxedUint, CAVP_MESSAGE, EcdsaDer, EcdsaDigest,
+    EcdsaError, EcdsaP256, EcdsaP384, Hex, NamedCurve, P256_CAVP_QX, P256_CAVP_QY, P256_CAVP_R,
+    P256_CAVP_S, P256_FIELD_LEN, P384_CAVP_QX, P384_CAVP_QY, P384_CAVP_R, P384_CAVP_S,
+    P384_FIELD_LEN, P384_RAW_SIGNATURE_LEN, RFC6979_P256_X, RFC6979_P384_X, Sec1UncompressedPoint,
+    Signature, components, sec1, verify_prehashed,
 };
 
 #[test]
@@ -43,7 +43,7 @@ fn both_high_s_and_low_s_signatures_verify() {
                 NamedCurve::P256,
                 &p256_pubkey,
                 &der_sig,
-                p256_digest.as_bytes()
+                EcdsaDigest::Sha256(p256_digest),
             ),
             Ok(())
         );
@@ -73,7 +73,7 @@ fn both_high_s_and_low_s_signatures_verify() {
                 NamedCurve::P384,
                 &p384_pubkey,
                 &der_sig,
-                p384_digest.as_bytes()
+                EcdsaDigest::Sha384(p384_digest),
             ),
             Ok(())
         );
@@ -144,7 +144,7 @@ fn cross_hash_and_error_classifications_hold() {
             NamedCurve::P256,
             p256_key.public_point(),
             &p256_sha512_sig,
-            sha512_digest.as_bytes()
+            EcdsaDigest::Sha512(sha512_digest),
         ),
         Ok(())
     );
@@ -195,7 +195,7 @@ fn cross_hash_and_error_classifications_hold() {
         ]
         .concat()
     );
-    let sig_sha512 = Signature::<EcdsaP384>::new(raw_p384_sha512);
+    let sig_sha512 = Signature::<EcdsaP384>::new(raw_p384_sha512.clone());
     assert_eq!(
         p384_key
             .public_point()
@@ -203,7 +203,45 @@ fn cross_hash_and_error_classifications_hold() {
         Ok(())
     );
 
-    // Empty-digest guard in `sign_raw_digest` and `verify_prehashed`.
+    // Unnamed prehash verification covers all five widths without inferring a hash algorithm.
+    let sha384_digest = refineid_digest::Sha384::of(CAVP_MESSAGE);
+    let raw_p384_sha384 =
+        p384_key.sign_raw(crate::signed_data::HashAlgorithm::Sha384, CAVP_MESSAGE);
+    for (digest_bytes, raw_sig) in [
+        (
+            sha1_digest.as_bytes().as_slice(),
+            p384_key.sign_raw_digest(
+                crate::signed_data::HashAlgorithm::Sha384,
+                sha1_digest.as_bytes(),
+            ),
+        ),
+        (
+            sha224_digest.as_bytes().as_slice(),
+            p384_key.sign_raw_digest(
+                crate::signed_data::HashAlgorithm::Sha384,
+                sha224_digest.as_bytes(),
+            ),
+        ),
+        (
+            sha256_digest.as_bytes().as_slice(),
+            p384_key.sign_raw(crate::signed_data::HashAlgorithm::Sha256, CAVP_MESSAGE),
+        ),
+        (sha384_digest.as_bytes().as_slice(), raw_p384_sha384),
+        (sha512_digest.as_bytes().as_slice(), raw_p384_sha512),
+    ] {
+        let prehash = refineid_digest::EcdsaVerifyPrehash::from_unvalidated(
+            refineid_digest::UnvalidatedDigest::new(digest_bytes),
+        )
+        .expect("RFC 6979 digest is non-empty");
+        assert_eq!(
+            p384_key
+                .public_point()
+                .verify_p384_prehash_raw(Signature::<EcdsaP384>::new(raw_sig), prehash),
+            Ok(())
+        );
+    }
+
+    // Empty-digest guard in `sign_raw_digest` signs integer 0, matching a zero-filled 32-byte digest.
     let empty_digest_raw = p256_key.sign_raw_digest(crate::signed_data::HashAlgorithm::Sha256, &[]);
     let empty_digest_der =
         Signature::<EcdsaDer>::from_raw_concatenation(&empty_digest_raw).expect("der");
@@ -212,7 +250,7 @@ fn cross_hash_and_error_classifications_hold() {
             NamedCurve::P256,
             p256_key.public_point(),
             &empty_digest_der,
-            &[]
+            EcdsaDigest::Sha256(refineid_digest::Sha256::from_bytes([0_u8; P256_FIELD_LEN])),
         ),
         Ok(())
     );
@@ -243,7 +281,7 @@ fn cross_hash_and_error_classifications_hold() {
             NamedCurve::P256,
             p256_key.public_point(),
             &zero_der,
-            sha256_digest.as_bytes()
+            EcdsaDigest::Sha256(sha256_digest),
         ),
         Err(EcdsaError::BadSignature)
     );
@@ -272,7 +310,7 @@ fn cross_hash_and_error_classifications_hold() {
                 NamedCurve::P256,
                 p256_key.public_point(),
                 &out_of_range_der,
-                sha256_digest.as_bytes()
+                EcdsaDigest::Sha256(sha256_digest),
             ),
             Err(EcdsaError::SigOutOfRange)
         );

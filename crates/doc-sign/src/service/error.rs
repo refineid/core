@@ -104,6 +104,9 @@ pub enum SignErrorKind {
     PackageInBatch,
     /// The phone path was given no document to sign.
     NoDocuments,
+    /// The signing input was rejected as a degenerate digest sentinel
+    /// before any device was asked to sign.
+    InvalidSigningInput,
     /// A release build was asked for a level below `B-LTA`; refused
     /// before the card or the phone is asked to sign.
     BelowArchivalLevel {
@@ -161,6 +164,9 @@ impl fmt::Display for SignErrorKind {
             ),
             Self::PackageInBatch => f.write_str("a package is signed on its own, not in a batch"),
             Self::NoDocuments => f.write_str("no document to sign"),
+            Self::InvalidSigningInput => {
+                f.write_str("signing input was rejected as a degenerate digest")
+            }
             Self::BelowArchivalLevel { format, requested } => write!(
                 f,
                 "a release build signs only at {}, not {} {requested}",

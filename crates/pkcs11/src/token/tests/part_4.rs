@@ -26,8 +26,10 @@ fn each_sha2_length_carries_its_ecdsa_raw_length_without_inferring_a_hash() {
         let digest: Vec<u8> = (1..=len).map(|byte| byte as u8).collect();
         let request = super::super::remote_signature_request(
             super::super::RemoteKey::EcdsaP384,
-            crate::sign::Mechanism::Ecdsa,
-            &digest,
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                &digest,
+            ),
         )
         .expect("a SHA-2 length");
         assert_eq!(
@@ -41,16 +43,32 @@ fn each_sha2_length_carries_its_ecdsa_raw_length_without_inferring_a_hash() {
     assert_eq!(
         super::super::remote_signature_request(
             super::super::RemoteKey::EcdsaP384,
-            crate::sign::Mechanism::Ecdsa,
-            &odd,
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(crate::sign::Mechanism::Ecdsa, &odd,),
         ),
         Err(crate::ck::CKR_DATA_LEN_RANGE)
     );
     assert_eq!(
         super::super::remote_signature_request(
             super::super::RemoteKey::EcdsaP384,
-            crate::sign::Mechanism::Ecdsa,
-            &[0_u8; SHA384_LEN],
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                &[0_u8; SHA384_LEN],
+            ),
+        ),
+        Err(crate::ck::CKR_DATA_INVALID)
+    );
+    // 64-byte digest whose leftmost 48 bytes truncate to 0 must be refused
+    // identically to local P-384 signing, before contacting the remote source.
+    const NON_SENTINEL_TAIL: u8 = 2;
+    let mut truncated_zero = [0_u8; SHA512_LEN];
+    truncated_zero[SHA384_LEN] = NON_SENTINEL_TAIL;
+    assert_eq!(
+        super::super::remote_signature_request(
+            super::super::RemoteKey::EcdsaP384,
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                &truncated_zero,
+            ),
         ),
         Err(crate::ck::CKR_DATA_INVALID)
     );
@@ -58,32 +76,47 @@ fn each_sha2_length_carries_its_ecdsa_raw_length_without_inferring_a_hash() {
 
 #[test]
 fn each_digest_info_hash_carries_its_rsa_pkcs1_hash() {
-    for (info, hash) in [
+    /// Independent SHA-256 digest width in bytes (FIPS 180-4 section 1).
+    const EXPECTED_SHA256_LEN: usize = 32;
+    /// Independent SHA-384 digest width in bytes (FIPS 180-4 section 1).
+    const EXPECTED_SHA384_LEN: usize = 48;
+    /// Independent SHA-512 digest width in bytes (FIPS 180-4 section 1).
+    const EXPECTED_SHA512_LEN: usize = 64;
+
+    for (info, expected_rsa_hash, expected_sha2_alg, expected_len) in [
         (
             crate::sign::tests::digest_info_sha256_with_null(),
-            refineid_remote::DigestHash::Sha256,
+            refineid_remote::RsaPkcs1Hash::Sha256,
+            refineid_remote::Sha2Alg::Sha256,
+            EXPECTED_SHA256_LEN,
         ),
         (
             crate::sign::tests::digest_info_sha384_with_null(),
-            refineid_remote::DigestHash::Sha384,
+            refineid_remote::RsaPkcs1Hash::Sha384,
+            refineid_remote::Sha2Alg::Sha384,
+            EXPECTED_SHA384_LEN,
         ),
         (
             crate::sign::tests::digest_info_sha512_with_null(),
-            refineid_remote::DigestHash::Sha512,
+            refineid_remote::RsaPkcs1Hash::Sha512,
+            refineid_remote::Sha2Alg::Sha512,
+            EXPECTED_SHA512_LEN,
         ),
     ] {
         let request = super::super::remote_signature_request(
             super::super::RemoteKey::Rsa3072,
-            crate::sign::Mechanism::RsaPkcs,
-            &info,
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::RsaPkcs,
+                &info,
+            ),
         )
         .expect("a SHA-2 DigestInfo");
         assert_eq!(
             request.scheme(),
-            refineid_remote::SignatureScheme::RsaPkcs1(hash)
+            refineid_remote::SignatureScheme::RsaPkcs1(expected_rsa_hash)
         );
-        assert_eq!(request.hash(), Some(hash));
-        assert_eq!(request.digest().len(), hash.digest_len());
+        assert_eq!(request.hash(), Some(expected_sha2_alg));
+        assert_eq!(request.digest().len(), expected_len);
     }
 }
 
@@ -94,16 +127,20 @@ fn a_mechanism_that_does_not_fit_the_key_is_refused() {
     assert_eq!(
         super::super::remote_signature_request(
             super::super::RemoteKey::EcdsaP384,
-            crate::sign::Mechanism::RsaPkcs,
-            &crate::sign::tests::digest_info_sha256_with_null(),
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::RsaPkcs,
+                &crate::sign::tests::digest_info_sha256_with_null(),
+            ),
         ),
         Err(crate::ck::CKR_MECHANISM_INVALID)
     );
     assert_eq!(
         super::super::remote_signature_request(
             super::super::RemoteKey::Rsa3072,
-            crate::sign::Mechanism::Ecdsa,
-            &sha384_digest(),
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                &sha384_digest(),
+            ),
         ),
         Err(crate::ck::CKR_MECHANISM_INVALID)
     );
@@ -120,8 +157,10 @@ fn a_signature_of_the_wrong_length_is_refused() {
         &pair_id(),
         super::super::RemoteKey::EcdsaP384,
         &context(),
-        crate::sign::Mechanism::Ecdsa,
-        &sha384_digest(),
+        crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+            crate::sign::Mechanism::Ecdsa,
+            &sha384_digest(),
+        ),
     );
     assert_eq!(res, Err(crate::ck::CKR_DEVICE_ERROR));
 }
@@ -135,8 +174,10 @@ fn the_sources_errors_reach_the_caller_as_the_table_says() {
             &pair_id(),
             super::super::RemoteKey::EcdsaP384,
             &context(),
-            crate::sign::Mechanism::Ecdsa,
-            &sha384_digest(),
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                &sha384_digest(),
+            ),
         );
         assert_eq!(res, Err(error.ck_rv()), "{error}");
     }
@@ -155,10 +196,27 @@ fn a_bad_digest_is_refused_before_the_phone_is_asked() {
         &pair_id(),
         super::super::RemoteKey::EcdsaP384,
         &context(),
-        crate::sign::Mechanism::Ecdsa,
-        &[],
+        crate::sign::UnvalidatedPkcs11Input::for_mechanism(crate::sign::Mechanism::Ecdsa, &[]),
     );
     assert_eq!(res, Err(crate::ck::CKR_DATA_LEN_RANGE));
+    assert!(source.seen().is_none());
+
+    const SHA384_LEN: usize = 48;
+    const SHA512_LEN: usize = 64;
+    const NON_SENTINEL_TAIL: u8 = 2;
+    let mut truncated_zero = [0_u8; SHA512_LEN];
+    truncated_zero[SHA384_LEN] = NON_SENTINEL_TAIL;
+    let truncated_res = super::super::remote_card_sign(
+        &source,
+        &pair_id(),
+        super::super::RemoteKey::EcdsaP384,
+        &context(),
+        crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+            crate::sign::Mechanism::Ecdsa,
+            &truncated_zero,
+        ),
+    );
+    assert_eq!(truncated_res, Err(crate::ck::CKR_DATA_INVALID));
     assert!(source.seen().is_none());
 }
 

@@ -145,6 +145,9 @@ pub enum SignError<E> {
     /// The card returned a structurally degenerate signature (all-zero
     /// RSA signature or zero ECDSA `r`/`s` component).
     MalformedSignature,
+    /// The supplied digest equals a degenerate sentinel (all-zero, all-ones,
+    /// big-endian 1, or little-endian 1); refused before transmitting any APDU.
+    DegenerateDigest,
 }
 
 impl<E: core::fmt::Display> core::fmt::Display for SignError<E> {
@@ -165,6 +168,9 @@ impl<E: core::fmt::Display> core::fmt::Display for SignError<E> {
             }
             Self::MalformedSignature => {
                 f.write_str("sign: card returned a degenerate zero signature")
+            }
+            Self::DegenerateDigest => {
+                f.write_str("sign: digest equals a degenerate sentinel value")
             }
         }
     }

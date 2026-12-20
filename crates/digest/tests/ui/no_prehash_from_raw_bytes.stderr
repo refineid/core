@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+ --> tests/ui/no_prehash_from_raw_bytes.rs:4:24
+  |
+3 | fn misuse(raw: &[u8; SHA384_LEN]) -> EcdsaPrehash<'_> {
+  |                                      ---------------- this return type influences the call expression's return type
+4 |     EcdsaPrehash::from(raw.as_slice())
+  |     ------------------ ^^^^^^^^^^^^^^ expected `EcdsaPrehash<'_>`, found `&[u8]`
+  |     |
+  |     arguments to this function are incorrect
+  |
+note: associated function defined here
+ --> $RUST/core/src/convert/mod.rs
+  |
+  |     fn from(value: T) -> Self;
+  |        ^^^^

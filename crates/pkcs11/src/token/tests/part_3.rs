@@ -376,8 +376,10 @@ fn a_local_reader_naming_itself_a_pairing_never_takes_the_remote_path() {
     let res = super::super::card_sign(
         &impersonating_local_kind(),
         &pin_cache,
-        crate::sign::Mechanism::Ecdsa,
-        digest.as_bytes(),
+        crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+            crate::sign::Mechanism::Ecdsa,
+            digest.as_bytes(),
+        ),
     );
     assert_eq!(res, Err(crate::ck::CKR_DEVICE_ERROR));
 }
@@ -413,8 +415,10 @@ fn an_ecdsa_digest_carries_its_length_without_naming_a_hash_or_key() {
         &pair_id(),
         super::super::RemoteKey::EcdsaP384,
         &context(),
-        crate::sign::Mechanism::Ecdsa,
-        &sha384_digest(),
+        crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+            crate::sign::Mechanism::Ecdsa,
+            &sha384_digest(),
+        ),
     );
     assert_eq!(res, Ok(signature));
     let (request, shown) = source.seen().expect("the source was asked");

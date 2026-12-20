@@ -1,0 +1,11 @@
+error[E0599]: no variant, associated function, or constant named `EcdsaSha224` found for enum `VerifiableDigest` in the current scope
+ --> tests/ui/no_sha224_in_named_verifiable_digest.rs:5:23
+  |
+5 |     VerifiableDigest::EcdsaSha224(digest)
+  |                       ^^^^^^^^^^^ variant, associated function, or constant not found in `VerifiableDigest`
+  |
+help: there is a variant with a similar name
+  |
+5 -     VerifiableDigest::EcdsaSha224(digest)
+5 +     VerifiableDigest::EcdsaSha256(digest)
+  |

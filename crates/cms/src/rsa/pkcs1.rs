@@ -3,12 +3,9 @@
 
 //! RSASSA-PKCS1-v1_5 signature verification (RFC 8017 §8.2).
 
-use sha2::{Digest as _, Sha256, Sha384, Sha512};
-
 use super::key::{RsaPublicKey, RsaVerifyError};
-use super::pss::SHA256_OUTPUT_BYTES;
 use crate::container::{RsaPkcs1Sha256, RsaPkcs1Sha384, RsaPkcs1Sha512, Signature};
-use refineid_digest::{SHA384_LEN, SHA512_LEN};
+use refineid_digest::{Sha256, Sha384, Sha512};
 
 /// `DigestInfo` prefix (RFC 8017 §9.2 note 1) followed by the
 /// hash itself.
@@ -74,15 +71,7 @@ pub(crate) fn verify_pkcs1v15_sha384(
     message: &[u8],
     signature: &Signature<RsaPkcs1Sha384>,
 ) -> Result<(), RsaVerifyError> {
-    let mut hasher = Sha384::new();
-    hasher.update(message);
-    let digest = hasher.finalize();
-    verify_pkcs1v15(
-        key,
-        SHA384_DIGEST_INFO,
-        digest.as_ref(),
-        signature.as_bytes(),
-    )
+    key.verify_pkcs1v15_sha384_digest(Sha384::of(message), signature)
 }
 
 /// Verify a PKCS#1 v1.5 signature over `SHA-512(message)`.
@@ -94,25 +83,49 @@ pub(crate) fn verify_pkcs1v15_sha512(
     message: &[u8],
     signature: &Signature<RsaPkcs1Sha512>,
 ) -> Result<(), RsaVerifyError> {
-    let mut hasher = Sha512::new();
-    hasher.update(message);
-    let digest = hasher.finalize();
-    verify_pkcs1v15(
-        key,
-        SHA512_DIGEST_INFO,
-        digest.as_ref(),
-        signature.as_bytes(),
-    )
+    key.verify_pkcs1v15_sha512_digest(Sha512::of(message), signature)
+}
+
+/// Typed RSASSA-PKCS1-v1_5 digest pairing each SHA-2 digest directly with
+/// its RFC 8017 section 9.2 `DigestInfo` prefix so the internal verifier
+/// cannot receive an unrelated prefix and digest slice.
+#[derive(Debug, Clone, Copy)]
+enum Pkcs1Digest {
+    Sha256(Sha256),
+    Sha384(Sha384),
+    Sha512(Sha512),
+}
+
+impl Pkcs1Digest {
+    /// Expected DER `DigestInfo` prefix preceding the digest octets.
+    const fn digest_info_prefix(self) -> &'static [u8] {
+        match self {
+            Self::Sha256(_) => SHA256_DIGEST_INFO,
+            Self::Sha384(_) => SHA384_DIGEST_INFO,
+            Self::Sha512(_) => SHA512_DIGEST_INFO,
+        }
+    }
+
+    /// Borrow the digest octets at the final encoding comparison.
+    const fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Sha256(digest) => digest.as_bytes(),
+            Self::Sha384(digest) => digest.as_bytes(),
+            Self::Sha512(digest) => digest.as_bytes(),
+        }
+    }
 }
 
 /// PKCS#1 v1.5 verifier core. Computes `s^e mod n`, strips
-/// padding, and matches the `DigestInfo` prefix + `digest`.
+/// padding, and matches the `DigestInfo` prefix derived from
+/// `digest` followed by `digest` itself.
 fn verify_pkcs1v15(
     key: &RsaPublicKey,
-    digest_info_prefix: &[u8],
-    digest: &[u8],
+    digest: Pkcs1Digest,
     signature: &[u8],
 ) -> Result<(), RsaVerifyError> {
+    let digest_info_prefix = digest.digest_info_prefix();
+    let digest_bytes = digest.as_bytes();
     let em = key.raw_recover(signature)?;
 
     // PKCS#1 v1.5 EMSA shape (RFC 8017 sec. 9.2): the leading
@@ -121,7 +134,7 @@ fn verify_pkcs1v15(
     // T = DigestInfo || H(M).
     let min_em_len = digest_info_prefix
         .len()
-        .checked_add(digest.len())
+        .checked_add(digest_bytes.len())
         .and_then(|n| n.checked_add(EMSA_PKCS1_V15_MIN_OVERHEAD_BYTES))
         .ok_or(RsaVerifyError::BadPadding)?;
     if em.len() < min_em_len
@@ -146,7 +159,7 @@ fn verify_pkcs1v15(
 
     let expected_payload_len = digest_info_prefix
         .len()
-        .checked_add(digest.len())
+        .checked_add(digest_bytes.len())
         .ok_or(RsaVerifyError::BadDigestInfo)?;
     if payload.len() != expected_payload_len {
         return Err(RsaVerifyError::BadDigestInfo);
@@ -155,7 +168,7 @@ fn verify_pkcs1v15(
     if prefix != digest_info_prefix {
         return Err(RsaVerifyError::BadDigestInfo);
     }
-    if embedded != digest {
+    if embedded != digest_bytes {
         return Err(RsaVerifyError::BadDigest);
     }
     Ok(())
@@ -173,15 +186,7 @@ impl RsaPublicKey {
         message: &[u8],
         signature: &Signature<RsaPkcs1Sha256>,
     ) -> Result<(), RsaVerifyError> {
-        let mut hasher = Sha256::new();
-        hasher.update(message.as_ref());
-        let digest = hasher.finalize();
-        verify_pkcs1v15(
-            self,
-            SHA256_DIGEST_INFO,
-            digest.as_ref(),
-            signature.as_bytes(),
-        )
+        self.verify_pkcs1v15_sha256_digest(Sha256::of(message), signature)
     }
 
     /// Verify PKCS#1 v1.5 against an already-computed SHA-256 digest.
@@ -191,10 +196,10 @@ impl RsaPublicKey {
     /// length, or an embedded digest that does not match.
     pub fn verify_pkcs1v15_sha256_digest(
         &self,
-        digest: &[u8; SHA256_OUTPUT_BYTES],
+        digest: Sha256,
         signature: &Signature<RsaPkcs1Sha256>,
     ) -> Result<(), RsaVerifyError> {
-        verify_pkcs1v15(self, SHA256_DIGEST_INFO, digest, signature.as_bytes())
+        verify_pkcs1v15(self, Pkcs1Digest::Sha256(digest), signature.as_bytes())
     }
 
     /// Verify PKCS#1 v1.5 against an already-computed SHA-384 digest.
@@ -204,10 +209,10 @@ impl RsaPublicKey {
     /// length, or an embedded digest that does not match.
     pub fn verify_pkcs1v15_sha384_digest(
         &self,
-        digest: &[u8; SHA384_LEN],
+        digest: Sha384,
         signature: &Signature<RsaPkcs1Sha384>,
     ) -> Result<(), RsaVerifyError> {
-        verify_pkcs1v15(self, SHA384_DIGEST_INFO, digest, signature.as_bytes())
+        verify_pkcs1v15(self, Pkcs1Digest::Sha384(digest), signature.as_bytes())
     }
 
     /// Verify PKCS#1 v1.5 against an already-computed SHA-512 digest.
@@ -217,10 +222,10 @@ impl RsaPublicKey {
     /// length, or an embedded digest that does not match.
     pub fn verify_pkcs1v15_sha512_digest(
         &self,
-        digest: &[u8; SHA512_LEN],
+        digest: Sha512,
         signature: &Signature<RsaPkcs1Sha512>,
     ) -> Result<(), RsaVerifyError> {
-        verify_pkcs1v15(self, SHA512_DIGEST_INFO, digest, signature.as_bytes())
+        verify_pkcs1v15(self, Pkcs1Digest::Sha512(digest), signature.as_bytes())
     }
 
     /// Verify a PKCS#1 v1.5 signature over `SHA-384(message)`.

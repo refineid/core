@@ -4,9 +4,11 @@
 //! Signing flow for documents signed through the paired phone's card.
 
 use refineid_cms::x509::{
-    EcCurve, MessageSignatureAlgorithm, OwnedCert, PublicKeyAlgorithm, extract_key_usage,
+    EcCurve, MessageSignatureAlgorithm, OwnedCert, PublicKeyAlgorithm, UnvalidatedSignature,
+    extract_key_usage,
 };
-use refineid_remote::{DigestHash, RemoteKeyProfile, SignatureRequest, SignatureScheme};
+use refineid_digest::{Sha2Digest, Sha384};
+use refineid_remote::{RemoteKeyProfile, SignatureRequest};
 
 use crate::cades::SignatureAlgorithm;
 use crate::digest::Sha256;
@@ -75,30 +77,33 @@ impl PhoneSignatureCertificate {
     }
 }
 
-/// The signature scheme the card computes for a format's signature
-/// algorithm, and the verifier that checks the card's answer in the
-/// RAPP section 9.2 wire format.
-const fn phone_scheme(
+/// Build the typed [`SignatureRequest`] for `to_be_signed` under a format's
+/// signature algorithm, together with the verifier that checks the card's
+/// answer in the RAPP section 9.2 wire format.
+fn phone_request_and_verifier(
     algorithm: SignatureAlgorithm,
-) -> (SignatureScheme, MessageSignatureAlgorithm) {
-    match algorithm {
+    to_be_signed: &[u8],
+) -> Result<(SignatureRequest, MessageSignatureAlgorithm), SignErrorKind> {
+    let (request, verifier) = match algorithm {
         SignatureAlgorithm::RsaPkcs1Sha256 => (
-            SignatureScheme::RsaPkcs1(DigestHash::Sha256),
+            SignatureRequest::rsa_pkcs1_sha256(Sha256::of(to_be_signed)),
             MessageSignatureAlgorithm::RsaPkcs1Sha256,
         ),
         SignatureAlgorithm::RsaPkcs1Sha384 => (
-            SignatureScheme::RsaPkcs1(DigestHash::Sha384),
+            SignatureRequest::rsa_pkcs1_sha384(Sha384::of(to_be_signed)),
             MessageSignatureAlgorithm::RsaPkcs1Sha384,
         ),
         SignatureAlgorithm::EcdsaSha256 => (
-            SignatureScheme::EcdsaHashed(DigestHash::Sha256),
+            SignatureRequest::ecdsa_hashed(Sha2Digest::Sha256(Sha256::of(to_be_signed))),
             MessageSignatureAlgorithm::EcdsaSha256Raw,
         ),
         SignatureAlgorithm::EcdsaSha384 => (
-            SignatureScheme::EcdsaHashed(DigestHash::Sha384),
+            SignatureRequest::ecdsa_hashed(Sha2Digest::Sha384(Sha384::of(to_be_signed))),
             MessageSignatureAlgorithm::EcdsaSha384Raw,
         ),
-    }
+    };
+    let request = request.map_err(|_degenerate| SignErrorKind::InvalidSigningInput)?;
+    Ok((request, verifier))
 }
 
 /// One document planned around the phone's certificate, before the
@@ -216,16 +221,20 @@ pub(super) fn prepare_document(
     )
     .map_err(SignErrorKind::Document)?;
     let (name, contained_files) = phone_names(&plan, &options)?;
-    let (scheme, verifier) = phone_scheme(parameters.signature_algorithm);
-    if !scheme.supports_key_profile(certificate.key_profile) {
+    debug_assert_eq!(
+        parameters.signature_algorithm.digest_algorithm(),
+        parameters.digest_algorithm
+    );
+    let (request, verifier) =
+        phone_request_and_verifier(parameters.signature_algorithm, plan.to_be_signed())?;
+    if !request
+        .scheme()
+        .supports_key_profile(certificate.key_profile)
+    {
         return Err(SignErrorKind::PhoneCertificate(
             PhoneCertificateError::UnsupportedKey,
         ));
     }
-    let digest = parameters.digest_algorithm.digest(plan.to_be_signed());
-    let request = SignatureRequest::new(scheme, digest).map_err(|_incompatible| {
-        SignErrorKind::PhoneCertificate(PhoneCertificateError::UnsupportedKey)
-    })?;
     Ok(PreparedDocument {
         options,
         input_len,
@@ -333,7 +342,7 @@ fn verify_returned(
                 &view,
                 document.verifier,
                 document.plan.to_be_signed(),
-                &signature,
+                UnvalidatedSignature::new(&signature),
             )
             .map(|()| signature)
             .map_err(|detail| SignErrorKind::PhoneSignatureInvalid {

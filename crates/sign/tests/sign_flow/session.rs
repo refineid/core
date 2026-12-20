@@ -5,7 +5,7 @@
 
 use refineid_apdu::{PinRetries, StatusWord};
 use refineid_auth::{PinReferenceScheme, VerifyOutcome};
-use refineid_digest::Sha256;
+use refineid_digest::{Sha256, Sha384};
 use refineid_sign::commands::{ExternalHashValue, SHA256_LEN, SHA384_LEN, SignatureAlgRef};
 use refineid_sign::{
     ECDSA_P384_SIG_BYTES, KeyRef, QualifiedSignSession, QualifiedUnlockError, SignScheme,
@@ -27,7 +27,10 @@ fn qualified_sign_session_drives_citizen_organizational_cancel_and_refuses_eston
     let mut org_steps = organizational_unlock_steps(SignatureAlgRef::SHA256_ECDSA);
     org_steps.push((
         Path::Plain,
-        pso_cds_inline_wire(ExternalHashValue::Sha256(digest), EXPECTED_P256_LE),
+        pso_cds_inline_wire(
+            ExternalHashValue::Sha256(Sha256::from_bytes(digest)),
+            EXPECTED_P256_LE,
+        ),
         success(signature.clone()),
     ));
     let org_transport = Scripted::with_paths(org_steps);
@@ -66,7 +69,7 @@ fn qualified_sign_session_drives_citizen_organizational_cancel_and_refuses_eston
         ),
         (
             Path::Plain,
-            pso_hash_wire(ExternalHashValue::Sha256(digest)),
+            pso_hash_wire(ExternalHashValue::Sha256(Sha256::from_bytes(digest))),
             success(vec![]),
         ),
         (
@@ -154,7 +157,9 @@ fn qualified_sign_session_drives_citizen_organizational_cancel_and_refuses_eston
         ),
         (
             Path::Plain,
-            pso_hash_wire(ExternalHashValue::Sha384(estonian_digest)),
+            pso_hash_wire(ExternalHashValue::Sha384(Sha384::from_bytes(
+                estonian_digest,
+            ))),
             success(vec![]),
         ),
         (
@@ -166,8 +171,8 @@ fn qualified_sign_session_drives_citizen_organizational_cancel_and_refuses_eston
     let estonian_session =
         QualifiedSignSession::open(estonian_transport, SignScheme::Estonian, pin2())
             .expect("Estonian changed PIN 2 opens qualified session");
-    let (estonian_transport, estonian_sig) =
-        estonian_session.sign_once(|key| key.sign_prehashed_sha384_ecdsa(estonian_digest));
+    let (estonian_transport, estonian_sig) = estonian_session
+        .sign_once(|key| key.sign_prehashed_sha384_ecdsa(Sha384::from_bytes(estonian_digest)));
     assert_eq!(
         estonian_sig
             .expect("split Estonian qualified sign succeeds")

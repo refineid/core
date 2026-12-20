@@ -20,7 +20,7 @@ mod verify;
 
 pub(crate) use point::extract_ec_pubkey;
 pub use point::{EcdsaError, Sec1ParseError, Sec1UncompressedPoint};
-pub(crate) use verify::verify_prehashed;
+pub(crate) use verify::{EcdsaDigest, verify_prehashed};
 
 #[cfg(any(test, feature = "testkit"))]
 use point::{NamedCurve, P256_FIELD_LEN, P384_FIELD_LEN};

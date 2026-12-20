@@ -71,7 +71,7 @@ fn rsa_refusal(
     match spki.verify_message_signature(
         MessageSignatureAlgorithm::RsaPkcs1Sha256,
         signing_input,
-        signature,
+        refineid_cms::x509::UnvalidatedSignature::new(signature),
     ) {
         Ok(()) => None,
         Err(VerifyError::BadIssuerKey) => {
@@ -100,7 +100,7 @@ fn ec_refusal(
     match spki.verify_message_signature(
         MessageSignatureAlgorithm::EcdsaSha256Raw,
         signing_input,
-        signature,
+        refineid_cms::x509::UnvalidatedSignature::new(signature),
     ) {
         Ok(()) => None,
         Err(VerifyError::BadIssuerKey | VerifyError::Ecdsa(EcdsaError::BadPublicKey)) => {

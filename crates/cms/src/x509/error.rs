@@ -117,6 +117,42 @@ impl<'a> SignatureOctets<'a> {
     }
 }
 
+/// External unvalidated signature octets entering host-side cryptographic
+/// verification (such as an RSA signature block or fixed-width `r || s`
+/// ECDSA output from a card, phone, XMLDSig, or JWS).
+///
+/// Distinct from [`SignatureOctets`], which proves the octets came from a
+/// DER BIT STRING with zero unused bits, and from
+/// [`crate::container::Signature`], which carries an algorithm marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnvalidatedSignature<'a>(&'a [u8]);
+
+impl<'a> UnvalidatedSignature<'a> {
+    /// Wrap unvalidated signature octets at an external verification boundary.
+    #[must_use]
+    pub const fn new(bytes: &'a [u8]) -> Self {
+        Self(bytes)
+    }
+
+    /// Borrow the unvalidated signature octets.
+    #[must_use]
+    pub const fn as_bytes(self) -> &'a [u8] {
+        self.0
+    }
+
+    /// Length of the signature in octets.
+    #[must_use]
+    pub const fn len(self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the signature octets are empty.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// A certificate's `serialNumber`, the value octets of its INTEGER
 /// (RFC 5280 sec.4.1.2.2): no tag, no length, the leading sign octet
 /// kept as encoded, so OCSP and CRL comparisons see what the issuer

@@ -314,7 +314,11 @@ impl XadesSignature {
         let verifies = signer
             .view()
             .spki
-            .verify_message_signature(algorithm, &self.signed_info, &self.signature_value)
+            .verify_message_signature(
+                algorithm,
+                &self.signed_info,
+                refineid_cms::x509::UnvalidatedSignature::new(&self.signature_value),
+            )
             .is_ok();
         let bound = match &self.binding {
             SignerBinding::Digest(digest) => digest.matches(signer.as_der()),

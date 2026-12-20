@@ -16,7 +16,7 @@ use crate::ck::{
     CKR_DEVICE_ERROR, CKR_PIN_INCORRECT, CKR_PIN_LOCKED, CKR_USER_NOT_LOGGED_IN, CkRv,
 };
 use crate::pin_cache::PinSafetyCache;
-use crate::sign::{CardSignInput, Mechanism, sign_with_card};
+use crate::sign::{CardSignInput, UnvalidatedPkcs11Input, sign_with_card};
 use crate::slot_kind::SlotKind;
 
 use super::card_session::{
@@ -56,27 +56,19 @@ use super::card_session::{
 pub(super) fn card_sign(
     kind: &SlotKind,
     pin_cache: &Arc<Mutex<PinSafetyCache>>,
-    mechanism: Mechanism,
-    input: &[u8],
+    input: UnvalidatedPkcs11Input<'_>,
 ) -> Result<Vec<u8>, CkRv> {
-    card_sign_with_profile(
-        kind,
-        pin_cache,
-        mechanism,
-        input,
-        &CardSessionProfile::Fineid,
-    )
+    card_sign_with_profile(kind, pin_cache, input, &CardSessionProfile::Fineid)
 }
 
 /// Run a signature under `profile`.
 pub(crate) fn card_sign_with_profile(
     kind: &SlotKind,
     pin_cache: &Arc<Mutex<PinSafetyCache>>,
-    mechanism: Mechanism,
-    input: &[u8],
+    input: UnvalidatedPkcs11Input<'_>,
     profile: &CardSessionProfile,
 ) -> Result<Vec<u8>, CkRv> {
-    let request = CardSignInput::parse(mechanism, input)?;
+    let request = CardSignInput::parse(input)?;
     let backend = PcscBackend;
     // A remote slot has no local reader; its signatures go through
     // `remote_card_sign`.

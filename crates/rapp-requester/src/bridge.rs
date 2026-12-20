@@ -12,8 +12,8 @@
 use refineid_cms::x509::{EcCurve, OwnedCert, PublicKeyAlgorithm};
 use refineid_rapp::{CardKeyProfile, CardOperation, SignatureAlgorithm};
 use refineid_remote::{
-    DigestHash, DigestLength, DisplayText, RemoteKeyProfile, RemoteSignatureAlgorithm,
-    SignatureRequest, SignatureScheme,
+    DigestLength, DisplayText, RemoteKeyProfile, RemoteSignatureAlgorithm, RsaPkcs1Hash, Sha2Alg,
+    SignatureRequest, SignatureScheme, UnvalidatedDigest,
 };
 
 /// RSA-2048 modulus length in bits.
@@ -21,6 +21,12 @@ const RSA_2048_BITS: usize = 2_048;
 
 /// RSA-3072 modulus length in bits.
 const RSA_3072_BITS: usize = 3_072;
+
+/// NIST P-256 (secp256r1) subgroup order width in bytes (NIST SP 800-186 section 3.2.1.3).
+const P256_ORDER_BYTES: usize = 32;
+
+/// NIST P-384 (secp384r1) subgroup order width in bytes (NIST SP 800-186 section 3.2.1.4).
+const P384_ORDER_BYTES: usize = 48;
 
 /// Converts a `refineid-remote` key profile into its `refineid-rapp` wire
 /// counterpart.
@@ -72,29 +78,51 @@ pub fn key_profile_of_certificate(cert: &OwnedCert) -> Option<RemoteKeyProfile> 
 /// Maps a [`SignatureScheme`] onto the RAPP v26.11.8 wire
 /// [`SignatureAlgorithm`].
 ///
-/// For `SignatureScheme::EcdsaRaw(length)` (PKCS#11 `CKM_ECDSA`, where no
-/// hash was named), RAPP v26.11.8 §9.2 uses the curve-independent
-/// `"ecdsa_sha*"` wire labels solely to carry the digest byte length on the
-/// wire; this mapping happens once here at the wire boundary.
+/// Every [`SignatureScheme`] variant belongs to the closed RAPP v26.11.8
+/// registry, so this mapping is total. For `SignatureScheme::EcdsaRaw(length)`
+/// (PKCS#11 `CKM_ECDSA`, where no hash was named), RAPP v26.11.8 §9.2 uses
+/// the curve-independent `"ecdsa_sha*"` wire labels solely to carry the
+/// digest byte length on the wire; this mapping happens once here at the wire
+/// boundary.
 #[must_use]
-pub const fn wire_algorithm_for_scheme(scheme: SignatureScheme) -> Option<SignatureAlgorithm> {
+pub const fn wire_algorithm_for_scheme(scheme: SignatureScheme) -> SignatureAlgorithm {
     match scheme {
-        SignatureScheme::RsaPkcs1(DigestHash::Sha256) => Some(SignatureAlgorithm::RsaPkcs1Sha256),
-        SignatureScheme::RsaPkcs1(DigestHash::Sha384) => Some(SignatureAlgorithm::RsaPkcs1Sha384),
-        SignatureScheme::RsaPkcs1(DigestHash::Sha512) => Some(SignatureAlgorithm::RsaPkcs1Sha512),
-        SignatureScheme::RsaPss(DigestHash::Sha256) => Some(SignatureAlgorithm::RsaPssSha256),
-        SignatureScheme::EcdsaHashed(DigestHash::Sha224)
-        | SignatureScheme::EcdsaRaw(DigestLength::Bytes28) => Some(SignatureAlgorithm::EcdsaSha224),
-        SignatureScheme::EcdsaHashed(DigestHash::Sha256)
-        | SignatureScheme::EcdsaRaw(DigestLength::Bytes32) => Some(SignatureAlgorithm::EcdsaSha256),
-        SignatureScheme::EcdsaHashed(DigestHash::Sha384)
-        | SignatureScheme::EcdsaRaw(DigestLength::Bytes48) => Some(SignatureAlgorithm::EcdsaSha384),
-        SignatureScheme::EcdsaHashed(DigestHash::Sha512)
-        | SignatureScheme::EcdsaRaw(DigestLength::Bytes64) => Some(SignatureAlgorithm::EcdsaSha512),
-        SignatureScheme::RsaPkcs1(DigestHash::Sha224)
-        | SignatureScheme::RsaPss(DigestHash::Sha224 | DigestHash::Sha384 | DigestHash::Sha512) => {
-            None
+        SignatureScheme::RsaPkcs1(RsaPkcs1Hash::Sha256) => SignatureAlgorithm::RsaPkcs1Sha256,
+        SignatureScheme::RsaPkcs1(RsaPkcs1Hash::Sha384) => SignatureAlgorithm::RsaPkcs1Sha384,
+        SignatureScheme::RsaPkcs1(RsaPkcs1Hash::Sha512) => SignatureAlgorithm::RsaPkcs1Sha512,
+        SignatureScheme::RsaPssSha256 => SignatureAlgorithm::RsaPssSha256,
+        SignatureScheme::EcdsaHashed(Sha2Alg::Sha224)
+        | SignatureScheme::EcdsaRaw(DigestLength::Bytes28) => SignatureAlgorithm::EcdsaSha224,
+        SignatureScheme::EcdsaHashed(Sha2Alg::Sha256)
+        | SignatureScheme::EcdsaRaw(DigestLength::Bytes32) => SignatureAlgorithm::EcdsaSha256,
+        SignatureScheme::EcdsaHashed(Sha2Alg::Sha384)
+        | SignatureScheme::EcdsaRaw(DigestLength::Bytes48) => SignatureAlgorithm::EcdsaSha384,
+        SignatureScheme::EcdsaHashed(Sha2Alg::Sha512)
+        | SignatureScheme::EcdsaRaw(DigestLength::Bytes64) => SignatureAlgorithm::EcdsaSha512,
+    }
+}
+
+/// Validate curve-specific ECDSA truncation sentinel policy (NIST FIPS 186-5
+/// section 6.4 step 3) where a curve-independent [`SignatureRequest`] meets a
+/// concrete [`RemoteKeyProfile`].
+///
+/// The original digest already passed [`SignatureRequest`] sentinel checks.
+/// When an ECDSA digest is wider than the target curve's subgroup order
+/// (such as a 48- or 64-byte digest with P-256, or a 64-byte digest with
+/// P-384), ECDSA uses the leftmost `ceil(log2(n)) / 8` octets; reject
+/// requests whose truncated prefix is a degenerate sentinel while preserving
+/// the original digest on the wire.
+fn curve_prefix_is_valid(request: &SignatureRequest, key_profile: RemoteKeyProfile) -> bool {
+    let curve_order_bytes = match key_profile {
+        RemoteKeyProfile::EcdsaP256 => P256_ORDER_BYTES,
+        RemoteKeyProfile::EcdsaP384 => P384_ORDER_BYTES,
+        RemoteKeyProfile::Rsa2048 | RemoteKeyProfile::Rsa3072 => return true,
+    };
+    match request.digest().get(..curve_order_bytes) {
+        Some(prefix) if request.digest().len() > curve_order_bytes => {
+            !UnvalidatedDigest::new(prefix).is_degenerate()
         }
+        _ => true,
     }
 }
 
@@ -102,18 +130,22 @@ pub const fn wire_algorithm_for_scheme(scheme: SignatureScheme) -> Option<Signat
 /// key-independent [`SignatureRequest`], the offered certificate's
 /// [`RemoteKeyProfile`], and the requester's [`DisplayText`] context.
 ///
-/// Returns `None` if `request.scheme()` is incompatible with `key_profile`
-/// or has no registered RAPP v26.11.8 wire algorithm.
+/// Returns `None` if `request.scheme()` is incompatible with `key_profile`,
+/// if an ECDSA digest wider than `key_profile`'s subgroup order truncates to
+/// a degenerate sentinel, or if `context` fails RAPP display-text
+/// construction.
 #[must_use]
 pub fn browser_authenticate_operation(
     request: &SignatureRequest,
     key_profile: RemoteKeyProfile,
     context: &DisplayText,
 ) -> Option<CardOperation> {
-    if !request.scheme().supports_key_profile(key_profile) {
+    if !request.scheme().supports_key_profile(key_profile)
+        || !curve_prefix_is_valid(request, key_profile)
+    {
         return None;
     }
-    let algorithm = wire_algorithm_for_scheme(request.scheme())?;
+    let algorithm = wire_algorithm_for_scheme(request.scheme());
     let origin = refineid_rapp::DisplayText::reconstruct(context.as_str().to_owned()).ok()?;
     Some(CardOperation::BrowserAuthenticate {
         origin,

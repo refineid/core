@@ -44,6 +44,7 @@
 pub mod commands;
 pub mod container;
 mod ops;
+mod prehash;
 mod qualified;
 mod scheme;
 mod signing_key;
@@ -56,6 +57,7 @@ pub use container::{
     SignatureLength, SignatureLengthError,
 };
 pub use ops::SignOps;
+pub use prehash::{DegeneratePrehash, P384_ORDER_BYTES, P384PrehashInt};
 pub use qualified::{
     Pin2ChannelError, Pin2ChannelSignOps, QualifiedSignSession, QualifiedUnlockError,
 };

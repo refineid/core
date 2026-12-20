@@ -15,6 +15,7 @@ use refineid_apdu::CardTransport;
 use refineid_auth::{AuthError, PinOps as _, PinReferenceScheme, VerifyOutcome};
 use refineid_cms::x509::{
     Certificate, EcCurve, MessageSignatureAlgorithm, OwnedCert, PublicKeyAlgorithm,
+    UnvalidatedSignature,
 };
 use refineid_digest::Sha384 as CoreSha384;
 use refineid_pkcs15::{Pkcs15Ops as _, UnvalidatedCertificate};
@@ -136,7 +137,7 @@ fn sign_dispatch_by_alg<T: CardTransport>(
                 cert,
                 MessageSignatureAlgorithm::RsaPkcs1Sha256,
                 input_bytes,
-                signature.as_bytes(),
+                UnvalidatedSignature::new(signature.as_bytes()),
             )
             .map_err(ReaderSignError::LocalVerifyFailed)?;
             Ok((signature.into_bytes(), LocalVerifyOutcome::Ok))
@@ -144,13 +145,13 @@ fn sign_dispatch_by_alg<T: CardTransport>(
         PublicKeyAlgorithm::Ec(EcCurve::Secp384r1) => {
             let hash_sha384 = CoreSha384::of(input_bytes);
             let signature = key
-                .sign_prehashed_sha384_ecdsa(*hash_sha384.as_bytes())
+                .sign_prehashed_sha384_ecdsa(hash_sha384)
                 .map_err(sign_err_to_kind)?;
             verify_against_certificate(
                 cert,
                 MessageSignatureAlgorithm::EcdsaSha384Raw,
                 input_bytes,
-                signature.as_bytes(),
+                UnvalidatedSignature::new(signature.as_bytes()),
             )
             .map_err(ReaderSignError::LocalVerifyFailed)?;
             Ok((signature.into_bytes(), LocalVerifyOutcome::Ok))

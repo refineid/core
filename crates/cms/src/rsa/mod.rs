@@ -53,8 +53,6 @@ use refineid_digest::HashAlg;
 use key::{BITS_PER_BYTE_USIZE, LEADING_ZERO_BYTE};
 #[cfg(test)]
 use pss::{SHA256_OUTPUT_BYTES, verify_pss_encoded_sha256};
-#[cfg(test)]
-use refineid_digest::{SHA384_LEN, SHA512_LEN};
 
 /// RSA signing with a published test key, for fixtures only.
 ///

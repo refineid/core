@@ -1,0 +1,13 @@
+error[E0308]: mismatched types
+ --> tests/ui/no_prehash_as_sha384.rs:6:20
+  |
+6 |     consume_sha384(prehash);
+  |     -------------- ^^^^^^^ expected `Sha384`, found `EcdsaPrehash<'_>`
+  |     |
+  |     arguments to this function are incorrect
+  |
+note: function defined here
+ --> tests/ui/no_prehash_as_sha384.rs:3:4
+  |
+3 | fn consume_sha384(_digest: Sha384) {}
+  |    ^^^^^^^^^^^^^^ ---------------

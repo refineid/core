@@ -9,9 +9,57 @@ use super::point::{
 };
 use crate::container::{EcdsaDer, EcdsaP256, EcdsaP384, Signature};
 use p256::ecdsa::signature::hazmat::PrehashVerifier as _;
-use refineid_digest::{Sha1, Sha224, Sha256, Sha384, Sha512};
+use refineid_digest::{
+    EcdsaVerifyPrehash, Sha1, Sha2Digest, Sha224, Sha256, Sha384, Sha512, UnnamedDigest,
+};
 use spki::der::asn1::UintRef;
 use spki::der::{Decode as _, Encode as _, Reader as _, SliceReader, SliceWriter};
+
+/// Validated precomputed digest carried through internal ECDSA verification
+/// cores until the external `p256`/`p384` `PrehashVerifier` call.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum EcdsaDigest<'a> {
+    /// Explicitly named SHA-1 digest.
+    Sha1(Sha1),
+    /// Explicitly named SHA-224 digest.
+    Sha224(Sha224),
+    /// Explicitly named SHA-256 digest.
+    Sha256(Sha256),
+    /// Explicitly named SHA-384 digest.
+    Sha384(Sha384),
+    /// Explicitly named SHA-512 digest.
+    Sha512(Sha512),
+    /// Validated non-empty unnamed ECDSA verification prehash (for example PKCS#11 `CKM_ECDSA`).
+    VerifyPrehash(EcdsaVerifyPrehash<'a>),
+    /// Validated unnamed digest of registered SHA-2 width.
+    Unnamed(UnnamedDigest),
+}
+
+impl EcdsaDigest<'_> {
+    /// Borrow the digest octets exclusively for the upstream `PrehashVerifier` call.
+    const fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Sha1(digest) => digest.as_bytes(),
+            Self::Sha224(digest) => digest.as_bytes(),
+            Self::Sha256(digest) => digest.as_bytes(),
+            Self::Sha384(digest) => digest.as_bytes(),
+            Self::Sha512(digest) => digest.as_bytes(),
+            Self::VerifyPrehash(prehash) => prehash.as_bytes(),
+            Self::Unnamed(digest) => digest.as_bytes(),
+        }
+    }
+}
+
+impl From<Sha2Digest> for EcdsaDigest<'_> {
+    fn from(digest: Sha2Digest) -> Self {
+        match digest {
+            Sha2Digest::Sha224(digest) => Self::Sha224(digest),
+            Sha2Digest::Sha256(digest) => Self::Sha256(digest),
+            Sha2Digest::Sha384(digest) => Self::Sha384(digest),
+            Sha2Digest::Sha512(digest) => Self::Sha512(digest),
+        }
+    }
+}
 
 /// On-curve public key decoded from an uncompressed SEC 1 point.
 pub(super) enum VerifiedPublicKey {
@@ -50,7 +98,7 @@ impl VerifiedPublicKey {
         &self,
         r_bytes: &[u8],
         s_bytes: &[u8],
-        message_digest: &[u8],
+        message_digest: EcdsaDigest<'_>,
     ) -> Result<(), EcdsaError> {
         match self {
             Self::P256(vk) => {
@@ -58,7 +106,7 @@ impl VerifiedPublicKey {
                 let s = pad_scalar::<P256_FIELD_LEN>(s_bytes)?;
                 let sig = p256::ecdsa::Signature::from_scalars(r, s)
                     .map_err(|_e| EcdsaError::SigOutOfRange)?;
-                vk.verify_prehash(message_digest, &sig)
+                vk.verify_prehash(message_digest.as_bytes(), &sig)
                     .map_err(|_e| EcdsaError::VerifyFailed)
             }
             Self::P384(vk) => {
@@ -66,7 +114,7 @@ impl VerifiedPublicKey {
                 let s = pad_scalar::<P384_FIELD_LEN>(s_bytes)?;
                 let sig = p384::ecdsa::Signature::from_scalars(r, s)
                     .map_err(|_e| EcdsaError::SigOutOfRange)?;
-                vk.verify_prehash(message_digest, &sig)
+                vk.verify_prehash(message_digest.as_bytes(), &sig)
                     .map_err(|_e| EcdsaError::VerifyFailed)
             }
         }
@@ -99,7 +147,7 @@ pub(crate) fn verify_prehashed(
     curve: NamedCurve,
     pubkey_sec1: &Sec1UncompressedPoint,
     signature_der: &Signature<EcdsaDer>,
-    message_digest: &[u8],
+    message_digest: EcdsaDigest<'_>,
 ) -> Result<(), EcdsaError> {
     let vk = VerifiedPublicKey::from_sec1(curve, pubkey_sec1)?;
     let (r_bytes, s_bytes) = signature_der.parse_ecdsa_signature()?;
@@ -188,7 +236,7 @@ impl Sec1UncompressedPoint {
         &self,
         curve: NamedCurve,
         signature_raw: &[u8],
-        message_digest: &[u8],
+        message_digest: EcdsaDigest<'_>,
     ) -> Result<(), EcdsaError> {
         if signature_raw.len() != curve.raw_signature_len() {
             return Err(EcdsaError::BadSignature);
@@ -215,7 +263,7 @@ impl Sec1UncompressedPoint {
         self.verify_raw(
             NamedCurve::P256,
             signature_raw.as_bytes(),
-            message_digest.as_bytes(),
+            EcdsaDigest::Sha256(message_digest),
         )
     }
 
@@ -233,7 +281,7 @@ impl Sec1UncompressedPoint {
         self.verify_raw(
             NamedCurve::P384,
             signature_raw.as_bytes(),
-            message_digest.as_bytes(),
+            EcdsaDigest::Sha384(message_digest),
         )
     }
 
@@ -249,7 +297,7 @@ impl Sec1UncompressedPoint {
         self.verify_raw(
             NamedCurve::P384,
             signature_raw.as_bytes(),
-            message_digest.as_bytes(),
+            EcdsaDigest::Sha1(message_digest),
         )
     }
 
@@ -265,7 +313,7 @@ impl Sec1UncompressedPoint {
         self.verify_raw(
             NamedCurve::P384,
             signature_raw.as_bytes(),
-            message_digest.as_bytes(),
+            EcdsaDigest::Sha224(message_digest),
         )
     }
 
@@ -281,7 +329,7 @@ impl Sec1UncompressedPoint {
         self.verify_raw(
             NamedCurve::P384,
             signature_raw.as_bytes(),
-            message_digest.as_bytes(),
+            EcdsaDigest::Sha256(message_digest),
         )
     }
 
@@ -297,7 +345,26 @@ impl Sec1UncompressedPoint {
         self.verify_raw(
             NamedCurve::P384,
             signature_raw.as_bytes(),
-            message_digest.as_bytes(),
+            EcdsaDigest::Sha512(message_digest),
+        )
+    }
+
+    /// Verify a P-384 ECDSA raw `r || s` signature over a validated non-empty
+    /// unnamed precomputed digest ([`EcdsaVerifyPrehash`]), without inferring
+    /// a hash algorithm from byte length and without imposing signing-only
+    /// sentinel restrictions on existing signatures.
+    ///
+    /// # Errors
+    /// [`EcdsaError`] on any reject branch, as [`Self::verify_p384_sha384_raw`].
+    pub fn verify_p384_prehash_raw(
+        &self,
+        signature_raw: Signature<EcdsaP384>,
+        prehash: EcdsaVerifyPrehash<'_>,
+    ) -> Result<(), EcdsaError> {
+        self.verify_raw(
+            NamedCurve::P384,
+            signature_raw.as_bytes(),
+            EcdsaDigest::VerifyPrehash(prehash),
         )
     }
 }

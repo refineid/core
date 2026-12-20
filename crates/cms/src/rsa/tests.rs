@@ -6,13 +6,12 @@ use super::{
     ISO9796_DS1_IMPLICIT_TRAILER_LEN, ISO9796_DS1_LEADING_BYTE, ISO9796_DS1_LEADING_LEN,
     ISO9796_DS1_TRAILER_EXPLICIT_END, LEADING_ZERO_BYTE, RsaModulus, RsaModulusError,
     RsaPublicExponent, RsaPublicExponentError, RsaPublicKey, RsaVerifyError, SHA256_OUTPUT_BYTES,
-    SHA384_LEN, SHA512_LEN, emsa_pss_sha256_encode, verify_pss_encoded_sha256,
+    emsa_pss_sha256_encode, verify_pss_encoded_sha256,
 };
 use crate::container::{RsaPkcs1Sha256, RsaPkcs1Sha384, RsaPkcs1Sha512, RsaPssSha256, Signature};
 use crate::signed_data::HashAlgorithm;
 use crate::testkit::TestKey;
 use crate::x509::extract_rsa_public_key;
-use sha2::{Digest as _, Sha256, Sha384, Sha512};
 
 /// Bytes-per-modulus for RSA-2048 (modulus byte length k =
 /// `modulus_bits` / 8). Reused across fixture builders below.
@@ -202,10 +201,10 @@ fn fixed_sha256_pss_encoding_verifies_and_detects_tampering() {
     let mut salt = [0_u8; SHA256_OUTPUT_BYTES];
     getrandom::fill(&mut salt).expect("random salt for PSS test");
     let message = b"trusted-list signed info";
-    let digest = Sha256::digest(message);
+    let digest = refineid_digest::Sha256::of(message);
     let encoded = emsa_pss_sha256_encode(message, &salt, ENCODED_BITS);
     assert_eq!(
-        verify_pss_encoded_sha256(&encoded, ENCODED_BITS, &digest),
+        verify_pss_encoded_sha256(&encoded, ENCODED_BITS, digest),
         Ok(())
     );
 
@@ -214,7 +213,7 @@ fn fixed_sha256_pss_encoding_verifies_and_detects_tampering() {
         *trailer ^= 1;
     }
     assert_eq!(
-        verify_pss_encoded_sha256(&tampered, ENCODED_BITS, &digest),
+        verify_pss_encoded_sha256(&tampered, ENCODED_BITS, digest),
         Err(RsaVerifyError::BadPadding)
     );
 }
@@ -227,13 +226,13 @@ fn fixed_sha256_pss_rejects_other_salt_widths() {
     // codeql[rust/hard-coded-cryptographic-value]: Deterministic unit-test wrong-width RSA-PSS salt fixture.
     const WRONG_SALT_FILL_BYTE: u8 = 7;
     let message = b"trusted-list signed info";
-    let digest = Sha256::digest(message);
+    let digest = refineid_digest::Sha256::of(message);
     let encoded = emsa_pss_sha256_encode(
         message,
         &[WRONG_SALT_FILL_BYTE; WRONG_SALT_BYTES],
         ENCODED_BITS,
     );
-    assert!(verify_pss_encoded_sha256(&encoded, ENCODED_BITS, &digest).is_err());
+    assert!(verify_pss_encoded_sha256(&encoded, ENCODED_BITS, digest).is_err());
 }
 
 #[test]
@@ -290,35 +289,41 @@ fn pkcs1v15_digest_variants_verify_and_reject_tampering() {
     let signing_key = TestKey::rsa_2048();
     let public_key = extract_rsa_public_key(&signing_key.spki()).expect("RFC 9500 RSA SPKI parses");
 
-    let digest_384: [u8; SHA384_LEN] = Sha384::digest(MESSAGE).into();
+    let digest_384 = refineid_digest::Sha384::of(MESSAGE);
     let sig_384 =
         Signature::<RsaPkcs1Sha384>::new(signing_key.sign_with(HashAlgorithm::Sha384, MESSAGE));
     assert_eq!(
-        public_key.verify_pkcs1v15_sha384_digest(&digest_384, &sig_384),
+        public_key.verify_pkcs1v15_sha384_digest(digest_384, &sig_384),
         Ok(())
     );
-    let mut bad_384 = digest_384;
-    if let Some(first) = bad_384.first_mut() {
+    let mut bad_384_bytes = digest_384.into_bytes();
+    if let Some(first) = bad_384_bytes.first_mut() {
         *first ^= BIT_FLIP_MASK;
     }
     assert_err_eq(
-        public_key.verify_pkcs1v15_sha384_digest(&bad_384, &sig_384),
+        public_key.verify_pkcs1v15_sha384_digest(
+            refineid_digest::Sha384::from_bytes(bad_384_bytes),
+            &sig_384,
+        ),
         &RsaVerifyError::BadDigest,
     );
 
-    let digest_512: [u8; SHA512_LEN] = Sha512::digest(MESSAGE).into();
+    let digest_512 = refineid_digest::Sha512::of(MESSAGE);
     let sig_512 =
         Signature::<RsaPkcs1Sha512>::new(signing_key.sign_with(HashAlgorithm::Sha512, MESSAGE));
     assert_eq!(
-        public_key.verify_pkcs1v15_sha512_digest(&digest_512, &sig_512),
+        public_key.verify_pkcs1v15_sha512_digest(digest_512, &sig_512),
         Ok(())
     );
-    let mut bad_512 = digest_512;
-    if let Some(first) = bad_512.first_mut() {
+    let mut bad_512_bytes = digest_512.into_bytes();
+    if let Some(first) = bad_512_bytes.first_mut() {
         *first ^= BIT_FLIP_MASK;
     }
     assert_err_eq(
-        public_key.verify_pkcs1v15_sha512_digest(&bad_512, &sig_512),
+        public_key.verify_pkcs1v15_sha512_digest(
+            refineid_digest::Sha512::from_bytes(bad_512_bytes),
+            &sig_512,
+        ),
         &RsaVerifyError::BadDigest,
     );
 }

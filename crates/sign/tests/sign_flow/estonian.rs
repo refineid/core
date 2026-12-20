@@ -9,6 +9,7 @@ use refineid_apdu::iso7816::{
 };
 use refineid_apdu::{Aid, ApduClass, FileId, ResponseApdu, StatusWord};
 use refineid_auth::PinReferenceScheme;
+use refineid_digest::Sha384;
 use refineid_pkcs15::{EF_ODF_FID, PKCS15_AID, Pkcs15Ops as _};
 use refineid_sign::commands::{
     DecipherAlgRef, ExternalHashValue, MseSet, SHA384_LEN, SignatureAlgRef,
@@ -49,7 +50,7 @@ fn estonian_authentication_key_signs_p384_over_pso_hash_and_pso_cds() {
     let mut transport = Scripted::new(vec![
         (mse, success(vec![])),
         (
-            pso_hash_wire(ExternalHashValue::Sha384(digest)),
+            pso_hash_wire(ExternalHashValue::Sha384(Sha384::from_bytes(digest))),
             success(vec![]),
         ),
         (pso_cds_empty_wire(ecdsa_le()), success(signature.clone())),
@@ -57,7 +58,7 @@ fn estonian_authentication_key_signs_p384_over_pso_hash_and_pso_cds() {
 
     let result = transport
         .authentication_key(SignScheme::Estonian)
-        .sign_prehashed_sha384_ecdsa(digest)
+        .sign_prehashed_sha384_ecdsa(Sha384::from_bytes(digest))
         .expect("scripted Estonian authentication sign succeeds");
     assert_eq!(result.as_bytes(), signature.as_slice());
     assert!(transport.drained());
@@ -122,7 +123,7 @@ fn estonian_qualified_unlock_blocks_unchanged_pin2_and_signs_once_changed_while_
             ),
             (
                 Path::Plain,
-                pso_hash_wire(ExternalHashValue::Sha384(digest)),
+                pso_hash_wire(ExternalHashValue::Sha384(Sha384::from_bytes(digest))),
                 success(vec![]),
             ),
             (
@@ -134,7 +135,7 @@ fn estonian_qualified_unlock_blocks_unchanged_pin2_and_signs_once_changed_while_
         let sig = sign_transport
             .unlock_qualified_key(SignScheme::Estonian, pin2())
             .expect("Estonian changed PIN 2 unlocks qualified key")
-            .sign_prehashed_sha384_ecdsa(digest)
+            .sign_prehashed_sha384_ecdsa(Sha384::from_bytes(digest))
             .expect("Estonian qualified ECDSA sign succeeds");
         assert_eq!(sig.as_bytes(), signature.as_slice());
         assert!(sign_transport.drained());
@@ -317,7 +318,7 @@ fn estonian_rekeyed_qualified_reference_gates_df2f_and_drives_mse_set() {
             (Path::Plain, rekeyed_mse.clone(), success(vec![])),
             (
                 Path::Plain,
-                pso_hash_wire(ExternalHashValue::Sha384(digest)),
+                pso_hash_wire(ExternalHashValue::Sha384(Sha384::from_bytes(digest))),
                 success(vec![]),
             ),
             (
@@ -332,7 +333,7 @@ fn estonian_rekeyed_qualified_reference_gates_df2f_and_drives_mse_set() {
     let direct_sig = direct
         .unlock_qualified_key_with_reference(SignScheme::Estonian, qualified_ref, pin2())
         .expect("re-keyed direct unlock succeeds")
-        .sign_prehashed_sha384_ecdsa(digest)
+        .sign_prehashed_sha384_ecdsa(Sha384::from_bytes(digest))
         .expect("re-keyed direct sign succeeds");
     assert_eq!(direct_sig.as_bytes(), signature.as_slice());
     assert!(direct.drained());
@@ -346,7 +347,7 @@ fn estonian_rekeyed_qualified_reference_gates_df2f_and_drives_mse_set() {
     )
     .expect("re-keyed split session opens");
     let (split_transport, split_sig) =
-        session.sign_once(|key| key.sign_prehashed_sha384_ecdsa(digest));
+        session.sign_once(|key| key.sign_prehashed_sha384_ecdsa(Sha384::from_bytes(digest)));
     assert_eq!(
         split_sig.expect("re-keyed split sign succeeds").as_bytes(),
         signature.as_slice()

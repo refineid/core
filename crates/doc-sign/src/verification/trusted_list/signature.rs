@@ -121,7 +121,7 @@ pub(super) fn verify_enveloped_signature(
         .verify_message_signature(
             algorithm,
             &signed_info.canonicalize(&canonicalization),
-            &signature_value,
+            refineid_cms::x509::UnvalidatedSignature::new(&signature_value),
         )
         .map_err(|_ignored| TrustedListError::SignatureInvalid)?;
 

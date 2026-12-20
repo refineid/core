@@ -1,0 +1,12 @@
+error[E0423]: cannot initialize a tuple struct which contains private fields
+ --> tests/ui/no_prehash_public_field.rs:4:5
+  |
+4 |     EcdsaPrehash(&[])
+  |     ^^^^^^^^^^^^
+  |
+  = note: a struct named `EcdsaPrehash` exists in another namespace
+note: constructor is not visible here due to private fields
+ --> src/prehash.rs
+  |
+  | pub struct EcdsaPrehash<'a>(&'a [u8]);
+  |                             ^^^^^^^^ private field

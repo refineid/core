@@ -19,8 +19,8 @@
 )]
 
 use refineid_cms::oid::{Oid, known};
-use refineid_cms::x509::{DigestCheckError, MessageSignatureAlgorithm, SpkiDer};
-use sha2::{Digest as _, Sha256, Sha384, Sha512};
+use refineid_cms::x509::{DigestCheckError, SpkiDer, UnvalidatedSignature, VerifiableDigest};
+use refineid_digest::{Sha256, Sha384, Sha512, UnnamedDigest, UnvalidatedDigest};
 use spki::der::Encode as _;
 use spki::der::asn1::{Any, BitString, Null, ObjectIdentifier, UintRef};
 use spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
@@ -238,32 +238,30 @@ fn rsa_spki(n: &str, e: &str) -> Vec<u8> {
     )
 }
 
-fn check(
-    spki: &[u8],
-    algorithm: MessageSignatureAlgorithm,
-    digest: &[u8],
-    signature: &[u8],
-) -> Result<(), DigestCheckError> {
+fn check(spki: &[u8], digest: VerifiableDigest, signature: &[u8]) -> Result<(), DigestCheckError> {
     SpkiDer::try_from(spki)
         .expect("fixture SPKI parses")
-        .verify_digest_signature(algorithm, digest, signature)
+        .verify_digest_signature(digest, UnvalidatedSignature::new(signature))
 }
 
-/// The three hashes a browser names, with the digest of `message`
-/// under each.
-fn digests(message: &[u8]) -> [(MessageSignatureAlgorithm, Vec<u8>); BROWSER_HASH_COUNT] {
+/// The three hashes a browser names, paired as named [`VerifiableDigest`]
+/// values and their raw bytes for unnamed verification tests.
+fn ecdsa_digests(message: &[u8]) -> [(VerifiableDigest, Vec<u8>); BROWSER_HASH_COUNT] {
+    let d256 = Sha256::of(message);
+    let d384 = Sha384::of(message);
+    let d512 = Sha512::of(message);
     [
         (
-            MessageSignatureAlgorithm::EcdsaSha256Raw,
-            Sha256::digest(message).to_vec(),
+            VerifiableDigest::EcdsaSha256(d256),
+            d256.as_bytes().to_vec(),
         ),
         (
-            MessageSignatureAlgorithm::EcdsaSha384Raw,
-            Sha384::digest(message).to_vec(),
+            VerifiableDigest::EcdsaSha384(d384),
+            d384.as_bytes().to_vec(),
         ),
         (
-            MessageSignatureAlgorithm::EcdsaSha512Raw,
-            Sha512::digest(message).to_vec(),
+            VerifiableDigest::EcdsaSha512(d512),
+            d512.as_bytes().to_vec(),
         ),
     ]
 }
@@ -272,15 +270,22 @@ fn digests(message: &[u8]) -> [(MessageSignatureAlgorithm, Vec<u8>); BROWSER_HAS
 fn p256_signatures_verify_with_every_hash() {
     let key = ec_spki(known::SECP256R1, P256_UX, P256_UY);
     let signatures = [P256_SHA256_RS, P256_SHA384_RS, P256_SHA512_RS];
-    for ((algorithm, digest), signature) in digests(RFC6979_MESSAGE.as_bytes())
+    for ((named_digest, raw_bytes), signature) in ecdsa_digests(RFC6979_MESSAGE.as_bytes())
         .into_iter()
         .zip(signatures)
     {
-        assert_eq!(check(&key, algorithm, &digest, &bytes(signature)), Ok(()));
+        let raw_sig = bytes(signature);
+        assert_eq!(check(&key, named_digest, &raw_sig), Ok(()));
+        let unnamed = UnnamedDigest::from_unvalidated(UnvalidatedDigest::new(&raw_bytes))
+            .expect("registered SHA-2 width");
+        assert_eq!(
+            check(&key, VerifiableDigest::EcdsaRaw(unnamed), &raw_sig),
+            Ok(())
+        );
         assert_eq!(
             SpkiDer::try_from(key.as_slice())
                 .expect("fixture SPKI parses")
-                .verify_ecdsa_digest_signature(&digest, &bytes(signature)),
+                .verify_ecdsa_digest_signature(unnamed, UnvalidatedSignature::new(&raw_sig)),
             Ok(())
         );
     }
@@ -290,15 +295,18 @@ fn p256_signatures_verify_with_every_hash() {
 fn p384_signatures_verify_with_every_hash() {
     let key = ec_spki(known::SECP384R1, P384_UX, P384_UY);
     let signatures = [P384_SHA256_RS, P384_SHA384_RS, P384_SHA512_RS];
-    for ((algorithm, digest), signature) in digests(RFC6979_MESSAGE.as_bytes())
+    for ((named_digest, raw_bytes), signature) in ecdsa_digests(RFC6979_MESSAGE.as_bytes())
         .into_iter()
         .zip(signatures)
     {
-        assert_eq!(check(&key, algorithm, &digest, &bytes(signature)), Ok(()));
+        let raw_sig = bytes(signature);
+        assert_eq!(check(&key, named_digest, &raw_sig), Ok(()));
+        let unnamed = UnnamedDigest::from_unvalidated(UnvalidatedDigest::new(&raw_bytes))
+            .expect("registered SHA-2 width");
         assert_eq!(
             SpkiDer::try_from(key.as_slice())
                 .expect("fixture SPKI parses")
-                .verify_ecdsa_digest_signature(&digest, &bytes(signature)),
+                .verify_ecdsa_digest_signature(unnamed, UnvalidatedSignature::new(&raw_sig)),
             Ok(())
         );
     }
@@ -309,20 +317,20 @@ fn raw_ecdsa_digest_verifier_rejects_unregistered_digest_length_and_rsa_key() {
     /// Non-registered digest length (SHA-1 width, outside SHA-2).
     const UNREGISTERED_DIGEST_LEN: usize = 20;
 
-    let ec_key = ec_spki(known::SECP256R1, P256_UX, P256_UY);
     let short_digest = [1_u8; UNREGISTERED_DIGEST_LEN];
-    assert_eq!(
-        SpkiDer::try_from(ec_key.as_slice())
-            .expect("fixture SPKI parses")
-            .verify_ecdsa_digest_signature(&short_digest, &bytes(P256_SHA256_RS)),
-        Err(DigestCheckError::Refused)
-    );
+    assert!(UnnamedDigest::from_unvalidated(UnvalidatedDigest::new(&short_digest)).is_err());
+
     let rsa_key = rsa_spki(PKCS1_N, PKCS1_E);
-    let sha256_digest = Sha256::digest(RFC6979_MESSAGE.as_bytes()).to_vec();
+    let sha256_digest = Sha256::of(RFC6979_MESSAGE.as_bytes());
+    let unnamed = UnnamedDigest::from_unvalidated(UnvalidatedDigest::new(sha256_digest.as_bytes()))
+        .expect("32 bytes is registered");
     assert_eq!(
         SpkiDer::try_from(rsa_key.as_slice())
             .expect("fixture SPKI parses")
-            .verify_ecdsa_digest_signature(&sha256_digest, &bytes(P256_SHA256_RS)),
+            .verify_ecdsa_digest_signature(
+                unnamed,
+                UnvalidatedSignature::new(&bytes(P256_SHA256_RS)),
+            ),
         Err(DigestCheckError::Refused)
     );
 }
@@ -332,36 +340,32 @@ fn rsa_pkcs1_signatures_verify_with_every_hash() {
     let key = rsa_spki(PKCS1_N, PKCS1_E);
     let cases = [
         (
-            MessageSignatureAlgorithm::RsaPkcs1Sha256,
-            Sha256::digest(bytes(PKCS1_SHA256_MSG)).to_vec(),
+            VerifiableDigest::RsaPkcs1Sha256(Sha256::of(&bytes(PKCS1_SHA256_MSG))),
             PKCS1_SHA256_S,
         ),
         (
-            MessageSignatureAlgorithm::RsaPkcs1Sha384,
-            Sha384::digest(bytes(PKCS1_SHA384_MSG)).to_vec(),
+            VerifiableDigest::RsaPkcs1Sha384(Sha384::of(&bytes(PKCS1_SHA384_MSG))),
             PKCS1_SHA384_S,
         ),
         (
-            MessageSignatureAlgorithm::RsaPkcs1Sha512,
-            Sha512::digest(bytes(PKCS1_SHA512_MSG)).to_vec(),
+            VerifiableDigest::RsaPkcs1Sha512(Sha512::of(&bytes(PKCS1_SHA512_MSG))),
             PKCS1_SHA512_S,
         ),
     ];
-    for (algorithm, digest, signature) in cases {
-        assert_eq!(check(&key, algorithm, &digest, &bytes(signature)), Ok(()));
+    for (digest, signature) in cases {
+        assert_eq!(check(&key, digest, &bytes(signature)), Ok(()));
     }
 }
 
 #[test]
 fn rsa_pss_signature_verifies() {
     let key = rsa_spki(PSS_N, PSS_E);
-    let digest = Sha256::digest(bytes(PSS_SHA256_MSG));
+    let digest = Sha256::of(&bytes(PSS_SHA256_MSG));
     assert_eq!(
         check(
             &key,
-            MessageSignatureAlgorithm::RsaPssSha256,
-            &digest,
-            &bytes(PSS_SHA256_S)
+            VerifiableDigest::RsaPssSha256(digest),
+            &bytes(PSS_SHA256_S),
         ),
         Ok(())
     );
@@ -372,33 +376,40 @@ fn rsa_pss_signature_verifies() {
 #[test]
 fn a_signature_the_key_did_not_make_does_not_verify() {
     let p256 = ec_spki(known::SECP256R1, P256_UX, P256_UY);
-    let [(sha256, sample), _, _] = digests(RFC6979_MESSAGE.as_bytes());
-    let mut other = sample.clone();
-    other.reverse();
+    let sample = Sha256::of(RFC6979_MESSAGE.as_bytes());
+    let mut other_bytes = sample.into_bytes();
+    other_bytes.reverse();
+    let other = Sha256::from_bytes(other_bytes);
     assert_eq!(
-        check(&p256, sha256, &other, &bytes(P256_SHA256_RS)),
+        check(
+            &p256,
+            VerifiableDigest::EcdsaSha256(other),
+            &bytes(P256_SHA256_RS),
+        ),
         Err(DigestCheckError::DoesNotVerify)
     );
     assert_eq!(
-        check(&p256, sha256, &sample, &bytes(P384_SHA256_RS)),
+        check(
+            &p256,
+            VerifiableDigest::EcdsaSha256(sample),
+            &bytes(P384_SHA256_RS),
+        ),
         Err(DigestCheckError::DoesNotVerify)
     );
     let rsa = rsa_spki(PKCS1_N, PKCS1_E);
     assert_eq!(
         check(
             &rsa,
-            MessageSignatureAlgorithm::RsaPkcs1Sha256,
-            &sample,
-            &bytes(PKCS1_SHA256_S)
+            VerifiableDigest::RsaPkcs1Sha256(sample),
+            &bytes(PKCS1_SHA256_S),
         ),
         Err(DigestCheckError::DoesNotVerify)
     );
     assert_eq!(
         check(
             &rsa,
-            MessageSignatureAlgorithm::RsaPkcs1Sha256,
-            &Sha256::digest(bytes(PKCS1_SHA256_MSG)),
-            &bytes(PSS_SHA256_S)
+            VerifiableDigest::RsaPkcs1Sha256(Sha256::of(&bytes(PKCS1_SHA256_MSG))),
+            &bytes(PSS_SHA256_S),
         ),
         Err(DigestCheckError::DoesNotVerify)
     );
@@ -406,43 +417,65 @@ fn a_signature_the_key_did_not_make_does_not_verify() {
     assert_eq!(
         check(
             &pss,
-            MessageSignatureAlgorithm::RsaPssSha256,
-            &other,
-            &bytes(PSS_SHA256_S)
+            VerifiableDigest::RsaPssSha256(other),
+            &bytes(PSS_SHA256_S),
         ),
         Err(DigestCheckError::DoesNotVerify)
     );
     let mut odd_raw = bytes(P256_SHA256_RS);
     odd_raw.pop();
     assert_eq!(
-        check(&p256, sha256, &sample, &odd_raw),
+        check(&p256, VerifiableDigest::EcdsaSha256(sample), &odd_raw),
         Err(DigestCheckError::DoesNotVerify)
     );
 }
 
-/// A key of another kind than the request, or a digest of another
-/// length than its hash, is the check's refusal, not a signature that
-/// fails to verify.
+/// A key of another kind than the request is refused, not treated as a
+/// signature verification failure.
 #[test]
 fn a_check_that_cannot_run_is_refused() {
     let p256 = ec_spki(known::SECP256R1, P256_UX, P256_UY);
     let rsa = rsa_spki(PKCS1_N, PKCS1_E);
-    let [(sha256, sample), (sha384, _), _] = digests(RFC6979_MESSAGE.as_bytes());
+    let sample = Sha256::of(RFC6979_MESSAGE.as_bytes());
     assert_eq!(
-        check(&p256, sha384, &sample, &bytes(P256_SHA256_RS)),
-        Err(DigestCheckError::Refused)
-    );
-    assert_eq!(
-        check(&rsa, sha256, &sample, &bytes(P256_SHA256_RS)),
+        check(
+            &rsa,
+            VerifiableDigest::EcdsaSha256(sample),
+            &bytes(P256_SHA256_RS),
+        ),
         Err(DigestCheckError::Refused)
     );
     assert_eq!(
         check(
             &p256,
-            MessageSignatureAlgorithm::RsaPkcs1Sha256,
-            &sample,
-            &bytes(PKCS1_SHA256_S)
+            VerifiableDigest::RsaPkcs1Sha256(sample),
+            &bytes(PKCS1_SHA256_S),
         ),
         Err(DigestCheckError::Refused)
+    );
+}
+
+/// Exhaustive compile-time guard pinning the closed variant set of
+/// [`VerifiableDigest`] (excluding any named SHA-224 variant).
+#[test]
+fn verifiable_digest_registry_is_closed() {
+    fn tag(digest: VerifiableDigest) -> &'static str {
+        match digest {
+            VerifiableDigest::RsaPkcs1Sha256(_) => "rsa_pkcs1_sha256",
+            VerifiableDigest::RsaPkcs1Sha384(_) => "rsa_pkcs1_sha384",
+            VerifiableDigest::RsaPkcs1Sha512(_) => "rsa_pkcs1_sha512",
+            VerifiableDigest::RsaPssSha256(_) => "rsa_pss_sha256",
+            VerifiableDigest::EcdsaSha256(_) => "ecdsa_sha256",
+            VerifiableDigest::EcdsaSha384(_) => "ecdsa_sha384",
+            VerifiableDigest::EcdsaSha512(_) => "ecdsa_sha512",
+            VerifiableDigest::EcdsaRaw(_) => "ecdsa_raw",
+        }
+    }
+
+    assert_eq!(
+        tag(VerifiableDigest::EcdsaSha256(Sha256::of(
+            RFC6979_MESSAGE.as_bytes()
+        ))),
+        "ecdsa_sha256"
     );
 }

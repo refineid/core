@@ -285,7 +285,7 @@ pub(crate) fn verify_against_certificate(
     cert: &Certificate<'_>,
     algorithm: MessageSignatureAlgorithm,
     signed_octets: &[u8],
-    signature: &[u8],
+    signature: refineid_cms::x509::UnvalidatedSignature<'_>,
 ) -> Result<(), String> {
     cert.spki
         .verify_message_signature(algorithm, signed_octets, signature)

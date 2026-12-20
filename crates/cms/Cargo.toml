@@ -44,4 +44,5 @@ base64ct.workspace = true
 ecdsa.workspace = true
 getrandom = { workspace = true }
 hex.workspace = true
+trybuild.workspace = true
 

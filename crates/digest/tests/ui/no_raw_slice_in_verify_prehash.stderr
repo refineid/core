@@ -1,0 +1,13 @@
+error[E0308]: mismatched types
+ --> tests/ui/no_raw_slice_in_verify_prehash.rs:4:42
+  |
+4 |     EcdsaVerifyPrehash::from_unvalidated(raw)
+  |     ------------------------------------ ^^^ expected `UnvalidatedDigest<'_>`, found `&[u8]`
+  |     |
+  |     arguments to this function are incorrect
+  |
+note: associated function defined here
+ --> src/prehash.rs
+  |
+  |     pub const fn from_unvalidated(input: UnvalidatedDigest<'a>) -> Result<Self, EmptyPrehash> {
+  |                  ^^^^^^^^^^^^^^^^

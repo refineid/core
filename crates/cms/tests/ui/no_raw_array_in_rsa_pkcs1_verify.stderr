@@ -1,0 +1,13 @@
+error[E0308]: mismatched types
+ --> tests/ui/no_raw_array_in_rsa_pkcs1_verify.rs:6:47
+  |
+6 |     let _ = key.verify_pkcs1v15_sha256_digest(raw, sig);
+  |                 ----------------------------- ^^^ expected `Sha256`, found `&[u8; 32]`
+  |                 |
+  |                 arguments to this method are incorrect
+  |
+note: method defined here
+ --> src/rsa/pkcs1.rs
+  |
+  |     pub fn verify_pkcs1v15_sha256_digest(
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

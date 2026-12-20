@@ -4,16 +4,18 @@
 //! Host-side software signature verification for `C_Verify`.
 
 use refineid_cms::container::{EcdsaP384, RsaPkcs1Sha256, Signature};
-use refineid_cms::x509::extract_rsa_public_key;
+use refineid_cms::x509::{UnvalidatedSignature, extract_rsa_public_key};
 use refineid_digest::{
-    SHA1_LEN, SHA224_LEN, SHA256_LEN, SHA384_LEN, SHA512_LEN, Sha1, Sha224, Sha256, Sha384, Sha512,
+    EcdsaVerifyPrehash, SHA1_LEN, SHA224_LEN, SHA256_LEN, SHA384_LEN, SHA512_LEN, UnvalidatedDigest,
 };
 
 use crate::ck::{
     CKR_DATA_LEN_RANGE, CKR_DEVICE_ERROR, CKR_OK, CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE,
     CkRv,
 };
-use crate::sign::{Mechanism, parse_sha256_digest_info_strict_null};
+use crate::sign::{
+    Mechanism, UnvalidatedDigestInfo, UnvalidatedPkcs11Input, parse_sha256_digest_info_strict_null,
+};
 
 use super::objects::TokenObjects;
 
@@ -24,22 +26,31 @@ impl TokenObjects {
     /// --verify` and libp11-style consumers work without the
     /// caller re-extracting the public key.
     ///
-    /// Input shapes mirror the sign path exactly:
-    /// `CKM_RSA_PKCS` takes `DigestInfo || SHA-256 hash`;
-    /// `CKM_ECDSA` takes a raw digest (SHA-1/224/256/384/512
-    /// lengths accepted) with raw `r || s` signatures.
+    /// `CKM_RSA_PKCS` requires canonical RFC 8017 section 9.2
+    /// SHA-256 `DigestInfo` with explicit `NULL` parameters (whereas
+    /// `C_Sign` also accepts legacy absent-parameter `DigestInfo`).
+    /// `CKM_ECDSA` accepts the five standard SHA-1/SHA-2 precomputed
+    /// digest widths (20, 28, 32, 48, or 64 bytes, without inferring
+    /// a hash name from byte length) with raw `r || s` signatures
+    /// (whereas local `C_Sign` admits any non-empty non-degenerate
+    /// prehash per PKCS#11 v3.2 section 6.3.6).
     pub(crate) fn verify_signature(
         &self,
-        mechanism: Mechanism,
-        data: &[u8],
-        signature: &[u8],
+        input: UnvalidatedPkcs11Input<'_>,
+        signature: UnvalidatedSignature<'_>,
     ) -> CkRv {
+        let mechanism = match input {
+            UnvalidatedPkcs11Input::RsaPkcs(_) => Mechanism::RsaPkcs,
+            UnvalidatedPkcs11Input::Ecdsa(_) => Mechanism::Ecdsa,
+        };
         if signature.len() != mechanism.signature_len() {
             return CKR_SIGNATURE_LEN_RANGE;
         }
-        match mechanism {
-            Mechanism::RsaPkcs => self.verify_rsa_pkcs(data, signature),
-            Mechanism::Ecdsa => self.verify_ecdsa(data, signature),
+        match input {
+            UnvalidatedPkcs11Input::RsaPkcs(digest_info) => {
+                self.verify_rsa_pkcs(digest_info, signature)
+            }
+            UnvalidatedPkcs11Input::Ecdsa(digest) => self.verify_ecdsa(digest, signature),
         }
     }
 
@@ -47,7 +58,11 @@ impl TokenObjects {
     /// section 9.2 SHA-256 `DigestInfo` encoding (with explicit `NULL`
     /// parameters) so `C_Verify` verifies the exact caller input rather
     /// than collapsing absent- and NULL-parameter encodings.
-    fn verify_rsa_pkcs(&self, data: &[u8], signature: &[u8]) -> CkRv {
+    fn verify_rsa_pkcs(
+        &self,
+        data: UnvalidatedDigestInfo<'_>,
+        signature: UnvalidatedSignature<'_>,
+    ) -> CkRv {
         let digest = match parse_sha256_digest_info_strict_null(data) {
             Ok(digest) => digest,
             Err(rv) => return rv,
@@ -55,36 +70,41 @@ impl TokenObjects {
         let Some(key) = extract_rsa_public_key(self.auth_cert().view().spki.as_der()) else {
             return CKR_DEVICE_ERROR;
         };
-        let sig = Signature::<RsaPkcs1Sha256>::new(signature.to_vec());
-        match key.verify_pkcs1v15_sha256_digest(&digest, &sig) {
+        let sig = Signature::<RsaPkcs1Sha256>::new(signature.as_bytes().to_vec());
+        match key.verify_pkcs1v15_sha256_digest(digest, &sig) {
             Ok(()) => CKR_OK,
             Err(_mismatch) => CKR_SIGNATURE_INVALID,
         }
     }
 
-    /// `CKM_ECDSA` software verify: the digest length selects the
-    /// hash family (PKCS#11 attaches no hash to `CKM_ECDSA`; the
-    /// caller already hashed), the signature is card-native raw
-    /// `r || s`.
-    fn verify_ecdsa(&self, data: &[u8], signature: &[u8]) -> CkRv {
+    /// `CKM_ECDSA` software verify: PKCS#11 attaches no hash name to
+    /// `CKM_ECDSA`, so this path verifies the precomputed digest at its
+    /// byte length (accepting the five standard SHA-1/SHA-2 widths)
+    /// without fabricating a named hash type from length.
+    ///
+    /// Preserves key-presence precedence (`CKR_DEVICE_ERROR` when the
+    /// cached certificate carries no EC public key) and verifies existing
+    /// signatures without imposing signing-only degenerate-sentinel
+    /// restrictions on the digest value.
+    fn verify_ecdsa(
+        &self,
+        data: UnvalidatedDigest<'_>,
+        signature: UnvalidatedSignature<'_>,
+    ) -> CkRv {
         let Some(point) = self.auth_cert().view().spki.ec_public_key_point() else {
             return CKR_DEVICE_ERROR;
         };
-        let sig = Signature::<EcdsaP384>::new(signature.to_vec());
-        let outcome = if let Ok(digest) = <[u8; SHA1_LEN]>::try_from(data) {
-            point.verify_p384_sha1_raw(sig, Sha1::from_bytes(digest))
-        } else if let Ok(digest) = <[u8; SHA224_LEN]>::try_from(data) {
-            point.verify_p384_sha224_raw(sig, Sha224::from_bytes(digest))
-        } else if let Ok(digest) = <[u8; SHA256_LEN]>::try_from(data) {
-            point.verify_p384_sha256_raw(sig, Sha256::from_bytes(digest))
-        } else if let Ok(digest) = <[u8; SHA384_LEN]>::try_from(data) {
-            point.verify_p384_sha384_raw(sig, Sha384::from_bytes(digest))
-        } else if let Ok(digest) = <[u8; SHA512_LEN]>::try_from(data) {
-            point.verify_p384_sha512_raw(sig, Sha512::from_bytes(digest))
-        } else {
+        if !matches!(
+            data.len(),
+            SHA1_LEN | SHA224_LEN | SHA256_LEN | SHA384_LEN | SHA512_LEN
+        ) {
+            return CKR_DATA_LEN_RANGE;
+        }
+        let Ok(prehash) = EcdsaVerifyPrehash::from_unvalidated(data) else {
             return CKR_DATA_LEN_RANGE;
         };
-        match outcome {
+        let sig = Signature::<EcdsaP384>::new(signature.as_bytes().to_vec());
+        match point.verify_p384_prehash_raw(sig, prehash) {
             Ok(()) => CKR_OK,
             Err(_mismatch) => CKR_SIGNATURE_INVALID,
         }

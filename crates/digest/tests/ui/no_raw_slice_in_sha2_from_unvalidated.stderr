@@ -1,0 +1,13 @@
+error[E0308]: mismatched types
+ --> tests/ui/no_raw_slice_in_sha2_from_unvalidated.rs:4:51
+  |
+4 |     Sha2Digest::from_unvalidated(Sha2Alg::Sha256, raw)
+  |     ----------------------------                  ^^^ expected `UnvalidatedDigest<'_>`, found `&[u8]`
+  |     |
+  |     arguments to this function are incorrect
+  |
+note: associated function defined here
+ --> src/sha2_digest.rs
+  |
+  |     pub fn from_unvalidated(
+  |            ^^^^^^^^^^^^^^^^

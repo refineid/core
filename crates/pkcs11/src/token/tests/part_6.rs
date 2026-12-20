@@ -24,7 +24,7 @@ fn run_card_sign_settles_accepted_wrong_locked_and_floor_outcomes() {
     .as_bytes()
     .to_vec();
     let hash_wire = refineid_sign::commands::PsoHashExternal {
-        hash: refineid_sign::commands::ExternalHashValue::Sha384(*digest.as_bytes()),
+        hash: refineid_sign::commands::ExternalHashValue::Sha384(digest),
     }
     .into_apdu()
     .expect("PSO:HASH encodes")
@@ -68,8 +68,11 @@ fn run_card_sign_settles_accepted_wrong_locked_and_floor_outcomes() {
         ));
         let mut card = ScriptedLoginCard::new(steps, Some(Ok(StatusWord::Success)));
         let request =
-            crate::sign::CardSignInput::parse(crate::sign::Mechanism::Ecdsa, digest.as_bytes())
-                .expect("SHA-384 ECDSA digest parses");
+            crate::sign::CardSignInput::parse(crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                digest.as_bytes(),
+            ))
+            .expect("SHA-384 ECDSA digest parses");
         let res = super::super::run_card_sign(
             &mut card,
             || Ok(LOGIN_READER_EVENTS),
@@ -120,8 +123,11 @@ fn run_card_sign_settles_accepted_wrong_locked_and_floor_outcomes() {
         })),
     );
     let wrong_req =
-        crate::sign::CardSignInput::parse(crate::sign::Mechanism::Ecdsa, digest.as_bytes())
-            .expect("SHA-384 ECDSA digest parses");
+        crate::sign::CardSignInput::parse(crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+            crate::sign::Mechanism::Ecdsa,
+            digest.as_bytes(),
+        ))
+        .expect("SHA-384 ECDSA digest parses");
     assert_eq!(
         super::super::run_card_sign(
             &mut wrong_card,
@@ -165,8 +171,11 @@ fn run_card_sign_settles_accepted_wrong_locked_and_floor_outcomes() {
         let mut card = ScriptedLoginCard::new(steps, cred_outcome);
         let cache = std::sync::Arc::new(std::sync::Mutex::new(held_login_cache()));
         let req =
-            crate::sign::CardSignInput::parse(crate::sign::Mechanism::Ecdsa, digest.as_bytes())
-                .expect("SHA-384 ECDSA digest parses");
+            crate::sign::CardSignInput::parse(crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                digest.as_bytes(),
+            ))
+            .expect("SHA-384 ECDSA digest parses");
         assert_eq!(
             super::super::run_card_sign(&mut card, || Ok(LOGIN_READER_EVENTS), &cache, req),
             Err(expected_rv)
@@ -196,4 +205,179 @@ fn clear_positive_destroys_held_pin1_through_a_poisoned_mutex() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert!(!recovered.holds_pin1());
+}
+
+#[test]
+fn verify_ecdsa_covers_all_five_widths_sentinel_compatibility_and_error_precedence() {
+    use refineid_cms::testkit::{self, CertificateSpec, TestCurve, TestKey};
+    use refineid_cms::x509::{OwnedCert, UnvalidatedSignature};
+    use refineid_digest::{Sha1, Sha224, Sha256, Sha384, Sha512};
+
+    const SERIAL_EC: u8 = 1;
+    const SERIAL_RSA: u8 = 2;
+    const FIRST_DAY: u8 = 1;
+    const LAST_DAY: u8 = 28;
+    const MESSAGE: &[u8] = b"refineid pkcs11 C_Verify ECDSA matrix";
+    const UNSUPPORTED_DIGEST_LEN: usize = 16;
+    const SHA384_WIDTH: usize = 48;
+    const SHA512_WIDTH: usize = 64;
+    const NON_SENTINEL_BYTE: u8 = 0x5A;
+    const BIT_FLIP: u8 = 0x01;
+
+    let ec_key = TestKey::derive(TestCurve::P384, b"pkcs11-verify-p384-matrix");
+    let ec_cert = OwnedCert::from_der(&testkit::certificate(
+        &CertificateSpec {
+            serial: SERIAL_EC,
+            subject: "EC Verify Leaf",
+            issuer: "EC Verify Leaf",
+            not_before: testkit::day(FIRST_DAY),
+            not_after: testkit::day(LAST_DAY),
+            extensions: Vec::new(),
+        },
+        &ec_key,
+        &ec_key,
+    ))
+    .expect("valid P-384 test certificate");
+    let ec_objects = super::super::TokenObjects::from_cert(ec_cert, super::super::KeyGate::Login)
+        .expect("P-384 token objects");
+
+    // All five PKCS#11 C_Verify digest widths (20, 28, 32, 48, 64 bytes) verify without hash inference.
+    let d1 = Sha1::of(MESSAGE);
+    let d224 = Sha224::of(MESSAGE);
+    let d256 = Sha256::of(MESSAGE);
+    let d384 = Sha384::of(MESSAGE);
+    let d512 = Sha512::of(MESSAGE);
+    for digest in [
+        d1.as_bytes().as_slice(),
+        d224.as_bytes().as_slice(),
+        d256.as_bytes().as_slice(),
+        d384.as_bytes().as_slice(),
+        d512.as_bytes().as_slice(),
+    ] {
+        let sig = ec_key.sign_digest_raw(digest);
+        assert_eq!(
+            ec_objects.verify_signature(
+                crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                    crate::sign::Mechanism::Ecdsa,
+                    digest,
+                ),
+                UnvalidatedSignature::new(&sig),
+            ),
+            crate::ck::CKR_OK
+        );
+        let mut tampered = sig.clone();
+        if let Some(first) = tampered.first_mut() {
+            *first ^= BIT_FLIP;
+        }
+        assert_eq!(
+            ec_objects.verify_signature(
+                crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                    crate::sign::Mechanism::Ecdsa,
+                    digest,
+                ),
+                UnvalidatedSignature::new(&tampered),
+            ),
+            crate::ck::CKR_SIGNATURE_INVALID
+        );
+    }
+
+    // Wrong signature length takes precedence over data checks.
+    let valid_sig = ec_key.sign_digest_raw(d384.as_bytes());
+    assert_eq!(
+        ec_objects.verify_signature(
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(crate::sign::Mechanism::Ecdsa, &[]),
+            UnvalidatedSignature::new(&valid_sig[..SHA384_WIDTH]),
+        ),
+        crate::ck::CKR_SIGNATURE_LEN_RANGE
+    );
+
+    // Unsupported digest lengths return CKR_DATA_LEN_RANGE.
+    assert_eq!(
+        ec_objects.verify_signature(
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                &[NON_SENTINEL_BYTE; UNSUPPORTED_DIGEST_LEN],
+            ),
+            UnvalidatedSignature::new(&valid_sig),
+        ),
+        crate::ck::CKR_DATA_LEN_RANGE
+    );
+
+    // Existing valid signatures over sentinel-valued digests remain verifiable
+    // (signing-only sentinel refusal must not break verification of historical
+    // or third-party signatures), while non-matching signatures still fail.
+    let zero_48 = [0_u8; SHA384_WIDTH];
+    let zero_48_sig = ec_key.sign_digest_raw(&zero_48);
+    assert_eq!(
+        ec_objects.verify_signature(
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                &zero_48,
+            ),
+            UnvalidatedSignature::new(&zero_48_sig),
+        ),
+        crate::ck::CKR_OK
+    );
+    assert_eq!(
+        ec_objects.verify_signature(
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                &zero_48,
+            ),
+            UnvalidatedSignature::new(&valid_sig),
+        ),
+        crate::ck::CKR_SIGNATURE_INVALID
+    );
+    let mut truncated_zero = [0_u8; SHA512_WIDTH];
+    truncated_zero[SHA384_WIDTH] = NON_SENTINEL_BYTE;
+    let truncated_zero_sig = ec_key.sign_digest_raw(&truncated_zero);
+    assert_eq!(
+        ec_objects.verify_signature(
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                &truncated_zero,
+            ),
+            UnvalidatedSignature::new(&truncated_zero_sig),
+        ),
+        crate::ck::CKR_OK
+    );
+    assert_eq!(
+        ec_objects.verify_signature(
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                &truncated_zero,
+            ),
+            UnvalidatedSignature::new(&valid_sig),
+        ),
+        crate::ck::CKR_SIGNATURE_INVALID
+    );
+
+    // Non-EC certificate returns CKR_DEVICE_ERROR even with an unsupported digest width
+    // (preserving key-presence precedence).
+    let rsa_key = TestKey::rsa_2048();
+    let rsa_cert = OwnedCert::from_der(&testkit::certificate(
+        &CertificateSpec {
+            serial: SERIAL_RSA,
+            subject: "RSA Leaf",
+            issuer: "RSA Leaf",
+            not_before: testkit::day(FIRST_DAY),
+            not_after: testkit::day(LAST_DAY),
+            extensions: Vec::new(),
+        },
+        &rsa_key,
+        &rsa_key,
+    ))
+    .expect("valid RSA test certificate");
+    let rsa_objects = super::super::TokenObjects::from_cert(rsa_cert, super::super::KeyGate::Login)
+        .expect("RSA token objects");
+    assert_eq!(
+        rsa_objects.verify_signature(
+            crate::sign::UnvalidatedPkcs11Input::for_mechanism(
+                crate::sign::Mechanism::Ecdsa,
+                &[NON_SENTINEL_BYTE; UNSUPPORTED_DIGEST_LEN],
+            ),
+            UnvalidatedSignature::new(&valid_sig),
+        ),
+        crate::ck::CKR_DEVICE_ERROR
+    );
 }

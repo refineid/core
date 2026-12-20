@@ -7,7 +7,7 @@ use super::algorithm::{HashAlgorithm, SignatureScheme};
 use super::error::CmsError;
 use super::types::{SignedData, SignedOver, SignerInfo};
 use crate::container::{EcdsaDer, RsaPkcs1Sha256, RsaPkcs1Sha384, RsaPkcs1Sha512, Signature};
-use crate::ecdsa::{self, EcdsaError};
+use crate::ecdsa::{self, EcdsaDigest, EcdsaError};
 use crate::rsa::{RsaPublicKey, verify_pkcs1v15_sha384, verify_pkcs1v15_sha512};
 use crate::x509::{EcCurve, PublicKeyAlgorithm, SpkiDer, extract_rsa_public_key};
 
@@ -145,9 +145,9 @@ impl SignerInfo<'_> {
             ) => {
                 let (curve, pubkey) =
                     ecdsa::extract_ec_pubkey(signer_spki.as_der()).ok_or(CmsError::BadSignerKey)?;
-                let digest = self.digest_algorithm.digest(payload);
+                let digest = self.digest_algorithm.sha2_digest(payload);
                 let sig = Signature::<EcdsaDer>::new(self.signature.to_vec());
-                ecdsa::verify_prehashed(curve, &pubkey, &sig, &digest).map_err(
+                ecdsa::verify_prehashed(curve, &pubkey, &sig, EcdsaDigest::from(digest)).map_err(
                     |error| match error {
                         EcdsaError::BadSignature | EcdsaError::SigOutOfRange => {
                             CmsError::SignatureShape

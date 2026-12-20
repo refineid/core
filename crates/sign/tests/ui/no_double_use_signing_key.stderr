@@ -1,0 +1,15 @@
+error[E0382]: use of moved value: `key`
+ --> tests/ui/no_double_use_signing_key.rs:7:13
+  |
+5 | fn misuse<T: CardTransport>(key: SigningKey<'_, T>, digest: Sha384) {
+  |                             --- move occurs because `key` has type `SigningKey<'_, T>`, which does not implement the `Copy` trait
+6 |     let _ = key.sign_prehashed_sha384_ecdsa(digest);
+  |                 ----------------------------------- `key` moved due to this method call
+7 |     let _ = key.sign_prehashed_sha384_ecdsa(digest);
+  |             ^^^ value used here after move
+  |
+note: `refineid_sign::SigningKey::<'_, T>::sign_prehashed_sha384_ecdsa` takes ownership of the receiver `self`, which moves `key`
+ --> src/signing_key.rs
+  |
+  |         self,
+  |         ^^^^

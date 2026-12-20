@@ -5,11 +5,13 @@
 //! and remote RAPP requesters.
 //!
 //! This crate intentionally holds only the zero-crypto, transport-agnostic
-//! signing-request vocabulary (`SignatureRequest`, `SignatureScheme`,
-//! `DigestHash`, `DigestLength`, `DisplayText`, `RemoteKeyProfile`, and
-//! `RemoteSignatureAlgorithm`) so PKCS#11 and document signing can exchange
-//! validated signing requests with a remote host without depending on Noise,
-//! sockets, or the full RAPP protocol engine (`refineid-rapp`).
+//! signing-request vocabulary (`SignatureRequest`, `SignaturePayload`,
+//! `SignatureScheme`, `RsaPkcs1Hash`, `RsaPkcs1Digest`, `Sha2Alg`,
+//! `Sha2Digest`, `UnnamedDigest`, `DigestLength`, `DisplayText`,
+//! `RemoteKeyProfile`, and `RemoteSignatureAlgorithm`) so PKCS#11 and
+//! document signing can exchange validated signing requests with a remote
+//! host without depending on Noise, sockets, or the full RAPP protocol
+//! engine (`refineid-rapp`).
 //!
 //! No CAN, PIN, or PUK value has any representation here: RAPP never
 //! transports them.
@@ -22,7 +24,10 @@ mod signing;
 pub use display::{DISPLAY_TEXT_MAX, DisplayText};
 pub use error::RemoteOperationError;
 pub use registry::{RemoteKeyProfile, RemoteSignatureAlgorithm};
-pub use signing::{DigestHash, DigestLength, SHA224_LEN, SignatureRequest, SignatureScheme};
+pub use signing::{
+    DigestLength, RsaPkcs1Digest, RsaPkcs1Hash, SHA224_LEN, Sha2Alg, Sha2Digest, Sha256, Sha384,
+    Sha512, SignaturePayload, SignatureRequest, SignatureScheme, UnnamedDigest, UnvalidatedDigest,
+};
 
 #[cfg(test)]
 mod tests;

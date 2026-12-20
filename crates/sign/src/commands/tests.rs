@@ -12,6 +12,7 @@ use crate::{
     KEY_REF_AUTH, KEY_REF_SIGN, ORG_QUALIFIED_KEY_REF, RSA_3072_MODULUS_BYTES, RsaCryptogram,
 };
 use refineid_apdu::ApduClass;
+use refineid_digest::{Sha256, Sha384, Sha512};
 
 /// A digest filler byte.
 const FILL: u8 = 0xAB;
@@ -170,7 +171,7 @@ fn organizational_mse_set_names_the_local_qualified_key() {
 #[test]
 fn pso_hash_sha256_matches_the_specified_wire() {
     let apdu = PsoHashExternal {
-        hash: ExternalHashValue::Sha256([FILL; SHA256_LEN]),
+        hash: ExternalHashValue::Sha256(Sha256::from_bytes([FILL; SHA256_LEN])),
     }
     .into_apdu()
     .expect("digest object encodes");
@@ -182,17 +183,24 @@ fn pso_hash_sha256_matches_the_specified_wire() {
 
 #[test]
 fn pso_hash_length_byte_tracks_the_digest() {
+    /// Expected SHA-256 digest length octet (FIPS 180-4 section 1).
+    const EXPECTED_SHA256_LEN_BYTE: u8 = 32;
+    /// Expected SHA-384 digest length octet (FIPS 180-4 section 1).
+    const EXPECTED_SHA384_LEN_BYTE: u8 = 48;
+    /// Expected SHA-512 digest length octet (FIPS 180-4 section 1).
+    const EXPECTED_SHA512_LEN_BYTE: u8 = 64;
+
     assert_eq!(
-        ExternalHashValue::Sha256([FILL; SHA256_LEN]).len_byte(),
-        SHA256_LEN as u8
+        ExternalHashValue::Sha256(Sha256::from_bytes([FILL; SHA256_LEN])).len_byte(),
+        EXPECTED_SHA256_LEN_BYTE
     );
     assert_eq!(
-        ExternalHashValue::Sha384([FILL; SHA384_LEN]).len_byte(),
-        SHA384_LEN as u8
+        ExternalHashValue::Sha384(Sha384::from_bytes([FILL; SHA384_LEN])).len_byte(),
+        EXPECTED_SHA384_LEN_BYTE
     );
     assert_eq!(
-        ExternalHashValue::Sha512([FILL; SHA512_LEN]).len_byte(),
-        SHA512_LEN as u8
+        ExternalHashValue::Sha512(Sha512::from_bytes([FILL; SHA512_LEN])).len_byte(),
+        EXPECTED_SHA512_LEN_BYTE
     );
 }
 
@@ -210,7 +218,10 @@ fn pso_cds_empty_matches_the_specified_wire() {
 fn pso_cds_inline_carries_the_digest_between_lc_and_le() {
     let digest = [FILL; SHA384_LEN];
     let apdu = PsoComputeDigitalSignature
-        .into_apdu_with_digest(ExternalHashValue::Sha384(digest), PSO_CDS_LE_ANY)
+        .into_apdu_with_digest(
+            ExternalHashValue::Sha384(Sha384::from_bytes(digest)),
+            PSO_CDS_LE_ANY,
+        )
         .expect("digest fits the short form");
     assert_eq!(
         apdu.as_bytes(),
