@@ -16,8 +16,14 @@ use crate::PasswordLengthRange;
 use crate::token_info::unsigned_version;
 
 /// Longest version INTEGER content the version harness decodes: one
-/// octet past the four a `u32` holds.
-const MAX_VERSION_OCTETS: usize = 5;
+/// octet past the five octets a minimal DER encoding of `u32::MAX`
+/// (leading zero sign octet plus four magnitude octets, X.690 section 8.3.2)
+/// takes.
+const MAX_VERSION_OCTETS: usize = 6;
+
+/// Most-significant sign bit of an ASN.1 DER INTEGER content octet
+/// (ITU-T X.690 section 8.3.3).
+const DER_INTEGER_SIGN_BIT: u8 = 0x80;
 
 /// Every prefix of `storage`, shortest first: each of concrete length
 /// and symbolic contents.
@@ -25,26 +31,45 @@ fn prefixes<const N: usize>(storage: &[u8; N]) -> impl Iterator<Item = &[u8]> {
     (0..=N).map(|len| &storage[..len])
 }
 
+/// Independent X.690 section 8.3.2 specification of the canonical big-endian
+/// magnitude of a non-negative DER `INTEGER` that fits in `u32`, or `None`
+/// when `content` is empty, negative, non-minimal, or exceeds `u32::MAX`.
+fn canonical_u32_magnitude(content: &[u8]) -> Option<&[u8]> {
+    let (&first, rest) = content.split_first()?;
+    if first & DER_INTEGER_SIGN_BIT != 0 {
+        return None;
+    }
+    let magnitude = if first == 0 {
+        match rest.first() {
+            None => content,
+            Some(&next) if next & DER_INTEGER_SIGN_BIT != 0 => rest,
+            Some(_) => return None,
+        }
+    } else {
+        content
+    };
+    (magnitude.len() <= core::mem::size_of::<u32>()).then_some(magnitude)
+}
+
 #[kani::proof]
 fn version_fits_or_is_refused() {
     let storage: [u8; MAX_VERSION_OCTETS] = kani::any();
     for content in prefixes(&storage) {
-        let fits = content.len() <= core::mem::size_of::<u32>()
-            && content
-                .first()
-                .is_some_and(|&leading| leading.leading_zeros() > 0);
+        let expected = canonical_u32_magnitude(content);
         match unsigned_version(content) {
             Ok(version) => {
-                assert!(fits);
-                let wire = version.to_be_bytes();
-                assert!(wire.ends_with(content));
-                assert!(
-                    wire[..wire.len() - content.len()]
-                        .iter()
-                        .all(|&octet| octet == 0)
-                );
+                assert!(expected.is_some());
+                if let Some(magnitude) = expected {
+                    let wire = version.to_be_bytes();
+                    assert!(wire.ends_with(magnitude));
+                    assert!(
+                        wire[..wire.len() - magnitude.len()]
+                            .iter()
+                            .all(|&octet| octet == 0)
+                    );
+                }
             }
-            Err(error) => assert!(!fits && error == BerError::IntegerOutOfRange),
+            Err(error) => assert!(expected.is_none() && error == BerError::IntegerOutOfRange),
         }
     }
 }

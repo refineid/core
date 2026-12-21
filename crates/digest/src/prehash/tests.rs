@@ -24,21 +24,21 @@ const LAST_INDEX_48: usize = EXPECTED_SHA384_LEN - 1;
 const NON_SENTINEL_MARKER: u8 = 2;
 /// Sentinel byte value `1` used to build big-endian and little-endian 1 fixtures.
 const SENTINEL_ONE_BYTE: u8 = 1;
-/// Hexadecimal radix for decoding NIST FIPS 180-4 fixture strings.
+/// Hexadecimal radix for decoding NIST FIPS 180-4 known-answer strings.
 const HEX_RADIX: u32 = 16;
 /// Two ASCII hex characters per encoded octet.
 const HEX_CHARS_PER_BYTE: usize = 2;
 
-fn fips_abc_vector<const N: usize>(label: &str) -> [u8; N] {
-    let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/prehash/fixtures/fips180_4_abc.txt");
-    let fixture =
-        std::fs::read_to_string(fixture_path).expect("NIST FIPS 180-4 fixture file must be read");
-    let hex_str = fixture
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .find_map(|(key, value)| (key.trim() == label).then_some(value.trim()))
-        .expect("NIST FIPS 180-4 fixture carries requested label");
+/// Published NIST FIPS 180-4 / CAVP SHA-224 digest of `"abc"` (lowercase hex).
+const SHA224_ABC_HEX: &str = "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7";
+/// Published NIST FIPS 180-4 / CAVP SHA-256 digest of `"abc"` (lowercase hex).
+const SHA256_ABC_HEX: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+/// Published NIST FIPS 180-4 / CAVP SHA-384 digest of `"abc"` (lowercase hex).
+const SHA384_ABC_HEX: &str = "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7";
+/// Published NIST FIPS 180-4 / CAVP SHA-512 digest of `"abc"` (lowercase hex).
+const SHA512_ABC_HEX: &str = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f";
+
+fn decode_hex_vector<const N: usize>(hex_str: &str) -> [u8; N] {
     let mut out = [0_u8; N];
     assert_eq!(hex_str.len(), N * HEX_CHARS_PER_BYTE);
     for (index, slot) in out.iter_mut().enumerate() {
@@ -80,10 +80,10 @@ fn digest_length_accepts_only_registered_sha2_widths() {
 
 #[test]
 fn sha2_alg_computes_and_validates_known_answers() {
-    let sha224_abc = fips_abc_vector::<EXPECTED_SHA224_LEN>("sha224");
-    let sha256_abc = fips_abc_vector::<EXPECTED_SHA256_LEN>("sha256");
-    let sha384_abc = fips_abc_vector::<EXPECTED_SHA384_LEN>("sha384");
-    let sha512_abc = fips_abc_vector::<EXPECTED_SHA512_LEN>("sha512");
+    let sha224_abc = decode_hex_vector::<EXPECTED_SHA224_LEN>(SHA224_ABC_HEX);
+    let sha256_abc = decode_hex_vector::<EXPECTED_SHA256_LEN>(SHA256_ABC_HEX);
+    let sha384_abc = decode_hex_vector::<EXPECTED_SHA384_LEN>(SHA384_ABC_HEX);
+    let sha512_abc = decode_hex_vector::<EXPECTED_SHA512_LEN>(SHA512_ABC_HEX);
 
     for (alg, expected) in [
         (Sha2Alg::Sha224, sha224_abc.as_slice()),
@@ -122,7 +122,7 @@ fn sha2_alg_computes_and_validates_known_answers() {
 
 #[test]
 fn sha2_digest_from_unvalidated_rejects_mismatched_length() {
-    let sha256_abc = fips_abc_vector::<EXPECTED_SHA256_LEN>("sha256");
+    let sha256_abc = decode_hex_vector::<EXPECTED_SHA256_LEN>(SHA256_ABC_HEX);
     let err = Sha2Digest::from_unvalidated(Sha2Alg::Sha384, UnvalidatedDigest::new(&sha256_abc))
         .expect_err("SHA-256 bytes must not validate as SHA-384");
     assert_eq!(err.expected(), EXPECTED_SHA384_LEN);
@@ -131,10 +131,10 @@ fn sha2_digest_from_unvalidated_rejects_mismatched_length() {
 
 #[test]
 fn unnamed_digest_accepts_registered_widths_and_rejects_others() {
-    let sha224_abc = fips_abc_vector::<EXPECTED_SHA224_LEN>("sha224");
-    let sha256_abc = fips_abc_vector::<EXPECTED_SHA256_LEN>("sha256");
-    let sha384_abc = fips_abc_vector::<EXPECTED_SHA384_LEN>("sha384");
-    let sha512_abc = fips_abc_vector::<EXPECTED_SHA512_LEN>("sha512");
+    let sha224_abc = decode_hex_vector::<EXPECTED_SHA224_LEN>(SHA224_ABC_HEX);
+    let sha256_abc = decode_hex_vector::<EXPECTED_SHA256_LEN>(SHA256_ABC_HEX);
+    let sha384_abc = decode_hex_vector::<EXPECTED_SHA384_LEN>(SHA384_ABC_HEX);
+    let sha512_abc = decode_hex_vector::<EXPECTED_SHA512_LEN>(SHA512_ABC_HEX);
 
     for (bytes, expected_len) in [
         (sha224_abc.as_slice(), DigestLength::Bytes28),
@@ -167,10 +167,10 @@ fn unnamed_digest_accepts_registered_widths_and_rejects_others() {
 
 #[test]
 fn ecdsa_prehash_accepts_non_empty_non_degenerate_inputs_of_any_length() {
-    let sha224_abc = fips_abc_vector::<EXPECTED_SHA224_LEN>("sha224");
-    let sha256_abc = fips_abc_vector::<EXPECTED_SHA256_LEN>("sha256");
-    let sha384_abc = fips_abc_vector::<EXPECTED_SHA384_LEN>("sha384");
-    let sha512_abc = fips_abc_vector::<EXPECTED_SHA512_LEN>("sha512");
+    let sha224_abc = decode_hex_vector::<EXPECTED_SHA224_LEN>(SHA224_ABC_HEX);
+    let sha256_abc = decode_hex_vector::<EXPECTED_SHA256_LEN>(SHA256_ABC_HEX);
+    let sha384_abc = decode_hex_vector::<EXPECTED_SHA384_LEN>(SHA384_ABC_HEX);
+    let sha512_abc = decode_hex_vector::<EXPECTED_SHA512_LEN>(SHA512_ABC_HEX);
     let sha1_shaped = [NON_SENTINEL_MARKER; UNREGISTERED_LEN_20];
     for input in [
         sha1_shaped.as_slice(),
@@ -249,7 +249,7 @@ fn ecdsa_verify_prehash_rejects_empty_and_admits_sentinel_values_for_verificatio
     assert_eq!(verified_zero.len(), EXPECTED_SHA384_LEN);
     assert!(!verified_zero.is_empty());
 
-    let sha256_abc = fips_abc_vector::<EXPECTED_SHA256_LEN>("sha256");
+    let sha256_abc = decode_hex_vector::<EXPECTED_SHA256_LEN>(SHA256_ABC_HEX);
     let signing_prehash = EcdsaPrehash::from_unvalidated(UnvalidatedDigest::new(&sha256_abc))
         .expect("non-degenerate signing prehash");
     let widened = EcdsaVerifyPrehash::from(signing_prehash);
