@@ -1,0 +1,147 @@
+<!-- Copyright 2026 Petri Koistinen -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Identity documents and their sources
+
+A holder can use the same identity card through a workstation reader or
+a paired phone. The document identifies what the holder can use. Its
+sources identify where an operation can run. The registry decides which
+sources a workflow can offer.
+
+This is the shared domain model for platform applications. The names
+below describe responsibilities across the [Rust and Swift reference
+implementations](two-implementations.md). A platform owns its registry,
+device discovery and UI. The protocol engines define card operations
+and RAPP messages.
+
+```mermaid
+classDiagram
+    direction TB
+    class DocumentRegistry {
+        documents
+        eligibleSources()
+    }
+    class IdentityDocument {
+        identity
+        certificates
+        capabilities
+        lifecycle
+        readiness
+    }
+    class LocalDocumentReader {
+        authenticate()
+        sign()
+        managePINs()
+        activate()
+        readTravelDocument()
+    }
+    class RemoteDocumentReader {
+        requestAuthentication()
+        requestSignature()
+        requestTravelRead()
+    }
+    DocumentRegistry "1" *-- "0..*" IdentityDocument : owns
+    IdentityDocument "0..*" --> "0..*" LocalDocumentReader : local sources
+    IdentityDocument "0..*" --> "0..*" RemoteDocumentReader : remote sources
+    LocalDocumentReader "1" *-- "1" SmartCardAdapter
+    SmartCardAdapter "1" *-- "0..*" SmartCardAdapterSlot
+    SmartCardAdapterSlot "1" --> "0..1" CardChannel : active session
+    RemoteDocumentReader ..> PairedPhone : RAPP
+```
+
+The diagram describes the target relationships. Each registered document
+has at least one source across the two collections. A requester can offer
+only operations supported by its selected source and, for remote access,
+the [RAPP operation set](../protocols/rapp-v26.11.8.md).
+
+## One document can have several sources
+
+A dual-interface reader can report a card on its contact and contactless
+slots. A single reader can also hold two different cards. Counting slots
+therefore answers neither how many documents are present nor how many
+identities to show.
+
+The registry owns one entry per verified document. It combines reports
+only when the available evidence establishes the same document. Two
+cards issued to the same person can have different certificates and
+rights. A name match alone cannot merge them.
+
+A document identifies local and remote readers by typed IDs. The readers
+keep the live insertion or phone offer behind those IDs. Losing a source
+removes its association. Losing the last source removes the catalog entry.
+The workflow owns its selection and ends an operation if its source
+disappears. Another source cannot inherit that authorization.
+
+## Local precedence applies to the whole catalog
+
+Consider a workstation using card A through its paired phone.
+
+1. The holder inserts card B locally. The workstation suspends remote
+   use and withdraws the phone offer, even though A and B differ.
+2. If B cannot authenticate, authentication stays unavailable. The
+   workstation cannot use the phone to get around a retry limit.
+3. When B leaves, the workstation can resume discovery. The pairing
+   survives suspension. A becomes available through the phone again
+   only when the phone offers it again.
+
+The same sequence applies if the holder moves A itself to the local
+reader. An empty attached reader does not trigger suspension. A registry
+can see all local cards, while an individual document cannot. This is
+why the registry applies precedence before it evaluates eligibility.
+[Transport hierarchy section 5.2](../protocols/rapp-transport-and-discovery-hierarchy.md)
+defines suspension and the revocation exception. The [RAPP safety
+analysis](../security/stpa-rapp.md) records the constraint as CC-86.
+
+## Readiness belongs to the selected source
+
+| Document information | Question | Example |
+|---|---|---|
+| Capabilities | What does this profile support? | Document signing |
+| Lifecycle | Which setup step remains? | Awaiting activation |
+| Readiness | Which operations are available through this source now? | Activation only |
+
+The registry presents `canAuthenticate`, `canSign` and `canActivate`
+for the effective source. It never combines a certificate from one
+source with another source's readiness. A card awaiting activation can
+appear in setup while its certificates remain unavailable to OS and
+browser clients. [Certificate custody](../security/certificate-custody.md)
+governs retention and the fresh certificate read for each signature.
+
+PIN1 protects authentication and PIN2 protects signing. The local
+engine checks the relevant credential before an operation can spend an
+attempt. A final remaining or unreadable count prevents that use.
+Activation and PUK recovery follow their own prerequisites. Detailed
+counters belong to local management. The catalog exposes the decision.
+See [credential custody](../security/credential-custody.md).
+
+## Discovery and execution have different boundaries
+
+A PIN management workflow asks the registry for eligible local sources.
+It sends the operation directly to the chosen local reader. The registry
+never handles the credential. For a remote signature the requester sends
+document context and a signing request. The paired phone obtains consent
+and collects PIN2 locally. Separate local and remote APIs keep PIN1,
+PIN2, PUK and CAN out of remote requests.
+
+The adapter enumerates slots. A slot opens a channel for its current
+insertion. Removal or replacement invalidates the channel, so a delayed
+response cannot update the replacement card. In Rust the platform adapts
+that session to [CardTransport](../../crates/apdu/src/transport.rs).
+The protocol engine sees typed commands regardless of the physical
+interface. A RAPP request describes an operation rather than forwarding
+card commands.
+
+## Scan results belong to the workflow
+
+A scanner can be available before a tap identifies a document. The
+workflow can start a scan without adding a placeholder to the registry.
+The device with the chip collects any required CAN and owns the NFC
+session. In the remote travel read design the holder approves disclosure
+on that device. Only the approved result returns to the requester.
+
+The holder can inspect the result after the NFC session closes. The
+workflow clears the in-memory result on dismissal or loss of app activity.
+A phone offer's grace period never extends the lifetime of scan data.
+
+See the [Apple platform mapping](https://github.com/refineid/apple/blob/main/Documentation/design/document-sources.md)
+for window selection, PIN management and system integration.
