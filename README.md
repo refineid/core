@@ -12,6 +12,9 @@ starts with zero known policy debt. Platform integration (PC/SC backends,
 graphical shells, OS keychain bridges) lives outside this repository; these
 crates stay transport-agnostic and country-profile-neutral.
 
+See [Identity documents and their sources](Documentation/architecture/document-sources.md)
+for the shared model of document discovery, readiness and reader selection.
+
 ## Crates
 
 - `crates/apdu` (`refineid-apdu`) -- typed ISO 7816-4 commands, status
