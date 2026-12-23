@@ -25,4 +25,4 @@ refineid-x509.workspace = true
 # and each walk reads every byte. Kani's unwinding assertions fail the
 # proof if any loop could run longer.
 [package.metadata.kani.flags]
-default-unwind = "7"
+default-unwind = "8"
