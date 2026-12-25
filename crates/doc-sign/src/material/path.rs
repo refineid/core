@@ -20,22 +20,18 @@ const MAX_PATH_EXPLORATION_STEPS: usize = 64;
 /// Per-path cycle and depth guard.
 #[derive(Debug, Default)]
 pub(super) struct WalkGuard {
-    visited: Vec<Vec<u8>>,
+    visited: Vec<OwnedCert>,
 }
 
 impl WalkGuard {
-    pub(super) fn enter(&mut self, certificate_der: &[u8]) -> Result<(), MaterialError> {
-        if self
-            .visited
-            .iter()
-            .any(|visited| visited.as_slice() == certificate_der)
-        {
+    pub(super) fn enter(&mut self, cert: &OwnedCert) -> Result<(), MaterialError> {
+        if self.visited.contains(cert) {
             return Err(MaterialError::ChainCycle);
         }
         if self.visited.len() >= MAX_DEPTH {
             return Err(MaterialError::ChainTooDeep);
         }
-        self.visited.push(certificate_der.to_vec());
+        self.visited.push(cert.clone());
         Ok(())
     }
 
@@ -74,42 +70,33 @@ fn keep_graver(kept: &mut Option<MaterialError>, found: MaterialError) {
 /// goes on; any other failure ends it.
 pub(super) fn walk<P: EvidenceProvider>(
     start: ChainStart<'_>,
+    leaf: &OwnedCert,
     evidence_time: DateTime,
     provider: &P,
     collection: &mut Collection,
     revoked: &mut Option<MaterialError>,
 ) -> Result<(), MaterialError> {
-    let anchors = start.anchor.anchor_ders();
-    let path = verify_chain_with(
-        start.leaf_der,
-        start.reference_time,
-        anchors,
-        provider,
-        collection,
-    )?;
+    let anchors = approved_anchors(start.anchor.anchor_ders())?;
+    let path = verify_chain_with(leaf, start.reference_time, &anchors, provider, collection)?;
 
     if start.include_leaf
-        && let Some(leaf_der) = path.first()
+        && let Some(first) = path.first()
     {
-        push_certificate(&mut collection.material, leaf_der);
+        push_certificate(&mut collection.material, &first.to_der());
     }
 
     let mut subordinate_ca_count = 0_u32;
     for pair in path.windows(2) {
-        let [current_der, issuer_der] = pair else {
+        let [current, issuer] = pair else {
             continue;
         };
-        let current = OwnedCert::from_der(current_der)
-            .map_err(|e| MaterialError::Certificate(format!("path certificate parse: {e}")))?;
         let current_view = current.view();
         let current_extensions = validate_non_anchor_extensions(&current_view)?;
         if current_extensions.basic_constraints.ca && current_view.issuer != current_view.subject {
             subordinate_ca_count = subordinate_ca_count.saturating_add(1);
         }
-        let issuer = OwnedCert::from_der(issuer_der)
-            .map_err(|e| MaterialError::InvalidIssuer(format!("parse: {e}")))?;
         let issuer_view = issuer.view();
-        let issuer_is_anchor = is_approved_anchor(issuer_der, anchors);
+        let issuer_is_anchor = anchors.contains(issuer);
         validate_direct_issuer_for_path(
             &current_view,
             &issuer_view,
@@ -130,14 +117,14 @@ pub(super) fn walk<P: EvidenceProvider>(
         }
 
         if !issuer_is_anchor || start.include_anchor {
-            push_certificate(&mut collection.material, issuer_der);
+            push_certificate(&mut collection.material, &issuer.to_der());
         }
     }
     if path.len() == 1
         && start.include_anchor
-        && let Some(anchor_der) = path.first()
+        && let Some(anchor) = path.first()
     {
-        push_certificate(&mut collection.material, anchor_der);
+        push_certificate(&mut collection.material, &anchor.to_der());
     }
     Ok(())
 }
@@ -150,18 +137,17 @@ pub(super) fn walk<P: EvidenceProvider>(
 /// operation.
 struct PathSearch<'a, P: EvidenceProvider> {
     reference_time: DateTime,
-    anchors: &'a [&'a [u8]],
+    anchors: &'a [OwnedCert],
     provider: &'a P,
     collection: &'a mut Collection,
     guard: WalkGuard,
-    path: Vec<Vec<u8>>,
     budget: usize,
 }
 
 impl<P: EvidenceProvider> PathSearch<'_, P> {
     fn explore(
         &mut self,
-        current_der: &[u8],
+        current: &OwnedCert,
         subordinate_ca_count: u32,
     ) -> Result<(), MaterialError> {
         if self.budget == 0 {
@@ -169,14 +155,11 @@ impl<P: EvidenceProvider> PathSearch<'_, P> {
         }
         self.budget -= 1;
 
-        let current = OwnedCert::from_der(current_der)
-            .map_err(|e| MaterialError::Certificate(format!("path certificate parse: {e}")))?;
         let current_view = current.view();
         validate_certificate_time(&current_view, self.reference_time)?;
-        self.guard.enter(current_der)?;
-        self.path.push(current_der.to_vec());
+        self.guard.enter(current)?;
 
-        if is_approved_anchor(current_der, self.anchors) {
+        if self.anchors.contains(current) {
             return Ok(());
         }
 
@@ -190,23 +173,21 @@ impl<P: EvidenceProvider> PathSearch<'_, P> {
                 subordinate_ca_count
             };
 
-            let mut tried_local: Vec<Vec<u8>> = Vec::new();
             let mut first_error: Option<MaterialError> = None;
 
             // Try exact anchors first, then previously discovered candidates,
             // backtracking if an intermediate branch cannot reach an anchor.
-            let local_issuers = find_local_issuers(
-                &current_view,
+            let mut tried_local = find_local_issuers(
+                current,
                 self.reference_time,
                 next_subordinate_ca_count,
                 self.anchors,
                 &self.collection.candidates,
             );
-            for issuer_der in local_issuers {
-                tried_local.push(issuer_der.clone());
-                match self.explore(&issuer_der, next_subordinate_ca_count) {
+            for issuer in &tried_local {
+                match self.explore(issuer, next_subordinate_ca_count) {
                     Ok(()) => {
-                        push_candidate(self.collection, &issuer_der);
+                        push_candidate(self.collection, issuer);
                         return Ok(());
                     }
                     Err(err) => {
@@ -236,9 +217,6 @@ impl<P: EvidenceProvider> PathSearch<'_, P> {
                         continue;
                     }
                 };
-                if tried_local.iter().any(|seen| seen == &candidate_der) {
-                    continue;
-                }
                 let candidate = match OwnedCert::from_der(&candidate_der) {
                     Ok(cert) => cert,
                     Err(why) => {
@@ -246,19 +224,22 @@ impl<P: EvidenceProvider> PathSearch<'_, P> {
                         continue;
                     }
                 };
+                if tried_local.contains(&candidate) {
+                    continue;
+                }
                 if let Err(why) = validate_direct_issuer_for_path(
                     &current_view,
                     &candidate.view(),
                     self.reference_time,
                     next_subordinate_ca_count,
-                    is_approved_anchor(&candidate_der, self.anchors),
+                    self.anchors.contains(&candidate),
                 ) {
                     failures.push(format!("{url}: {why}"));
                     continue;
                 }
-                push_candidate(self.collection, &candidate_der);
-                tried_local.push(candidate_der.clone());
-                match self.explore(&candidate_der, next_subordinate_ca_count) {
+                push_candidate(self.collection, &candidate);
+                tried_local.push(candidate.clone());
+                match self.explore(&candidate, next_subordinate_ca_count) {
                     Ok(()) => return Ok(()),
                     Err(err) => {
                         if first_error.is_none() {
@@ -271,70 +252,66 @@ impl<P: EvidenceProvider> PathSearch<'_, P> {
         })();
 
         if step_result.is_err() {
-            let _ = self.path.pop();
             self.guard.leave();
         }
         step_result
     }
 }
 
-pub(super) fn verify_chain_with<P: EvidenceProvider>(
-    leaf_der: &[u8],
-    reference_time: DateTime,
-    approved_anchor_ders: &[&[u8]],
-    provider: &P,
-    collection: &mut Collection,
-) -> Result<Vec<Vec<u8>>, MaterialError> {
-    if approved_anchor_ders.is_empty() {
+pub(super) fn approved_anchors(ders: &[&[u8]]) -> Result<Vec<OwnedCert>, MaterialError> {
+    if ders.is_empty() {
         return Err(MaterialError::NoTrustAnchor);
     }
+    // A malformed optional entry cannot authorize a path or mask a usable anchor.
+    Ok(ders
+        .iter()
+        .filter_map(|der| OwnedCert::from_der(der).ok())
+        .collect())
+}
+
+pub(super) fn verify_chain_with<P: EvidenceProvider>(
+    leaf: &OwnedCert,
+    reference_time: DateTime,
+    anchors: &[OwnedCert],
+    provider: &P,
+    collection: &mut Collection,
+) -> Result<Vec<OwnedCert>, MaterialError> {
     let mut search = PathSearch {
         reference_time,
-        anchors: approved_anchor_ders,
+        anchors,
         provider,
         collection,
         guard: WalkGuard::default(),
-        path: Vec::new(),
         budget: MAX_PATH_EXPLORATION_STEPS,
     };
-    search.explore(leaf_der, 0)?;
-    Ok(search.path)
+    search.explore(leaf, 0)?;
+    Ok(search.guard.visited)
 }
 
 /// Collect all directly valid local issuers (exact anchors first, then
 /// candidates already discovered by other paths), deduplicated in order.
 fn find_local_issuers(
-    subject: &Certificate<'_>,
+    subject: &OwnedCert,
     reference_time: DateTime,
     subordinate_ca_count: u32,
-    anchors: &[&[u8]],
-    candidates: &[Vec<u8>],
-) -> Vec<Vec<u8>> {
-    let mut matches: Vec<Vec<u8>> = Vec::new();
-    let subject_der = subject.to_der();
-    for candidate_der in anchors
-        .iter()
-        .copied()
-        .chain(candidates.iter().map(Vec::as_slice))
-    {
-        if candidate_der == subject_der
-            || matches.iter().any(|seen| seen.as_slice() == candidate_der)
-        {
+    anchors: &[OwnedCert],
+    candidates: &[OwnedCert],
+) -> Vec<OwnedCert> {
+    let mut matches = Vec::new();
+    for candidate in anchors.iter().chain(candidates) {
+        if candidate == subject || matches.contains(candidate) {
             continue;
         }
-        let Ok(candidate) = OwnedCert::from_der(candidate_der) else {
-            continue;
-        };
         if validate_direct_issuer_for_path(
-            subject,
+            &subject.view(),
             &candidate.view(),
             reference_time,
             subordinate_ca_count,
-            is_approved_anchor(candidate_der, anchors),
+            anchors.contains(candidate),
         )
         .is_ok()
         {
-            matches.push(candidate_der.to_vec());
+            matches.push(candidate.clone());
         }
     }
     matches
@@ -449,8 +426,4 @@ pub(super) fn enforce_path_length(
         )));
     }
     Ok(())
-}
-
-fn is_approved_anchor(certificate_der: &[u8], anchors: &[&[u8]]) -> bool {
-    anchors.contains(&certificate_der)
 }

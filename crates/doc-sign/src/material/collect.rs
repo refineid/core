@@ -4,13 +4,26 @@
 //! Public entry points for collecting validation material and checking
 //! certificate path reachability.
 
-use super::path::{verify_chain_with, walk};
+use super::path::{approved_anchors, verify_chain_with, walk};
 use super::provider::{
     Collection, EvidenceProvider, HttpEvidenceProvider, OfflineEvidence, push_candidate,
 };
 use super::types::{ChainAnchor, ChainStart, MaterialError, now_date_time};
 use crate::validation::ValidationMaterial;
-use refineid_cms::x509::DateTime;
+use refineid_cms::x509::{DateTime, OwnedCert};
+
+fn seed_leaf(collection: &mut Collection, der: &[u8]) -> Result<OwnedCert, MaterialError> {
+    let leaf = OwnedCert::from_der(der)
+        .map_err(|e| MaterialError::Certificate(format!("path certificate parse: {e}")))?;
+    push_candidate(collection, &leaf);
+    Ok(leaf)
+}
+
+fn seed_candidates(collection: &mut Collection, ders: &[&[u8]]) {
+    for candidate in ders.iter().filter_map(|der| OwnedCert::from_der(der).ok()) {
+        push_candidate(collection, &candidate);
+    }
+}
 
 /// Collect authenticated LT material for every supplied chain.
 ///
@@ -78,17 +91,17 @@ pub fn verify_chain_to_anchor(
     candidate_ders: &[&[u8]],
 ) -> Result<Vec<Vec<u8>>, MaterialError> {
     let mut collection = Collection::default();
-    push_candidate(&mut collection, leaf_der);
-    for candidate in candidate_ders {
-        push_candidate(&mut collection, candidate);
-    }
-    verify_chain_with(
-        leaf_der,
+    let anchors = approved_anchors(anchor.anchor_ders())?;
+    let leaf = seed_leaf(&mut collection, leaf_der)?;
+    seed_candidates(&mut collection, candidate_ders);
+    let path = verify_chain_with(
+        &leaf,
         reference_time,
-        anchor.anchor_ders(),
+        &anchors,
         &HttpEvidenceProvider,
         &mut collection,
-    )
+    )?;
+    Ok(path.into_iter().map(OwnedCert::into_der).collect())
 }
 
 /// Whether `leaf_der` can still reach an exact anchor of `anchors`,
@@ -115,14 +128,9 @@ pub fn check_path_reachable(
 ) -> Result<(), MaterialError> {
     let provider = OfflineEvidence::default();
     let mut collection = Collection::default();
-    push_candidate(&mut collection, leaf_der);
-    match verify_chain_with(
-        leaf_der,
-        reference_time,
-        anchors,
-        &provider,
-        &mut collection,
-    ) {
+    let anchors = approved_anchors(anchors)?;
+    let leaf = seed_leaf(&mut collection, leaf_der)?;
+    match verify_chain_with(&leaf, reference_time, &anchors, &provider, &mut collection) {
         Ok(_path) => Ok(()),
         // The walk stops at the first link it would fetch: what that
         // link holds is the collection's to judge after signing.
@@ -149,16 +157,16 @@ pub(super) fn collect_chains_seeded_with<P: EvidenceProvider>(
         return Err(MaterialError::NoChain);
     }
     let mut collection = Collection::default();
-    for start in starts {
-        push_candidate(&mut collection, start.leaf_der);
-    }
-    for candidate in candidate_ders {
-        push_candidate(&mut collection, candidate);
-    }
+    let leaves = starts
+        .iter()
+        .map(|start| seed_leaf(&mut collection, start.leaf_der))
+        .collect::<Result<Vec<_>, _>>()?;
+    seed_candidates(&mut collection, candidate_ders);
     let mut revoked = None;
-    for start in starts {
+    for (start, leaf) in starts.iter().zip(&leaves) {
         walk(
             *start,
+            leaf,
             evidence_time,
             provider,
             &mut collection,

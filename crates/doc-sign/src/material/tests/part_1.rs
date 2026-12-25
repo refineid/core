@@ -157,10 +157,10 @@ fn verified_link_reaches_only_the_explicit_anchor() -> TestResult {
 #[test]
 fn level_t_path_verification_needs_no_revocation_answer() -> TestResult {
     let provider = MissingEvidence::default();
-    let anchors = [dvv_root_ecc_der()];
+    let anchors = [OwnedCert::from_der(dvv_root_ecc_der())?];
     let mut collection = Collection::default();
     let path = verify_chain_with(
-        dvv_intermediate_der(),
+        &OwnedCert::from_der(dvv_intermediate_der())?,
         reference_time()?,
         &anchors,
         &provider,
@@ -168,7 +168,10 @@ fn level_t_path_verification_needs_no_revocation_answer() -> TestResult {
     )?;
     check(
         &path,
-        &vec![dvv_intermediate_der().to_vec(), dvv_root_ecc_der().to_vec()],
+        &vec![
+            OwnedCert::from_der(dvv_intermediate_der())?,
+            OwnedCert::from_der(dvv_root_ecc_der())?,
+        ],
         "leaf-to-approved-anchor path",
     )?;
     check(
