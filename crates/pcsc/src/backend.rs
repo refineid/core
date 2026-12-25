@@ -197,10 +197,6 @@ struct ReaderStatus {
     /// The reader's card insertion and removal count
     /// ([`ReaderInfo::card_events`]).
     card_events: u32,
-    /// The platform reported the reader's state in this query. A
-    /// zero-wait query that times out leaves the state as the caller
-    /// passed it, with no count read.
-    reported: bool,
 }
 
 /// Query the named reader's state once, without waiting for a change.
@@ -215,12 +211,19 @@ fn reader_status(ctx: &Context, reader: &str) -> Result<ReaderStatus, PcscError>
     };
     let [state] = &states;
     let event = state.event_state();
+    // An unanswered zero-wait query has no presence or event count. Never
+    // interpret that initial state as evidence that the slot is empty.
+    if !answered && !event.contains(State::CHANGED) {
+        return Err(PcscError::Pcsc(pcsc::Error::Timeout));
+    }
+    if event.intersects(State::UNAVAILABLE | State::UNKNOWN) {
+        return Err(PcscError::Pcsc(pcsc::Error::ReaderUnavailable));
+    }
     let card_present = event.contains(State::PRESENT) && !event.contains(State::EMPTY);
     Ok(ReaderStatus {
         card_present,
         card_mute: card_present && event.contains(State::MUTE),
         card_events: state.event_count(),
-        reported: answered || event.contains(State::CHANGED),
     })
 }
 
@@ -250,12 +253,7 @@ impl ReaderBackend for PcscBackend {
 
     fn card_events(&self, reader: &ReaderId) -> Result<u32, Self::Error> {
         let ctx = establish_context()?;
-        let status = reader_status(&ctx, reader.as_str())?;
-        if status.reported {
-            Ok(status.card_events)
-        } else {
-            Err(PcscError::Pcsc(pcsc::Error::Timeout))
-        }
+        Ok(reader_status(&ctx, reader.as_str())?.card_events)
     }
 
     fn open_exclusive(

@@ -152,11 +152,11 @@ struct ScriptedProber {
 /// keeps reporting.
 const STEADY_READER_EVENTS: u32 = 0;
 
-/// A reader whose FINEID card answers the probe, reporting the
-/// insertion and removal count it is scripted with.
+/// A reader whose probe and physical event count are independent.
 struct CountingProber {
     reader: &'static str,
     card_events: u32,
+    observation: FineidCardObservation,
 }
 
 impl super::SlotProber for CountingProber {
@@ -170,7 +170,7 @@ impl super::SlotProber for CountingProber {
     }
 
     fn probe(&self, _reader: &refineid_pcsc::ReaderId) -> FineidCardObservation {
-        FineidCardObservation::Present
+        self.observation
     }
 
     fn reader_identity(&self, _reader: &refineid_pcsc::ReaderId) -> ReaderIdentity {
@@ -179,7 +179,7 @@ impl super::SlotProber for CountingProber {
 
     fn build_objects(
         &self,
-        _reader: &refineid_pcsc::ReaderId,
+        _reader: &refineid_pcsc::ReaderInfo,
     ) -> Result<crate::token::TokenObjects, super::CkRv> {
         Err(crate::ck::CKR_DEVICE_ERROR)
     }
@@ -202,7 +202,7 @@ impl super::SlotProber for EmptyProber {
 
     fn build_objects(
         &self,
-        _reader: &refineid_pcsc::ReaderId,
+        _reader: &refineid_pcsc::ReaderInfo,
     ) -> Result<crate::token::TokenObjects, super::CkRv> {
         Err(crate::ck::CKR_DEVICE_ERROR)
     }
@@ -228,7 +228,7 @@ impl super::SlotProber for ScriptedProber {
 
     fn build_objects(
         &self,
-        _reader: &refineid_pcsc::ReaderId,
+        _reader: &refineid_pcsc::ReaderInfo,
     ) -> Result<crate::token::TokenObjects, super::CkRv> {
         // A scripted prober cannot mint real TokenObjects (they
         // parse a certificate); the tests below only exercise

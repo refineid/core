@@ -296,6 +296,7 @@ fn a_card_that_left_between_refreshes_takes_the_held_pin1() {
     let at_login = CountingProber {
         reader: READER,
         card_events: EVENTS_AT_LOGIN,
+        observation: FineidCardObservation::Present,
     };
     let mut state = state_with_slots(&[READER]);
     state
@@ -317,13 +318,26 @@ fn a_card_that_left_between_refreshes_takes_the_held_pin1() {
         .refresh_slots_with(&at_login)
         .expect("refresh succeeds");
     assert!(state.is_logged_in(1));
+    let mut busy = CountingProber {
+        observation: FineidCardObservation::TemporarilyUnavailable,
+        ..at_login
+    };
+    assert_eq!(state.take_slot_event(), Some(1));
     state
-        .refresh_slots_with(&CountingProber {
-            reader: READER,
-            card_events: EVENTS_AFTER_RETURN,
-        })
-        .expect("refresh succeeds");
+        .refresh_slots_with(&busy)
+        .expect("busy, same insertion");
+    assert!(state.is_logged_in(1));
+    assert_eq!(state.take_slot_event(), None);
+    busy.card_events = EVENTS_AFTER_RETURN;
+    state.refresh_slots_with(&busy).expect("busy replacement");
+    assert_eq!(state.take_slot_event(), Some(1));
+    assert_eq!(state.take_slot_event(), None);
     assert!(!state.is_logged_in(1));
+    assert!(!state.slot(1).is_some_and(SlotRecord::card_present));
+    busy.observation = FineidCardObservation::Present;
+    state
+        .refresh_slots_with(&busy)
+        .expect("unproven replacement");
     assert!(!state.slot(1).is_some_and(SlotRecord::card_present));
 }
 
@@ -342,6 +356,7 @@ fn a_vanished_reader_withdraws_its_slot_and_clears_pin1() {
     let prober = CountingProber {
         reader: READER,
         card_events: EVENTS_AT_LOGIN,
+        observation: FineidCardObservation::Present,
     };
     let mut state = state_with_slots(&[READER]);
     state

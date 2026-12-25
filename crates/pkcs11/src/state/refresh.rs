@@ -3,7 +3,7 @@
 
 //! Slot discovery, PC/SC refresh, remote offer admission, and token caching.
 
-use refineid_pcsc::{ReaderId, ReaderIdentity};
+use refineid_pcsc::ReaderIdentity;
 
 use crate::ck::{CkRv, CkSlotId};
 use crate::remote::{RemoteOffer, RemoteReading};
@@ -54,71 +54,56 @@ impl ModuleState {
                 return Err(error);
             }
         };
-        let seen_readers: Vec<ReaderId> = readers.iter().map(|reader| reader.id.clone()).collect();
-        for reader in readers {
-            let observation = if reader.card_present {
-                prober.probe(&reader.id)
-            } else {
-                FineidCardObservation::Absent
-            };
-            if observation.preserves_last_known_state() {
-                // Another process can temporarily own the PC/SC reader.
-                // That is not evidence that the card changed or left.
-                continue;
-            }
-            let aid_present = matches!(observation, FineidCardObservation::Present);
-            if let Some(pos) = self
+        // Apply physical departures first. The replacement can be busy or
+        // unsupported and still ends the old card's login and object lifetime.
+        let ended = self.adapter.observe(&readers);
+        let departures: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|slot| {
+                slot.card_present
+                    && slot.kind.local_reader().is_some_and(|reader| {
+                        self.adapter.insertion(reader).is_none()
+                            || ended.iter().any(|source| source.reader() == reader)
+                    })
+            })
+            .map(|slot| slot.id)
+            .collect();
+        for id in departures {
+            self.withdraw_token(id);
+        }
+
+        for reader in readers.into_iter().filter(|reader| reader.card_present) {
+            let existing = self
                 .slots
                 .iter()
-                .position(|s| s.kind.local_reader() == Some(&reader.id))
-            {
-                let (id, mut was_present) = match self.slots.get(pos) {
-                    Some(slot) => (slot.id, slot.card_present),
-                    None => continue,
-                };
-                let card_moved = self
-                    .card_events
-                    .insert(id, reader.card_events)
-                    .is_some_and(|last| last != reader.card_events);
-                if card_moved && was_present {
-                    // The card left since the last refresh, and the one
-                    // in the reader now, if any, may be another: the
-                    // slot loses its token and its PIN1 as on removal,
-                    // and a card still there is raised again and
-                    // reported once.
-                    if let Some(slot) = self.slots.get_mut(pos) {
-                        slot.card_present = false;
-                    }
-                    self.invalidate_slot(id);
-                    self.event_reported
-                        .entry(id)
-                        .and_modify(|reported| *reported = false);
-                    was_present = false;
+                .find(|slot| slot.kind.local_reader() == Some(&reader.id))
+                .map(|slot| (slot.id, slot.card_present));
+            let observation = prober.probe(&reader.id);
+            if observation.preserves_last_known_state() {
+                continue;
+            }
+            if observation == FineidCardObservation::Absent {
+                if let Some((id, true)) = existing {
+                    self.withdraw_token(id);
                 }
-                if aid_present && !was_present {
-                    // Transition into presence: demand the
-                    // cert-proven objects before the slot reports a
-                    // token.
-                    let Ok(objects) = prober.build_objects(&reader.id) else {
-                        continue;
-                    };
-                    if let Some(slot) = self.slots.get_mut(pos) {
-                        slot.card_present = true;
-                    }
-                    self.invalidate_slot(id);
-                    self.cache_token(id, objects);
-                } else if was_present && !aid_present {
-                    if let Some(slot) = self.slots.get_mut(pos) {
-                        slot.card_present = false;
-                    }
-                    self.invalidate_slot(id);
+                continue;
+            }
+            if matches!(existing, Some((_, true))) {
+                continue;
+            }
+            let Ok(objects) = prober.build_objects(&reader) else {
+                continue;
+            };
+            let id = if let Some((id, _)) = existing {
+                if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
+                    slot.card_present = true;
                 }
-            } else if aid_present {
-                // New reader with a card: same cert-proven bar
-                // before a slot exists at all.
-                let Ok(objects) = prober.build_objects(&reader.id) else {
-                    continue;
-                };
+                // A swap between two polls must raise one event even if the
+                // previous presence notification was already consumed.
+                self.event_reported.remove(&id);
+                id
+            } else {
                 let id = self.next_slot_id;
                 self.next_slot_id = self.next_slot_id.saturating_add(1);
                 self.slots.push(SlotRecord {
@@ -129,33 +114,9 @@ impl ModuleState {
                     card_present: true,
                     reader_identity: prober.reader_identity(&reader.id),
                 });
-                self.card_events.insert(id, reader.card_events);
-                self.cache_token(id, objects);
-            }
-        }
-        // Invalidate any local slot whose reader vanished from PC/SC
-        // enumeration (USB unplugged or pcscd restarted): drop its cached
-        // token and clear its PIN1 state, matching card departure.
-        let vanished_slots: Vec<CkSlotId> = self
-            .slots
-            .iter()
-            .filter(|slot| {
-                slot.card_present
-                    && slot
-                        .kind
-                        .local_reader()
-                        .is_some_and(|reader| !seen_readers.contains(reader))
-            })
-            .map(|slot| slot.id)
-            .collect();
-        for id in vanished_slots {
-            if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
-                slot.card_present = false;
-            }
-            self.invalidate_slot(id);
-            self.event_reported
-                .entry(id)
-                .and_modify(|reported| *reported = false);
+                id
+            };
+            self.cache_token(id, objects);
         }
         Ok(())
     }

@@ -103,7 +103,7 @@ pub(super) trait SlotProber {
     fn probe(&self, reader: &ReaderId) -> FineidCardObservation;
     /// Strong FINEID proof: read and parse the token objects
     /// (EF.TokenInfo + authentication certificate).
-    fn build_objects(&self, reader: &ReaderId) -> Result<TokenObjects, CkRv>;
+    fn build_objects(&self, reader: &ReaderInfo) -> Result<TokenObjects, CkRv>;
     /// The reader's own driver-reported identity attributes.
     fn reader_identity(&self, reader: &ReaderId) -> ReaderIdentity;
 }
@@ -122,8 +122,17 @@ impl SlotProber for PcscProber {
         probe_fineid_card(reader)
     }
 
-    fn build_objects(&self, reader: &ReaderId) -> Result<TokenObjects, CkRv> {
-        build_token_objects(reader)
+    fn build_objects(&self, reader: &ReaderInfo) -> Result<TokenObjects, CkRv> {
+        let objects = build_token_objects(&reader.id)?;
+        // The channel may close after a read while the slot changes. Never
+        // attach a delayed result to the next insertion.
+        let after = PcscBackend
+            .card_events(&reader.id)
+            .map_err(|_| CKR_DEVICE_ERROR)?;
+        if after != reader.card_events {
+            return Err(CKR_DEVICE_ERROR);
+        }
+        Ok(objects)
     }
 
     fn reader_identity(&self, reader: &ReaderId) -> ReaderIdentity {

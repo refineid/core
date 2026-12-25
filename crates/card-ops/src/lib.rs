@@ -18,6 +18,7 @@
 //! credentials by value so secret digits drop and wipe on return.
 
 pub mod backend;
+pub mod document;
 pub mod inspect;
 pub mod pin;
 pub mod reader_pick;
