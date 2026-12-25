@@ -11,5 +11,7 @@ error[E0308]: mismatched types
 note: associated function defined here
  --> $WORKSPACE/crates/pace/src/secure_messaging/transport.rs
   |
+  | impl<T: CardTransport, O> SmTransport<T, O> {
+...
   |     pub fn new(inner: T, session: PaceSession<O>) -> Self {
   |            ^^^

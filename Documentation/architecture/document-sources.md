@@ -54,6 +54,45 @@ has at least one source across the two collections. A requester can offer
 only operations supported by its selected source and, for remote access,
 the [RAPP operation set](../protocols/rapp-v26.11.8.md).
 
+## Rust contact card discovery
+
+The platform owns a [`LocalDocumentReader`](../../crates/card-ops/src/document.rs)
+over its PC/SC backend. Call `refresh()` on startup, after reader changes
+and to retry busy slots. Its borrowed `DocumentRegistry` groups contact
+sources by exact authentication certificate. A name match cannot merge
+two cards. Keep the chosen `CardInsertion` and resolve it again after a
+refresh. A replacement in the same slot needs a new selection.
+
+The [adapter](../../crates/pcsc/src/adapter.rs) retires an insertion on
+an empty slot, a missing reader or a changed PC/SC event count. Even
+when a replacement is busy, the old insertion ends. The reader checks
+the inventory again after certificate reads, discarding results from
+insertions that ended during discovery. On an independent notification
+of removal or fresh arrival, call `retire_slot(&reader_id)` before
+`refresh()`. This also works when the reader reports zero events. Without
+a counter, an observed gap or a specific notification, two occupied
+snapshots cannot distinguish a quick swap.
+
+An embedded PKCS#11 host can call `refineid_pkcs11::retire_local_slot`
+for the same event. The standard PKCS#11 entry points use polling.
+They recheck occupied slots after probing, including cached tokens.
+
+An unrecognized, busy or newly arrived card can leave an unresolved
+source. Duplicate reader names set `has_ambiguous_slots()` and an inventory
+error invalidates selections. None of these establishes physical absence
+for an OS certificate cleanup decision. Discovery
+alone grants no operation. The platform controls OS publication and
+must check source readiness separately.
+
+Run the read-only hardware checks with one supported contact card.
+The second check requires removing it, waiting for the empty inventory
+and inserting a card in the same slot.
+
+```sh
+cargo test -p refineid-card-ops --lib document::tests::live_contact_insertion_survives_a_second_inventory -- --ignored --exact
+cargo test -p refineid-card-ops --lib document::tests::live_departure_ends_the_original_selection -- --ignored --exact --nocapture
+```
+
 ## One document can have several sources
 
 A dual-interface reader can report a card on its contact and contactless

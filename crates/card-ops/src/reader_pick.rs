@@ -7,7 +7,7 @@
 use core::fmt;
 
 use refineid_cms::identity::SubjectIdentity;
-use refineid_cms::x509::Certificate;
+use refineid_cms::x509::{Certificate, OwnedCert};
 use refineid_pace::read_card_access;
 use refineid_pcsc::{
     ReaderAccessCap, ReaderBackend, ReaderFilter, ReaderId, ReaderInfo, ReaderPickError,
@@ -322,6 +322,23 @@ where
     Ok(matched)
 }
 
+/// Read the authentication slot through the same contact profile selection
+/// for reader discovery and the local document registry.
+pub(crate) fn authentication_certificate(
+    transport: &mut impl refineid_apdu::CardTransport,
+) -> Option<OwnedCert> {
+    match transport.read_certificate(CoreCertSlot::Authentication) {
+        Ok(certificate) => OwnedCert::from_der(certificate.as_bytes()).ok(),
+        Err(_) => {
+            let profile = transport.discover_estonian_authentication_profile().ok()?;
+            let certificate = transport
+                .read_certificate_at(profile.auth_cert_path())
+                .ok()?;
+            OwnedCert::from_der(certificate.as_bytes()).ok()
+        }
+    }
+}
+
 /// Probes one reader by opening a read session, reading `EF.TokenInfo`, and
 /// reading the authentication certificate on a best-effort basis.
 fn probe_fineid_identity<B: ReaderBackend>(
@@ -339,28 +356,8 @@ where
     let chip_serial = render_chip_serial(serial_hex);
     let printed_serial = derive_printed_serial(&chip_serial);
 
-    let auth_cert: Option<Vec<u8>> = transport
-        .read_certificate(CoreCertSlot::Authentication)
-        .map_or_else(
-            |_| {
-                transport
-                    .discover_estonian_authentication_profile()
-                    .ok()
-                    .and_then(|profile| {
-                        transport
-                            .read_certificate_at(profile.auth_cert_path())
-                            .ok()
-                            .map(|cert| cert.as_bytes().to_vec())
-                    })
-            },
-            |der| Some(der.as_bytes().to_vec()),
-        );
-    let mut identity = auth_cert
-        .and_then(|der| {
-            Certificate::from_der(&der)
-                .ok()
-                .map(|cert| identity_from_certificate(&cert))
-        })
+    let mut identity = authentication_certificate(&mut transport)
+        .map(|certificate| identity_from_certificate(&certificate.view()))
         .unwrap_or_default();
     if let Some(serial) = printed_serial {
         identity = identity.with_printed_serial(serial);

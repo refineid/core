@@ -11,5 +11,8 @@ error[E0382]: use of moved value: `key`
 note: `refineid_sign::SigningKey::<'_, T>::sign_prehashed_sha384_ecdsa` takes ownership of the receiver `self`, which moves `key`
  --> src/signing_key.rs
   |
+  | impl<T: CardTransport> SigningKey<'_, T> {
+...
+  |     pub fn sign_prehashed_sha384_ecdsa(
   |         self,
   |         ^^^^

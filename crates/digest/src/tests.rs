@@ -167,15 +167,15 @@ fn digest_equality_is_by_value() {
 #[test]
 fn hash_alg_parses_names_case_insensitively() {
     assert_eq!(HashAlg::try_from("SHA1"), Ok(HashAlg::Sha1));
-    assert_eq!(HashAlg::try_from("sha256"), Ok(HashAlg::Sha256));
-    assert_eq!(HashAlg::try_from("Sha384"), Ok(HashAlg::Sha384));
-    assert_eq!(HashAlg::try_from("SHA512"), Ok(HashAlg::Sha512));
+    assert_eq!("sha256".parse::<HashAlg>(), Ok(HashAlg::Sha256));
+    assert_eq!("Sha384".parse::<HashAlg>(), Ok(HashAlg::Sha384));
+    assert_eq!("SHA512".parse::<HashAlg>(), Ok(HashAlg::Sha512));
 }
 
 #[test]
 fn hash_alg_rejects_unknown_names() {
-    assert_eq!(HashAlg::try_from("MD5"), Err(UnknownHashAlg));
-    assert_eq!(HashAlg::try_from("SHA-256"), Err(UnknownHashAlg));
+    assert_eq!("MD5".parse::<HashAlg>(), Err(UnknownHashAlg));
+    assert_eq!("SHA-256".parse::<HashAlg>(), Err(UnknownHashAlg));
 }
 
 #[test]

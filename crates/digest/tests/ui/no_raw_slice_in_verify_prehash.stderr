@@ -9,5 +9,7 @@ error[E0308]: mismatched types
 note: associated function defined here
  --> src/prehash.rs
   |
+  | impl<'a> EcdsaVerifyPrehash<'a> {
+...
   |     pub const fn from_unvalidated(input: UnvalidatedDigest<'a>) -> Result<Self, EmptyPrehash> {
   |                  ^^^^^^^^^^^^^^^^

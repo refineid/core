@@ -461,6 +461,14 @@ impl core::error::Error for UnknownHashAlg {}
 impl TryFrom<&str> for HashAlg {
     type Error = UnknownHashAlg;
 
+    fn try_from(name: &str) -> Result<Self, Self::Error> {
+        name.parse()
+    }
+}
+
+impl core::str::FromStr for HashAlg {
+    type Err = UnknownHashAlg;
+
     /// Parse a hash-algorithm name.
     ///
     /// Accepts `SHA1`, `SHA256`, `SHA384`, and `SHA512` in any letter case.
@@ -469,7 +477,7 @@ impl TryFrom<&str> for HashAlg {
     ///
     /// Returns [`UnknownHashAlg`] when `name` is not one of the recognized
     /// algorithms.
-    fn try_from(name: &str) -> Result<Self, Self::Error> {
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
         if name.eq_ignore_ascii_case("SHA1") {
             Ok(Self::Sha1)
         } else if name.eq_ignore_ascii_case("SHA256") {

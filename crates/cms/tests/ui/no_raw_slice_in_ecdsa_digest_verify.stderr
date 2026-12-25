@@ -9,5 +9,7 @@ error[E0308]: mismatched types
 note: method defined here
  --> src/x509/verify.rs
   |
+  | impl SpkiDer<'_> {
+...
   |     pub fn verify_ecdsa_digest_signature(
   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

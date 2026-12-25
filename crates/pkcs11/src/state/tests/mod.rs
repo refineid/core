@@ -20,6 +20,7 @@ pub(super) use refineid_remote::DisplayText;
 
 pub(super) use std::sync::Arc;
 
+mod insertions;
 mod part_1;
 
 mod part_2;
@@ -152,11 +153,12 @@ struct ScriptedProber {
 /// keeps reporting.
 const STEADY_READER_EVENTS: u32 = 0;
 
-/// A reader whose FINEID card answers the probe, reporting the
-/// insertion and removal count it is scripted with.
+/// A reader whose probe and physical event count are independent.
 struct CountingProber {
     reader: &'static str,
     card_events: u32,
+    observation: FineidCardObservation,
+    certificate: Option<Vec<u8>>,
 }
 
 impl super::SlotProber for CountingProber {
@@ -170,7 +172,7 @@ impl super::SlotProber for CountingProber {
     }
 
     fn probe(&self, _reader: &refineid_pcsc::ReaderId) -> FineidCardObservation {
-        FineidCardObservation::Present
+        self.observation
     }
 
     fn reader_identity(&self, _reader: &refineid_pcsc::ReaderId) -> ReaderIdentity {
@@ -179,16 +181,21 @@ impl super::SlotProber for CountingProber {
 
     fn build_objects(
         &self,
-        _reader: &refineid_pcsc::ReaderId,
+        _reader: &refineid_pcsc::ReaderInfo,
     ) -> Result<crate::token::TokenObjects, super::CkRv> {
-        Err(crate::ck::CKR_DEVICE_ERROR)
+        let der = self
+            .certificate
+            .clone()
+            .ok_or(crate::ck::CKR_DEVICE_ERROR)?;
+        crate::token::TokenObjects::from_cert_der(der, crate::token::KeyGate::Login)
     }
 }
 
-struct EmptyProber;
+struct EmptyProber(Result<(), super::CkRv>);
 
 impl super::SlotProber for EmptyProber {
     fn enumerate(&self) -> Result<Vec<refineid_pcsc::ReaderInfo>, super::CkRv> {
+        self.0?;
         Ok(Vec::new())
     }
 
@@ -202,7 +209,7 @@ impl super::SlotProber for EmptyProber {
 
     fn build_objects(
         &self,
-        _reader: &refineid_pcsc::ReaderId,
+        _reader: &refineid_pcsc::ReaderInfo,
     ) -> Result<crate::token::TokenObjects, super::CkRv> {
         Err(crate::ck::CKR_DEVICE_ERROR)
     }
@@ -228,7 +235,7 @@ impl super::SlotProber for ScriptedProber {
 
     fn build_objects(
         &self,
-        _reader: &refineid_pcsc::ReaderId,
+        _reader: &refineid_pcsc::ReaderInfo,
     ) -> Result<crate::token::TokenObjects, super::CkRv> {
         // A scripted prober cannot mint real TokenObjects (they
         // parse a certificate); the tests below only exercise

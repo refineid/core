@@ -48,11 +48,13 @@
 
 extern crate alloc;
 
+mod adapter;
 mod backend;
 mod card;
 mod reader;
 mod transport;
 
+pub use adapter::{CardInsertion, SmartCardAdapter};
 pub use backend::{
     IfdVersion, PcscBackend, PresenceSignature, ReaderIdentity, presence_signature,
     read_reader_identity, reader_escape, wait_for_presence_change,

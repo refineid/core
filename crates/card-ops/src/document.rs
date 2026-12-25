@@ -1,0 +1,196 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+//! Local discovery of certificate-bearing contact documents.
+//!
+//! The platform owns the reader and calls [`LocalDocumentReader::refresh`]
+//! on startup and reader changes. Discovery establishes which authentication
+//! certificate was read through which insertion. It grants no operation,
+//! makes no readiness decision and writes no OS certificate store.
+
+use refineid_cms::x509::OwnedCert;
+use refineid_pcsc::{
+    CardInsertion, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo, SmartCardAdapter,
+};
+use refineid_pkcs15::Pkcs15Ops as _;
+
+use crate::reader_pick::authentication_certificate;
+
+/// A document observed through one or more live local insertions. Exact
+/// authentication certificate equality groups sources, never a holder name.
+pub struct IdentityDocument {
+    authentication: OwnedCert,
+    sources: Vec<CardInsertion>,
+}
+
+impl IdentityDocument {
+    /// Parsed public authentication certificate, borrowed for this snapshot.
+    #[must_use]
+    pub const fn authentication_certificate(&self) -> &OwnedCert {
+        &self.authentication
+    }
+
+    /// The insertions that independently supplied this certificate.
+    #[must_use]
+    pub fn sources(&self) -> &[CardInsertion] {
+        &self.sources
+    }
+}
+
+/// In-memory catalog of distinct local documents. A snapshot borrows the
+/// reader so it cannot outlive a refresh. A selection can retain a
+/// [`CardInsertion`] and look it up again after the refresh.
+#[derive(Default)]
+pub struct DocumentRegistry {
+    documents: Vec<IdentityDocument>,
+    unresolved: Vec<CardInsertion>,
+    ambiguous: bool,
+}
+
+impl DocumentRegistry {
+    /// All documents with a live source.
+    #[must_use]
+    pub fn documents(&self) -> &[IdentityDocument] {
+        &self.documents
+    }
+
+    /// Occupied slots without a confirmed document, including unrelated
+    /// tokens, busy cards and insertions observed during a read. An empty
+    /// document list alone does not establish that the readers are empty.
+    #[must_use]
+    pub fn unresolved(&self) -> &[CardInsertion] {
+        &self.unresolved
+    }
+
+    /// Duplicate slot names cannot be safely assigned an insertion. If
+    /// true, even an empty snapshot is insufficient evidence of absence.
+    #[must_use]
+    pub const fn has_ambiguous_slots(&self) -> bool {
+        self.ambiguous
+    }
+
+    /// Resolve only the original insertion, even when the same document
+    /// remains present through another reader.
+    #[must_use]
+    pub fn resolve(&self, source: &CardInsertion) -> Option<&IdentityDocument> {
+        self.documents
+            .iter()
+            .find(|doc| doc.sources.contains(source))
+    }
+
+    fn retain_current(&mut self, adapter: &SmartCardAdapter) {
+        self.documents.retain_mut(|doc| {
+            doc.sources.retain(|source| adapter.is_current(source));
+            !doc.sources.is_empty()
+        });
+    }
+
+    fn register(&mut self, source: CardInsertion, certificate: OwnedCert) {
+        if let Some(document) = self
+            .documents
+            .iter_mut()
+            .find(|doc| doc.authentication == certificate)
+        {
+            document.sources.push(source);
+        } else {
+            self.documents.push(IdentityDocument {
+                authentication: certificate,
+                sources: vec![source],
+            });
+        }
+    }
+}
+
+/// A local reader over a PC/SC inventory. Channels are short-lived read-only
+/// sessions. A selection is bound to the insertion, never to an open handle.
+pub struct LocalDocumentReader<B> {
+    backend: B,
+    adapter: SmartCardAdapter,
+    registry: DocumentRegistry,
+}
+
+impl<B: ReaderBackend> LocalDocumentReader<B> {
+    /// Start with an empty registry for this backend.
+    #[must_use]
+    pub fn new(backend: B) -> Self {
+        Self {
+            backend,
+            adapter: SmartCardAdapter::default(),
+            registry: DocumentRegistry::default(),
+        }
+    }
+
+    /// Report a known departure or fresh arrival before the next refresh.
+    /// Use this for a slot-specific notification even if the backend has
+    /// no event counter. A generic wake-up or busy reader is insufficient.
+    pub fn retire_slot(&mut self, reader: &ReaderId) {
+        if let Some(source) = self.adapter.retire_slot(reader) {
+            self.registry.retain_current(&self.adapter);
+            self.registry.unresolved.retain(|entry| entry != &source);
+        }
+    }
+
+    /// Reconcile all slots before probing new insertions and again after
+    /// reads. An unrecognized or busy insertion stays undiscovered until
+    /// a subsequent refresh. A departed source loses its association even
+    /// when its replacement cannot be read.
+    ///
+    /// # Errors
+    /// A failed inventory invalidates local selections and returns the
+    /// backend error. An OS publisher must defer destructive cleanup until
+    /// a successful inventory confirms absence.
+    pub fn refresh(&mut self) -> Result<&DocumentRegistry, B::Error> {
+        self.refresh_with(|backend, source| {
+            let mut channel = backend
+                .open_session(source.reader(), ReaderAccessCap::Read)
+                .ok()?;
+            channel.read_token_info().ok()?;
+            authentication_certificate(&mut channel)
+        })
+    }
+
+    fn refresh_with(
+        &mut self,
+        mut read: impl FnMut(&B, &CardInsertion) -> Option<OwnedCert>,
+    ) -> Result<&DocumentRegistry, B::Error> {
+        let mut readers = self.inventory()?;
+        let mut probed = false;
+        for reader in &readers {
+            let Some(source) = self.adapter.insertion(&reader.id) else {
+                continue;
+            };
+            if reader.card_mute || self.registry.resolve(source).is_some() {
+                continue;
+            }
+            probed = true;
+            if let Some(cert) = read(&self.backend, source) {
+                self.registry.register(source.clone(), cert);
+            }
+        }
+        // No result escapes until the insertion that supplied it is rechecked.
+        if probed {
+            readers = self.inventory()?;
+        }
+        self.registry.unresolved = readers
+            .iter()
+            .filter_map(|reader| self.adapter.insertion(&reader.id))
+            .filter(|source| self.registry.resolve(source).is_none())
+            .cloned()
+            .collect();
+        Ok(&self.registry)
+    }
+
+    fn inventory(&mut self) -> Result<Vec<ReaderInfo>, B::Error> {
+        let readers = self.backend.enumerate().inspect_err(|_| {
+            self.registry = DocumentRegistry::default();
+            self.adapter = SmartCardAdapter::default();
+        })?;
+        self.adapter.observe(&readers);
+        self.registry.ambiguous = self.adapter.has_ambiguous_slots();
+        self.registry.retain_current(&self.adapter);
+        Ok(readers)
+    }
+}
+
+#[cfg(test)]
+mod tests;

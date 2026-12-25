@@ -11,5 +11,7 @@ error[E0308]: mismatched types
 note: associated function defined here
  --> src/signing.rs
   |
+  | impl SignatureRequest {
+...
   |     pub fn ecdsa_raw(digest: UnnamedDigest) -> Result<Self, RemoteOperationError> {
   |            ^^^^^^^^^

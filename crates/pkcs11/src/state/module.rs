@@ -48,9 +48,8 @@ pub struct ModuleState {
     pub(super) event_reported: BTreeMap<CkSlotId, bool>,
     /// Active login state for remote RAPP readers (authenticated via on-device protected path).
     pub(super) remote_logged_in: BTreeSet<CkSlotId>,
-    /// Per local slot, the reader's card insertion and removal count at
-    /// the last refresh that acted on it.
-    pub(super) card_events: BTreeMap<CkSlotId, u32>,
+    /// Physical insertion lifetimes are independent of stable PKCS#11 slot IDs.
+    pub(super) adapter: refineid_pcsc::SmartCardAdapter,
     /// The handle range the next raised token takes.
     next_token_generation: CkObjectHandle,
     /// Process id that initialized this [`ModuleState`]; a mismatch after
@@ -72,7 +71,7 @@ impl ModuleState {
             token_cache: BTreeMap::new(),
             event_reported: BTreeMap::new(),
             remote_logged_in: BTreeSet::new(),
-            card_events: BTreeMap::new(),
+            adapter: refineid_pcsc::SmartCardAdapter::default(),
             next_token_generation: FIRST_TOKEN_GENERATION,
             owner_pid: std::process::id(),
         };
@@ -314,7 +313,7 @@ impl ModuleState {
             token_cache: BTreeMap::new(),
             event_reported: BTreeMap::new(),
             remote_logged_in: BTreeSet::new(),
-            card_events: BTreeMap::new(),
+            adapter: refineid_pcsc::SmartCardAdapter::default(),
             next_token_generation: FIRST_TOKEN_GENERATION,
             owner_pid: std::process::id(),
         }
