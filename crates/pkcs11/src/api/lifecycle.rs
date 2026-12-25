@@ -18,6 +18,20 @@ use crate::diag::diag;
 use crate::remote::Patience;
 use crate::state::ModuleState;
 
+/// Notify an embedded module of a definite removal or a fresh arrival.
+/// Call from the host's reader event loop, outside PKCS#11 callbacks.
+/// A general reader wake-up or transient contention is insufficient.
+/// The next slot poll must prove the new insertion independently.
+///
+/// # Errors
+/// The module is uninitialized or the module lock is unavailable.
+pub fn retire_local_slot(reader: &refineid_pcsc::ReaderId) -> Result<(), CkRv> {
+    let mut guard = lock_module()?;
+    let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
+    module.retire_local_slot(reader);
+    Ok(())
+}
+
 /// `C_Initialize`: bring up module state (v2.40 s5.6.1).
 ///
 /// Accepts a NULL argument or a [`CkCInitializeArgs`] with or without

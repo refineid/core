@@ -44,6 +44,7 @@ impl IdentityDocument {
 pub struct DocumentRegistry {
     documents: Vec<IdentityDocument>,
     unresolved: Vec<CardInsertion>,
+    ambiguous: bool,
 }
 
 impl DocumentRegistry {
@@ -59,6 +60,13 @@ impl DocumentRegistry {
     #[must_use]
     pub fn unresolved(&self) -> &[CardInsertion] {
         &self.unresolved
+    }
+
+    /// Duplicate slot names cannot be safely assigned an insertion. If
+    /// true, even an empty snapshot is insufficient evidence of absence.
+    #[must_use]
+    pub const fn has_ambiguous_slots(&self) -> bool {
+        self.ambiguous
     }
 
     /// Resolve only the original insertion, even when the same document
@@ -178,6 +186,7 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
             self.adapter = SmartCardAdapter::default();
         })?;
         self.adapter.observe(&readers);
+        self.registry.ambiguous = self.adapter.has_ambiguous_slots();
         self.registry.retain_current(&self.adapter);
         Ok(readers)
     }

@@ -3,7 +3,7 @@
 
 //! Slot discovery, PC/SC refresh, remote offer admission, and token caching.
 
-use refineid_pcsc::ReaderIdentity;
+use refineid_pcsc::{ReaderId, ReaderIdentity, ReaderInfo};
 
 use crate::ck::{CkRv, CkSlotId};
 use crate::remote::{RemoteOffer, RemoteReading};
@@ -43,10 +43,20 @@ impl ModuleState {
         self.admit_remote(remote);
     }
 
-    /// [`Self::refresh_slots`] over an injected [`SlotProber`], so
-    /// the admission logic (AID probe + cert-proven transition) is
-    /// testable without PC/SC hardware.
-    pub(super) fn refresh_slots_with(&mut self, prober: &impl SlotProber) -> Result<(), CkRv> {
+    /// An independent arrival or removal ends the current token even
+    /// when this platform cannot report event counts.
+    pub(crate) fn retire_local_slot(&mut self, reader: &ReaderId) {
+        self.adapter.retire_slot(reader);
+        if let Some(slot) = self
+            .slots
+            .iter()
+            .find(|slot| slot.kind.local_reader() == Some(reader))
+        {
+            self.withdraw_token(slot.id);
+        }
+    }
+
+    fn inventory(&mut self, prober: &impl SlotProber) -> Result<Vec<ReaderInfo>, CkRv> {
         let readers = match prober.enumerate() {
             Ok(readers) => readers,
             Err(error) => {
@@ -62,11 +72,19 @@ impl ModuleState {
         // unsupported and still ends the old card's login and object lifetime.
         let ended = self.adapter.observe(&readers);
         self.withdraw_ended_insertions(&ended);
+        Ok(readers)
+    }
 
-        for reader in readers {
+    /// [`Self::refresh_slots`] over an injected [`SlotProber`], so
+    /// the admission logic (AID probe + cert-proven transition) is
+    /// testable without PC/SC hardware.
+    pub(super) fn refresh_slots_with(&mut self, prober: &impl SlotProber) -> Result<(), CkRv> {
+        let mut probed = false;
+        for reader in self.inventory(prober)? {
             if self.adapter.insertion(&reader.id).is_none() {
                 continue;
             }
+            probed = true;
             let existing = self
                 .slots
                 .iter()
@@ -77,9 +95,7 @@ impl ModuleState {
                 continue;
             }
             if observation == FineidCardObservation::Absent {
-                if let Some((id, true)) = existing {
-                    self.withdraw_token(id);
-                }
+                self.retire_local_slot(&reader.id);
                 continue;
             }
             if matches!(existing, Some((_, true))) {
@@ -110,6 +126,12 @@ impl ModuleState {
                 id
             };
             self.cache_token(id, objects);
+        }
+        // Probing one reader may take long enough for an already admitted
+        // card in another to change. Recheck even the cached or busy slots
+        // before any result escapes the module lock.
+        if probed {
+            self.inventory(prober)?;
         }
         Ok(())
     }

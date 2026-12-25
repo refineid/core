@@ -81,6 +81,7 @@ pub use crate::api::c_get_function_list as get_function_list;
 /// off). The host installs its [`remote::RemoteTokenSource`] first
 /// and then forwards the call here.
 pub use crate::api::catch_ffi_panic;
+pub use crate::api::retire_local_slot;
 
 /// Returns the static PKCS#11 function list (OASIS PKCS#11 v2.40 s5.6.4).
 ///

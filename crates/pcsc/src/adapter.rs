@@ -49,6 +49,7 @@ struct SmartCardAdapterSlot {
 #[derive(Default)]
 pub struct SmartCardAdapter {
     slots: BTreeMap<ReaderId, SmartCardAdapterSlot>,
+    ambiguous: bool,
 }
 
 impl core::fmt::Debug for SmartCardAdapter {
@@ -72,6 +73,7 @@ impl SmartCardAdapter {
                 .and_modify(|entry| *entry = None)
                 .or_insert(Some(reader));
         }
+        self.ambiguous = unique.len() != readers.len();
         let mut next = BTreeMap::new();
         for reader in unique.into_values().flatten() {
             let insertion = reader.card_present.then(|| {
@@ -93,6 +95,12 @@ impl SmartCardAdapter {
             .into_values()
             .filter_map(|slot| slot.insertion)
             .collect()
+    }
+
+    /// Whether duplicate identifiers prevented a complete inventory.
+    #[must_use]
+    pub const fn has_ambiguous_slots(&self) -> bool {
+        self.ambiguous
     }
 
     /// End this slot's insertion on independent evidence of removal or a

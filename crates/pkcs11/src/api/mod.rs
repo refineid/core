@@ -27,7 +27,7 @@ mod stubs;
 mod verify;
 
 pub use abi::catch_ffi_panic;
-pub use lifecycle::c_get_function_list;
+pub use lifecycle::{c_get_function_list, retire_local_slot};
 
 #[cfg(all(test, feature = "pin-change"))]
 use crate::state::PIN1_MIN_DIGITS;

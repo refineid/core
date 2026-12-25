@@ -89,6 +89,25 @@ fn each_source_ends_independently_and_names_do_not_merge_cards() {
 }
 
 #[test]
+fn duplicate_reader_ids_do_not_establish_absence() {
+    let card = occupied("Contact", FIRST);
+    let backend = Inventory(RefCell::new(Some(vec![card.clone()])));
+    let mut reader = LocalDocumentReader::new(backend);
+    let snapshot = reader
+        .refresh_with(|_, _| Some(auth(CARD_A)))
+        .expect("initial");
+    let first = snapshot.documents()[0].sources()[0].clone();
+    assert!(!snapshot.has_ambiguous_slots());
+    *reader.backend.0.borrow_mut() = Some(vec![card.clone(), card]);
+    let snapshot = reader.refresh().expect("ambiguous");
+    assert!(snapshot.resolve(&first).is_none());
+    assert!(snapshot.has_ambiguous_slots());
+    *reader.backend.0.borrow_mut() = Some(Vec::new());
+    let snapshot = reader.refresh().expect("empty");
+    assert!(!snapshot.has_ambiguous_slots());
+}
+
+#[test]
 fn independent_arrival_retires_only_the_notified_counterless_slot() {
     let first = occupied("First", 0);
     let other = occupied("Other", 0);

@@ -73,9 +73,14 @@ of removal or fresh arrival, call `retire_slot(&reader_id)` before
 a counter, an observed gap or a specific notification, two occupied
 snapshots cannot distinguish a quick swap.
 
+An embedded PKCS#11 host can call `refineid_pkcs11::retire_local_slot`
+for the same event. The standard PKCS#11 entry points use polling.
+They recheck occupied slots after probing, including cached tokens.
+
 An unrecognized, busy or newly arrived card can leave an unresolved
-source. An inventory error invalidates selections. Neither establishes
-physical absence for an OS certificate cleanup decision. Discovery
+source. Duplicate reader names set `has_ambiguous_slots()` and an inventory
+error invalidates selections. None of these establishes physical absence
+for an OS certificate cleanup decision. Discovery
 alone grants no operation. The platform controls OS publication and
 must check source readiness separately.
 

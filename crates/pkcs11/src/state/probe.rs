@@ -3,7 +3,7 @@
 
 //! Hardware slot probing and FINEID card presence detection.
 
-use refineid_apdu::CardTransport;
+use refineid_apdu::{CardTransport, TransportErrorExt as _, TransportErrorKind, TransportOutcome};
 use refineid_pcsc::{
     PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId, ReaderIdentity, ReaderInfo,
     read_reader_identity,
@@ -28,6 +28,16 @@ pub(super) enum FineidCardObservation {
 }
 
 impl FineidCardObservation {
+    pub(super) const fn from_transport_error(kind: TransportErrorKind) -> Self {
+        match kind {
+            TransportErrorKind::NoCard | TransportErrorKind::ReaderRemoved => Self::Absent,
+            TransportErrorKind::Backend
+            | TransportErrorKind::TimeoutUnknownState
+            | TransportErrorKind::CardReset
+            | TransportErrorKind::ProtocolDesync => Self::TemporarilyUnavailable,
+        }
+    }
+
     pub(super) const fn preserves_last_known_state(self) -> bool {
         matches!(self, Self::TemporarilyUnavailable)
     }
@@ -35,10 +45,10 @@ impl FineidCardObservation {
 
 fn probe_fineid_card(reader: &ReaderId) -> FineidCardObservation {
     let backend = PcscBackend;
-    let Ok(mut card) = backend.open_session(reader, ReaderAccessCap::Read) else {
-        return FineidCardObservation::TemporarilyUnavailable;
-    };
-    probe_card_transport(&mut card)
+    match backend.open_session(reader, ReaderAccessCap::Read) {
+        Ok(mut card) => probe_card_transport(&mut card),
+        Err(error) => FineidCardObservation::from_transport_error(error.kind()),
+    }
 }
 
 /// Cheap admission probe over any [`CardTransport`]: accepts a card
@@ -49,7 +59,12 @@ fn probe_fineid_card(reader: &ReaderId) -> FineidCardObservation {
 pub(super) fn probe_card_transport<T: CardTransport>(card: &mut T) -> FineidCardObservation {
     match card.select_pkcs15_application() {
         Ok(()) => return FineidCardObservation::Present,
-        Err(Pkcs15Error::Transport(_)) => return FineidCardObservation::TemporarilyUnavailable,
+        Err(Pkcs15Error::Transport(error)) => {
+            return FineidCardObservation::from_transport_error(error.kind());
+        }
+        Err(Pkcs15Error::Outcome(TransportOutcome::NoCard | TransportOutcome::ReaderRemoved)) => {
+            return FineidCardObservation::Absent;
+        }
         Err(
             Pkcs15Error::Status(_)
             | Pkcs15Error::Outcome(_)
@@ -65,7 +80,9 @@ pub(super) fn probe_card_transport<T: CardTransport>(card: &mut T) -> FineidCard
     };
     let aid = match card.discover_application_by_label(&label) {
         Ok(aid) => aid,
-        Err(Pkcs15Error::Transport(_)) => return FineidCardObservation::TemporarilyUnavailable,
+        Err(Pkcs15Error::Transport(error)) => {
+            return FineidCardObservation::from_transport_error(error.kind());
+        }
         Err(
             Pkcs15Error::Status(_)
             | Pkcs15Error::Outcome(_)
@@ -78,7 +95,9 @@ pub(super) fn probe_card_transport<T: CardTransport>(card: &mut T) -> FineidCard
     };
     match card.select_application(&aid) {
         Ok(()) => FineidCardObservation::Present,
-        Err(Pkcs15Error::Transport(_)) => FineidCardObservation::TemporarilyUnavailable,
+        Err(Pkcs15Error::Transport(error)) => {
+            FineidCardObservation::from_transport_error(error.kind())
+        }
         Err(
             Pkcs15Error::Status(_)
             | Pkcs15Error::Outcome(_)

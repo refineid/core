@@ -20,6 +20,7 @@ pub(super) use refineid_remote::DisplayText;
 
 pub(super) use std::sync::Arc;
 
+mod insertions;
 mod part_1;
 
 mod part_2;
