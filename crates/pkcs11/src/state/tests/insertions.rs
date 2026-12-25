@@ -98,16 +98,13 @@ impl SlotProber for TwoReaders {
         &self,
         reader: &ReaderInfo,
         _: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
-    ) -> Result<TokenObjects, CkRv> {
+    ) -> Result<(TokenObjects, ReaderIdentity), CkRv> {
         if reader.id.as_str() != FIRST {
             return Err(CKR_DEVICE_ERROR);
         }
         self.replaced.set(true);
         TokenObjects::from_cert_der(offered_cert_der(), KeyGate::Login)
-    }
-
-    fn reader_identity(&self, _: &ReaderId) -> ReaderIdentity {
-        ReaderIdentity::default()
+            .map(|objects| (objects, ReaderIdentity::default()))
     }
 }
 

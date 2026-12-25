@@ -23,6 +23,13 @@ its `IssuerPath`. The Windows watcher requests a fresh registry snapshot
 with `refresh_bundles`. PKCS#11 builds its bundle directly in its own card
 session. Neither client borrows readiness from another insertion.
 
+`DocumentSession::read_document` keeps file selection and public reads
+inside one PC/SC transaction. Its channel rejects credentials and leaves
+the card powered on release. A separate PIN sequence ends with a reset.
+The transport assembles fragmented replies on T=0 and T=1. For example,
+after the first 256 bytes of an RSA-3072 signature, status `61 80` asks
+for 128 more bytes. Only `GET RESPONSE` is sent for that continuation.
+
 `OwnedCert` decodes the certificate at admission, checks the profile and
 requires lossless reconstruction of the signed encoding. Consumers borrow
 the fields. DER is generated for signature verification and wire formats.

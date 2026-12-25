@@ -99,14 +99,20 @@ impl AuthenticationCertificate {
                 && !path.certificates.iter().any(|ca| additional.contains(ca)))
         {
             // Some older cards lack a readable ODF or omit one of the CAs.
-            let previous = candidates.len();
+            let mut fixed = Vec::new();
             for slot in [CertSlot::IssuingCaEcc, CertSlot::RootCa] {
                 if let Ok(raw) = card.read_certificate(slot) {
-                    admit(&mut candidates, raw.as_bytes(), now);
+                    admit(&mut fixed, raw.as_bytes(), now);
                 }
             }
-            if previous != candidates.len() {
-                path = IssuerPath::prefer(&leaf, &candidates, additional);
+            if !fixed.is_empty() {
+                // Reserve a fresh search for the fallback branch. A dense
+                // directory graph may have consumed the entire first budget.
+                let mut reordered = additional.to_vec();
+                reordered.extend(fixed);
+                reordered.extend(candidates);
+                let fallback = IssuerPath::prefer(&leaf, &reordered, additional);
+                path = path.better_of(fallback, additional);
             }
         }
         CertBundle { leaf, path }
@@ -181,7 +187,9 @@ fn is_verified_issuer(child: Certificate<'_>, candidate: Certificate<'_>) -> boo
 
 /// Check whether `cert` is a self-signed CA certificate.
 fn is_self_signed_ca(cert: Certificate<'_>) -> bool {
-    is_verified_issuer(cert, cert)
+    // A mismatched AKI must never let a self-signed certificate appear
+    // below another root and be published as an intermediate.
+    cert.subject.semantically_eq(cert.issuer) && cert.verify_signed_by(cert).is_ok()
 }
 
 impl IssuerPath {
@@ -199,6 +207,23 @@ impl IssuerPath {
     #[must_use]
     pub fn select(leaf: &OwnedCert, candidates: &[OwnedCert]) -> Self {
         Self::prefer(leaf, candidates, &[])
+    }
+
+    // A second bounded search can run out of steps before rediscovering
+    // the original chain. Keep the higher-ranked result across both searches.
+    fn better_of(self, fallback: Self, preferred: &[OwnedCert]) -> Self {
+        let rank = |path: &Self| {
+            (
+                path.certificates.iter().any(|ca| preferred.contains(ca)),
+                path.reaches_root,
+                path.certificates.len(),
+            )
+        };
+        if rank(&fallback) > rank(&self) {
+            fallback
+        } else {
+            self
+        }
     }
 
     // Preference is separate from proof. Only the publisher can grant

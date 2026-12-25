@@ -10,7 +10,7 @@ use refineid_card_ops::document::{
     LocalAuthentication,
 };
 use refineid_cms::x509::OwnedCert;
-use refineid_pcsc::{PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId};
+use refineid_pcsc::{PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId, ReaderIdentity};
 use refineid_pkcs15::{
     ApplicationLabel, ESTONIAN_EID_APPLICATION_LABEL, Pkcs15Error, Pkcs15Ops as _, TokenInfo,
     derive_printed_serial, render_chip_serial,
@@ -59,14 +59,19 @@ fn token_info_serial(info: Option<TokenInfo>) -> Option<String> {
 pub(crate) fn build_token_objects(
     reader: &ReaderId,
     profile: &mut Option<AuthenticationProfile>,
-) -> Result<TokenObjects, CkRv> {
+) -> Result<(TokenObjects, ReaderIdentity), CkRv> {
     let backend = PcscBackend;
-    let mut card = backend
+    use refineid_pcsc::DocumentSession as _;
+    let card = backend
         .open_session(reader, ReaderAccessCap::Read)
         .map_err(|_open_err| CKR_DEVICE_ERROR)?;
-    let objects = build_token_objects_from_card(&mut card, load_eu_trusted_list_cas, profile)?;
-    drop(card);
-    Ok(objects)
+    let identity = card.reader_identity();
+    let objects = card
+        .read_document(|mut tx| {
+            build_token_objects_from_card(&mut tx, load_eu_trusted_list_cas, profile)
+        })
+        .map_err(|_| CKR_DEVICE_ERROR)??;
+    Ok((objects, identity))
 }
 
 /// Transport-generic core of [`build_token_objects`], testable without

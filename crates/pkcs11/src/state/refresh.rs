@@ -114,12 +114,13 @@ impl ModuleState {
             if let Some(profile) = observed {
                 self.local_profiles.push((source, profile));
             }
-            let Ok(objects) = result else {
+            let Ok((objects, reader_identity)) = result else {
                 continue;
             };
             let id = if let Some((id, _)) = existing {
                 if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
                     slot.card_present = true;
+                    slot.reader_identity = reader_identity;
                 }
                 // A swap between two polls must raise one event even if the
                 // previous presence notification was already consumed.
@@ -134,7 +135,7 @@ impl ModuleState {
                         reader: reader.id.clone(),
                     },
                     card_present: true,
-                    reader_identity: prober.reader_identity(&reader.id),
+                    reader_identity,
                 });
                 id
             };

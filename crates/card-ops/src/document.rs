@@ -257,27 +257,36 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
         &mut self,
         mut registered: impl FnMut(&ReaderId) -> bool,
         mut accepts: impl FnMut(&ReaderId, &B::Transport) -> bool,
-    ) -> Result<&DocumentRegistry, B::Error> {
+    ) -> Result<&DocumentRegistry, B::Error>
+    where
+        B::Transport: refineid_pcsc::DocumentSession,
+    {
+        use refineid_pcsc::DocumentSession as _;
         self.registry = DocumentRegistry::default();
         self.refresh_observations(
             |backend, source| {
                 if !registered(source.reader()) {
                     return None;
                 }
-                let mut channel = backend
+                let channel = backend
                     .open_session(source.reader(), ReaderAccessCap::Read)
                     .ok()?;
                 if !accepts(source.reader(), &channel) {
                     return None;
                 }
-                let auth =
-                    LocalAuthentication::read(&mut channel, AuthenticationFile::Primary).ok()?;
-                if auth.readiness() != AuthenticationReadiness::Ready {
-                    return Some(Discovery::Fineid(auth));
-                }
-                Some(Discovery::Ready(
-                    auth.into_offer()?.into_bundle(&mut channel, &[]),
-                ))
+                channel
+                    .read_document(|mut channel| {
+                        let auth =
+                            LocalAuthentication::read(&mut channel, AuthenticationFile::Primary)
+                                .ok()?;
+                        if auth.readiness() != AuthenticationReadiness::Ready {
+                            return Some(Discovery::Fineid(auth));
+                        }
+                        Some(Discovery::Ready(
+                            auth.into_offer()?.into_bundle(&mut channel, &[]),
+                        ))
+                    })
+                    .ok()?
             },
             |_, _, _| None,
         )

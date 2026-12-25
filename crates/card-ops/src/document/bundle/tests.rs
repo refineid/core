@@ -97,3 +97,40 @@ fn an_independently_listed_path_wins_over_a_longer_directory_path() {
         assert_eq!(path.certificates(), &[fixed.clone(), root.clone()]);
     }
 }
+
+#[test]
+fn fallback_budget_cannot_displace_a_complete_directory_chain() {
+    let signer = key(b"issuer");
+    let root_key = key(b"root");
+    let root = issued("Root", "Root", &root_key, &root_key, ca_extensions());
+    let linked = issued("CA", "Root", &signer, &root_key, ca_extensions());
+    let leaf = issued("Holder", "CA", &key(b"holder"), &signer, vec![]);
+    let unrelated = key(b"other");
+    let listed = [issued(
+        "Other",
+        "Other",
+        &unrelated,
+        &unrelated,
+        ca_extensions(),
+    )];
+    let candidates = [linked, root];
+    let directory = IssuerPath::prefer(&leaf, &candidates, &listed);
+    let mut dense: Vec<_> = (0..MAX_CA_CHAIN_SEARCH_STEPS)
+        .map(|i| {
+            issued(
+                "CA",
+                &format!("Absent{i}"),
+                &signer,
+                &unrelated,
+                ca_extensions(),
+            )
+        })
+        .collect();
+    dense.extend(candidates.iter().cloned());
+    let fallback = IssuerPath::prefer(&leaf, &dense, &listed);
+    assert!(fallback.complete().is_none());
+    assert_eq!(
+        directory.better_of(fallback, &listed).certificates(),
+        &candidates
+    );
+}

@@ -64,7 +64,7 @@ fn a_remote_slot_is_logged_in_only_between_login_and_logout() {
 /// cached there is no token, and no local reader path is tried.
 #[test]
 fn an_uncached_remote_slot_has_no_token() {
-    let mut state = ModuleState::from_parts_for_test(
+    let state = ModuleState::from_parts_for_test(
         vec![remote_slot(&"a5".repeat(PAIR_ID_SIZE))],
         SECOND_SLOT_ID,
     );
@@ -484,4 +484,16 @@ fn slot_events_report_each_presence_change_once() {
         .expect("refresh succeeds");
     assert_eq!(state.take_slot_event(), Some(1));
     assert_eq!(state.take_slot_event(), None);
+}
+
+#[test]
+fn an_uncached_local_slot_cannot_bypass_insertion_admission() {
+    let state = ModuleState::from_parts_for_test(
+        vec![SlotRecord::local_for_test(1, "Reader A")],
+        SECOND_SLOT_ID,
+    );
+    assert!(matches!(
+        state.ensure_token(1),
+        Err(crate::ck::CKR_TOKEN_NOT_PRESENT)
+    ));
 }
