@@ -48,7 +48,6 @@ mod trust;
 mod verify;
 
 pub use attributes::AttrValue;
-pub(crate) use attributes::FindAttribute;
 #[cfg_attr(
     not(test),
     expect(

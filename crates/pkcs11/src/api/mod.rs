@@ -38,6 +38,8 @@ use abi::{PIN_READ_LIMIT, caller_pin, padded_field};
 #[cfg(test)]
 use lifecycle::c_get_info;
 #[cfg(test)]
+pub(crate) use objects::FindAttribute;
+#[cfg(test)]
 use objects::describe_template;
 #[cfg(test)]
 use sign::c_sign;

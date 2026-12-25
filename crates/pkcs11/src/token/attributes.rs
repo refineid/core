@@ -69,64 +69,6 @@ impl AttrValue<'_> {
     }
 }
 
-/// A query lives only during C_FindObjectsInit. Classes drive discovery.
-/// Other predicates require exact ABI equality (PKCS#11 v2.40 section 5.7).
-pub(crate) struct FindAttribute {
-    kind: CkAttributeType,
-    predicate: Predicate,
-}
-
-enum Predicate {
-    Class(CkUlong),
-    MalformedClass(usize),
-    Exact(AttrValue<'static>),
-}
-
-impl FindAttribute {
-    pub(crate) fn read(kind: CkAttributeType, value: &[u8]) -> Self {
-        let predicate = if kind == CKA_CLASS {
-            match value.try_into() {
-                Ok(word) => Predicate::Class(CkUlong::from_ne_bytes(word)),
-                Err(_) => Predicate::MalformedClass(value.len()),
-            }
-        } else {
-            Predicate::Exact(AttrValue::Encoded(value.to_vec().into()))
-        };
-        Self { kind, predicate }
-    }
-
-    /// Test the class constraint independently of the object's other fields.
-    pub(crate) const fn permits_class(&self, candidate: CkUlong) -> bool {
-        match self.predicate {
-            Predicate::Class(class) => class == candidate,
-            Predicate::MalformedClass(_) => false,
-            Predicate::Exact(_) => true,
-        }
-    }
-
-    pub(crate) fn description(&self) -> (CkAttributeType, usize) {
-        let length = match &self.predicate {
-            Predicate::Class(_) => CK_ULONG_BYTES,
-            Predicate::MalformedClass(length) => *length,
-            Predicate::Exact(value) => value.as_bytes().map_or(0, <[u8]>::len),
-        };
-        (self.kind, length)
-    }
-
-    pub(super) fn matches(&self, token: &TokenObjects, object: ObjectKind) -> bool {
-        let Some(value) = token.attribute(object, self.kind) else {
-            return false;
-        };
-        match &self.predicate {
-            Predicate::Class(class) => value == ulong_attr(*class),
-            Predicate::MalformedClass(_) => false,
-            Predicate::Exact(wanted) => value
-                .as_bytes()
-                .is_some_and(|bytes| Some(bytes) == wanted.as_bytes()),
-        }
-    }
-}
-
 /// Encode a [`CkUlong`] attribute value into an inline zero-allocation buffer.
 #[expect(
     clippy::host_endian_bytes,

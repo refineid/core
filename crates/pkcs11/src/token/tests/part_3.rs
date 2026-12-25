@@ -166,7 +166,7 @@ fn each_ca_certificate_has_one_trust_record_found_by_issuer_and_serial() {
             (ca, crate::ck::CKA_ISSUER),
             (ca, crate::ck::CKA_SERIAL_NUMBER),
         ]
-        .map(|(kind, attr)| crate::token::FindAttribute::read(attr, &bytes(kind, attr)));
+        .map(|(kind, attr)| crate::api::FindAttribute::fixture(attr, &bytes(kind, attr)));
         let found: Vec<ObjectKind> = objects
             .all_object_kinds()
             .into_iter()

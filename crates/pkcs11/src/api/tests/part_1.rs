@@ -17,7 +17,7 @@ fn describe_template_names_types_and_lengths_only() {
     let value = refineid_digest::Sha1::of(b"template-fixture")
         .as_bytes()
         .to_vec();
-    let rendered = describe_template(&[crate::token::FindAttribute::read(CKA_ID, &value)]);
+    let rendered = describe_template(&[crate::api::FindAttribute::fixture(CKA_ID, &value)]);
     assert_eq!(
         rendered,
         format!("{CKA_ID:#06x}:len={}", refineid_digest::SHA1_LEN)
@@ -451,14 +451,14 @@ fn an_absent_phone_holds_one_call_and_that_one_within_the_bound() {
 #[test]
 fn only_searches_that_can_return_issuers_require_discovery() {
     use super::super::objects::SearchScope;
+    use crate::api::FindAttribute;
     use crate::ck::{
         CKA_CLASS, CKO_CERTIFICATE, CKO_NSS_TRUST, CKO_PRIVATE_KEY, CKO_PROFILE, CKO_PUBLIC_KEY,
     };
-    use crate::token::FindAttribute;
-    let class = |value: CkUlong| FindAttribute::read(CKA_CLASS, &value.to_ne_bytes());
+    let class = |value: CkUlong| FindAttribute::fixture(CKA_CLASS, &value.to_ne_bytes());
     assert_eq!(SearchScope::for_template(&[]), SearchScope::IncludeIssuers);
     assert_eq!(
-        SearchScope::for_template(&[FindAttribute::read(CKA_ID, b"opaque")]),
+        SearchScope::for_template(&[FindAttribute::fixture(CKA_ID, b"opaque")]),
         SearchScope::IncludeIssuers
     );
     for predicate in [
@@ -466,7 +466,7 @@ fn only_searches_that_can_return_issuers_require_discovery() {
         class(CKO_PROFILE),
         class(CKO_PRIVATE_KEY),
         class(CKO_PUBLIC_KEY),
-        FindAttribute::read(CKA_CLASS, &[]),
+        FindAttribute::fixture(CKA_CLASS, &[]),
     ] {
         assert_eq!(
             SearchScope::for_template(&[class(CKO_CERTIFICATE), predicate]),

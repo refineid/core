@@ -10,15 +10,96 @@ use super::abi::{
     catch_ffi_panic, lock_module, read_phone_for_session, ulong_from_usize, usize_from_ulong,
 };
 use crate::ck::{
-    CK_UNAVAILABLE_INFORMATION, CKO_CERTIFICATE, CKO_NSS_TRUST, CKR_ARGUMENTS_BAD,
+    CK_UNAVAILABLE_INFORMATION, CKA_CLASS, CKO_CERTIFICATE, CKO_NSS_TRUST, CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID, CKR_BUFFER_TOO_SMALL,
     CKR_CRYPTOKI_NOT_INITIALIZED, CKR_OBJECT_HANDLE_INVALID, CKR_OK, CKR_OPERATION_NOT_INITIALIZED,
-    CKR_SESSION_HANDLE_INVALID, CkAttributePtr, CkObjectHandle, CkObjectHandlePtr, CkRv,
-    CkSessionHandle, CkUlong, CkUlongPtr,
+    CKR_SESSION_HANDLE_INVALID, CkAttributePtr, CkAttributeType, CkObjectHandle, CkObjectHandlePtr,
+    CkRv, CkSessionHandle, CkUlong, CkUlongPtr,
 };
 use crate::diag::diag;
 use crate::state::{Session, SlotRecord};
-use crate::token::{AttrValue, FindAttribute, ObjectKind, TokenObjects};
+use crate::token::{AttrValue, ObjectKind, TokenObjects};
+
+/// A query lives only during C_FindObjectsInit. Classes drive discovery.
+/// Other predicates require exact ABI equality (PKCS#11 v2.40 section 5.7).
+pub(crate) struct FindAttribute {
+    kind: CkAttributeType,
+    predicate: Predicate,
+}
+
+enum Predicate {
+    Class(CkUlong),
+    MalformedClass(usize),
+    Exact(AttrValue<'static>),
+}
+
+impl FindAttribute {
+    #[cfg(test)]
+    pub(crate) fn fixture(kind: CkAttributeType, value: &[u8]) -> Self {
+        Self::decode(kind, value)
+    }
+
+    fn decode(kind: CkAttributeType, value: &[u8]) -> Self {
+        let predicate = if kind == CKA_CLASS {
+            match value.try_into() {
+                Ok(word) => Predicate::Class(CkUlong::from_ne_bytes(word)),
+                Err(_) => Predicate::MalformedClass(value.len()),
+            }
+        } else {
+            Predicate::Exact(AttrValue::Encoded(value.to_vec().into()))
+        };
+        Self { kind, predicate }
+    }
+
+    /// Test the class constraint independently of the object's other fields.
+    const fn permits_class(&self, candidate: CkUlong) -> bool {
+        match self.predicate {
+            Predicate::Class(class) => class == candidate,
+            Predicate::MalformedClass(_) => false,
+            Predicate::Exact(_) => true,
+        }
+    }
+
+    fn description(&self) -> (CkAttributeType, usize) {
+        let length = match &self.predicate {
+            Predicate::Class(_) => core::mem::size_of::<CkUlong>(),
+            Predicate::MalformedClass(length) => *length,
+            Predicate::Exact(value) => value.as_bytes().map_or(0, <[u8]>::len),
+        };
+        (self.kind, length)
+    }
+
+    fn matches(&self, token: &TokenObjects, object: ObjectKind) -> bool {
+        let Some(value) = token.attribute(object, self.kind) else {
+            return false;
+        };
+        match &self.predicate {
+            Predicate::Class(class) => {
+                matches!(value, AttrValue::Ulong(word) if CkUlong::from_ne_bytes(word) == *class)
+            }
+            Predicate::MalformedClass(_) => false,
+            Predicate::Exact(wanted) => value
+                .as_bytes()
+                .is_some_and(|bytes| Some(bytes) == wanted.as_bytes()),
+        }
+    }
+}
+
+impl TokenObjects {
+    /// Test whether an object matches every `(type, value)` pair in a
+    /// `C_FindObjects` template. A template entry matches only when
+    /// the attribute is present, concrete, and byte-equal; a
+    /// sensitive or absent attribute never matches.
+    #[must_use]
+    pub(crate) fn matches(&self, kind: ObjectKind, template: &[FindAttribute]) -> bool {
+        if !self.object_exists(kind) {
+            return false;
+        }
+        template
+            .iter()
+            .all(|predicate| predicate.matches(self, kind))
+    }
+}
 
 /// Decode the search predicates before any callbacks or card operations.
 ///
@@ -49,7 +130,7 @@ unsafe fn read_template(
             // the caller contract.
             unsafe { core::slice::from_raw_parts(entry.p_value.cast::<u8>(), length) }
         };
-        out.push(FindAttribute::read(entry.attr_type, value));
+        out.push(FindAttribute::decode(entry.attr_type, value));
     }
     Ok(out)
 }

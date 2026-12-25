@@ -370,18 +370,4 @@ impl TokenObjects {
         }
         kinds
     }
-
-    /// Test whether an object matches every `(type, value)` pair in a
-    /// `C_FindObjects` template. A template entry matches only when
-    /// the attribute is present, concrete, and byte-equal; a
-    /// sensitive or absent attribute never matches.
-    #[must_use]
-    pub(crate) fn matches(&self, kind: ObjectKind, template: &[super::FindAttribute]) -> bool {
-        if !self.object_exists(kind) {
-            return false;
-        }
-        template
-            .iter()
-            .all(|predicate| predicate.matches(self, kind))
-    }
 }
