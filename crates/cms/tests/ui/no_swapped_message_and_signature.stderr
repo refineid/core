@@ -9,6 +9,8 @@ error[E0308]: arguments to this method are incorrect
 note: method defined here
   --> src/x509/verify.rs
    |
+   | impl SpkiDer<'_> {
+...
    |     pub fn verify_message_signature(
    |            ^^^^^^^^^^^^^^^^^^^^^^^^
 help: swap these arguments
