@@ -3,7 +3,7 @@
 
 //! Card activation and credential health probing helpers.
 
-use refineid_apdu::CardTransport;
+use refineid_apdu::{CardTransport, StatusWord};
 
 use crate::activation::{
     ActivationCode, ActivationReport, ActivationScheme, CardActivationNeeds,
@@ -50,6 +50,15 @@ pub(super) fn read_activation<T: CardTransport>(
     let mut read = |slot: PinSlot| -> Result<(bool, PinStatus), AuthError<T::Error>> {
         let record = checked_record(transport, numbering, slot)?;
         let status = transport.pin_status_with_scheme(numbering, slot)?;
+        // A change record cannot establish that the current security
+        // channel permits credential use. Refusal ends the whole reading,
+        // even if the PUK has an independent, readable retry counter.
+        if matches!(
+            status,
+            PinStatus::Other(StatusWord::SecurityNotSatisfied | StatusWord::SmDataObjectsIncorrect)
+        ) {
+            return Err(AuthError::ActivationChannelRefused);
+        }
         Ok((pin_awaits_activation(scheme, record, status), status))
     };
     let (pin1_awaits, pin1) = read(PinSlot::Pin1)?;
