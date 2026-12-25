@@ -117,6 +117,7 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
         root_ca: Vec<u8>,
         selected_fid: Option<u16>,
         ca_slot_reads: usize,
+        changed: bool,
     }
 
     impl refineid_apdu::CardTransport for FileCard {
@@ -147,6 +148,24 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
             let p1 = raw.get(APDU_P1_INDEX).copied().unwrap_or(0);
             let p2 = raw.get(APDU_P2_INDEX).copied().unwrap_or(0);
 
+            const INS_VERIFY: u8 = 0x20;
+            const GET_DATA: u8 = 0xCB;
+            const CHANGED_FLAG: &[u8] = &[0xDF, 0x2F, 0x01];
+            if ins == GET_DATA {
+                let mut record = CHANGED_FLAG.to_vec();
+                record.push(u8::from(self.changed));
+                return Ok(refineid_apdu::TransportOutcome::Response(apdu_response(
+                    &record,
+                    StatusWord::Success,
+                )));
+            }
+            if ins == INS_VERIFY {
+                assert!(raw.len() <= APDU_DATA_START);
+                return Ok(refineid_apdu::TransportOutcome::Response(apdu_response(
+                    &[],
+                    StatusWord::Success,
+                )));
+            }
             if ins == INS_SELECT {
                 if p1 == P1_SELECT_BY_NAME {
                     self.selected_fid = None;
@@ -247,8 +266,18 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
         root_ca: root_der.clone(),
         selected_fid: None,
         ca_slot_reads: 0,
+        changed: false,
     };
-    let objects = super::super::build_token_objects_from_card(&mut card, &[old_ca])
+    let mut loaded = false;
+    let refused = super::super::build_token_objects_from_card(&mut card, || {
+        loaded = true;
+        Vec::new()
+    });
+    assert!(matches!(refused, Err(crate::ck::CKR_DEVICE_ERROR)));
+    assert!(!loaded);
+    assert_eq!(card.ca_slot_reads, 0);
+    card.changed = true;
+    let objects = super::super::build_token_objects_from_card(&mut card, || vec![old_ca])
         .expect("token discovery succeeds");
 
     const ON_CARD_CA_COUNT: usize = 2;
@@ -308,9 +337,10 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
         root_ca: root_der,
         selected_fid: None,
         ca_slot_reads: 0,
+        changed: true,
     };
     let eu_objects =
-        super::super::build_token_objects_from_card(&mut eu_card, core::slice::from_ref(&new_ca))
+        super::super::build_token_objects_from_card(&mut eu_card, || vec![new_ca.clone()])
             .expect("EU-TL-backed token discovery succeeds");
     assert_eq!(
         eu_objects.attribute(ObjectKind::Trust(0), crate::ck::CKA_NSS_TRUST_CLIENT_AUTH),

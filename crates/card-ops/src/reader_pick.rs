@@ -329,14 +329,18 @@ pub(crate) fn authentication_certificate(
 ) -> Option<OwnedCert> {
     match transport.read_certificate(CoreCertSlot::Authentication) {
         Ok(certificate) => OwnedCert::from_der(certificate.as_bytes()).ok(),
-        Err(_) => {
-            let profile = transport.discover_estonian_authentication_profile().ok()?;
-            let certificate = transport
-                .read_certificate_at(profile.auth_cert_path())
-                .ok()?;
-            OwnedCert::from_der(certificate.as_bytes()).ok()
-        }
+        Err(_) => directory_authentication_certificate(transport),
     }
+}
+
+pub(crate) fn directory_authentication_certificate(
+    transport: &mut impl refineid_apdu::CardTransport,
+) -> Option<OwnedCert> {
+    let profile = transport.discover_estonian_authentication_profile().ok()?;
+    let certificate = transport
+        .read_certificate_at(profile.auth_cert_path())
+        .ok()?;
+    OwnedCert::from_der(certificate.as_bytes()).ok()
 }
 
 /// Probes one reader by opening a read session, reading `EF.TokenInfo`, and

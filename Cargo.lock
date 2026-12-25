@@ -1124,6 +1124,7 @@ dependencies = [
  "hex",
  "refineid-apdu",
  "refineid-auth",
+ "refineid-card-ops",
  "refineid-cms",
  "refineid-digest",
  "refineid-doc-sign",

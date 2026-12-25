@@ -39,6 +39,7 @@ repository = "https://github.com/refineid/core"
 refineid-apdu = { path = "crates/apdu" }
 refineid-atr = { path = "crates/atr" }
 refineid-auth = { path = "crates/auth" }
+refineid-card-ops = { path = "crates/card-ops" }
 refineid-ber = { path = "crates/ber" }
 refineid-build-number = { path = "crates/build-number" }
 refineid-cms = { path = "crates/cms" }
