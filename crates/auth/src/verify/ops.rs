@@ -289,7 +289,8 @@ pub trait PinOps: CardTransport {
             self,
             parameters.scheme(),
             None,
-            Some((PinSlot::Pin1, status)),
+            (parameters.reference() == parameters.scheme().reference(PinSlot::Pin1))
+                .then_some((PinSlot::Pin1, status)),
         )?;
         let header = CommandHeader {
             class: ApduClass::Plain,

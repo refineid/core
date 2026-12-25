@@ -86,6 +86,14 @@ const fn validate_activation_entries(
             });
         }
     };
+    // A caller may relax the requirement to set every awaiting PIN together.
+    // It may never request a write to an already configured or unknown PIN.
+    if (pin1_entered && !pin1_awaits) || (pin2_entered && !pin2_awaits) {
+        return Err(CardPinError::ActivationEntriesMismatch {
+            pin1_awaits,
+            pin2_awaits,
+        });
+    }
     match mode {
         ActivationMode::AllAwaiting => {
             let matches_card = pin1_entered == pin1_awaits && pin2_entered == pin2_awaits;
@@ -211,8 +219,8 @@ fn activate_slot_setup<T: CardTransport>(
 /// CLI/UI callers can refuse before prompting for the activation PIN and new
 /// PINs.
 ///
-/// Returns `Ok(Some(report))` when the card looks activated and
-/// `allow_reactivate` is `false`, or `Ok(None)` when activation may proceed.
+/// Returns `Ok(Some(report))` when the card looks activated, or
+/// `Ok(None)` when activation may proceed.
 ///
 /// # Errors
 /// Returns [`CardPinError::ActivationUnsupported`],
@@ -223,7 +231,7 @@ pub fn probe_activation_gate<B: CardOpsBackend>(
     ctx: &ActivationCardContext,
     target: ActivationTarget,
     mode: ActivationMode,
-    allow_reactivate: bool,
+    _allow_reactivate: bool,
 ) -> Result<Option<ActivateReport>, CardPinError> {
     let scheme = require_activation_scheme(ctx)?;
     let mut transport = backend
@@ -249,7 +257,7 @@ pub fn probe_activation_gate<B: CardOpsBackend>(
         }
     };
 
-    if !allow_reactivate && preflight.looks_activated() {
+    if preflight.looks_activated() {
         return Ok(Some(ActivateReport {
             reader: ctx.reader_id.as_str().to_owned(),
             target,
@@ -341,7 +349,7 @@ pub fn activate<B: CardOpsBackend>(
                     }
                 };
 
-                if !allow_reactivate && preflight.looks_activated() {
+                if preflight.looks_activated() {
                     return Ok(ActivateReport {
                         reader: reader_label,
                         target: requested_target,

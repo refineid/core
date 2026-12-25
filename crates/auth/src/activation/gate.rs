@@ -5,7 +5,7 @@
 
 use refineid_apdu::{CardTransport, StatusWord};
 use refineid_cms::x509::OwnedCert;
-use refineid_pkcs15::{CertSlot, Pkcs15Ops as _};
+use refineid_pkcs15::{CertSlot, Pkcs15Error, Pkcs15Ops as _};
 
 use super::{
     ActivationScheme, PinChangeProbe, PinChangeRecord, probe_pin_change_record_with_scheme,
@@ -16,7 +16,13 @@ use crate::verify::{AuthError, PinOps as _, PinReferenceScheme, PinSlot, PinStat
 /// Read the issuance date only when a citizen card lacks a changed flag.
 /// Never guess the older scheme from a reduced counter.
 fn legacy_issuance<T: CardTransport>(card: &mut T) -> Option<ActivationScheme> {
-    let raw = card.read_certificate(CertSlot::Authentication).ok()?;
+    let raw = match card.read_certificate(CertSlot::Authentication) {
+        Ok(primary) => primary,
+        Err(Pkcs15Error::Status(StatusWord::FileNotFound)) => {
+            card.read_certificate(CertSlot::AuthenticationAlt).ok()?
+        }
+        Err(_) => return None,
+    };
     let cert = OwnedCert::from_der(raw.as_bytes()).ok()?;
     let start = i64::try_from(cert.view().not_before.unix_duration().as_secs()).ok()?;
     ActivationScheme::from_numbering_and_validity_start(PinReferenceScheme::Citizen, Some(start))
@@ -100,10 +106,25 @@ pub fn require_recovery<T: CardTransport>(
     card: &mut T,
     numbering: PinReferenceScheme,
 ) -> Result<(), AuthError<T::Error>> {
-    if numbering != PinReferenceScheme::Citizen {
+    require_recovery_for_slot(card, numbering, None)
+}
+
+/// Only a blocked legacy PIN can be recovered while the other PIN is at issuance.
+/// A slotless preflight checks the profile; the command always supplies its target.
+///
+/// # Errors
+/// Returns an activation error if the requested recovery is unsafe.
+pub fn require_recovery_for_slot<T: CardTransport>(
+    card: &mut T,
+    numbering: PinReferenceScheme,
+    target: Option<PinSlot>,
+) -> Result<(), AuthError<T::Error>> {
+    if numbering == PinReferenceScheme::Estonian {
         return Ok(());
     }
-    let mut issuance = None;
+    let mut issuance = (numbering == PinReferenceScheme::Organizational)
+        .then_some(ActivationScheme::ActivationCodeIsPuk);
+    let mut ambiguous = false;
     for slot in [PinSlot::Pin1, PinSlot::Pin2] {
         match checked_record(card, numbering, slot)? {
             PinChangeRecord::Changed => {}
@@ -115,7 +136,16 @@ pub fn require_recovery<T: CardTransport>(
                 if issuance != Some(ActivationScheme::ActivationCodeIsPuk) {
                     return Err(AuthError::ActivationUnconfirmed);
                 }
+                ambiguous = true;
             }
+        }
+    }
+    if ambiguous && let Some(slot) = target {
+        let status = card.pin_status_with_scheme(numbering, slot)?;
+        if status != PinStatus::Locked
+            && !matches!(status, PinStatus::Remaining(count) if count.is_exhausted())
+        {
+            require_activated(card, numbering, issuance, Some((slot, status)))?;
         }
     }
     Ok(())

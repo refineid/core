@@ -228,6 +228,10 @@ pub fn unblock_org_pin_contactless<B: CardOpsBackend>(
                         "contactless EF.CardAccess read failed: {error}"
                     ))
                 })?;
+                refineid_pace::check_org_recovery(tx, &card_access, manage_slot.as_pin_slot())
+                    .map_err(|error| {
+                        CardPinError::Transport(format!("recovery preflight: {error}"))
+                    })?;
                 let session = match run_pace(tx, &card_access, &puk) {
                     Ok(session) => session,
                     Err(error) => return map_org_pace_error(error).map(|o| (String::new(), o)),

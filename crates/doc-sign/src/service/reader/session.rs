@@ -182,6 +182,16 @@ pub(super) fn prepare_on_card<T: CardTransport>(
         });
     }
     let pin_status = check_slot_retry_floor(transport, slot, scheme)?;
+    refineid_auth::activation::require_activated(
+        transport,
+        scheme,
+        None,
+        Some((slot.pin_slot(), pin_status)),
+    )
+    .map_err(|error| ReaderSignError::CertUnavailable {
+        slot,
+        detail: format!("activation check: {error}"),
+    })?;
     let pin_is_blocked = matches!(pin_status, refineid_auth::verify::PinStatus::Locked)
         || matches!(
             pin_status,

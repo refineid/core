@@ -27,8 +27,9 @@ when only one PIN has been set.
 - Only §4.6.1 cards without readable flags can use the blocked-at-issuance
   rule. For ordinary use, require a credible nonblocked state for each
   such PIN. A PUK reset on this profile is also the activation operation,
-  so a blocked state alone cannot exclude legitimate recovery. A known
-  unchanged flag still requires the explicit activation flow.
+  so recovery of a blocked target remains available. A reset of a usable
+  PIN requires a configured sibling. A known unchanged flag still requires
+  the explicit activation flow.
 - Organization PIN-PACE checks the other PIN first with `MSE:Set AT`,
   then the intended PIN. A blocked PIN stops before the first
   `GENERAL AUTHENTICATE`. PUK activation and recovery remain separate.

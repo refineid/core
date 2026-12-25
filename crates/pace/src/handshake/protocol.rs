@@ -74,6 +74,41 @@ pub fn run_pace<T: CardTransport, P: PacePassword>(
     })
 }
 
+/// Check the targeted organization PIN before a recovery PUK is spent.
+/// A blocked target admits recovery. An unblocked target requires a configured sibling.
+///
+/// # Errors
+/// Returns the refused password state, missing suite, or transport failure.
+pub fn check_org_recovery<T: CardTransport>(
+    transport: &mut T,
+    card_access: &CardAccess,
+    target: PinSlot,
+) -> Result<(), PaceError<T::Error>> {
+    let suite = card_access
+        .generic_mapping_suite()
+        .ok_or(PaceError::NoSupportedSuite)?;
+    let other = match target {
+        PinSlot::Pin1 => PinSlot::Pin2,
+        PinSlot::Pin2 => PinSlot::Pin1,
+    };
+    for slot in [target, other] {
+        let reference = PinReferenceScheme::Organizational.reference(slot);
+        let status = template_response(transport, suite, reference)?.status_word();
+        let blocked = status == StatusWord::AuthenticationBlocked
+            || matches!(status, StatusWord::PinIncorrect { retries } if retries.is_exhausted());
+        if blocked && slot == target {
+            return Ok(());
+        }
+        match status {
+            StatusWord::Success => {}
+            StatusWord::PinIncorrect { retries }
+                if !blocked && retries.get() <= initial_tries(FlooredCredential::Pin1) => {}
+            _ => return Err(PaceError::Status("PIN recovery target", status)),
+        }
+    }
+    Ok(())
+}
+
 /// [`run_pace`] with the terminal's scalars drawn from `draw`.
 pub(crate) fn run_pace_drawing<T: CardTransport>(
     transport: &mut T,

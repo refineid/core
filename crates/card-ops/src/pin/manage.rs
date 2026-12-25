@@ -280,8 +280,12 @@ pub fn probe_unblock_gate_for_slot<B: CardOpsBackend>(
         .select_pkcs15_application()
         .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
     re_verify_session(&mut transport, ctx.bound_serial())?;
-    refineid_auth::activation::require_recovery(&mut transport, ctx.numbering())
-        .map_err(auth_to_card_pin)?;
+    refineid_auth::activation::require_recovery_for_slot(
+        &mut transport,
+        ctx.numbering(),
+        Some(slot.as_pin_slot()),
+    )
+    .map_err(auth_to_card_pin)?;
     let puk_status = transport
         .probe_puk_status_with_scheme(ctx.numbering())
         .unwrap_or(PinStatus::NoInfo);

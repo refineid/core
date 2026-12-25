@@ -193,7 +193,7 @@ pub(super) fn unblock<T: CardTransport>(
     check_retry_floor_with_scheme(FlooredCredential::Puk, puk_counter, scheme)
         .map_err(AuthError::RetryFloor)?;
     if matches!(purpose, ResetPurpose::Maintenance) {
-        crate::activation::require_recovery(transport, scheme)?;
+        crate::activation::require_recovery_for_slot(transport, scheme, Some(slot))?;
     }
     match scheme {
         PinReferenceScheme::Citizen | PinReferenceScheme::Estonian => {
@@ -315,7 +315,8 @@ pub(super) fn change_pin1_with_parameters<T: CardTransport>(
         transport,
         parameters.scheme(),
         None,
-        Some((PinSlot::Pin1, status)),
+        (parameters.reference() == parameters.scheme().reference(PinSlot::Pin1))
+            .then_some((PinSlot::Pin1, status)),
     )?;
     let header = CommandHeader {
         class: ApduClass::Plain,
@@ -358,7 +359,7 @@ pub(super) fn unblock_pin1_with_parameters<T: CardTransport>(
     let puk_counter = puk_status_for_reference(transport, scheme, puk_parameters.reference())?;
     check_retry_floor_with_scheme(FlooredCredential::Puk, puk_counter, scheme)
         .map_err(AuthError::RetryFloor)?;
-    crate::activation::require_recovery(transport, scheme)?;
+    crate::activation::require_recovery_for_slot(transport, scheme, Some(PinSlot::Pin1))?;
     match scheme {
         PinReferenceScheme::Citizen | PinReferenceScheme::Estonian => {
             let header = CommandHeader {

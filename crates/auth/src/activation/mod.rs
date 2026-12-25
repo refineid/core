@@ -18,7 +18,7 @@ mod policy;
 mod scheme;
 
 pub(crate) use gate::checked_record;
-pub use gate::{require_activated, require_recovery};
+pub use gate::{require_activated, require_recovery, require_recovery_for_slot};
 
 #[cfg(test)]
 pub(crate) use container::{
