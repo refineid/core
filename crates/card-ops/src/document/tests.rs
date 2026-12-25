@@ -75,6 +75,7 @@ impl ReaderBackend for Inventory {
     }
 }
 
+mod profiles;
 mod readiness;
 
 #[test]
@@ -397,6 +398,7 @@ fn active_organization_path() {
     assert_eq!(registry.documents().len(), 1);
     let document = registry.documents().first().expect("one document");
     assert_eq!(document.sources().len(), 1);
+    assert_eq!(document.kind(), super::DocumentKind::FinnishOrganizationV50);
     assert!(document.capabilities().authentication_key().is_some());
     let source = document.sources().first().expect("one insertion");
     let bundle = registry

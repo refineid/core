@@ -43,6 +43,42 @@ Issuer selection checks names, signing constraints, key identifiers when
 available and signatures. A complete path ends at a self-signed CA. Trust,
 revocation and permission to perform an operation remain separate decisions.
 
+### Document profiles in Rust
+
+```mermaid
+flowchart TD
+    slot[CardInsertion] --> atr{Connected ATR}
+    atr -->|Finnish passport| nfc[PassportSource]
+    nfc --> can[Travel only / NFC with CAN]
+    atr -->|FINEID| leaf[Authentication leaf]
+    atr -->|Other token| dir[Estonian eID directory lookup]
+    dir -->|Directory certificate| doc[IdentityDocument]
+    leaf --> doc
+    doc --> caps[DocumentKind and DocumentCapabilities]
+    doc --> src[LocalSource per insertion]
+    src -->|Ready FINEID only| pub[Eligible authentication]
+    mrz[Parsed DG1] -->|TD3 passport code| generic[ICAO passport / NFC with MRZ]
+```
+
+`DocumentKind` describes a profile. Its capabilities describe the available
+applications and the credential for contactless access. Finnish citizen
+cards combine eID with CAN travel access. Organizational cards use a PIN
+or PUK for PACE. The Estonian directory lookup recognizes the 2025
+authentication path in [GED24035_015 section 8.5](https://www.id.ee/wp-content/uploads/2025/11/ged24035_015_tdc_est_eid_developer_guide.pdf#page=90).
+Other paths do not prove the 2018 profile. Unknown profiles offer no operations.
+
+A Finnish passport recognized by ATR appears in `passports()` until its
+insertion ends. Discovery sends no application commands to it. This
+observation contains no holder data and has no authentication certificate.
+The Windows publication path skips it.
+
+A caller with parsed DG1 data can classify a TD3 passport independently
+of its issuing country. A travel application alone also occurs on ID
+cards. [ICAO Doc 9303 Part 11](https://www.icao.int/publications/documents/9303_p11_cons_en.pdf#page=16)
+specifies MRZ access for PACE and makes CAN optional. The generic profile
+describes the MRZ route. Reading still requires a supported PACE suite.
+Classification neither starts a session nor establishes issuer trust.
+
 ### Authentication keys and readiness in Rust
 
 An identity document derives its authentication key once when the registry
@@ -110,7 +146,7 @@ the [RAPP operation set](../protocols/rapp-v26.11.8.md).
 The platform owns a [`LocalDocumentReader`](../../crates/card-ops/src/document.rs)
 over its PC/SC backend. Call `refresh()` on startup, after reader changes
 and to retry busy slots. Its borrowed `DocumentRegistry` groups contact
-sources by exact authentication certificate. A name match cannot merge
+sources by document kind and exact authentication certificate. A name match cannot merge
 two cards. Keep the chosen `CardInsertion` and resolve it again after a
 refresh. A replacement in the same slot needs a new selection.
 

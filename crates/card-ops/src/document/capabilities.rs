@@ -1,9 +1,10 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Static authentication capabilities of one document. An insertion supplies
+//! Static capabilities of one document. An insertion supplies
 //! readiness separately. A usable key shape implies neither activation nor trust.
 
+use super::DocumentKind;
 use refineid_cms::ecdsa::Sec1UncompressedPoint;
 use refineid_cms::rsa::RsaPublicKey;
 use refineid_cms::x509::{EcCurve, OwnedCert, PublicKeyAlgorithm};
@@ -65,16 +66,124 @@ impl AuthenticationKey {
     }
 }
 
-/// Document-wide capabilities derived from the authentication leaf.
+/// Credential family for a contactless PACE session. No secret is stored.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnsealCredentialKind {
+    /// Card Access Number printed on the document.
+    PersonalCan,
+    /// Organizational PACE uses an operation-specific PIN or PUK.
+    Organizational,
+    /// MRZ information (ICAO Doc 9303 Part 11 section 4.4).
+    Mrz,
+}
+
+/// Contactless travel data access. The card must also offer a supported PACE suite.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TravelAccess {
+    /// A known profile with a printed CAN.
+    NfcWithCan,
+    /// Generic ICAO PACE route. CAN support is optional.
+    NfcWithMrz,
+}
+
+#[derive(Clone, Copy)]
+enum Services {
+    Citizen,
+    Organization,
+    Estonian,
+    TravelOnly(TravelAccess),
+    Unknown,
+}
+
+impl Services {
+    const fn has_eid(self) -> bool {
+        matches!(self, Self::Citizen | Self::Organization | Self::Estonian)
+    }
+}
+
+impl DocumentKind {
+    /// Profile facts are available before any authentication leaf is read.
+    #[must_use]
+    pub const fn capabilities(self) -> DocumentCapabilities {
+        let services = match self {
+            Self::FinnishCitizenV31 | Self::FinnishCitizenV40 => Services::Citizen,
+            Self::FinnishOrganizationV50 => Services::Organization,
+            Self::EstonianId2018 | Self::EstonianId2025 => Services::Estonian,
+            Self::FinnishPassport => Services::TravelOnly(TravelAccess::NfcWithCan),
+            Self::IcaoPassport => Services::TravelOnly(TravelAccess::NfcWithMrz),
+            Self::Unrecognized => Services::Unknown,
+        };
+        DocumentCapabilities {
+            kind: self,
+            services,
+            authentication: None,
+        }
+    }
+}
+
+/// Static profile features and the observed public key, if any.
 /// No PIN state, issuer trust or source selection is stored here.
 pub struct DocumentCapabilities {
+    kind: DocumentKind,
+    services: Services,
     authentication: Option<AuthenticationKey>,
 }
 
 impl DocumentCapabilities {
-    pub(super) fn from_leaf(leaf: &OwnedCert) -> Self {
-        Self {
-            authentication: AuthenticationKey::from_certificate(leaf),
+    pub(super) fn from_leaf(kind: DocumentKind, leaf: &OwnedCert) -> Self {
+        let mut result = kind.capabilities();
+        if result.can_authenticate() {
+            result.authentication = AuthenticationKey::from_certificate(leaf);
+        }
+        result
+    }
+
+    /// Profile used to derive these capabilities.
+    #[must_use]
+    pub const fn kind(&self) -> DocumentKind {
+        self.kind
+    }
+
+    /// Profile supports eID authentication. Publication still requires a ready insertion.
+    #[must_use]
+    pub const fn can_authenticate(&self) -> bool {
+        self.services.has_eid()
+    }
+
+    /// Profile supports document signing. This grants no signing permission.
+    #[must_use]
+    pub const fn can_sign_documents(&self) -> bool {
+        self.services.has_eid()
+    }
+
+    /// Profile has a PIN management application.
+    #[must_use]
+    pub const fn can_manage_pins(&self) -> bool {
+        self.services.has_eid()
+    }
+
+    /// Supported credential route, independent of current interface and readiness.
+    #[must_use]
+    pub const fn unseal_credential(&self) -> Option<UnsealCredentialKind> {
+        match self.services {
+            Services::Citizen
+            | Services::Estonian
+            | Services::TravelOnly(TravelAccess::NfcWithCan) => {
+                Some(UnsealCredentialKind::PersonalCan)
+            }
+            Services::Organization => Some(UnsealCredentialKind::Organizational),
+            Services::TravelOnly(TravelAccess::NfcWithMrz) => Some(UnsealCredentialKind::Mrz),
+            Services::Unknown => None,
+        }
+    }
+
+    /// NFC travel application offered by this profile.
+    #[must_use]
+    pub const fn travel_access(&self) -> Option<TravelAccess> {
+        match self.services {
+            Services::Citizen => Some(TravelAccess::NfcWithCan),
+            Services::TravelOnly(access) => Some(access),
+            Services::Organization | Services::Estonian | Services::Unknown => None,
         }
     }
 
