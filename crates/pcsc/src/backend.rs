@@ -44,32 +44,46 @@ pub fn reader_escape(reader: &ReaderId, command: &[u8]) -> Result<Vec<u8>, PcscE
     let cstr = CString::new(reader.as_str())
         .map_err(|_| PcscError::Transport("reader name has interior NUL".to_owned()))?;
     let mut recv = [0_u8; CCID_ESCAPE_RECV_BUF_BYTES];
-    let codes = [
-        CCID_ESCAPE_CONTROL_CODE_PCSC_LITE,
-        CCID_ESCAPE_CONTROL_CODE_WINDOWS,
-        VENDOR_IFD_EXCHANGE_CONTROL_CODE,
-    ];
-    if let Ok(card) = ctx.connect(&cstr, ShareMode::Direct, Protocols::UNDEFINED) {
-        for code in codes {
-            match card.control(code, command, &mut recv) {
-                Ok(bytes) => return Ok(bytes.to_vec()),
-                Err(pcsc::Error::InvalidValue | pcsc::Error::InvalidParameter) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
+    let mut exchange = |card: &pcsc::Card| {
+        try_escape_codes(|code| card.control(code, command, &mut recv).map(<[u8]>::to_vec))
+    };
+    if let Ok(card) = ctx.connect(&cstr, ShareMode::Direct, Protocols::UNDEFINED)
+        && let Some(reply) = exchange(&card)?
+    {
+        return Ok(reply);
     }
-    if let Some(card) = connect_resilient(&ctx, &cstr)? {
-        for code in codes {
-            match card.control(code, command, &mut recv) {
-                Ok(bytes) => return Ok(bytes.to_vec()),
-                Err(pcsc::Error::InvalidValue | pcsc::Error::InvalidParameter) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
+    if let Some(card) = connect_resilient(&ctx, &cstr)?
+        && let Some(reply) = exchange(&card)?
+    {
+        return Ok(reply);
     }
     Err(PcscError::Transport(
         "reader escape rejected on every control route (SCardControl blocked?)".to_owned(),
     ))
+}
+
+// pcsc-lite returns SCARD_E_UNSUPPORTED_FEATURE for an unknown control
+// code. Only a rejected control route is safe to retry. A transport
+// failure may follow a write that already reached the reader.
+fn try_escape_codes(
+    mut send: impl FnMut(pcsc::ffi::DWORD) -> Result<Vec<u8>, pcsc::Error>,
+) -> Result<Option<Vec<u8>>, pcsc::Error> {
+    for code in [
+        CCID_ESCAPE_CONTROL_CODE_PCSC_LITE,
+        CCID_ESCAPE_CONTROL_CODE_WINDOWS,
+        VENDOR_IFD_EXCHANGE_CONTROL_CODE,
+    ] {
+        match send(code) {
+            Ok(reply) => return Ok(Some(reply)),
+            Err(
+                pcsc::Error::InvalidValue
+                | pcsc::Error::InvalidParameter
+                | pcsc::Error::UnsupportedFeature,
+            ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 /// Reader names paired with card-present flags, as sampled by
