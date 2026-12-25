@@ -157,10 +157,10 @@ fn verified_link_reaches_only_the_explicit_anchor() -> TestResult {
 #[test]
 fn level_t_path_verification_needs_no_revocation_answer() -> TestResult {
     let provider = MissingEvidence::default();
-    let anchors = [dvv_root_ecc_der()];
+    let anchors = [OwnedCert::from_der(dvv_root_ecc_der())?];
     let mut collection = Collection::default();
     let path = verify_chain_with(
-        dvv_intermediate_der(),
+        &OwnedCert::from_der(dvv_intermediate_der())?,
         reference_time()?,
         &anchors,
         &provider,
@@ -168,7 +168,10 @@ fn level_t_path_verification_needs_no_revocation_answer() -> TestResult {
     )?;
     check(
         &path,
-        &vec![dvv_intermediate_der().to_vec(), dvv_root_ecc_der().to_vec()],
+        &vec![
+            OwnedCert::from_der(dvv_intermediate_der())?,
+            OwnedCert::from_der(dvv_root_ecc_der())?,
+        ],
         "leaf-to-approved-anchor path",
     )?;
     check(
@@ -397,5 +400,24 @@ fn embedded_candidate_can_build_a_link_but_cannot_become_an_anchor() -> TestResu
         &provider.statuses.get(),
         &0,
         "unanchored dead-end branch does not perform wasted revocation checks",
+    )
+}
+
+#[test]
+fn reachability_requires_a_decodable_anchor_before_deferring_network_work() -> TestResult {
+    let bad = b"malformed anchor".as_slice();
+    check(
+        &check_path_reachable(dvv_intermediate_der(), reference_time()?, &[bad]),
+        &Err(MaterialError::NoTrustAnchor),
+        "invalid anchors cannot defer a trust decision",
+    )?;
+    check(
+        &check_path_reachable(
+            dvv_intermediate_der(),
+            reference_time()?,
+            &[bad, dvv_root_ecc_der()],
+        ),
+        &Ok(()),
+        "a malformed extra entry does not hide a valid anchor",
     )
 }
