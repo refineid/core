@@ -65,11 +65,6 @@ pub use handles::ObjectKind;
     )
 )]
 pub use handles::{OBJ_CA_BASE, OBJ_CERTIFICATE, OBJ_PRIVATE_KEY, OBJ_PROFILE, OBJ_PUBLIC_KEY};
-#[expect(
-    unused_imports,
-    reason = "re-exported to preserve token module surface across submodule split"
-)]
-pub use objects::TokenKeyMaterial;
 pub use objects::{KeyGate, TokenObjects};
 #[cfg_attr(
     not(test),
@@ -123,7 +118,7 @@ use crate::sign::ECDSA_P384_SIGNATURE_BYTES;
 #[cfg(test)]
 use crate::slot_kind::{RemoteSlotId, SlotKind};
 #[cfg(test)]
-use attributes::{bool_attr, non_empty, ulong_attr};
+use attributes::{bool_attr, ulong_attr};
 #[cfg(test)]
 use card_build::build_token_objects_from_card;
 #[cfg(test)]

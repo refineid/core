@@ -43,6 +43,20 @@ Issuer selection checks names, signing constraints, key identifiers when
 available and signatures. A complete path ends at a self-signed CA. Trust,
 revocation and permission to perform an operation remain separate decisions.
 
+### Authentication keys and readiness in Rust
+
+An identity document derives its authentication key once when the registry
+admits its leaf. `DocumentCapabilities` describes the key even when the
+holder still needs to activate the card. The RSA profile retains a checked
+modulus and exponent. The EC profile couples a named curve to an uncompressed
+point of the corresponding width. These properties describe the public key
+format. They confer no trust and grant no permission to sign.
+
+The PKCS#11 session applies the same `AuthenticationKey` constructor to its
+own leaf. It exposes RSA and P-384. Both public and private handles draw
+their public attributes from the same key. The module encodes EC points
+and certificate serial numbers when a caller requests those attributes.
+
 ### Shared model
 
 This is the shared domain model for platform applications. The names
@@ -117,18 +131,16 @@ They recheck occupied slots after probing, including cached tokens.
 An unrecognized, busy or newly arrived card can leave an unresolved
 source. Duplicate reader names set `has_ambiguous_slots()` and an inventory
 error invalidates selections. None of these establishes physical absence
-for an OS certificate cleanup decision. The registry exposes each insertion's authentication readiness. Use
-`eligible_authentication` for publication and retain the discovery leaf for
-setup. Refresh after an in-place PIN1 change. A refresh checks readiness
-again on each live FINEID insertion without rereading its leaf. Retirement still ends a selection.
+for an OS certificate cleanup decision. Each local source retains its own
+readiness evidence. A failed readiness check withdraws the issuer bundle.
+After recovery, `refresh_bundles` reads the issuers again before publishing
+a bundle. A status check alone can restore leaf eligibility.
 
-For FINEID the reader and local PKCS#11 use the same `LocalAuthentication`
-observation as the Windows Card Module. The leaf and PIN1 status come
-from one channel. Under the preset scheme a full counter is also possible
-at the factory, so publication requires a positive PIN-changed flag.
-Legacy cards can lack the flag. They use the existing scheme-specific
-activation and retry checks. The directory-discovered Estonian profile
-keeps its own AOD path. Discovery never authorizes a key operation.
+FINEID checks both PINs on the same insertion. The preset scheme requires
+both PIN-changed flags. A retry count alone cannot establish activation.
+Legacy cards can lack the flags and use scheme-specific activation and retry
+checks. The directory-discovered Estonian profile keeps its own AOD path.
+See [credential custody](../security/credential-custody.md) for the rules.
 
 Run the read-only hardware checks with one supported contact card.
 The second check requires removing it, waiting for the empty inventory

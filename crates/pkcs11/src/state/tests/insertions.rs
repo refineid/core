@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use super::{
     CKF_SERIAL_SESSION, CountingProber, FineidCardObservation, ReaderId, ReaderIdentity,
-    offered_cert_der, replacement_cert_der, state_with_slots,
+    offered_cert, replacement_cert, state_with_slots,
 };
 use crate::ck::{CKR_DEVICE_ERROR, CkRv};
 use crate::state::SlotProber;
@@ -26,7 +26,7 @@ fn explicit_arrival_or_no_card_ends_a_counterless_insertion() {
             reader: "Contact",
             card_events: 0,
             observation: FineidCardObservation::Present,
-            certificate: Some(offered_cert_der()),
+            certificate: Some(offered_cert().certificate().clone()),
         };
         let mut state = state_with_slots(&[]);
         state.refresh_slots_with(&prober).expect("initial");
@@ -41,16 +41,13 @@ fn explicit_arrival_or_no_card_ends_a_counterless_insertion() {
         }
         assert!(state.session(session).is_none());
         assert!(state.ensure_token(1).is_err());
-        let replacement = replacement_cert_der();
+        let replacement = replacement_cert().certificate().clone();
         prober.certificate = Some(replacement.clone());
         prober.observation = FineidCardObservation::Present;
         state.refresh_slots_with(&prober).expect("fresh token");
         assert_eq!(
-            state
-                .ensure_token(1)
-                .expect("new certificate")
-                .auth_cert_der(),
-            replacement
+            state.ensure_token(1).expect("new certificate").auth_cert(),
+            &replacement
         );
     }
     assert!(
@@ -104,7 +101,7 @@ impl SlotProber for TwoReaders {
             return Err(CKR_DEVICE_ERROR);
         }
         self.replaced.set(true);
-        TokenObjects::from_cert_der(offered_cert_der(), KeyGate::Login)
+        TokenObjects::from_cert(offered_cert().certificate().clone(), KeyGate::Login)
             .map(|objects| (objects, ReaderIdentity::default()))
     }
 }
@@ -116,7 +113,7 @@ fn a_slow_read_cannot_hide_a_swap_in_an_already_admitted_slot() {
         reader: OTHER,
         card_events: 0,
         observation: FineidCardObservation::Present,
-        certificate: Some(replacement_cert_der()),
+        certificate: Some(replacement_cert().certificate().clone()),
     };
     state.refresh_slots_with(&initial).expect("one card");
     let session = state.open_session(1, CKF_SERIAL_SESSION);
@@ -136,7 +133,7 @@ fn loss_of_readiness_ends_the_session_without_ending_the_insertion() {
         reader: "Contact",
         card_events: 0,
         observation: FineidCardObservation::Present,
-        certificate: Some(offered_cert_der()),
+        certificate: Some(offered_cert().certificate().clone()),
     };
     let reader = ReaderId::new(prober.reader.to_owned());
     let mut state = state_with_slots(&[]);
@@ -161,7 +158,7 @@ fn issuer_read_requires_continuity_before_and_after_the_transaction() {
         reader: OTHER,
         card_events: 0,
         observation: FineidCardObservation::Present,
-        certificate: Some(offered_cert_der()),
+        certificate: Some(offered_cert().certificate().clone()),
     };
     let reader = ReaderId::new(OTHER.to_owned());
     for swapped_before in [true, false] {
@@ -192,7 +189,7 @@ pub(crate) fn check_suspended_offer(objects: TokenObjects) {
         reader: OTHER,
         card_events: SWAPPED,
         observation: FineidCardObservation::Present,
-        certificate: Some(offered_cert_der()),
+        certificate: Some(offered_cert().certificate().clone()),
     };
     let mut state = state_with_slots(&[]);
     state.refresh_slots_with(&prober).expect("admit");

@@ -346,7 +346,25 @@ fn rsa_key_from_subject_public_key(
 ) -> Option<RsaPublicKey> {
     // RSA's DER RSAPublicKey is octet-aligned. `as_bytes`, unlike
     // `raw_bytes`, refuses a BIT STRING with declared unused bits.
-    let (modulus_bytes, exponent_bytes) = rsa_public_key_parts(subject_public_key.as_bytes()?)?;
+    decode_rsa_components(subject_public_key.as_bytes()?)
+}
+
+impl super::SpkiDer<'_> {
+    /// Refine the PKCS#1 components of an admitted rsaEncryption key.
+    /// The SPKI envelope has already established the algorithm and octet alignment.
+    #[must_use]
+    pub fn rsa_public_key(&self) -> Option<RsaPublicKey> {
+        match self.algorithm() {
+            super::PublicKeyAlgorithm::Rsa { .. } => {
+                decode_rsa_components(self.subject_public_key_bits())
+            }
+            super::PublicKeyAlgorithm::Ec(_) | super::PublicKeyAlgorithm::Other => None,
+        }
+    }
+}
+
+fn decode_rsa_components(bits: &[u8]) -> Option<RsaPublicKey> {
+    let (modulus_bytes, exponent_bytes) = rsa_public_key_parts(bits)?;
     let modulus = RsaModulus::try_from_pkcs1(modulus_bytes).ok()?;
     let exponent = RsaPublicExponent::try_from_pkcs1(exponent_bytes).ok()?;
     Some(RsaPublicKey { modulus, exponent })

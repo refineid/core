@@ -15,11 +15,17 @@ const CARD_A: u8 = 3;
 const CARD_B: u8 = 7;
 
 fn auth(serial: u8) -> OwnedCert {
+    auth_for_key(
+        serial,
+        &TestKey::derive(TestCurve::P384, b"document-test-key"),
+    )
+}
+
+fn auth_for_key(serial: u8, key: &TestKey) -> OwnedCert {
     const ISSUE: u16 = 2026;
     const EXPIRY: u16 = 2030;
     const JANUARY: u8 = 1;
     const FIRST_DAY: u8 = 1;
-    let key = TestKey::derive(TestCurve::P384, b"document-test-key");
     let issuer = TestKey::derive(TestCurve::P384, b"document-test-issuer");
     let spec = CertificateSpec {
         serial,
@@ -29,7 +35,7 @@ fn auth(serial: u8) -> OwnedCert {
         not_after: DateTime::new(EXPIRY, JANUARY, FIRST_DAY, 0, 0, 0).expect("end"),
         extensions: Vec::new(),
     };
-    OwnedCert::from_der(&certificate(&spec, &key, &issuer)).expect("fixture")
+    OwnedCert::from_der(&certificate(&spec, key, &issuer)).expect("fixture")
 }
 
 fn ready(serial: u8) -> LocalAuthentication {
@@ -68,6 +74,8 @@ impl ReaderBackend for Inventory {
         Err("busy")
     }
 }
+
+mod readiness;
 
 #[test]
 fn each_source_ends_independently_and_names_do_not_merge_cards() {
@@ -389,6 +397,7 @@ fn active_organization_path() {
     assert_eq!(registry.documents().len(), 1);
     let document = registry.documents().first().expect("one document");
     assert_eq!(document.sources().len(), 1);
+    assert!(document.capabilities().authentication_key().is_some());
     let source = document.sources().first().expect("one insertion");
     let bundle = registry
         .eligible_bundle(source.insertion())

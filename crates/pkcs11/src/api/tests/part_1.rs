@@ -17,7 +17,7 @@ fn describe_template_names_types_and_lengths_only() {
     let value = refineid_digest::Sha1::of(b"template-fixture")
         .as_bytes()
         .to_vec();
-    let rendered = describe_template(&[(CKA_ID, value.clone())]);
+    let rendered = describe_template(&[crate::api::FindAttribute::fixture(CKA_ID, &value)]);
     assert_eq!(
         rendered,
         format!("{CKA_ID:#06x}:len={}", refineid_digest::SHA1_LEN)
@@ -234,9 +234,9 @@ fn a_remote_slot_signs_with_or_without_login() {
             unsafe { super::super::c_sign_init(session, &mut mechanism, key) },
             CKR_OK
         );
-        let mut digest: Vec<u8> = (1..=refineid_digest::SHA384_LEN)
-            .map(|byte| u8::try_from(byte).expect("a digest byte"))
-            .collect();
+        let mut digest: [u8; refineid_digest::SHA384_LEN] = core::array::from_fn(|index| {
+            u8::try_from(index.saturating_add(1)).expect("a digest byte")
+        });
         let mut signature = vec![0_u8; crate::sign::ECDSA_P384_SIGNATURE_BYTES];
         let mut signature_len = ulong_of(signature.len());
         let rv = unsafe {
@@ -451,25 +451,31 @@ fn an_absent_phone_holds_one_call_and_that_one_within_the_bound() {
 #[test]
 fn only_searches_that_can_return_issuers_require_discovery() {
     use super::super::objects::SearchScope;
-    use crate::ck::{CKO_CERTIFICATE, CKO_NSS_TRUST, CKO_PRIVATE_KEY, CKO_PROFILE, CKO_PUBLIC_KEY};
+    use crate::api::FindAttribute;
+    use crate::ck::{
+        CKA_CLASS, CKO_CERTIFICATE, CKO_NSS_TRUST, CKO_PRIVATE_KEY, CKO_PROFILE, CKO_PUBLIC_KEY,
+    };
+    let class = |value: CkUlong| FindAttribute::fixture(CKA_CLASS, &value.to_ne_bytes());
+    assert_eq!(SearchScope::for_template(&[]), SearchScope::IncludeIssuers);
     assert_eq!(
-        SearchScope::from_classes(core::iter::empty()),
+        SearchScope::for_template(&[FindAttribute::fixture(CKA_ID, b"opaque")]),
         SearchScope::IncludeIssuers
     );
-    for class in [
-        Some(CKO_PROFILE),
-        Some(CKO_PRIVATE_KEY),
-        Some(CKO_PUBLIC_KEY),
-        None,
+    for predicate in [
+        class(CKO_NSS_TRUST),
+        class(CKO_PROFILE),
+        class(CKO_PRIVATE_KEY),
+        class(CKO_PUBLIC_KEY),
+        FindAttribute::fixture(CKA_CLASS, &[]),
     ] {
         assert_eq!(
-            SearchScope::from_classes(core::iter::once(class)),
+            SearchScope::for_template(&[class(CKO_CERTIFICATE), predicate]),
             SearchScope::TokenOnly
         );
     }
-    for class in [CKO_CERTIFICATE, CKO_NSS_TRUST] {
+    for value in [CKO_CERTIFICATE, CKO_NSS_TRUST] {
         assert_eq!(
-            SearchScope::from_classes(core::iter::once(Some(class))),
+            SearchScope::for_template(&[class(value)]),
             SearchScope::IncludeIssuers
         );
     }

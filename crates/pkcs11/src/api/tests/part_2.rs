@@ -98,8 +98,11 @@ fn the_profile_object_is_found_without_login() {
 
     let slot = SlotRecord::local_for_test(1, "Test Reader 00 00");
     let mut state = ModuleState::from_parts_for_test(vec![slot], NEXT_SLOT_ID);
-    let objects = TokenObjects::from_cert_der(phone_cert_der(), KeyGate::Login)
-        .expect("token objects from cert der");
+    let objects = TokenObjects::from_cert(
+        refineid_cms::x509::OwnedCert::from_der(&phone_cert_der()).expect("phone certificate"),
+        KeyGate::Login,
+    )
+    .expect("token objects from cert der");
     let token = state.raise_token_for_test(1, objects);
     let profile = token.handle(ObjectKind::Profile);
     let session = state.open_session(1, CKF_SERIAL_SESSION);
@@ -112,6 +115,16 @@ fn the_profile_object_is_found_without_login() {
     );
     let session_state = info.state;
     assert_eq!(session_state, CKS_RO_PUBLIC_SESSION);
+
+    let mut missing = CkAttribute {
+        attr_type: crate::ck::CKA_ID,
+        p_value: core::ptr::null_mut(),
+        ul_value_len: 1,
+    };
+    assert_eq!(
+        unsafe { super::super::c_find_objects_init(session, &mut missing, 1) },
+        crate::ck::CKR_ARGUMENTS_BAD
+    );
 
     let find = |template: &mut [CkAttribute]| {
         assert_eq!(
@@ -304,7 +317,7 @@ fn a_caller_pin_is_read_up_to_one_past_the_longest() {
 
     /// The digit every fixture PIN octet holds.
     const DIGIT: u8 = b'5';
-    let read = |buffer: &mut Vec<u8>| {
+    let read = |buffer: &mut [u8]| {
         let pin_len = CkUlong::try_from(buffer.len()).expect("fixture length fits");
         // SAFETY: the buffer holds `pin_len` octets and outlives the
         // call.
