@@ -9,8 +9,6 @@
 //! the algorithm fixes, so a `Signature<Alg>` that exists is exactly
 //! `Alg`'s width and downstream never re-measures it.
 
-use core::marker::PhantomData;
-
 use zeroize::ZeroizeOnDrop;
 
 use crate::{ECDSA_P256_SIG_BYTES, ECDSA_P384_SIG_BYTES, RSA_3072_MODULUS_BYTES};
@@ -50,177 +48,182 @@ pub struct EcdsaP384;
 pub struct EcdsaP256;
 
 mod sealed {
-    pub trait Sealed {}
+    use super::{
+        ECDSA_P256_SIG_BYTES, ECDSA_P384_SIG_BYTES, RSA_3072_MODULUS_BYTES, SignatureError,
+    };
 
-    impl Sealed for super::RsaPkcs1Sha256 {}
-    impl Sealed for super::RsaPkcs1Sha384 {}
-    impl Sealed for super::RsaPkcs1Sha512 {}
-    impl Sealed for super::RsaPssSha256 {}
-    impl Sealed for super::RsaPssSha384 {}
-    impl Sealed for super::RsaPssSha512 {}
-    impl Sealed for super::EcdsaP384 {}
-    impl Sealed for super::EcdsaP256 {}
+    pub trait Sealed {
+        type Parts: Parts;
+    }
+
+    pub trait Parts: Clone + Eq {
+        const WIDTH: usize;
+        fn admit(bytes: Vec<u8>) -> Result<Self, SignatureError>;
+        fn wire(&self) -> &[u8];
+    }
+
+    /// The modulus-wide RSA signature representative (RFC 8017 section 8).
+    #[derive(Clone, PartialEq, Eq)]
+    pub struct Representative(Box<[u8; RSA_3072_MODULUS_BYTES]>);
+
+    impl Parts for Representative {
+        const WIDTH: usize = RSA_3072_MODULUS_BYTES;
+
+        fn admit(bytes: Vec<u8>) -> Result<Self, SignatureError> {
+            let block: Box<[u8; RSA_3072_MODULUS_BYTES]> = bytes
+                .into_boxed_slice()
+                .try_into()
+                .map_err(|bytes: Box<[u8]>| SignatureError::Width {
+                    got: bytes.len(),
+                    expected: Self::WIDTH,
+                })?;
+            if block.iter().all(|&b| b == 0) {
+                return Err(SignatureError::Degenerate);
+            }
+            Ok(Self(block))
+        }
+
+        fn wire(&self) -> &[u8] {
+            self.0.as_slice()
+        }
+    }
+
+    /// Raw ECDSA signatures encode the fixed-width integers r and s in order
+    /// (PKCS#11 v2.40 mechanisms section 2.3.1).
+    const COMPONENTS: usize = 2;
+
+    #[derive(Clone, PartialEq, Eq)]
+    pub struct Scalars<const N: usize>([[u8; N]; COMPONENTS]);
+
+    impl<const N: usize> Parts for Scalars<N> {
+        const WIDTH: usize = N * COMPONENTS;
+
+        fn admit(bytes: Vec<u8>) -> Result<Self, SignatureError> {
+            let width = SignatureError::Width {
+                got: bytes.len(),
+                expected: Self::WIDTH,
+            };
+            let ([r, s], []) = bytes.as_chunks::<N>() else {
+                return Err(width);
+            };
+            if r.iter().all(|&b| b == 0) || s.iter().all(|&b| b == 0) {
+                return Err(SignatureError::Degenerate);
+            }
+            Ok(Self([*r, *s]))
+        }
+
+        fn wire(&self) -> &[u8] {
+            self.0.as_flattened()
+        }
+    }
+
+    impl Sealed for super::RsaPkcs1Sha256 {
+        type Parts = Representative;
+    }
+    impl Sealed for super::RsaPkcs1Sha384 {
+        type Parts = Representative;
+    }
+    impl Sealed for super::RsaPkcs1Sha512 {
+        type Parts = Representative;
+    }
+    impl Sealed for super::RsaPssSha256 {
+        type Parts = Representative;
+    }
+    impl Sealed for super::RsaPssSha384 {
+        type Parts = Representative;
+    }
+    impl Sealed for super::RsaPssSha512 {
+        type Parts = Representative;
+    }
+    impl Sealed for super::EcdsaP384 {
+        type Parts = Scalars<{ ECDSA_P384_SIG_BYTES / COMPONENTS }>;
+    }
+    impl Sealed for super::EcdsaP256 {
+        type Parts = Scalars<{ ECDSA_P256_SIG_BYTES / COMPONENTS }>;
+    }
 }
 
-/// Number of equal-width big-endian scalar components (`r || s`) in a raw
-/// ECDSA signature.
-const ECDSA_COMPONENT_COUNT: usize = 2;
+use sealed::Parts as _;
 
-/// An algorithm marker whose signature length is fixed at design time.
-///
-/// ECDSA widths follow from the curve. The RSA widths are modulus-wide
-/// and this crate commits to RSA-3072, the only RSA size behind the two
-/// key references [`crate::KeyRef`] names; a card exposing a different
-/// modulus here would first need the commitment generalised.
+/// The registered marker fixes the signature encoding at compile time.
 pub trait SignatureLength: sealed::Sealed {
-    /// The signature length the algorithm fixes, in bytes.
-    const SIG_BYTES: usize;
-
-    /// Whether `bytes` (already known to be [`Self::SIG_BYTES`] long) is a
-    /// degenerate all-zero signature (for RSA) or has a zero `r` or `s`
-    /// component (for raw ECDSA `r || s`).
-    #[must_use]
-    fn is_degenerate(bytes: &[u8]) -> bool {
-        bytes.iter().all(|&b| b == 0)
-    }
+    /// Width of the complete signature on the wire.
+    const SIG_BYTES: usize = Self::Parts::WIDTH;
 }
 
-impl SignatureLength for RsaPkcs1Sha256 {
-    const SIG_BYTES: usize = RSA_3072_MODULUS_BYTES;
-}
+impl<Alg: sealed::Sealed> SignatureLength for Alg {}
 
-impl SignatureLength for RsaPkcs1Sha384 {
-    const SIG_BYTES: usize = RSA_3072_MODULUS_BYTES;
-}
-
-impl SignatureLength for RsaPkcs1Sha512 {
-    const SIG_BYTES: usize = RSA_3072_MODULUS_BYTES;
-}
-
-impl SignatureLength for RsaPssSha256 {
-    const SIG_BYTES: usize = RSA_3072_MODULUS_BYTES;
-}
-
-impl SignatureLength for RsaPssSha384 {
-    const SIG_BYTES: usize = RSA_3072_MODULUS_BYTES;
-}
-
-impl SignatureLength for RsaPssSha512 {
-    const SIG_BYTES: usize = RSA_3072_MODULUS_BYTES;
-}
-
-impl SignatureLength for EcdsaP384 {
-    const SIG_BYTES: usize = ECDSA_P384_SIG_BYTES;
-
-    fn is_degenerate(bytes: &[u8]) -> bool {
-        if bytes.len() != Self::SIG_BYTES {
-            return true;
-        }
-        let half = Self::SIG_BYTES / ECDSA_COMPONENT_COUNT;
-        let Some((r, s)) = bytes.split_at_checked(half) else {
-            return true;
-        };
-        r.is_empty() || s.is_empty() || r.iter().all(|&b| b == 0) || s.iter().all(|&b| b == 0)
-    }
-}
-
-impl SignatureLength for EcdsaP256 {
-    const SIG_BYTES: usize = ECDSA_P256_SIG_BYTES;
-
-    fn is_degenerate(bytes: &[u8]) -> bool {
-        if bytes.len() != Self::SIG_BYTES {
-            return true;
-        }
-        let half = Self::SIG_BYTES / ECDSA_COMPONENT_COUNT;
-        let Some((r, s)) = bytes.split_at_checked(half) else {
-            return true;
-        };
-        r.is_empty() || s.is_empty() || r.iter().all(|&b| b == 0) || s.iter().all(|&b| b == 0)
-    }
-}
-
-/// The card returned signature bytes of the wrong length for the
-/// selected algorithm.
+/// Structural refusal at the signature input boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SignatureLengthError {
-    /// The length the card returned.
-    pub got: usize,
-    /// The length the algorithm fixes.
-    pub expected: usize,
+pub enum SignatureError {
+    /// The supplied signature has the wrong width for the selected algorithm.
+    Width {
+        /// Observed wire length.
+        got: usize,
+        /// Registered wire length.
+        expected: usize,
+    },
+    /// A zero RSA representative or a zero ECDSA component.
+    Degenerate,
 }
 
-impl core::fmt::Display for SignatureLengthError {
+impl core::fmt::Display for SignatureError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "signature is {} bytes, the algorithm fixes {}",
-            self.got, self.expected
-        )
+        match self {
+            Self::Width { got, expected } => write!(
+                f,
+                "signature is {got} bytes, the algorithm fixes {expected}"
+            ),
+            Self::Degenerate => f.write_str("degenerate signature"),
+        }
     }
 }
 
-impl core::error::Error for SignatureLengthError {}
+impl core::error::Error for SignatureError {}
 
-/// Signature bytes bound to the algorithm that produced them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Signature<Alg> {
-    bytes: Vec<u8>,
-    algorithm: PhantomData<fn() -> Alg>,
+/// Structurally checked output. Authenticity requires a separate verification.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Signature<Alg: SignatureLength> {
+    parts: Alg::Parts,
+}
+
+impl<Alg: SignatureLength> core::fmt::Debug for Signature<Alg> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Signature")
+    }
 }
 
 impl<Alg: SignatureLength> Signature<Alg> {
-    /// Wrap card-returned signature bytes, checking the length the
-    /// algorithm fixes.
+    /// Admit a card response under the requested algorithm.
     ///
     /// # Errors
-    ///
-    /// [`SignatureLengthError`] when the length is not
-    /// [`SignatureLength::SIG_BYTES`] for `Alg`.
-    pub fn from_card_bytes(bytes: Vec<u8>) -> Result<Self, SignatureLengthError> {
-        if bytes.len() != Alg::SIG_BYTES {
-            return Err(SignatureLengthError {
-                got: bytes.len(),
-                expected: Alg::SIG_BYTES,
-            });
-        }
-        Ok(Self {
-            bytes,
-            algorithm: PhantomData,
-        })
+    /// Reject incorrect widths and zero representatives or components.
+    pub fn from_card_bytes(bytes: Vec<u8>) -> Result<Self, SignatureError> {
+        Alg::Parts::admit(bytes).map(|parts| Self { parts })
     }
 
-    /// Whether this signature is structurally degenerate (all-zero RSA
-    /// signature or zero `r`/`s` ECDSA component).
-    #[must_use]
-    pub fn is_degenerate(&self) -> bool {
-        Alg::is_degenerate(&self.bytes)
-    }
-}
-
-impl<Alg> Signature<Alg> {
-    /// Borrow the signature bytes.
+    /// Borrow the algorithm's wire representation.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes
+        self.parts.wire()
     }
 
-    /// Consume into the owned signature bytes.
+    /// Encode the signature for an owning wire consumer.
     #[must_use]
     pub fn into_bytes(self) -> Vec<u8> {
-        self.bytes
+        self.parts.wire().to_vec()
     }
 
-    /// Signature length in bytes.
+    /// Width on the wire.
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.bytes.len()
+    pub const fn len(&self) -> usize {
+        Alg::SIG_BYTES
     }
 
-    /// `true` when the signature is empty; never true for a constructed
-    /// signature, kept for the accessor pair.
+    /// All supported algorithms require a nonempty signature.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
+    pub const fn is_empty(&self) -> bool {
+        false
     }
 }
 
@@ -253,7 +256,7 @@ impl core::error::Error for CryptogramLengthError {}
 /// RSA-3072 modulus width this crate commits to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RsaCryptogram {
-    bytes: Vec<u8>,
+    block: Box<[u8; RSA_3072_MODULUS_BYTES]>,
 }
 
 impl RsaCryptogram {
@@ -264,19 +267,20 @@ impl RsaCryptogram {
     /// [`CryptogramLengthError`] when the length is not
     /// [`RSA_3072_MODULUS_BYTES`].
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, CryptogramLengthError> {
-        if bytes.len() != RSA_3072_MODULUS_BYTES {
-            return Err(CryptogramLengthError {
+        let block = bytes
+            .into_boxed_slice()
+            .try_into()
+            .map_err(|bytes: Box<[u8]>| CryptogramLengthError {
                 got: bytes.len(),
                 expected: RSA_3072_MODULUS_BYTES,
-            });
-        }
-        Ok(Self { bytes })
+            })?;
+        Ok(Self { block })
     }
 
     /// Borrow the cryptogram bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes
+        self.block.as_slice()
     }
 }
 

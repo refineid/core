@@ -426,7 +426,7 @@ fn an_ecdsa_digest_carries_its_length_without_naming_a_hash_or_key() {
             &sha384_digest(),
         ),
     );
-    assert_eq!(res, Ok(signature));
+    assert_eq!(res.expect("signature").as_bytes(), signature);
     let (request, shown) = source.seen().expect("the source was asked");
     assert_eq!(
         request.scheme(),

@@ -110,7 +110,7 @@ pub(super) use card_sign::card_sign_with_profile;
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
-pub(super) use remote::{remote_card_sign, remote_token_objects};
+pub(super) use remote::{remote_signature_request, remote_token_objects, request_authentication};
 
 #[cfg(test)]
 use crate::pin_cache::PinSafetyCache;
@@ -148,7 +148,7 @@ use refineid_cms::x509::OwnedCert;
 #[cfg(test)]
 use refineid_pkcs15::ChipSerial;
 #[cfg(test)]
-use remote::remote_signature_request;
+use remote::remote_card_sign;
 #[cfg(test)]
 use trust::{ca_chain_for_leaf, is_cert_valid, is_cert_valid_at, load_eu_trusted_list_cas_from};
 

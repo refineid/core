@@ -16,7 +16,8 @@ use crate::ck::{
     CKR_DEVICE_ERROR, CKR_PIN_INCORRECT, CKR_PIN_LOCKED, CKR_USER_NOT_LOGGED_IN, CkRv,
 };
 use crate::pin_cache::PinSafetyCache;
-use crate::sign::{CardSignInput, UnvalidatedPkcs11Input, sign_with_card};
+use crate::sign::{AuthenticationSignature, CardSignInput, sign_with_card};
+#[cfg(test)]
 use crate::slot_kind::SlotKind;
 
 use super::card_session::{
@@ -56,26 +57,24 @@ use super::card_session::{
 pub(super) fn card_sign(
     kind: &SlotKind,
     pin_cache: &Arc<Mutex<PinSafetyCache>>,
-    input: UnvalidatedPkcs11Input<'_>,
-) -> Result<Vec<u8>, CkRv> {
-    card_sign_with_profile(kind, pin_cache, input, &CardSessionProfile::Fineid)
-}
-
-/// Run a signature under `profile`.
-pub(crate) fn card_sign_with_profile(
-    kind: &SlotKind,
-    pin_cache: &Arc<Mutex<PinSafetyCache>>,
-    input: UnvalidatedPkcs11Input<'_>,
-    profile: &CardSessionProfile,
-) -> Result<Vec<u8>, CkRv> {
+    input: crate::sign::UnvalidatedPkcs11Input<'_>,
+) -> Result<AuthenticationSignature, CkRv> {
     let request = CardSignInput::parse(input)?;
-    let backend = PcscBackend;
-    // A remote slot has no local reader; its signatures go through
-    // `remote_card_sign`.
     let Some(reader) = kind.local_reader() else {
         clear_positive(pin_cache);
         return Err(CKR_DEVICE_ERROR);
     };
+    card_sign_with_profile(reader, pin_cache, request, &CardSessionProfile::Fineid)
+}
+
+/// Run a signature under `profile`.
+pub(crate) fn card_sign_with_profile(
+    reader: &refineid_pcsc::ReaderId,
+    pin_cache: &Arc<Mutex<PinSafetyCache>>,
+    request: CardSignInput,
+    profile: &CardSessionProfile,
+) -> Result<AuthenticationSignature, CkRv> {
+    let backend = PcscBackend;
     // The lane keeps this process's other PIN-bearing operations on
     // this reader waiting until the held PIN1 is settled. The PIN is
     // already in the cache -- no prompt or non-card wait happens while
@@ -112,7 +111,7 @@ pub(super) fn run_card_sign<T, F>(
     read_card_events: F,
     pin_cache: &Arc<Mutex<PinSafetyCache>>,
     request: CardSignInput,
-) -> Result<Vec<u8>, CkRv>
+) -> Result<AuthenticationSignature, CkRv>
 where
     T: CardTransport,
     T::Error: refineid_apdu::TransportErrorExt,
@@ -133,7 +132,7 @@ pub(super) fn run_card_sign_with_profile<T, F>(
     pin_cache: &Arc<Mutex<PinSafetyCache>>,
     profile: &CardSessionProfile,
     request: CardSignInput,
-) -> Result<Vec<u8>, CkRv>
+) -> Result<AuthenticationSignature, CkRv>
 where
     T: CardTransport,
     T::Error: refineid_apdu::TransportErrorExt,

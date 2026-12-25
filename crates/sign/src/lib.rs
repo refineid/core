@@ -54,7 +54,7 @@ use commands::SHA384_LEN;
 pub use container::{
     CryptogramLengthError, EcdsaP256, EcdsaP384, RecoveredPlaintext, RsaCryptogram, RsaPkcs1Sha256,
     RsaPkcs1Sha384, RsaPkcs1Sha512, RsaPssSha256, RsaPssSha384, RsaPssSha512, Signature,
-    SignatureLength, SignatureLengthError,
+    SignatureError, SignatureLength,
 };
 pub use ops::SignOps;
 pub use prehash::{DegeneratePrehash, P384_ORDER_BYTES, P384PrehashInt};

@@ -18,8 +18,6 @@ pub(super) use refineid_pcsc::ReaderId;
 
 pub(super) use refineid_remote::DisplayText;
 
-pub(super) use std::sync::Arc;
-
 mod insertions;
 pub(crate) use insertions::check_suspended_offer;
 mod part_1;

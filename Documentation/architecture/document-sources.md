@@ -308,6 +308,34 @@ The protocol engine sees typed commands regardless of the physical
 interface. A RAPP request describes an operation rather than forwarding
 card commands.
 
+### Browser authentication in PKCS#11
+
+```mermaid
+flowchart LR
+    Init["C_SignInit · key and mechanism"] --> Sign["C_Sign · select reader"]
+    Sign --> Local["PC/SC · CardSignInput"]
+    Sign --> Phone["RAPP · SignatureRequest"]
+    Cache["PIN1 cache per ReaderId"] --> Local
+    Local --> Answer["AuthenticationSignature"]
+    Phone --> Answer
+    Answer --> Guard{"Same session and key generation?"}
+    Guard -->|yes| Output["Copy to caller"]
+    Guard -->|no| Discard["Discard"]
+```
+
+[Reader selection](../../crates/pkcs11/src/api/sign/reader.rs) binds a
+single operation to the selected source. Size queries and short buffers
+leave it pending. Only the local reader can use the PIN cache. The phone
+reader checks the pairing, display context and key before sending a request
+and again before returning the answer. The host confirms the certificate
+and verifies the RAPP response.
+
+Both paths return a signature for the requested scheme. Construction
+checks the width and rejects zero RSA values and zero ECDSA components.
+The module releases its lock during reader I/O, then holds it from the
+final session and key check through delivery. Reusing the same numeric
+handles after reinitialization cannot revive an earlier operation.
+
 ## Scan results belong to the workflow
 
 A scanner can be available before a tap identifies a document. The

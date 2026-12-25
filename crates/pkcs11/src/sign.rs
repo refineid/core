@@ -31,7 +31,7 @@ use refineid_digest::{
 };
 use refineid_pkcs15::AuthenticationKeyReference;
 use refineid_remote::RsaPkcs1Digest;
-use refineid_sign::{P384PrehashInt, SignError, SignOps, SignScheme, Signature};
+use refineid_sign::{P384PrehashInt, SignError, SignOps, SignScheme};
 
 use crate::ck::{
     CKM_ECDSA, CKM_RSA_PKCS, CKR_DATA_INVALID, CKR_DATA_LEN_RANGE, CkMechanismType, CkRv, CkUlong,
@@ -396,6 +396,9 @@ impl CardSignInput {
     }
 }
 
+mod result;
+pub(crate) use result::AuthenticationSignature;
+
 /// Run the card sign over a checked input.
 ///
 /// The caller has already opened the card, selected the PKCS#15
@@ -415,7 +418,7 @@ pub(super) fn sign_with_card<T: CardTransport>(
     scheme: SignScheme,
     key_reference: Option<AuthenticationKeyReference>,
     input: CardSignInput,
-) -> Result<Vec<u8>, SignError<T::Error>> {
+) -> Result<AuthenticationSignature, SignError<T::Error>> {
     let key = match key_reference {
         Some(reference) => transport.authentication_key_with_reference(scheme, reference),
         None => transport.authentication_key(scheme),
@@ -423,11 +426,11 @@ pub(super) fn sign_with_card<T: CardTransport>(
     match input.0 {
         CardSignInputKind::RsaSha256(digest) => key
             .sign_prehashed_sha256_rsa(digest)
-            .map(Signature::into_bytes),
+            .map(AuthenticationSignature::RsaSha256),
         // Raw r || s -- already the CKM_ECDSA output format.
         CardSignInputKind::EcdsaP384(prehash) => key
             .sign_prehashed_ecdsa_p384(prehash)
-            .map(Signature::into_bytes),
+            .map(AuthenticationSignature::EcdsaP384),
     }
 }
 
