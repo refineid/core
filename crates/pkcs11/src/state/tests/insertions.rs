@@ -215,6 +215,8 @@ pub(crate) fn check_suspended_offer(objects: TokenObjects) {
     state.refresh_slots_with(&prober).expect("ready again");
     let restored = state.ensure_token(1).expect("no second leaf read");
     assert!(restored.kind_of(handle).is_none());
+    assert!(restored.awaits_issuers());
+    assert!(!restored.object_exists(ObjectKind::Ca(0)));
     assert!(state.session(session).is_none());
 
     prober.observation = FineidCardObservation::Ineligible;

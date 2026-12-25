@@ -112,22 +112,25 @@ pub enum KeyGate {
 /// arrive with their issuer selection complete.
 #[derive(Debug, Clone)]
 pub(super) enum TokenLeaf {
-    AwaitingIssuers {
+    Local {
         offer: refineid_card_ops::document::AuthenticationCertificate,
         chip: refineid_pkcs15::ChipSerial,
-    },
-    Linked {
-        certificate: OwnedCert,
-        chip: refineid_pkcs15::ChipSerial,
+        issuers: IssuerState,
     },
     Resolved(OwnedCert),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum IssuerState {
+    Pending,
+    Resolved,
 }
 
 impl TokenLeaf {
     const fn certificate(&self) -> &OwnedCert {
         match self {
-            Self::AwaitingIssuers { offer, .. } => offer.certificate(),
-            Self::Linked { certificate, .. } | Self::Resolved(certificate) => certificate,
+            Self::Local { offer, .. } => offer.certificate(),
+            Self::Resolved(certificate) => certificate,
         }
     }
 }

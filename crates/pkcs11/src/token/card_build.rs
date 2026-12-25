@@ -3,7 +3,9 @@
 
 //! Reading local PC/SC cards into cached [`TokenObjects`].
 
-use refineid_apdu::{CardTransport, StatusWord};
+use refineid_apdu::{
+    CardTransport, StatusWord, TransportErrorExt, TransportErrorKind, TransportOutcome,
+};
 use refineid_auth::{CardPinParameters, PinReferenceScheme};
 use refineid_card_ops::document::{
     AuthenticationFile, AuthenticationProfile, AuthenticationReadError, LocalAuthentication,
@@ -19,7 +21,7 @@ use crate::ck::{CKR_DEVICE_ERROR, CkRv};
 
 use super::card_session::DirectoryAuthProfile;
 
-use super::objects::{KeyGate, TokenLeaf, TokenObjects};
+use super::objects::{IssuerState, KeyGate, TokenLeaf, TokenObjects};
 use super::trust::{attach_ca_chain, ca_chain_for_leaf, load_eu_trusted_list_cas};
 
 /// Extract the plastic-printed or rendered chip serial from a parsed
@@ -184,7 +186,11 @@ fn fineid_objects<T: CardTransport>(
         .filter(|serial| !serial.as_str().is_empty())
         .cloned()
     {
-        let leaf = TokenLeaf::AwaitingIssuers { offer, chip };
+        let leaf = TokenLeaf::Local {
+            offer,
+            chip,
+            issuers: IssuerState::Pending,
+        };
         let mut objects = TokenObjects::from_leaf(leaf, KeyGate::Login)?;
         if let Some(serial) = token_info_serial(info) {
             objects.set_token_serial(serial);
@@ -206,13 +212,28 @@ fn fineid_objects<T: CardTransport>(
 impl TokenObjects {
     pub(crate) const fn chip(&self) -> Option<&refineid_pkcs15::ChipSerial> {
         match &self.leaf {
-            TokenLeaf::AwaitingIssuers { chip, .. } | TokenLeaf::Linked { chip, .. } => Some(chip),
+            TokenLeaf::Local { chip, .. } => Some(chip),
             TokenLeaf::Resolved(_) => None,
         }
     }
 
     pub(crate) const fn awaits_issuers(&self) -> bool {
-        matches!(self.leaf, TokenLeaf::AwaitingIssuers { .. })
+        matches!(
+            self.leaf,
+            TokenLeaf::Local {
+                issuers: IssuerState::Pending,
+                ..
+            }
+        )
+    }
+
+    /// A hidden token carries no trust across suspension. Its next
+    /// certificate search must resolve and verify the path again.
+    pub(crate) fn suspend_issuers(&mut self) {
+        if let TokenLeaf::Local { issuers, .. } = &mut self.leaf {
+            *issuers = IssuerState::Pending;
+            self.ca_store = super::ca::RefinedTrustStore::default();
+        }
     }
 
     /// Complete a local offer in a public read transaction. The caller
@@ -227,9 +248,9 @@ impl TokenObjects {
         let anchors = load_eu_trusted_list_cas();
         let card = PcscBackend
             .open_session(source.reader(), ReaderAccessCap::Read)
-            .map_err(|_| CKR_DEVICE_ERROR)?;
+            .map_err(reader_error)?;
         card.read_document(|mut tx| self.resume_issuers(&mut tx, profile, || anchors))
-            .map_err(|_| CKR_DEVICE_ERROR)?
+            .map_err(reader_error)?
     }
 
     pub(super) fn resume_issuers<T: CardTransport>(
@@ -239,13 +260,15 @@ impl TokenObjects {
         load_anchors: impl FnOnce() -> Vec<OwnedCert>,
     ) -> Result<(), CkRv> {
         use refineid_card_ops::document::AuthenticationReadiness;
-        let TokenLeaf::AwaitingIssuers { chip, .. } = &self.leaf else {
+        let TokenLeaf::Local {
+            chip,
+            issuers: IssuerState::Pending,
+            ..
+        } = &self.leaf
+        else {
             return Ok(());
         };
-        let current = card.read_token_info().map_err(|_| CKR_DEVICE_ERROR)?;
-        if current.serial_number_hex() != Some(chip) {
-            return Err(crate::ck::CKR_DEVICE_REMOVED);
-        }
+        check_chip(card, chip)?;
         if profile.recheck(card) != Some(AuthenticationReadiness::Ready) {
             return Err(CKR_DEVICE_ERROR);
         }
@@ -258,15 +281,40 @@ impl TokenObjects {
         card: &mut T,
         load_anchors: impl FnOnce() -> Vec<OwnedCert>,
     ) {
-        let TokenLeaf::AwaitingIssuers { offer, chip } = &self.leaf else {
+        let TokenLeaf::Local { offer, issuers, .. } = &mut self.leaf else {
             return;
         };
+        if *issuers == IssuerState::Resolved {
+            return;
+        }
         let anchors = load_anchors();
         let bundle = offer.clone().into_bundle(card, &anchors);
-        self.leaf = TokenLeaf::Linked {
-            certificate: bundle.certificate().clone(),
-            chip: chip.clone(),
-        };
+        *issuers = IssuerState::Resolved;
         attach_ca_chain(self, bundle.path().certificates().to_vec(), &anchors);
+    }
+}
+
+fn reader_error(error: impl TransportErrorExt) -> CkRv {
+    match error.kind() {
+        TransportErrorKind::NoCard | TransportErrorKind::ReaderRemoved => {
+            crate::ck::CKR_DEVICE_REMOVED
+        }
+        _ => CKR_DEVICE_ERROR,
+    }
+}
+
+/// Physical removal is final even if the next inventory repeats its count.
+pub(crate) fn check_chip<T: CardTransport>(
+    card: &mut T,
+    expected: &refineid_pkcs15::ChipSerial,
+) -> Result<(), CkRv> {
+    match card.read_token_info() {
+        Ok(info) if info.serial_number_hex() == Some(expected) => Ok(()),
+        Ok(_)
+        | Err(Pkcs15Error::Outcome(TransportOutcome::NoCard | TransportOutcome::ReaderRemoved)) => {
+            Err(crate::ck::CKR_DEVICE_REMOVED)
+        }
+        Err(Pkcs15Error::Transport(error)) => Err(reader_error(error)),
+        Err(_) => Err(CKR_DEVICE_ERROR),
     }
 }

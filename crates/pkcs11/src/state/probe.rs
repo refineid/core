@@ -58,13 +58,14 @@ fn probe_fineid_card(
                 let Some(check) = profile else {
                     return probe_card_transport(&mut card);
                 };
-                if let Some(expected) = chip {
-                    let Ok(info) = card.read_token_info() else {
-                        return FineidCardObservation::Ineligible;
+                if let Some(expected) = chip
+                    && let Err(error) = crate::token::check_chip(&mut card, expected)
+                {
+                    return if error == crate::ck::CKR_DEVICE_REMOVED {
+                        FineidCardObservation::Absent
+                    } else {
+                        FineidCardObservation::Ineligible
                     };
-                    if info.serial_number_hex() != Some(expected) {
-                        return FineidCardObservation::Absent;
-                    }
                 }
                 match check.recheck(&mut card) {
                     Some(AuthenticationReadiness::Ready) => FineidCardObservation::Present,

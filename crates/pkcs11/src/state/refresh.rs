@@ -225,15 +225,15 @@ impl ModuleState {
     /// Keep a chip-bound offer private while readiness is unknown. A
     /// failed inventory or an ended insertion drops even suspended offers.
     fn suspend_local_token(&mut self, id: CkSlotId) {
-        if self
+        let Some(token) = self
             .token_cache
-            .get(&id)
-            .and_then(crate::token::TokenObjects::chip)
-            .is_none()
-        {
+            .get_mut(&id)
+            .filter(|token| token.chip().is_some())
+        else {
             self.withdraw_token(id);
             return;
-        }
+        };
+        token.suspend_issuers();
         if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
             slot.card_present = false;
         }

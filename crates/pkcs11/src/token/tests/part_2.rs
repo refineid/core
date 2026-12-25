@@ -184,6 +184,7 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
         .expect("same ready chip");
     assert!(!objects.awaits_issuers());
     assert!(objects.chip().is_some());
+    crate::state::check_suspended_offer(objects.clone());
     let reads = card.ca_slot_reads;
     objects.resolve_issuers(&mut card, || {
         loaded = true;
