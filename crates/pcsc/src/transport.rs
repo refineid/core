@@ -247,10 +247,11 @@ pub(super) fn exchange_credential<T: T0Transmitter>(
     })
 }
 
-impl CardTransport for PcscCard {
-    type Error = PcscError;
-
-    fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+impl PcscCard {
+    pub(crate) fn transmit_once(
+        &mut self,
+        command: &CommandApdu,
+    ) -> Result<TransportOutcome, PcscError> {
         let tx = match begin_transaction(&mut self.card) {
             Ok(tx) => tx,
             Err(TransmitBreak::Outcome(outcome)) => return Ok(outcome),
@@ -258,6 +259,17 @@ impl CardTransport for PcscCard {
         };
         let mut transmitter = PcscTransmitter(&tx);
         exchange_plain(&mut transmitter, self.protocol, command)
+    }
+}
+
+impl CardTransport for PcscCard {
+    type Error = PcscError;
+
+    fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+        #[cfg(windows)]
+        return self.transmit_first_or_next(command);
+        #[cfg(not(windows))]
+        self.transmit_once(command)
     }
 
     /// Refused: a credential travels only inside

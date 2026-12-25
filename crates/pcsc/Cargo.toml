@@ -20,3 +20,7 @@ refineid-apdu.workspace = true
 refineid-atr.workspace = true
 pcsc.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Use the existing typed public application SELECT for contact startup.
+refineid-pkcs15.workspace = true

@@ -14,6 +14,9 @@ use refineid_atr::{Atr, AtrError};
 use crate::reader::ReaderAccessCap;
 use crate::transport::PcscTransactionCard;
 
+#[cfg(windows)]
+mod startup;
+
 /// Buffer capacity for `SCardListReaders` multi-string output.
 const READER_LIST_BUFFER_BYTES: usize = 4096;
 /// Buffer capacity for `SCardStatus` reader-names output.
@@ -157,6 +160,8 @@ pub(crate) fn connect(
         .protocol2()
         .ok_or_else(|| PcscError::Transport("connected card has no active protocol".into()))?;
     Ok(Some(PcscCard {
+        #[cfg(windows)]
+        startup: startup::CosmoRead::qualify(access, protocol, &atr),
         card,
         atr,
         protocol,
@@ -203,6 +208,8 @@ pub(super) fn pin_sequence_permitted(access: ReaderAccessCap) -> Result<(), Pcsc
 /// handle through the `pcsc` crate's `Card` drop, which is
 /// `SCardDisconnect(SCARD_RESET_CARD)`.
 pub struct PcscCard {
+    #[cfg(windows)]
+    startup: Option<startup::CosmoRead>,
     /// Owned `pcsc::Card` handle.
     pub(super) card: Card,
     /// Card's Answer-To-Reset bytes, captured at connect time
@@ -264,6 +271,8 @@ impl PcscCard {
     /// # Errors
     /// `SCardReconnect` or the follow-up `SCardStatus` failing.
     pub fn reset(&mut self) -> Result<(), PcscError> {
+        #[cfg(windows)]
+        let _ = self.startup.take();
         // Reconnect on the protocol the card already negotiated
         // rather than re-offering the ANY mask: the card's
         // protocol has not changed across a power cycle, and the

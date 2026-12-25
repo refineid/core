@@ -196,6 +196,33 @@ fn busy_replacement_and_inventory_failure_cannot_restore_an_old_selection() {
     assert!(recovered.resolve(&original).is_none());
 }
 
+/// Run explicitly with a setup card. Report no holder or device data.
+#[test]
+#[ignore = "requires one unactivated FINEID contact card in a PC/SC reader"]
+fn live_setup_document_is_discoverable_but_never_eligible() {
+    let mut reader = LocalDocumentReader::new(PcscBackend);
+    let first = reader.refresh().expect("initial inventory");
+    assert_eq!(first.documents().len(), 1);
+    let document = first.documents().first().expect("one setup document");
+    assert_eq!(document.sources().len(), 1);
+    let source = document.sources().first().expect("one contact insertion");
+    let insertion = source.insertion().clone();
+    assert_eq!(
+        source.authentication(),
+        AuthenticationReadiness::AwaitingActivation
+    );
+    assert!(first.eligible_authentication(&insertion).is_none());
+    let second = reader.refresh().expect("second inventory");
+    let document = second.resolve(&insertion).expect("same insertion");
+    assert_eq!(document.sources().len(), 1);
+    let source = document.sources().first().expect("one contact insertion");
+    assert_eq!(
+        source.authentication(),
+        AuthenticationReadiness::AwaitingActivation
+    );
+    assert!(second.eligible_authentication(&insertion).is_none());
+}
+
 /// Run explicitly with an activated contact card. Report no holder or device data.
 #[test]
 #[ignore = "requires a supported contact card in a PC/SC reader"]
