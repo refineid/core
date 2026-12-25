@@ -10,11 +10,13 @@
 
 mod authentication;
 mod bundle;
+mod capabilities;
 pub use authentication::{
     AuthenticationCertificate, AuthenticationFile, AuthenticationProfile, AuthenticationReadError,
     AuthenticationReadiness, LocalAuthentication,
 };
 pub use bundle::{CertBundle, IssuerPath, MAX_CA_CERTS};
+pub use capabilities::{AuthenticationKey, DocumentCapabilities, NamedCurvePoint};
 
 use refineid_cms::x509::OwnedCert;
 use refineid_pcsc::{
@@ -29,9 +31,23 @@ use crate::reader_pick::directory_authentication_certificate;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalSource {
     insertion: CardInsertion,
-    authentication: AuthenticationReadiness,
-    profile: Option<AuthenticationProfile>,
-    bundle: Option<CertBundle>,
+    readiness: DocumentReadiness,
+}
+
+/// Evidence for this insertion only. Directory discovery supplies neither
+/// FINEID activation evidence nor an issuer bundle. Only a ready observation
+/// can hold a bundle for publication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DocumentReadiness {
+    Directory,
+    Fineid {
+        profile: AuthenticationProfile,
+        authentication: AuthenticationReadiness,
+    },
+    Bundled {
+        profile: AuthenticationProfile,
+        bundle: CertBundle,
+    },
 }
 
 impl LocalSource {
@@ -41,10 +57,37 @@ impl LocalSource {
         &self.insertion
     }
 
-    /// The local authentication decision, independent of PIN2.
+    /// The local authentication decision after checking activation on this insertion.
     #[must_use]
     pub const fn authentication(&self) -> AuthenticationReadiness {
-        self.authentication
+        match &self.readiness {
+            DocumentReadiness::Directory => AuthenticationReadiness::Unavailable,
+            DocumentReadiness::Fineid { authentication, .. } => *authentication,
+            DocumentReadiness::Bundled { .. } => AuthenticationReadiness::Ready,
+        }
+    }
+
+    fn profile(&self) -> Option<AuthenticationProfile> {
+        match &self.readiness {
+            DocumentReadiness::Directory => None,
+            DocumentReadiness::Fineid { profile, .. }
+            | DocumentReadiness::Bundled { profile, .. } => Some(*profile),
+        }
+    }
+
+    fn recheck(&mut self, authentication: AuthenticationReadiness) {
+        let Some(profile) = self.profile() else {
+            return;
+        };
+        if authentication == AuthenticationReadiness::Ready
+            && matches!(self.readiness, DocumentReadiness::Bundled { .. })
+        {
+            return;
+        }
+        self.readiness = DocumentReadiness::Fineid {
+            profile,
+            authentication,
+        };
     }
 }
 
@@ -52,6 +95,7 @@ impl LocalSource {
 /// authentication certificate equality groups sources, never a holder name.
 pub struct IdentityDocument {
     authentication: OwnedCert,
+    capabilities: DocumentCapabilities,
     sources: Vec<LocalSource>,
 }
 
@@ -60,6 +104,12 @@ impl IdentityDocument {
     #[must_use]
     pub const fn authentication_certificate(&self) -> &OwnedCert {
         &self.authentication
+    }
+
+    /// Static facts shared by every insertion supplying this leaf.
+    #[must_use]
+    pub const fn capabilities(&self) -> &DocumentCapabilities {
+        &self.capabilities
     }
 
     /// The insertions that independently supplied this certificate.
@@ -124,13 +174,22 @@ impl DocumentRegistry {
     /// the same leaf cannot confer readiness or supply a missing issuer.
     #[must_use]
     pub fn eligible_bundle(&self, source: &CardInsertion) -> Option<&CertBundle> {
-        self.eligible_authentication(source)?;
-        self.resolve(source)?
+        let entry = self
+            .resolve(source)?
             .sources
             .iter()
-            .find(|entry| entry.insertion() == source)?
-            .bundle
-            .as_ref()
+            .find(|entry| entry.insertion() == source)?;
+        match &entry.readiness {
+            DocumentReadiness::Bundled { bundle, .. } => Some(bundle),
+            DocumentReadiness::Directory | DocumentReadiness::Fineid { .. } => None,
+        }
+    }
+
+    fn source_mut(&mut self, insertion: &CardInsertion) -> Option<&mut LocalSource> {
+        self.documents
+            .iter_mut()
+            .flat_map(|doc| &mut doc.sources)
+            .find(|entry| entry.insertion() == insertion)
     }
 
     fn retain_current(&mut self, adapter: &SmartCardAdapter) {
@@ -142,24 +201,29 @@ impl DocumentRegistry {
     }
 
     fn register(&mut self, insertion: CardInsertion, observation: Discovery) {
-        let (certificate, readiness, profile, bundle) = match observation {
+        let (certificate, readiness) = match observation {
             Discovery::Fineid(auth) => {
                 let profile = auth.profile();
-                (auth.certificate, auth.readiness, Some(profile), None)
+                (
+                    auth.certificate,
+                    DocumentReadiness::Fineid {
+                        profile,
+                        authentication: auth.readiness,
+                    },
+                )
             }
-            Discovery::Directory(cert) => (cert, AuthenticationReadiness::Unavailable, None, None),
+            Discovery::Directory(cert) => (cert, DocumentReadiness::Directory),
             Discovery::Ready(bundle) => (
                 bundle.certificate().clone(),
-                AuthenticationReadiness::Ready,
-                Some(AuthenticationProfile::from_leaf(bundle.certificate())),
-                Some(bundle),
+                DocumentReadiness::Bundled {
+                    profile: AuthenticationProfile::from_leaf(bundle.certificate()),
+                    bundle,
+                },
             ),
         };
         let source = LocalSource {
             insertion,
-            authentication: readiness,
-            profile,
-            bundle,
+            readiness,
         };
         if let Some(document) = self
             .documents
@@ -169,6 +233,7 @@ impl DocumentRegistry {
             document.sources.push(source);
         } else {
             self.documents.push(IdentityDocument {
+                capabilities: DocumentCapabilities::from_leaf(&certificate),
                 authentication: certificate,
                 sources: vec![source],
             });
@@ -318,20 +383,15 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
             let Some(source) = self.adapter.insertion(&reader.id) else {
                 continue;
             };
-            if let Some(entry) = self
-                .registry
-                .documents
-                .iter_mut()
-                .flat_map(|doc| &mut doc.sources)
-                .find(|entry| entry.insertion() == source)
-            {
-                entry.authentication = AuthenticationReadiness::Unavailable;
+            if let Some(entry) = self.registry.source_mut(source) {
                 if !reader.card_mute
-                    && let Some(profile) = entry.profile
+                    && let Some(profile) = entry.profile()
                 {
                     probed = true;
-                    entry.authentication = recheck(&self.backend, source, profile)
-                        .unwrap_or(AuthenticationReadiness::Unavailable);
+                    entry.recheck(
+                        recheck(&self.backend, source, profile)
+                            .unwrap_or(AuthenticationReadiness::Unavailable),
+                    );
                 }
                 continue;
             }
@@ -364,6 +424,15 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
         self.adapter.observe(&readers);
         self.registry.ambiguous = self.adapter.has_ambiguous_slots();
         self.registry.retain_current(&self.adapter);
+        // A final inventory can preserve the insertion but report that the
+        // card stopped responding during discovery. Retain identity only.
+        for reader in readers.iter().filter(|reader| reader.card_mute) {
+            if let Some(source) = self.adapter.insertion(&reader.id)
+                && let Some(entry) = self.registry.source_mut(source)
+            {
+                entry.recheck(AuthenticationReadiness::Unavailable);
+            }
+        }
         Ok(readers)
     }
 }

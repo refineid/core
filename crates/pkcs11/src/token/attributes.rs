@@ -18,8 +18,20 @@ use crate::ck::{
 };
 
 use super::ca::CaObject;
+use super::der::{der_integer, der_octet_string};
 use super::handles::ObjectKind;
 use super::objects::{KeyGate, TokenKeyMaterial, TokenObjects};
+
+/// DER encoding of the ANSI X9.62 named-curve OID for secp384r1 /
+/// NIST P-384 (`1.3.132.0.34`): `OBJECT IDENTIFIER` TLV. This is the
+/// value NSS expects for [`crate::ck::CKA_EC_PARAMS`] on the ECC FINEID card
+/// (RFC 5480 s2.1.1; SEC2 v2 s2.6.1).
+const EC_PARAMS_SECP384R1: [u8; 7] = [0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x22];
+
+/// Reconstruct CKA_SERIAL_NUMBER at the ABI boundary, including the INTEGER sign octet.
+fn serial_attribute(serial: refineid_cms::x509::SerialNumber<'_>) -> AttrValue<'static> {
+    AttrValue::Encoded(der_integer(serial.as_bytes()).into())
+}
 
 /// Width in bytes of a host `CK_ULONG` attribute word (OASIS PKCS#11 v2.40).
 const CK_ULONG_BYTES: usize = core::mem::size_of::<CkUlong>();
@@ -33,7 +45,7 @@ const CK_BBOOL_BYTES: usize = core::mem::size_of::<CkBbool>();
 pub enum AttrValue<'a> {
     /// Borrowed slice from certificate / key DER or token metadata.
     Borrowed(&'a [u8]),
-    /// DER reconstructed for this one attribute request.
+    /// Exact ABI encoding for this request, including DER when required.
     Encoded(std::borrow::Cow<'a, [u8]>),
     /// Inlined native-endian [`CkUlong`] bytes (zero heap allocations).
     Ulong([u8; CK_ULONG_BYTES]),
@@ -57,6 +69,64 @@ impl AttrValue<'_> {
     }
 }
 
+/// A query lives only during C_FindObjectsInit. Classes drive discovery.
+/// Other predicates require exact ABI equality (PKCS#11 v2.40 section 5.7).
+pub(crate) struct FindAttribute {
+    kind: CkAttributeType,
+    predicate: Predicate,
+}
+
+enum Predicate {
+    Class(CkUlong),
+    MalformedClass(usize),
+    Exact(AttrValue<'static>),
+}
+
+impl FindAttribute {
+    pub(crate) fn read(kind: CkAttributeType, value: &[u8]) -> Self {
+        let predicate = if kind == CKA_CLASS {
+            match value.try_into() {
+                Ok(word) => Predicate::Class(CkUlong::from_ne_bytes(word)),
+                Err(_) => Predicate::MalformedClass(value.len()),
+            }
+        } else {
+            Predicate::Exact(AttrValue::Encoded(value.to_vec().into()))
+        };
+        Self { kind, predicate }
+    }
+
+    /// Test the class constraint independently of the object's other fields.
+    pub(crate) const fn permits_class(&self, candidate: CkUlong) -> bool {
+        match self.predicate {
+            Predicate::Class(class) => class == candidate,
+            Predicate::MalformedClass(_) => false,
+            Predicate::Exact(_) => true,
+        }
+    }
+
+    pub(crate) fn description(&self) -> (CkAttributeType, usize) {
+        let length = match &self.predicate {
+            Predicate::Class(_) => CK_ULONG_BYTES,
+            Predicate::MalformedClass(length) => *length,
+            Predicate::Exact(value) => value.as_bytes().map_or(0, <[u8]>::len),
+        };
+        (self.kind, length)
+    }
+
+    pub(super) fn matches(&self, token: &TokenObjects, object: ObjectKind) -> bool {
+        let Some(value) = token.attribute(object, self.kind) else {
+            return false;
+        };
+        match &self.predicate {
+            Predicate::Class(class) => value == ulong_attr(*class),
+            Predicate::MalformedClass(_) => false,
+            Predicate::Exact(wanted) => value
+                .as_bytes()
+                .is_some_and(|bytes| Some(bytes) == wanted.as_bytes()),
+        }
+    }
+}
+
 /// Encode a [`CkUlong`] attribute value into an inline zero-allocation buffer.
 #[expect(
     clippy::host_endian_bytes,
@@ -69,11 +139,6 @@ pub(super) const fn ulong_attr(value: CkUlong) -> AttrValue<'static> {
 /// Encode a [`CkBbool`] attribute value into an inline zero-allocation buffer.
 pub(super) const fn bool_attr(value: CkBbool) -> AttrValue<'static> {
     AttrValue::Bool([value])
-}
-
-/// Reject empty byte slices by mapping them to `None`.
-pub(super) fn non_empty(bytes: &[u8]) -> Option<&[u8]> {
-    if bytes.is_empty() { None } else { Some(bytes) }
 }
 
 /// Attribute lookup for the profile object ([`ObjectKind::Profile`]):
@@ -159,7 +224,7 @@ impl TokenObjects {
             CKA_LABEL => Some(AttrValue::Borrowed(ca.label_bytes())),
             CKA_ISSUER => Some(AttrValue::Encoded(view.issuer.to_der())),
             CKA_SUBJECT => Some(AttrValue::Encoded(view.subject.to_der())),
-            CKA_SERIAL_NUMBER => non_empty(ca.serial_der()).map(AttrValue::Borrowed),
+            CKA_SERIAL_NUMBER => Some(serial_attribute(view.serial_der)),
             CKA_NSS_CERT_SHA1_HASH => Some(AttrValue::Borrowed(ca.der_sha1_bytes())),
             CKA_NSS_CERT_MD5_HASH => Some(AttrValue::Borrowed(ca.der_md5_bytes())),
             CKA_NSS_TRUST_SERVER_AUTH => Some(ulong_attr(ca.trust().server_auth.ck_trust())),
@@ -195,7 +260,7 @@ impl TokenObjects {
             CKA_VALUE => Some(AttrValue::Encoded(ca.cert().to_der().into())),
             CKA_ISSUER => Some(AttrValue::Encoded(view.issuer.to_der())),
             CKA_SUBJECT => Some(AttrValue::Encoded(view.subject.to_der())),
-            CKA_SERIAL_NUMBER => non_empty(ca.serial_der()).map(AttrValue::Borrowed),
+            CKA_SERIAL_NUMBER => Some(serial_attribute(view.serial_der)),
             _ => None,
         }
     }
@@ -222,7 +287,30 @@ impl TokenObjects {
             CKA_VALUE => Some(AttrValue::Encoded(self.auth_cert().to_der().into())),
             CKA_ISSUER => Some(AttrValue::Encoded(view.issuer.to_der())),
             CKA_SUBJECT => Some(AttrValue::Encoded(view.subject.to_der())),
-            CKA_SERIAL_NUMBER => non_empty(self.auth_cert_serial_der()).map(AttrValue::Borrowed),
+            CKA_SERIAL_NUMBER => Some(serial_attribute(view.serial_der)),
+            _ => None,
+        }
+    }
+
+    /// Both key objects expose the same public components. DER exists only
+    /// for attributes whose PKCS#11 representation requires it.
+    fn key_component(&self, attr: CkAttributeType) -> Option<AttrValue<'_>> {
+        match (self.key_material(), attr) {
+            (TokenKeyMaterial::Rsa(key), CKA_MODULUS) => {
+                Some(AttrValue::Borrowed(key.modulus.as_bytes()))
+            }
+            (TokenKeyMaterial::Rsa(key), CKA_MODULUS_BITS) => Some(ulong_attr(
+                CkUlong::try_from(key.modulus.bit_length()).ok()?,
+            )),
+            (TokenKeyMaterial::Rsa(key), CKA_PUBLIC_EXPONENT) => {
+                Some(AttrValue::Borrowed(key.exponent.as_bytes()))
+            }
+            (TokenKeyMaterial::P384(_), CKA_EC_PARAMS) => {
+                Some(AttrValue::Borrowed(&EC_PARAMS_SECP384R1))
+            }
+            (TokenKeyMaterial::P384(key), CKA_EC_POINT) => Some(AttrValue::Encoded(
+                der_octet_string(key.point().as_bytes()).into(),
+            )),
             _ => None,
         }
     }
@@ -243,29 +331,7 @@ impl TokenObjects {
             CKA_LABEL => Some(AttrValue::Borrowed(self.auth_cert_label_bytes())),
             CKA_ID => Some(AttrValue::Borrowed(self.auth_cert_id_bytes())),
             CKA_SUBJECT => Some(AttrValue::Encoded(self.auth_cert().view().subject.to_der())),
-            CKA_MODULUS => match self.key_material() {
-                TokenKeyMaterial::Rsa { modulus, .. } => Some(AttrValue::Borrowed(modulus)),
-                TokenKeyMaterial::Ec { .. } => None,
-            },
-            CKA_MODULUS_BITS => match self.key_material() {
-                TokenKeyMaterial::Rsa { modulus_bits, .. } => Some(ulong_attr(*modulus_bits)),
-                TokenKeyMaterial::Ec { .. } => None,
-            },
-            CKA_PUBLIC_EXPONENT => match self.key_material() {
-                TokenKeyMaterial::Rsa {
-                    public_exponent, ..
-                } => Some(AttrValue::Borrowed(public_exponent)),
-                TokenKeyMaterial::Ec { .. } => None,
-            },
-            CKA_EC_PARAMS => match self.key_material() {
-                TokenKeyMaterial::Ec { params, .. } => Some(AttrValue::Borrowed(params)),
-                TokenKeyMaterial::Rsa { .. } => None,
-            },
-            CKA_EC_POINT => match self.key_material() {
-                TokenKeyMaterial::Ec { point, .. } => Some(AttrValue::Borrowed(point)),
-                TokenKeyMaterial::Rsa { .. } => None,
-            },
-            _ => None,
+            _ => self.key_component(attr),
         }
     }
 
@@ -305,29 +371,7 @@ impl TokenObjects {
             CKA_ID => Some(AttrValue::Borrowed(self.auth_cert_id_bytes())),
             CKA_SUBJECT => Some(AttrValue::Encoded(self.auth_cert().view().subject.to_der())),
             CKA_VALUE => Some(AttrValue::Sensitive),
-            CKA_MODULUS => match self.key_material() {
-                TokenKeyMaterial::Rsa { modulus, .. } => Some(AttrValue::Borrowed(modulus)),
-                TokenKeyMaterial::Ec { .. } => None,
-            },
-            CKA_MODULUS_BITS => match self.key_material() {
-                TokenKeyMaterial::Rsa { modulus_bits, .. } => Some(ulong_attr(*modulus_bits)),
-                TokenKeyMaterial::Ec { .. } => None,
-            },
-            CKA_PUBLIC_EXPONENT => match self.key_material() {
-                TokenKeyMaterial::Rsa {
-                    public_exponent, ..
-                } => Some(AttrValue::Borrowed(public_exponent)),
-                TokenKeyMaterial::Ec { .. } => None,
-            },
-            CKA_EC_PARAMS => match self.key_material() {
-                TokenKeyMaterial::Ec { params, .. } => Some(AttrValue::Borrowed(params)),
-                TokenKeyMaterial::Rsa { .. } => None,
-            },
-            CKA_EC_POINT => match self.key_material() {
-                TokenKeyMaterial::Ec { point, .. } => Some(AttrValue::Borrowed(point)),
-                TokenKeyMaterial::Rsa { .. } => None,
-            },
-            _ => None,
+            _ => self.key_component(attr),
         }
     }
 }

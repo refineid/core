@@ -10,18 +10,17 @@ use super::abi::{
     catch_ffi_panic, lock_module, read_phone_for_session, ulong_from_usize, usize_from_ulong,
 };
 use crate::ck::{
-    CK_UNAVAILABLE_INFORMATION, CKA_CLASS, CKO_CERTIFICATE, CKO_NSS_TRUST, CKR_ARGUMENTS_BAD,
+    CK_UNAVAILABLE_INFORMATION, CKO_CERTIFICATE, CKO_NSS_TRUST, CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID, CKR_BUFFER_TOO_SMALL,
     CKR_CRYPTOKI_NOT_INITIALIZED, CKR_OBJECT_HANDLE_INVALID, CKR_OK, CKR_OPERATION_NOT_INITIALIZED,
-    CKR_SESSION_HANDLE_INVALID, CkAttributePtr, CkAttributeType, CkObjectHandle, CkObjectHandlePtr,
-    CkRv, CkSessionHandle, CkUlong, CkUlongPtr,
+    CKR_SESSION_HANDLE_INVALID, CkAttributePtr, CkObjectHandle, CkObjectHandlePtr, CkRv,
+    CkSessionHandle, CkUlong, CkUlongPtr,
 };
 use crate::diag::diag;
 use crate::state::{Session, SlotRecord};
-use crate::token::{AttrValue, ObjectKind, TokenObjects};
+use crate::token::{AttrValue, FindAttribute, ObjectKind, TokenObjects};
 
-/// Read one `C_FindObjects` / `C_GetAttributeValue` template into a
-/// vector of `(type, value-bytes)` pairs.
+/// Decode the search predicates before any callbacks or card operations.
 ///
 /// # Safety
 /// `template` must point to `count` valid [`CkAttribute`] entries;
@@ -30,7 +29,7 @@ use crate::token::{AttrValue, ObjectKind, TokenObjects};
 unsafe fn read_template(
     template: CkAttributePtr,
     count: CkUlong,
-) -> Vec<(CkAttributeType, Vec<u8>)> {
+) -> Result<Vec<FindAttribute>, CkRv> {
     let entries = usize_from_ulong(count);
     let mut out = Vec::with_capacity(entries);
     for index in 0..entries {
@@ -41,16 +40,18 @@ unsafe fn read_template(
         // contract.
         let entry = unsafe { cell.read() };
         let length = usize_from_ulong(entry.ul_value_len);
-        let value = if entry.p_value.is_null() || length == 0 {
-            Vec::new()
+        let value = if length == 0 {
+            &[]
+        } else if entry.p_value.is_null() {
+            return Err(CKR_ARGUMENTS_BAD);
         } else {
             // SAFETY: p_value points to `length` readable bytes per
             // the caller contract.
-            unsafe { core::slice::from_raw_parts(entry.p_value.cast::<u8>(), length) }.to_vec()
+            unsafe { core::slice::from_raw_parts(entry.p_value.cast::<u8>(), length) }
         };
-        out.push((entry.attr_type, value));
+        out.push(FindAttribute::read(entry.attr_type, value));
     }
-    out
+    Ok(out)
 }
 
 /// NSS reads profiles during slot initialization. Only searches that can
@@ -62,13 +63,15 @@ pub(super) enum SearchScope {
 }
 
 impl SearchScope {
-    pub(super) fn from_classes(classes: impl Iterator<Item = Option<CkUlong>>) -> Self {
-        for class in classes {
-            if !matches!(class, Some(CKO_CERTIFICATE | CKO_NSS_TRUST)) {
-                return Self::TokenOnly;
-            }
+    pub(super) fn for_template(template: &[FindAttribute]) -> Self {
+        if [CKO_CERTIFICATE, CKO_NSS_TRUST]
+            .into_iter()
+            .any(|class| template.iter().all(|attr| attr.permits_class(class)))
+        {
+            Self::IncludeIssuers
+        } else {
+            Self::TokenOnly
         }
-        Self::IncludeIssuers
     }
 }
 
@@ -89,7 +92,10 @@ pub(super) unsafe extern "C" fn c_find_objects_init(
         // SAFETY: caller guarantees `template`/`count` describe a valid
         // attribute array; the NULL/nonzero-count combination was
         // rejected above.
-        let parsed = unsafe { read_template(template, count) };
+        let parsed = match unsafe { read_template(template, count) } {
+            Ok(attributes) => attributes,
+            Err(error) => return error,
+        };
         // Attribute types and value lengths only -- template values (an
         // object class, a CKA_ID) stay out of the log.
         diag!(
@@ -109,11 +115,7 @@ pub(super) unsafe extern "C" fn c_find_objects_init(
         let Some(slot_id) = module.session(session).map(Session::slot_id) else {
             return CKR_SESSION_HANDLE_INVALID;
         };
-        let classes = parsed
-            .iter()
-            .filter(|(attr, _)| *attr == CKA_CLASS)
-            .map(|(_, value)| value.as_slice().try_into().ok().map(CkUlong::from_ne_bytes));
-        if SearchScope::from_classes(classes) == SearchScope::IncludeIssuers
+        if SearchScope::for_template(&parsed) == SearchScope::IncludeIssuers
             && let Err(error) = module.resolve_local_issuers(slot_id)
         {
             return error;
@@ -134,20 +136,18 @@ pub(super) unsafe extern "C" fn c_find_objects_init(
 
 /// Describe a find template for diagnostics: attribute types and value
 /// lengths only. Values never reach the sink (`crate::diag` contract).
-pub(super) fn describe_template(template: &[(CkAttributeType, Vec<u8>)]) -> String {
+pub(super) fn describe_template(template: &[FindAttribute]) -> String {
     template
         .iter()
-        .map(|(attr, value)| format!("{attr:#06x}:len={}", value.len()))
+        .map(FindAttribute::description)
+        .map(|(attr, length)| format!("{attr:#06x}:len={length}"))
         .collect::<Vec<_>>()
         .join(",")
 }
 
 /// Compute the object handles whose attributes satisfy a find
 /// template.
-fn matching_handles(
-    token: &TokenObjects,
-    template: &[(CkAttributeType, Vec<u8>)],
-) -> Vec<CkObjectHandle> {
+fn matching_handles(token: &TokenObjects, template: &[FindAttribute]) -> Vec<CkObjectHandle> {
     token
         .all_object_kinds()
         .into_iter()

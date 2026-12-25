@@ -4,19 +4,17 @@
 //! Token key material, gating, and cached [`TokenObjects`].
 
 use refineid_auth::{PasswordLengthRange, PinReferenceScheme};
-use refineid_cms::x509::{EcCurve, OwnedCert, PublicKeyAlgorithm, SpkiDer, extract_rsa_public_key};
+use refineid_card_ops::document::{AuthenticationKey, NamedCurvePoint};
+use refineid_cms::rsa::RsaPublicKey;
+use refineid_cms::x509::{EcCurve, OwnedCert};
 use refineid_digest::Sha1;
 
-use crate::ck::{
-    CKK_EC, CKK_RSA, CKR_DEVICE_ERROR, CkAttributeType, CkObjectHandle, CkRv, CkUlong,
-};
+use crate::ck::{CKK_EC, CKK_RSA, CKR_DEVICE_ERROR, CkObjectHandle, CkRv, CkUlong};
 use crate::sign::{Mechanism, RSA3072_MODULUS_BITS};
 
 use super::ca::{CaObject, RefinedTrustStore};
 use super::card_session::{CardSessionProfile, DirectoryAuthProfile};
-use super::der::{
-    OID_SERIAL_NUMBER, der_integer, der_octet_string, extract_common_name, extract_dn_attribute,
-};
+use super::der::{OID_SERIAL_NUMBER, extract_common_name, extract_dn_attribute};
 use super::handles::{ObjectKind, TOKEN_HANDLE_SPACE};
 use super::personal_code::PersonalCode;
 use super::remote::RemoteKey;
@@ -26,62 +24,56 @@ use super::remote::RemoteKey;
 /// certificate-selection UI.
 const DEFAULT_LABEL: &str = "FINEID";
 
-/// DER encoding of the ANSI X9.62 named-curve OID for secp384r1 /
-/// NIST P-384 (`1.3.132.0.34`): `OBJECT IDENTIFIER` TLV. This is the
-/// value NSS expects for [`crate::ck::CKA_EC_PARAMS`] on the ECC FINEID card
-/// (RFC 5480 s2.1.1; SEC2 v2 s2.6.1).
-const EC_PARAMS_SECP384R1: [u8; 7] = [0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x22];
+/// Only this module can construct the point behind the P-384 attributes.
+#[derive(Clone)]
+pub(super) struct P384Point(NamedCurvePoint);
 
-/// Strongly typed key material parsed from the card profile certificate SPKI.
-#[derive(Debug, Clone)]
-pub enum TokenKeyMaterial {
-    Rsa {
-        modulus: Vec<u8>,
-        modulus_bits: CkUlong,
-        public_exponent: Vec<u8>,
-    },
-    Ec {
-        params: &'static [u8],
-        point: Vec<u8>,
-    },
+impl P384Point {
+    pub(super) const fn point(&self) -> &refineid_cms::ecdsa::Sec1UncompressedPoint {
+        self.0.point()
+    }
+}
+
+/// Only the profiles supported by the PKCS#11 implementation.
+#[derive(Clone)]
+pub(super) enum TokenKeyMaterial {
+    Rsa(RsaPublicKey),
+    P384(P384Point),
+}
+
+impl core::fmt::Debug for TokenKeyMaterial {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        out.write_str(match self {
+            Self::Rsa(_) => "Rsa",
+            Self::P384(_) => "P384",
+        })
+    }
 }
 
 impl TokenKeyMaterial {
-    fn extract(spki: &SpkiDer<'_>) -> Result<Self, CkRv> {
-        match spki.algorithm() {
-            PublicKeyAlgorithm::Rsa { modulus_bits } => {
-                let public = extract_rsa_public_key(&spki.to_der()).ok_or(CKR_DEVICE_ERROR)?;
-                let bits = CkUlong::try_from(modulus_bits).map_err(|_| CKR_DEVICE_ERROR)?;
-                Ok(Self::Rsa {
-                    modulus: public.modulus.as_bytes().to_vec(),
-                    modulus_bits: bits,
-                    public_exponent: public.exponent.as_bytes().to_vec(),
-                })
+    fn extract(leaf: &OwnedCert) -> Result<Self, CkRv> {
+        match AuthenticationKey::from_certificate(leaf) {
+            Some(AuthenticationKey::Rsa(key)) => Ok(Self::Rsa(key)),
+            Some(AuthenticationKey::Ec(key)) if key.curve() == EcCurve::Secp384r1 => {
+                Ok(Self::P384(P384Point(key)))
             }
-            PublicKeyAlgorithm::Ec(EcCurve::Secp384r1) => {
-                let point = spki.ec_public_key_point().ok_or(CKR_DEVICE_ERROR)?;
-                Ok(Self::Ec {
-                    params: &EC_PARAMS_SECP384R1,
-                    point: der_octet_string(point.as_bytes()),
-                })
-            }
-            PublicKeyAlgorithm::Ec(_) | PublicKeyAlgorithm::Other => Err(CKR_DEVICE_ERROR),
+            Some(AuthenticationKey::Ec(_)) | None => Err(CKR_DEVICE_ERROR),
         }
     }
 
     #[must_use]
     pub(crate) const fn key_type(&self) -> CkUlong {
         match self {
-            Self::Rsa { .. } => CKK_RSA,
-            Self::Ec { .. } => CKK_EC,
+            Self::Rsa(_) => CKK_RSA,
+            Self::P384(_) => CKK_EC,
         }
     }
 
     #[must_use]
     pub(crate) const fn mechanism(&self) -> Mechanism {
         match self {
-            Self::Rsa { .. } => Mechanism::RsaPkcs,
-            Self::Ec { .. } => Mechanism::Ecdsa,
+            Self::Rsa(_) => Mechanism::RsaPkcs,
+            Self::P384(_) => Mechanism::Ecdsa,
         }
     }
 }
@@ -147,8 +139,6 @@ pub struct TokenObjects {
     /// code from the common name, else the common name, else
     /// [`DEFAULT_LABEL`].
     auth_cert_label: String,
-    /// Pre-encoded serial number DER INTEGER for the authentication certificate.
-    auth_cert_serial_der: Vec<u8>,
     /// The identifier printed on the card body, reported in
     /// `CK_TOKEN_INFO.serialNumber`: the Estonian document number
     /// from EF.5007 / EF.D003, or the plastic-printed serial
@@ -171,20 +161,6 @@ pub struct TokenObjects {
 }
 
 impl TokenObjects {
-    /// Build token objects from the card's leaf authentication certificate
-    /// DER bytes, gated by `key_gate`. Initializes an empty trust store
-    /// populated dynamically from persisted cache and on-card CA slots.
-    ///
-    /// # Errors
-    /// [`CKR_DEVICE_ERROR`] if the DER does not parse or the key
-    /// algorithm is neither RSA nor secp384r1 EC (the only two FINEID
-    /// auth profiles).
-    #[cfg(test)]
-    pub(crate) fn from_cert_der(cert_der: Vec<u8>, key_gate: KeyGate) -> Result<Self, CkRv> {
-        let auth_cert = OwnedCert::from_der(&cert_der).map_err(|_parse_err| CKR_DEVICE_ERROR)?;
-        Self::from_cert(auth_cert, key_gate)
-    }
-
     /// Build token objects from a parsed leaf authentication certificate,
     /// gated by `key_gate`.
     ///
@@ -197,7 +173,7 @@ impl TokenObjects {
 
     pub(super) fn from_leaf(leaf: TokenLeaf, key_gate: KeyGate) -> Result<Self, CkRv> {
         let view = leaf.certificate().view();
-        let key_material = TokenKeyMaterial::extract(&view.spki)?;
+        let key_material = TokenKeyMaterial::extract(leaf.certificate())?;
         let auth_cert_id = Sha1::of(&view.spki.to_der());
         let serial_number = extract_dn_attribute(&view.subject, OID_SERIAL_NUMBER);
         let common_name = extract_common_name(&view.subject);
@@ -213,13 +189,11 @@ impl TokenObjects {
             || common_name.unwrap_or_else(|| DEFAULT_LABEL.to_owned()),
             PersonalCode::into_string,
         );
-        let auth_cert_serial_der = der_integer(view.serial_der.as_bytes());
         let ca_store = RefinedTrustStore::default();
         Ok(Self {
             leaf,
             auth_cert_id,
             auth_cert_label,
-            auth_cert_serial_der,
             token_serial: String::new(),
             key_material,
             ca_store,
@@ -310,13 +284,6 @@ impl TokenObjects {
         self.leaf.certificate()
     }
 
-    /// The authentication certificate's DER, as the token carries it.
-    #[must_use]
-    #[cfg(test)]
-    pub(crate) fn auth_cert_der(&self) -> Vec<u8> {
-        self.auth_cert().to_der()
-    }
-
     /// Borrow the authentication certificate's `CKA_ID` bytes.
     #[must_use]
     pub(super) fn auth_cert_id_bytes(&self) -> &[u8] {
@@ -327,12 +294,6 @@ impl TokenObjects {
     #[must_use]
     pub(super) fn auth_cert_label_bytes(&self) -> &[u8] {
         self.auth_cert_label.as_bytes()
-    }
-
-    /// Borrow the pre-encoded authentication certificate serial number DER.
-    #[must_use]
-    pub(super) fn auth_cert_serial_der(&self) -> &[u8] {
-        &self.auth_cert_serial_der
     }
 
     /// Borrow the extracted key material.
@@ -355,13 +316,13 @@ impl TokenObjects {
     /// P-384, the two profiles a FINEID authentication key has.
     pub(crate) fn remote_key(&self) -> Result<RemoteKey, CkRv> {
         match &self.key_material {
-            TokenKeyMaterial::Rsa { modulus_bits, .. } if *modulus_bits == RSA3072_MODULUS_BITS => {
+            TokenKeyMaterial::Rsa(key)
+                if CkUlong::try_from(key.modulus.bit_length()) == Ok(RSA3072_MODULUS_BITS) =>
+            {
                 Ok(RemoteKey::Rsa3072)
             }
-            TokenKeyMaterial::Ec { params, .. } if *params == EC_PARAMS_SECP384R1 => {
-                Ok(RemoteKey::EcdsaP384)
-            }
-            TokenKeyMaterial::Rsa { .. } | TokenKeyMaterial::Ec { .. } => Err(CKR_DEVICE_ERROR),
+            TokenKeyMaterial::P384(_) => Ok(RemoteKey::EcdsaP384),
+            TokenKeyMaterial::Rsa(_) => Err(CKR_DEVICE_ERROR),
         }
     }
 
@@ -415,17 +376,12 @@ impl TokenObjects {
     /// the attribute is present, concrete, and byte-equal; a
     /// sensitive or absent attribute never matches.
     #[must_use]
-    pub(crate) fn matches(
-        &self,
-        kind: ObjectKind,
-        template: &[(CkAttributeType, Vec<u8>)],
-    ) -> bool {
+    pub(crate) fn matches(&self, kind: ObjectKind, template: &[super::FindAttribute]) -> bool {
         if !self.object_exists(kind) {
             return false;
         }
-        template.iter().all(|(attr, wanted)| {
-            self.attribute(kind, *attr)
-                .is_some_and(|val| val.as_bytes() == Some(wanted.as_slice()))
-        })
+        template
+            .iter()
+            .all(|predicate| predicate.matches(self, kind))
     }
 }

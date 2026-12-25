@@ -110,9 +110,11 @@ fn ca_handle_round_trip_and_bounds() {
     assert_eq!(ObjectKind::Ca(1).handle(), super::super::OBJ_CA_BASE + 1);
 
     let test_ca_1_der = read_test_cert(INTERMEDIATE_G4E_CERT);
-    let objects =
-        super::super::TokenObjects::from_cert_der(test_ca_1_der, super::super::KeyGate::Login)
-            .expect("token objects from cert der");
+    let objects = super::super::TokenObjects::from_cert(
+        OwnedCert::from_der(&test_ca_1_der).expect("fixture"),
+        super::super::KeyGate::Login,
+    )
+    .expect("token objects from cert der");
     assert!(!objects.object_exists(ObjectKind::Ca(0)));
     const HIGH_OUT_OF_BOUNDS_INDEX: usize = 9999;
     assert!(!objects.object_exists(ObjectKind::Ca(HIGH_OUT_OF_BOUNDS_INDEX)));
@@ -127,9 +129,11 @@ fn ca_handle_round_trip_and_bounds() {
 fn each_ca_certificate_has_one_trust_record_found_by_issuer_and_serial() {
     let ca_1_der = read_test_cert(INTERMEDIATE_G4E_CERT);
     let ca_2_der = read_test_cert(ROOT_G3_ECC_CERT);
-    let mut objects =
-        super::super::TokenObjects::from_cert_der(ca_1_der.clone(), super::super::KeyGate::Login)
-            .expect("token objects from cert der");
+    let mut objects = super::super::TokenObjects::from_cert(
+        OwnedCert::from_der(&ca_1_der).expect("fixture"),
+        super::super::KeyGate::Login,
+    )
+    .expect("token objects from cert der");
     assert!(!objects.object_exists(ObjectKind::Trust(0)));
     objects.push_ca_cert(OwnedCert::from_der(&ca_1_der).expect("valid CA 1"));
     objects.push_ca_cert(OwnedCert::from_der(&ca_2_der).expect("valid CA 2"));
@@ -157,14 +161,12 @@ fn each_ca_certificate_has_one_trust_record_found_by_issuer_and_serial() {
         (ObjectKind::Ca(0), ObjectKind::Trust(0)),
         (ObjectKind::Ca(1), ObjectKind::Trust(1)),
     ] {
-        let template = vec![
-            (crate::ck::CKA_CLASS, bytes(trust, crate::ck::CKA_CLASS)),
-            (crate::ck::CKA_ISSUER, bytes(ca, crate::ck::CKA_ISSUER)),
-            (
-                crate::ck::CKA_SERIAL_NUMBER,
-                bytes(ca, crate::ck::CKA_SERIAL_NUMBER),
-            ),
-        ];
+        let template = [
+            (trust, crate::ck::CKA_CLASS),
+            (ca, crate::ck::CKA_ISSUER),
+            (ca, crate::ck::CKA_SERIAL_NUMBER),
+        ]
+        .map(|(kind, attr)| crate::token::FindAttribute::read(attr, &bytes(kind, attr)));
         let found: Vec<ObjectKind> = objects
             .all_object_kinds()
             .into_iter()
@@ -199,9 +201,11 @@ fn a_trust_record_marks_the_ca_for_client_auth_and_email_only() {
     };
     let leaf_der = read_test_cert(INTERMEDIATE_G4E_CERT);
     let root_der = read_test_cert(ROOT_G3_ECC_CERT);
-    let mut objects =
-        super::super::TokenObjects::from_cert_der(leaf_der.clone(), super::super::KeyGate::Login)
-            .expect("token objects from cert der");
+    let mut objects = super::super::TokenObjects::from_cert(
+        OwnedCert::from_der(&leaf_der).expect("fixture"),
+        super::super::KeyGate::Login,
+    )
+    .expect("token objects from cert der");
     objects.push_ca_cert(OwnedCert::from_der(&root_der).expect("valid root"));
     objects.push_eu_trusted_ca_cert(OwnedCert::from_der(&leaf_der).expect("valid eu ca"));
 
@@ -325,9 +329,11 @@ fn the_store_admits_no_more_than_its_handle_range() {
     }
     assert_eq!(store.len(), super::super::MAX_CA_OBJECTS);
 
-    let mut objects =
-        super::super::TokenObjects::from_cert_der(ca_der, super::super::KeyGate::Login)
-            .expect("token objects from cert der");
+    let mut objects = super::super::TokenObjects::from_cert(
+        OwnedCert::from_der(&ca_der).expect("fixture"),
+        super::super::KeyGate::Login,
+    )
+    .expect("token objects from cert der");
     objects.ca_store = store;
     let last = super::super::MAX_CA_OBJECTS - 1;
     assert_eq!(
@@ -433,4 +439,58 @@ fn an_ecdsa_digest_carries_its_length_without_naming_a_hash_or_key() {
     );
     assert_eq!(request.digest(), sha384_digest().as_slice());
     assert_eq!(shown, "alpha-desk");
+}
+
+#[test]
+fn public_and_private_handles_expose_the_same_refined_key() {
+    use crate::ck::{
+        CKA_EC_PARAMS, CKA_EC_POINT, CKA_MODULUS, CKA_MODULUS_BITS, CKA_PUBLIC_EXPONENT,
+        CKA_SERIAL_NUMBER, CkUlong,
+    };
+    use refineid_cms::oid::known;
+    use refineid_cms::testkit::{INTEGER, OBJECT_IDENTIFIER, OCTET_STRING, tlv};
+    for name in [
+        INTERMEDIATE_G4E_CERT,
+        "fineid-intermediate-02-citizen-g4r.der",
+    ] {
+        let leaf = OwnedCert::from_der(&read_test_cert(name)).expect("fixture");
+        let token =
+            super::super::TokenObjects::from_cert(leaf.clone(), super::super::KeyGate::Login)
+                .expect("token");
+        let view = leaf.view();
+        let serial = tlv(INTEGER, view.serial_der.as_bytes());
+        let value = token
+            .attribute(ObjectKind::Certificate, CKA_SERIAL_NUMBER)
+            .expect("serial");
+        assert_eq!(value.as_bytes(), Some(serial.as_slice()));
+        for kind in [ObjectKind::PublicKey, ObjectKind::PrivateKey] {
+            let check = |attribute, expected: &[u8]| {
+                let value = token.attribute(kind, attribute).expect("component");
+                assert_eq!(value.as_bytes(), Some(expected));
+            };
+            if name == "fineid-intermediate-02-citizen-g4r.der" {
+                let key =
+                    refineid_cms::x509::extract_rsa_public_key(&view.spki.to_der()).expect("RSA");
+                check(CKA_MODULUS, key.modulus.as_bytes());
+                check(
+                    CKA_MODULUS_BITS,
+                    &CkUlong::try_from(key.modulus.bit_length())
+                        .expect("bits")
+                        .to_ne_bytes(),
+                );
+                check(CKA_PUBLIC_EXPONENT, key.exponent.as_bytes());
+                assert!(token.attribute(kind, CKA_EC_POINT).is_none());
+            } else {
+                check(
+                    CKA_EC_PARAMS,
+                    &tlv(OBJECT_IDENTIFIER, known::SECP384R1.as_bytes()),
+                );
+                check(
+                    CKA_EC_POINT,
+                    &tlv(OCTET_STRING, view.spki.subject_public_key_bits()),
+                );
+                assert!(token.attribute(kind, CKA_MODULUS).is_none());
+            }
+        }
+    }
 }

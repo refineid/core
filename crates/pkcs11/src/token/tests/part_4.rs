@@ -10,25 +10,27 @@ use super::helpers::{
 use super::{
     AnsweringSource, CKR_DEVICE_ERROR, CKR_PIN_LOCKED, ObjectKind, ScriptedLoginCard, StatusWord,
 };
+use refineid_cms::x509::OwnedCert;
 
 #[test]
 fn each_sha2_length_carries_its_ecdsa_raw_length_without_inferring_a_hash() {
     const SHA256_LEN: usize = 32;
     const SHA384_LEN: usize = 48;
     const SHA512_LEN: usize = 64;
-    const ODD_DIGEST_LEN: u8 = 20;
+    const ODD_DIGEST_LEN: usize = 20;
+    const TEST_DIGEST: [u8; SHA512_LEN] = [1; SHA512_LEN];
 
     for (len, digest_length) in [
         (SHA256_LEN, refineid_remote::DigestLength::Bytes32),
         (SHA384_LEN, refineid_remote::DigestLength::Bytes48),
         (SHA512_LEN, refineid_remote::DigestLength::Bytes64),
     ] {
-        let digest: Vec<u8> = (1..=len).map(|byte| byte as u8).collect();
+        let digest = &TEST_DIGEST[..len];
         let request = super::super::remote_signature_request(
             super::super::RemoteKey::EcdsaP384,
             crate::sign::UnvalidatedPkcs11Input::for_mechanism(
                 crate::sign::Mechanism::Ecdsa,
-                &digest,
+                digest,
             ),
         )
         .expect("a SHA-2 length");
@@ -39,7 +41,7 @@ fn each_sha2_length_carries_its_ecdsa_raw_length_without_inferring_a_hash() {
         assert_eq!(request.hash(), None);
         assert_eq!(request.digest_length(), digest_length);
     }
-    let odd: Vec<u8> = (1_u8..=ODD_DIGEST_LEN).collect();
+    let odd = [1; ODD_DIGEST_LEN];
     assert_eq!(
         super::super::remote_signature_request(
             super::super::RemoteKey::EcdsaP384,
@@ -245,9 +247,11 @@ fn a_bad_digest_is_refused_before_the_phone_is_asked() {
 #[test]
 fn the_key_gate_decides_whether_the_private_key_is_private() {
     let cert_der = read_test_cert("fineid-intermediate-01-citizen-g4e.der");
-    let card =
-        super::super::TokenObjects::from_cert_der(cert_der.clone(), super::super::KeyGate::Login)
-            .expect("parses");
+    let card = super::super::TokenObjects::from_cert(
+        OwnedCert::from_der(&cert_der).expect("fixture"),
+        super::super::KeyGate::Login,
+    )
+    .expect("parses");
     let phone = super::super::remote_token_objects(
         &pair_id(),
         &crate::remote::SessionCertificate::new(&cert_der).expect("valid test certificate"),
@@ -281,19 +285,24 @@ fn the_remote_key_follows_the_certificate() {
     let ec_der = read_test_cert("fineid-intermediate-01-citizen-g4e.der");
     let rsa_4096_der = read_test_cert("fineid-intermediate-02-citizen-g4r.der");
     let p256_der = read_test_cert("p256-alpha.der");
-    let ec =
-        super::super::TokenObjects::from_cert_der(ec_der.clone(), super::super::KeyGate::Device)
-            .expect("parses");
+    let ec = super::super::TokenObjects::from_cert(
+        OwnedCert::from_der(&ec_der).expect("fixture"),
+        super::super::KeyGate::Device,
+    )
+    .expect("parses");
     assert_eq!(ec.remote_key(), Ok(super::super::RemoteKey::EcdsaP384));
-    let rsa = super::super::TokenObjects::from_cert_der(
-        rsa_4096_der.clone(),
+    let rsa = super::super::TokenObjects::from_cert(
+        OwnedCert::from_der(&rsa_4096_der).expect("fixture"),
         super::super::KeyGate::Device,
     )
     .expect("parses");
     assert_eq!(rsa.remote_key(), Err(crate::ck::CKR_DEVICE_ERROR));
     assert_eq!(
-        super::super::TokenObjects::from_cert_der(p256_der.clone(), super::super::KeyGate::Device)
-            .map(|_| ()),
+        super::super::TokenObjects::from_cert(
+            OwnedCert::from_der(&p256_der).expect("fixture"),
+            super::super::KeyGate::Device
+        )
+        .map(|_| ()),
         Err(crate::ck::CKR_DEVICE_ERROR)
     );
     for refused in [rsa_4096_der, p256_der] {

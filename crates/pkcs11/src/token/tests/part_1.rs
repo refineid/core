@@ -122,9 +122,11 @@ fn key_locality_and_unused_usages_are_answered() {
     use crate::ck::{CK_FALSE, CK_TRUE, CKA_DECRYPT, CKA_LOCAL, CKA_VERIFY_RECOVER};
 
     let test_cert_der = read_test_cert(INTERMEDIATE_G4E_CERT);
-    let objects =
-        super::super::TokenObjects::from_cert_der(test_cert_der, super::super::KeyGate::Login)
-            .expect("token objects from cert der");
+    let objects = super::super::TokenObjects::from_cert(
+        OwnedCert::from_der(&test_cert_der).expect("fixture"),
+        super::super::KeyGate::Login,
+    )
+    .expect("token objects from cert der");
     let value = |kind, attr| {
         objects
             .attribute(kind, attr)
@@ -153,14 +155,15 @@ fn the_profile_object_claims_public_certificates_only() {
     };
 
     let test_ca_1_der = read_test_cert(INTERMEDIATE_G4E_CERT);
-    let mut objects = super::super::TokenObjects::from_cert_der(
-        test_ca_1_der.clone(),
+    let mut objects = super::super::TokenObjects::from_cert(
+        OwnedCert::from_der(&test_ca_1_der).expect("fixture"),
         super::super::KeyGate::Login,
     )
     .expect("token objects from cert der");
 
     let ulong = |value: crate::ck::CkUlong| value.to_ne_bytes().to_vec();
-    let profile_class = [(CKA_CLASS, ulong(CKO_PROFILE))];
+    use crate::token::FindAttribute;
+    let profile_class = [FindAttribute::read(CKA_CLASS, &ulong(CKO_PROFILE))];
     let profiles = |objects: &super::super::TokenObjects| {
         objects
             .all_object_kinds()
@@ -189,25 +192,20 @@ fn the_profile_object_claims_public_certificates_only() {
 
     // NSS's own search template, then the one profile this token
     // must never claim.
-    let nss_template = [(CKA_TOKEN, vec![CK_TRUE]), (CKA_CLASS, ulong(CKO_PROFILE))];
+    let nss_template = [
+        FindAttribute::read(CKA_TOKEN, &[CK_TRUE]),
+        FindAttribute::read(CKA_CLASS, &ulong(CKO_PROFILE)),
+    ];
     assert!(objects.matches(ObjectKind::Profile, &nss_template));
-    let authentication_token = [(CKA_PROFILE_ID, ulong(CKP_AUTHENTICATION_TOKEN))];
+    let authentication_token = [FindAttribute::read(
+        CKA_PROFILE_ID,
+        &ulong(CKP_AUTHENTICATION_TOKEN),
+    )];
     assert!(
         objects
             .all_object_kinds()
             .into_iter()
             .all(|kind| !objects.matches(kind, &authentication_token))
-    );
-}
-
-#[test]
-fn empty_der_span_is_an_absent_attribute() {
-    const EMPTY_SPAN: &[u8] = &[];
-    const NON_EMPTY_SPAN: &[u8] = b"non-empty";
-    assert_eq!(super::super::non_empty(EMPTY_SPAN), None);
-    assert_eq!(
-        super::super::non_empty(NON_EMPTY_SPAN),
-        Some(NON_EMPTY_SPAN)
     );
 }
 
@@ -298,9 +296,11 @@ fn ca_object_and_trust_object_kinds_are_paired() {
     let test_ca_1_der = read_test_cert(INTERMEDIATE_G4E_CERT);
 
     let cert1 = OwnedCert::from_der(&test_ca_1_der).expect("valid cert1");
-    let mut objects =
-        super::super::TokenObjects::from_cert_der(test_ca_1_der, super::super::KeyGate::Login)
-            .expect("token objects from cert der");
+    let mut objects = super::super::TokenObjects::from_cert(
+        OwnedCert::from_der(&test_ca_1_der).expect("fixture"),
+        super::super::KeyGate::Login,
+    )
+    .expect("token objects from cert der");
     assert!(!objects.object_exists(ObjectKind::Ca(0)));
 
     objects.push_ca_cert(cert1);

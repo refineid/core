@@ -112,34 +112,31 @@ impl crate::remote::RemoteTokenSource for ScriptedSource {
     fn stop(&self) {}
 }
 
-/// A P-384 certificate as the source would offer it after checking
-/// it on its session.
-fn offered_cert_der() -> Vec<u8> {
-    std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/test-certs/fineid-intermediate-01-citizen-g4e.der"
-    ))
-    .expect("read offered test certificate fixture")
+fn session_fixture(name: &str) -> crate::remote::SessionCertificate {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("test-certs")
+        .join(name);
+    let der = std::fs::read(path).expect("read test certificate");
+    crate::remote::SessionCertificate::new(&der).expect("session certificate")
 }
 
-/// Another P-384 certificate, for the offer that replaces the
-/// first.
-fn replacement_cert_der() -> Vec<u8> {
-    std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/test-certs/dvv-gov-root-ca-g3-ecc.der"
-    ))
-    .expect("read replacement test certificate fixture")
+fn offered_cert() -> crate::remote::SessionCertificate {
+    session_fixture("fineid-intermediate-01-citizen-g4e.der")
 }
 
-fn offer(pair_hex: &str, certificate: Option<&[u8]>) -> crate::remote::RemoteOffer {
+fn replacement_cert() -> crate::remote::SessionCertificate {
+    session_fixture("dvv-gov-root-ca-g3-ecc.der")
+}
+
+fn offer(
+    pair_hex: &str,
+    certificate: Option<&crate::remote::SessionCertificate>,
+) -> crate::remote::RemoteOffer {
     crate::remote::RemoteOffer::new(
         RemoteSlotId::parse(pair_hex).expect("valid pair id"),
         "Alpha Phone".to_owned(),
         DisplayText::new("alpha-desk".to_owned()).expect("bounded text"),
-        certificate.map(|der| {
-            crate::remote::SessionCertificate::new(der).expect("valid test certificate")
-        }),
+        certificate.cloned(),
     )
 }
 
@@ -159,7 +156,7 @@ struct CountingProber {
     reader: &'static str,
     card_events: u32,
     observation: FineidCardObservation,
-    certificate: Option<Vec<u8>>,
+    certificate: Option<refineid_cms::x509::OwnedCert>,
 }
 
 impl super::SlotProber for CountingProber {
@@ -186,11 +183,11 @@ impl super::SlotProber for CountingProber {
         _reader: &refineid_pcsc::ReaderInfo,
         _profile: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
     ) -> Result<(crate::token::TokenObjects, ReaderIdentity), super::CkRv> {
-        let der = self
+        let cert = self
             .certificate
             .clone()
             .ok_or(crate::ck::CKR_DEVICE_ERROR)?;
-        crate::token::TokenObjects::from_cert_der(der, crate::token::KeyGate::Login)
+        crate::token::TokenObjects::from_cert(cert, crate::token::KeyGate::Login)
             .map(|objects| (objects, ReaderIdentity::default()))
     }
 }

@@ -5,7 +5,7 @@ use super::{
     Arc, CKF_RW_SESSION, CKF_SERIAL_SESSION, CKS_RO_PUBLIC_SESSION, CKS_RO_USER_FUNCTIONS,
     CKS_RW_USER_FUNCTIONS, CkSlotId, CountingProber, EmptyProber, FineidCardObservation,
     ModuleState, PAIR_ID_SIZE, PinBytes, ScriptedProber, ScriptedSource, SlotKind, SlotRecord,
-    offer, offered_cert_der, remote_slot, replacement_cert_der, session_state, state_with_slots,
+    offer, offered_cert, remote_slot, replacement_cert, session_state, state_with_slots,
 };
 
 const SECOND_SLOT_ID: CkSlotId = 2;
@@ -77,8 +77,8 @@ fn an_uncached_remote_slot_has_no_token() {
 #[test]
 fn the_remote_slot_appears_with_the_offer_and_keeps_its_id_without_it() {
     let pair_hex = "a5".repeat(PAIR_ID_SIZE);
-    let cert_der = offered_cert_der();
-    let source = ScriptedSource::offering(Some(offer(&pair_hex, Some(&cert_der))));
+    let leaf = offered_cert();
+    let source = ScriptedSource::offering(Some(offer(&pair_hex, Some(&leaf))));
     let mut state = ModuleState::from_parts_for_test(Vec::new(), 1);
     state.refresh_remote_slots_with(&source);
     assert_eq!(state.slot_ids(), vec![1]);
@@ -99,7 +99,7 @@ fn the_remote_slot_appears_with_the_offer_and_keeps_its_id_without_it() {
         Err(crate::ck::CKR_TOKEN_NOT_PRESENT)
     ));
 
-    source.set(Some(offer(&pair_hex, Some(&cert_der))));
+    source.set(Some(offer(&pair_hex, Some(&leaf))));
     state.refresh_remote_slots_with(&source);
     assert_eq!(state.slot_ids(), vec![1]);
     assert!(state.slot(1).is_some_and(SlotRecord::card_present));
@@ -108,19 +108,19 @@ fn the_remote_slot_appears_with_the_offer_and_keeps_its_id_without_it() {
 #[test]
 fn the_token_follows_the_certificate_the_offer_carries() {
     let pair_hex = "a5".repeat(PAIR_ID_SIZE);
-    let offered_der = offered_cert_der();
-    let replacement_der = replacement_cert_der();
+    let offered_leaf = offered_cert();
+    let replacement_leaf = replacement_cert();
     let source = ScriptedSource::offering(Some(offer(&pair_hex, None)));
     let mut state = ModuleState::from_parts_for_test(Vec::new(), 1);
     state.refresh_remote_slots_with(&source);
     assert_eq!(state.slot_ids(), vec![1]);
     assert!(!state.slot(1).is_some_and(SlotRecord::card_present));
 
-    source.set(Some(offer(&pair_hex, Some(&offered_der))));
+    source.set(Some(offer(&pair_hex, Some(&offered_leaf))));
     state.refresh_remote_slots_with(&source);
     assert!(state.slot(1).is_some_and(SlotRecord::card_present));
     let objects = state.ensure_token(1).expect("token objects");
-    assert_eq!(objects.auth_cert_der(), offered_der.as_slice());
+    assert_eq!(objects.auth_cert(), offered_leaf.certificate());
     assert_eq!(objects.token_serial(), "REMOTE-a5a5a5a5");
 
     let first_handle = objects.handle(crate::token::ObjectKind::Certificate);
@@ -132,7 +132,7 @@ fn the_token_follows_the_certificate_the_offer_carries() {
     assert_eq!(state.take_slot_event(), None);
     state.set_remote_logged_in(1, true);
 
-    source.set(Some(offer(&pair_hex, Some(&replacement_der))));
+    source.set(Some(offer(&pair_hex, Some(&replacement_leaf))));
     state.refresh_remote_slots_with(&source);
     assert_eq!(state.slot_ids(), vec![1]);
     // The replacement is a withdrawal and a new token: the caller
@@ -141,7 +141,7 @@ fn the_token_follows_the_certificate_the_offer_carries() {
     assert_eq!(state.take_slot_event(), None);
     assert!(!state.is_logged_in(1));
     let objects = state.ensure_token(1).expect("token objects");
-    assert_eq!(objects.auth_cert_der(), replacement_der.as_slice());
+    assert_eq!(objects.auth_cert(), replacement_leaf.certificate());
     assert_eq!(objects.token_serial(), "REMOTE-a5a5a5a5");
     // The replaced token's handles name nothing on the new one.
     assert_eq!(objects.kind_of(first_handle), None);
@@ -157,8 +157,8 @@ fn the_token_follows_the_certificate_the_offer_carries() {
 #[test]
 fn a_token_raised_again_takes_new_handles() {
     let pair_hex = "a5".repeat(PAIR_ID_SIZE);
-    let cert_der = offered_cert_der();
-    let source = ScriptedSource::offering(Some(offer(&pair_hex, Some(&cert_der))));
+    let leaf = offered_cert();
+    let source = ScriptedSource::offering(Some(offer(&pair_hex, Some(&leaf))));
     let mut state = ModuleState::from_parts_for_test(Vec::new(), 1);
     state.refresh_remote_slots_with(&source);
     let first = state.ensure_token(1).expect("token objects");
@@ -166,7 +166,7 @@ fn a_token_raised_again_takes_new_handles() {
 
     source.set(None);
     state.refresh_remote_slots_with(&source);
-    source.set(Some(offer(&pair_hex, Some(&cert_der))));
+    source.set(Some(offer(&pair_hex, Some(&leaf))));
     state.refresh_remote_slots_with(&source);
     let second = state.ensure_token(1).expect("token objects");
     assert_eq!(second.kind_of(old_handle), None);
@@ -181,11 +181,11 @@ fn a_token_raised_again_takes_new_handles() {
 fn a_second_pairing_gets_its_own_slot_and_the_first_loses_its_token() {
     let first = "a5".repeat(PAIR_ID_SIZE);
     let second = "5a".repeat(PAIR_ID_SIZE);
-    let cert_der = offered_cert_der();
-    let source = ScriptedSource::offering(Some(offer(&first, Some(&cert_der))));
+    let leaf = offered_cert();
+    let source = ScriptedSource::offering(Some(offer(&first, Some(&leaf))));
     let mut state = ModuleState::from_parts_for_test(Vec::new(), 1);
     state.refresh_remote_slots_with(&source);
-    source.set(Some(offer(&second, Some(&cert_der))));
+    source.set(Some(offer(&second, Some(&leaf))));
     state.refresh_remote_slots_with(&source);
     assert_eq!(state.slot_ids(), vec![1, SECOND_SLOT_ID]);
     assert!(!state.slot(1).is_some_and(SlotRecord::card_present));
@@ -202,8 +202,8 @@ fn a_second_pairing_gets_its_own_slot_and_the_first_loses_its_token() {
 #[test]
 fn attribute_reads_never_call_the_source() {
     let pair_hex = "a5".repeat(PAIR_ID_SIZE);
-    let cert_der = offered_cert_der();
-    let source = ScriptedSource::offering(Some(offer(&pair_hex, Some(&cert_der))));
+    let leaf = offered_cert();
+    let source = ScriptedSource::offering(Some(offer(&pair_hex, Some(&leaf))));
     let mut state = ModuleState::from_parts_for_test(Vec::new(), 1);
     state.refresh_remote_slots_with(&source);
     assert_eq!(source.offered_calls(), 1);
@@ -352,7 +352,7 @@ fn proven_swap_reuses_the_slot_but_never_sessions_or_object_handles() {
         reader: "Occupied Reader",
         card_events: 0,
         observation: FineidCardObservation::Present,
-        certificate: Some(offered_cert_der()),
+        certificate: Some(offered_cert().certificate().clone()),
     };
     let mut state = state_with_slots(&[]);
     state.refresh_slots_with(&prober).expect("first admission");
@@ -363,14 +363,14 @@ fn proven_swap_reuses_the_slot_but_never_sessions_or_object_handles() {
         .expect("first token")
         .handle(crate::token::ObjectKind::Certificate);
     prober.card_events = AFTER_SWAP;
-    let replacement = replacement_cert_der();
+    let replacement = replacement_cert().certificate().clone();
     prober.certificate = Some(replacement.clone());
     state.refresh_slots_with(&prober).expect("replacement");
     assert_eq!(state.slot_ids(), vec![1]);
     assert!(state.session(session).is_none());
     assert_eq!(state.take_slot_event(), Some(1));
     let objects = state.ensure_token(1).expect("replacement token");
-    assert_eq!(objects.auth_cert_der(), replacement);
+    assert_eq!(objects.auth_cert(), &replacement);
     assert_eq!(objects.kind_of(handle), None);
     state.refresh_slots_with(&prober).expect("same insertion");
     assert_eq!(state.take_slot_event(), None);

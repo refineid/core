@@ -8,7 +8,7 @@ use refineid_digest::{Md5, Sha1};
 
 use crate::ck::{CKT_NSS_MUST_VERIFY_TRUST, CKT_NSS_TRUSTED_DELEGATOR, CkTrust};
 
-use super::der::{der_integer, extract_common_name};
+use super::der::extract_common_name;
 use super::handles::MAX_CA_OBJECTS;
 
 /// An NSS trust level this token asserts for one purpose; the two of
@@ -79,7 +79,6 @@ pub struct CaObject {
     /// [`crate::ck::CKA_ID`]: SHA-1 of the SPKI DER.
     id: Sha1,
     label: String,
-    serial_der: Vec<u8>,
     /// [`crate::ck::CKA_NSS_CERT_SHA1_HASH`]: SHA-1 of the whole certificate DER.
     der_sha1: Sha1,
     /// [`crate::ck::CKA_NSS_CERT_MD5_HASH`]: MD5 of the whole certificate DER, a
@@ -107,14 +106,13 @@ impl CaObject {
         let label =
             extract_common_name(&view.subject).unwrap_or_else(|| "CA Certificate".to_owned());
         let id = Sha1::of(&view.spki.to_der());
-        let serial_der = der_integer(view.serial_der.as_bytes());
-        let der_sha1 = Sha1::of(&cert.to_der());
-        let der_md5 = Md5::of(&cert.to_der());
+        let der = cert.to_der();
+        let der_sha1 = Sha1::of(&der);
+        let der_md5 = Md5::of(&der);
         Self {
             cert,
             id,
             label,
-            serial_der,
             der_sha1,
             der_md5,
             trust,
@@ -142,11 +140,6 @@ impl CaObject {
     }
 
     #[must_use]
-    pub(crate) fn serial_der(&self) -> &[u8] {
-        &self.serial_der
-    }
-
-    #[must_use]
     pub(crate) fn der_sha1_bytes(&self) -> &[u8] {
         self.der_sha1.as_bytes()
     }
@@ -158,7 +151,7 @@ impl CaObject {
 }
 
 /// An invariant-preserving trust store that guarantees:
-/// 1. Zero duplicate certificates (enforced at insertion by DER comparison).
+/// 1. Zero duplicate certificates (enforced at insertion by certificate equality).
 /// 2. Stable discovery order and sequential handle indexing (`OBJ_CA_BASE + index`).
 /// 3. Total operations — no indexing panics, no out-of-bounds states.
 /// 4. At most [`MAX_CA_OBJECTS`] certificates, so every index has a
