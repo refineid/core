@@ -103,9 +103,7 @@ pub(super) fn walk<P: EvidenceProvider>(
             .map_err(|e| MaterialError::Certificate(format!("path certificate parse: {e}")))?;
         let current_view = current.view();
         let current_extensions = validate_non_anchor_extensions(&current_view)?;
-        if current_extensions.basic_constraints.ca
-            && current_view.issuer.as_der() != current_view.subject.as_der()
-        {
+        if current_extensions.basic_constraints.ca && current_view.issuer != current_view.subject {
             subordinate_ca_count = subordinate_ca_count.saturating_add(1);
         }
         let issuer = OwnedCert::from_der(issuer_der)
@@ -185,7 +183,7 @@ impl<P: EvidenceProvider> PathSearch<'_, P> {
         let step_result = (|| -> Result<(), MaterialError> {
             let current_extensions = validate_non_anchor_extensions(&current_view)?;
             let next_subordinate_ca_count = if current_extensions.basic_constraints.ca
-                && current_view.issuer.as_der() != current_view.subject.as_der()
+                && current_view.issuer != current_view.subject
             {
                 subordinate_ca_count.saturating_add(1)
             } else {
@@ -313,12 +311,13 @@ fn find_local_issuers(
     candidates: &[Vec<u8>],
 ) -> Vec<Vec<u8>> {
     let mut matches: Vec<Vec<u8>> = Vec::new();
+    let subject_der = subject.to_der();
     for candidate_der in anchors
         .iter()
         .copied()
         .chain(candidates.iter().map(Vec::as_slice))
     {
-        if candidate_der == subject.raw_der
+        if candidate_der == subject_der
             || matches.iter().any(|seen| seen.as_slice() == candidate_der)
         {
             continue;
@@ -355,7 +354,7 @@ pub(super) fn validate_direct_issuer_for_path(
     subordinate_ca_count: u32,
     issuer_is_anchor: bool,
 ) -> Result<(), MaterialError> {
-    if subject.issuer.as_der() != issuer.subject.as_der() {
+    if subject.issuer != issuer.subject {
         return Err(MaterialError::InvalidIssuer(
             "subject issuer name does not equal candidate subject name".to_owned(),
         ));

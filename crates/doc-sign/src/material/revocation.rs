@@ -32,7 +32,7 @@ pub(super) fn collect_status(
     issuer: &Certificate<'_>,
     evidence_time: DateTime,
 ) -> Result<StatusEvidence, MaterialError> {
-    if subject.extensions.is_none() {
+    if subject.extensions_der().as_deref().is_none() {
         return Err(MaterialError::Revocation(
             "certificate has no revocation extensions".to_owned(),
         ));

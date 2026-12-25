@@ -447,5 +447,5 @@ fn only_the_leafs_issuing_chain_is_selected() {
 
     let chain = super::super::ca_chain_for_leaf(&leaf, &[unrelated, root.clone()]);
     assert_eq!(chain.len(), 1);
-    assert_eq!(chain[0].as_der(), root.as_der());
+    assert_eq!(chain[0].to_der(), root.to_der());
 }

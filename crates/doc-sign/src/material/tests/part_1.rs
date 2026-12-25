@@ -281,9 +281,9 @@ fn non_anchor_unknown_noncritical_extension_is_allowed() -> TestResult {
 #[test]
 fn unsupported_ca_constraints_fail_closed_and_path_len_is_enforced() -> TestResult {
     let certificate = OwnedCert::from_der(dvv_intermediate_der())?;
-    let extensions = certificate
-        .view()
-        .extensions
+    let encoded = certificate.view().extensions_der();
+    let extensions = encoded
+        .as_deref()
         .ok_or("intermediate fixture has no extensions")?;
     let profile = path_extension_profile(extensions)?;
     check(

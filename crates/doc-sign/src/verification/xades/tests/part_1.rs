@@ -105,7 +105,10 @@ fn the_writers_signature_reads_and_its_references_resolve() {
     let (container, signature) = read(&objects(), &document());
     assert_eq!(signature.unsupported(), None);
     assert_eq!(
-        signature.signer_certificate().map(OwnedCert::as_der),
+        signature
+            .signer_certificate()
+            .map(OwnedCert::to_der)
+            .as_deref(),
         Some(cert_der.as_slice())
     );
     assert_eq!(signature.embedded_certificates(), [cert_der.as_slice()]);

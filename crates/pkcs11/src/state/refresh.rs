@@ -226,7 +226,7 @@ impl ModuleState {
         let cached_same_certificate = self
             .token_cache
             .get(&id)
-            .is_some_and(|cached| cached.auth_cert_der() == certificate.as_der());
+            .is_some_and(|cached| cached.auth_cert() == certificate.certificate());
         if cached_same_certificate {
             return;
         }

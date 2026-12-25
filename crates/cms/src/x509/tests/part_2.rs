@@ -199,7 +199,10 @@ fn certificate_tbs_version_and_trailing_fields_are_validated() {
     let parsed_cert = cert_with_version_and_tail(&v3, &valid_tail);
     let parsed =
         Certificate::from_der(&parsed_cert).expect("ordered unique IDs and extensions parse");
-    assert_eq!(parsed.extensions, Some(ext_inner.as_slice()));
+    assert_eq!(
+        parsed.extensions_der().as_deref(),
+        Some(ext_inner.as_slice())
+    );
 
     let non_seq_ext = testkit::tlv(
         testkit::CONTEXT_3,

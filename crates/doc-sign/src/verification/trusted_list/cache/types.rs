@@ -194,7 +194,7 @@ pub fn certificate_issuing_ders(anchors: &TrustAnchors, now: DateTime) -> Vec<Ve
         .iter()
         .filter(|anchor| anchor.role() == AnchorRole::CertificateIssuing)
         .filter(|anchor| anchors.is_anchor(anchor.certificate().view(), anchor.role(), now))
-        .map(|anchor| anchor.certificate().as_der().to_vec())
+        .map(|anchor| anchor.certificate().to_der().to_vec())
         .collect()
 }
 
@@ -208,7 +208,7 @@ pub fn timestamping_ders(anchors: &TrustAnchors, now: DateTime) -> Vec<Vec<u8>> 
         .iter()
         .filter(|anchor| anchor.role() == AnchorRole::TimeStamping)
         .filter(|anchor| anchors.is_anchor(anchor.certificate().view(), anchor.role(), now))
-        .map(|anchor| anchor.certificate().as_der().to_vec())
+        .map(|anchor| anchor.certificate().to_der().to_vec())
         .collect()
 }
 

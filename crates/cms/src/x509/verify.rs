@@ -150,7 +150,7 @@ pub fn verify_tbs_signature(
     match alg {
         SignatureAlgorithm::Sha256WithRsa => {
             let k =
-                extract_rsa_public_key(issuer_spki.as_der()).ok_or(VerifyError::BadIssuerKey)?;
+                extract_rsa_public_key(&issuer_spki.to_der()).ok_or(VerifyError::BadIssuerKey)?;
             let sig = checked_rsa_signature::<RsaPkcs1Sha256>(&k, signature_bits.as_bytes())
                 .map_err(VerifyError::Rsa)?;
             k.verify_pkcs1v15_sha256(tbs_der, &sig)
@@ -158,14 +158,14 @@ pub fn verify_tbs_signature(
         }
         SignatureAlgorithm::Sha384WithRsa => {
             let k =
-                extract_rsa_public_key(issuer_spki.as_der()).ok_or(VerifyError::BadIssuerKey)?;
+                extract_rsa_public_key(&issuer_spki.to_der()).ok_or(VerifyError::BadIssuerKey)?;
             let sig = checked_rsa_signature::<RsaPkcs1Sha384>(&k, signature_bits.as_bytes())
                 .map_err(VerifyError::Rsa)?;
             verify_pkcs1v15_sha384(&k, tbs_der, &sig).map_err(VerifyError::Rsa)
         }
         SignatureAlgorithm::Sha512WithRsa => {
             let k =
-                extract_rsa_public_key(issuer_spki.as_der()).ok_or(VerifyError::BadIssuerKey)?;
+                extract_rsa_public_key(&issuer_spki.to_der()).ok_or(VerifyError::BadIssuerKey)?;
             let sig = checked_rsa_signature::<RsaPkcs1Sha512>(&k, signature_bits.as_bytes())
                 .map_err(VerifyError::Rsa)?;
             verify_pkcs1v15_sha512(&k, tbs_der, &sig).map_err(VerifyError::Rsa)
@@ -174,7 +174,7 @@ pub fn verify_tbs_signature(
         | SignatureAlgorithm::EcdsaWithSha384
         | SignatureAlgorithm::EcdsaWithSha512 => {
             let (curve, pubkey) =
-                extract_ec_pubkey(issuer_spki.as_der()).ok_or(VerifyError::BadIssuerKey)?;
+                extract_ec_pubkey(&issuer_spki.to_der()).ok_or(VerifyError::BadIssuerKey)?;
             let digest = if alg == SignatureAlgorithm::EcdsaWithSha256 {
                 Sha2Digest::Sha256(Sha256::of(tbs_der))
             } else if alg == SignatureAlgorithm::EcdsaWithSha384 {
@@ -197,7 +197,7 @@ fn verify_ecdsa_digest(
     digest: EcdsaDigest<'_>,
     signature: UnvalidatedSignature<'_>,
 ) -> Result<(), DigestCheckError> {
-    let (curve, public_key) = extract_ec_pubkey(spki.as_der()).ok_or(DigestCheckError::Refused)?;
+    let (curve, public_key) = extract_ec_pubkey(&spki.to_der()).ok_or(DigestCheckError::Refused)?;
     if signature.len() != curve.raw_signature_len() {
         return Err(DigestCheckError::DoesNotVerify);
     }
@@ -229,7 +229,7 @@ impl SpkiDer<'_> {
         digest: VerifiableDigest,
         signature: UnvalidatedSignature<'_>,
     ) -> Result<(), DigestCheckError> {
-        let rsa_key = || extract_rsa_public_key(self.der).ok_or(DigestCheckError::Refused);
+        let rsa_key = || extract_rsa_public_key(&self.to_der()).ok_or(DigestCheckError::Refused);
         let rsa_outcome = |result: Result<(), RsaVerifyError>| {
             result.map_err(|error| match error {
                 RsaVerifyError::BadModulus => DigestCheckError::Refused,
@@ -262,8 +262,8 @@ impl SpkiDer<'_> {
                 )
             }
             VerifiableDigest::RsaPssSha256(digest) => {
-                let key = extract_rsa_public_key(self.der)
-                    .or_else(|| extract_rsa_pss_public_key_with_absent_parameters(self.der))
+                let key = extract_rsa_public_key(&self.to_der())
+                    .or_else(|| extract_rsa_pss_public_key_with_absent_parameters(&self.to_der()))
                     .ok_or(DigestCheckError::Refused)?;
                 rsa_outcome(
                     checked_rsa_signature::<RsaPssSha256>(&key, signature.as_bytes())
@@ -326,29 +326,32 @@ impl SpkiDer<'_> {
         let message_bytes = message.as_bytes();
         match algorithm {
             MessageSignatureAlgorithm::RsaPkcs1Sha256 => {
-                let key = extract_rsa_public_key(self.der).ok_or(VerifyError::BadIssuerKey)?;
+                let key =
+                    extract_rsa_public_key(&self.to_der()).ok_or(VerifyError::BadIssuerKey)?;
                 let sig = checked_rsa_signature::<RsaPkcs1Sha256>(&key, signature.as_bytes())
                     .map_err(VerifyError::Rsa)?;
                 key.verify_pkcs1v15_sha256(message_bytes, &sig)
                     .map_err(VerifyError::Rsa)
             }
             MessageSignatureAlgorithm::RsaPkcs1Sha384 => {
-                let key = extract_rsa_public_key(self.der).ok_or(VerifyError::BadIssuerKey)?;
+                let key =
+                    extract_rsa_public_key(&self.to_der()).ok_or(VerifyError::BadIssuerKey)?;
                 let sig = checked_rsa_signature::<RsaPkcs1Sha384>(&key, signature.as_bytes())
                     .map_err(VerifyError::Rsa)?;
                 key.verify_pkcs1v15_sha384(message_bytes, &sig)
                     .map_err(VerifyError::Rsa)
             }
             MessageSignatureAlgorithm::RsaPkcs1Sha512 => {
-                let key = extract_rsa_public_key(self.der).ok_or(VerifyError::BadIssuerKey)?;
+                let key =
+                    extract_rsa_public_key(&self.to_der()).ok_or(VerifyError::BadIssuerKey)?;
                 let sig = checked_rsa_signature::<RsaPkcs1Sha512>(&key, signature.as_bytes())
                     .map_err(VerifyError::Rsa)?;
                 key.verify_pkcs1v15_sha512(message_bytes, &sig)
                     .map_err(VerifyError::Rsa)
             }
             MessageSignatureAlgorithm::RsaPssSha256 => {
-                let key = extract_rsa_public_key(self.der)
-                    .or_else(|| extract_rsa_pss_public_key_with_absent_parameters(self.der))
+                let key = extract_rsa_public_key(&self.to_der())
+                    .or_else(|| extract_rsa_pss_public_key_with_absent_parameters(&self.to_der()))
                     .ok_or(VerifyError::BadIssuerKey)?;
                 let sig = checked_rsa_signature::<RsaPssSha256>(&key, signature.as_bytes())
                     .map_err(VerifyError::Rsa)?;
@@ -359,7 +362,7 @@ impl SpkiDer<'_> {
             | MessageSignatureAlgorithm::EcdsaSha384Raw
             | MessageSignatureAlgorithm::EcdsaSha512Raw => {
                 let (curve, public_key) =
-                    extract_ec_pubkey(self.der).ok_or(VerifyError::BadIssuerKey)?;
+                    extract_ec_pubkey(&self.to_der()).ok_or(VerifyError::BadIssuerKey)?;
                 let expected_raw_len = public_key
                     .len()
                     .checked_sub(1)

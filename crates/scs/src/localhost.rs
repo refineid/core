@@ -61,11 +61,11 @@ impl IssuedChain {
     /// Return the concatenated certificate chain DER bytes (leaf followed by root).
     #[must_use]
     pub fn chain_der(&self) -> Vec<u8> {
-        let leaf = self.leaf.as_der();
-        let root = self.root.as_der();
+        let leaf = self.leaf.to_der();
+        let root = self.root.to_der();
         let mut chain = Vec::with_capacity(leaf.len() + root.len());
-        chain.extend_from_slice(leaf);
-        chain.extend_from_slice(root);
+        chain.extend_from_slice(&leaf);
+        chain.extend_from_slice(&root);
         chain
     }
 }

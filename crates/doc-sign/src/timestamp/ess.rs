@@ -98,7 +98,7 @@ pub(crate) fn verify_signing_certificate_attribute(
         .expect::<Sequence>()
         .map_err(|_ignored| TimestampError::SigningCertificateAttributeInvalid)?;
     let first = parse_ess_certificate_reference(first.value(), v2)?;
-    if first.hash_algorithm.digest(certificate.raw_der) != first.cert_hash {
+    if first.hash_algorithm.digest(&certificate.to_der()) != first.cert_hash {
         return Err(TimestampError::SigningCertificateAttributeInvalid);
     }
     if let Some(issuer_serial) = first.issuer_serial
@@ -250,7 +250,7 @@ fn issuer_serial_matches(
         .map_err(|_ignored| TimestampError::SigningCertificateAttributeInvalid)?;
     let issuer_matches = names.iter_children().any(|name| {
         name.is_ok_and(|name| {
-            name.tag() == TAG_DIRECTORY_NAME && name.value() == certificate.issuer.as_der()
+            name.tag() == TAG_DIRECTORY_NAME && name.value() == certificate.issuer.to_der()
         })
     });
     let serial = fields

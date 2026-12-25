@@ -33,8 +33,8 @@ fn issues_verifiable_chain_and_destroys_root_key() {
 
     let chain = issue_chain(leaf_point.as_bytes(), NOT_BEFORE).expect("issues chain");
 
-    let leaf_der = chain.leaf().as_der();
-    let root_der = chain.root().as_der();
+    let leaf_der = chain.leaf().to_der();
+    let root_der = chain.root().to_der();
     assert!(!leaf_der.is_empty());
     assert!(!root_der.is_empty());
     assert_eq!(chain.chain_der().len(), leaf_der.len() + root_der.len());
@@ -56,7 +56,7 @@ fn issues_verifiable_chain_and_destroys_root_key() {
     assert!(leaf_cert.verify_signed_by(leaf_cert).is_err());
 
     // Validate Root CA facts.
-    let root_exts = root_cert.extensions.expect("root extensions present");
+    let root_exts = &root_cert.extensions_der().expect("root extensions present");
     let root_bc = refineid_cms::x509::extract_basic_constraints(root_exts);
     assert!(root_bc.ca);
     assert_eq!(root_bc.path_len, Some(values::ROOT_PATH_LENGTH.into()));
@@ -87,7 +87,7 @@ fn issues_verifiable_chain_and_destroys_root_key() {
     );
 
     // Validate Leaf facts.
-    let leaf_exts = leaf_cert.extensions.expect("leaf extensions present");
+    let leaf_exts = &leaf_cert.extensions_der().expect("leaf extensions present");
     let leaf_bc = refineid_cms::x509::extract_basic_constraints(leaf_exts);
     assert!(!leaf_bc.ca);
     assert!(leaf_bc.critical);
@@ -188,8 +188,8 @@ fn accepts_spki_and_compressed_sec1() {
     let chain_from_comp =
         issue_chain(compressed.as_bytes(), NOT_BEFORE).expect("issues from compressed SEC1");
 
-    assert!(!chain_from_spki.leaf().as_der().is_empty());
-    assert!(!chain_from_comp.leaf().as_der().is_empty());
+    assert!(!chain_from_spki.leaf().to_der().is_empty());
+    assert!(!chain_from_comp.leaf().to_der().is_empty());
 }
 
 #[test]

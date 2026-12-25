@@ -206,8 +206,8 @@ fn extension_value_extractors_reject_trailing_and_malformed_fields() {
     assert!(crate::x509::OwnedSpki::new(&[]).is_err());
     let spki_der = testkit::TestKey::derive(testkit::TestCurve::P256, b"owned-spki").spki();
     let owned_spki = crate::x509::OwnedSpki::new(&spki_der).expect("valid SPKI parses");
-    assert_eq!(owned_spki.as_der(), spki_der.as_slice());
-    assert_eq!(owned_spki.view().as_der(), spki_der.as_slice());
+    assert_eq!(owned_spki.to_der(), spki_der.as_slice());
+    assert_eq!(owned_spki.view().to_der(), spki_der.as_slice());
 
     // BasicConstraints rejects trailing bytes, duplicate cA, and overflowing pathLen.
     let mut bc_trailing = testkit::tlv(
@@ -239,4 +239,43 @@ fn extension_value_extractors_reject_trailing_and_malformed_fields() {
     );
     let bc_overflow_ext = testkit::extension(known::BASIC_CONSTRAINTS, true, &bc_overflow);
     assert!(!extract_basic_constraints(&bc_overflow_ext).present);
+}
+
+#[test]
+fn owned_certificate_reconstructs_signed_fields_after_input_is_dropped() {
+    use crate::testkit::{CertificateSpec, TestCurve, TestKey, ca_extensions, certificate, day};
+    const HIGH_BIT: u8 = 0x80;
+    const LAST_DAY: u8 = 28;
+    for key in [
+        TestKey::derive(TestCurve::P256, b"owned p256"),
+        TestKey::derive(TestCurve::P384, b"owned p384"),
+        TestKey::rsa_2048(),
+    ] {
+        let wire = certificate(
+            &CertificateSpec {
+                serial: HIGH_BIT,
+                subject: "Example CA",
+                issuer: "Example CA",
+                not_before: day(1),
+                not_after: day(LAST_DAY),
+                extensions: ca_extensions(),
+            },
+            &key,
+            &key,
+        );
+        let owned = crate::x509::OwnedCert::from_der(&wire.clone()).expect("certificate");
+        let input = crate::x509::Certificate::from_der(&wire).expect("input view");
+        let view = owned.view();
+        assert_eq!(view.serial_der.as_bytes(), &[0, HIGH_BIT]);
+        assert_eq!(view.tbs_der(), input.tbs_der());
+        assert_eq!(view.extensions_der(), input.extensions_der());
+        assert_eq!(view.subject, input.subject);
+        assert!(view.issuer.semantically_eq(input.subject));
+        assert_eq!(view.spki.to_der(), input.spki.to_der());
+        assert_eq!(view.spki.algorithm(), input.spki.algorithm());
+        assert_eq!(view.signature_alg_oid, input.signature_alg_oid);
+        assert_eq!(owned.to_der(), wire);
+        assert!(view.verify_signed_by(view).is_ok());
+        assert!(!format!("{owned:?}").contains("Example"));
+    }
 }

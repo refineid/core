@@ -152,7 +152,7 @@ impl SignatureParts<'_> {
     /// CertificateSet` is a SET OF, so DER orders it by encoding rather
     /// than by the order the chain was walked in (X.690 sec.11.6).
     fn certificates(&self) -> Vec<Vec<u8>> {
-        let mut certificates: Vec<Vec<u8>> = vec![self.parameters.certificate.raw_der.to_vec()];
+        let mut certificates: Vec<Vec<u8>> = vec![self.parameters.certificate.to_der().to_vec()];
         certificates.extend(self.material.certificates.iter().cloned());
         certificates.sort_unstable();
         certificates.dedup();
@@ -396,7 +396,7 @@ fn encapsulated_content(encapsulation: Encapsulation, content: &[u8]) -> Vec<u8>
 /// is how signatures stop verifying: two DER encodings of the "same"
 /// name are not the same octets.
 fn issuer_and_serial(certificate: &Certificate<'_>) -> Vec<u8> {
-    let mut body = certificate.issuer.as_der().to_vec();
+    let mut body = certificate.issuer.to_der().to_vec();
     // `serial_der` is the INTEGER *value* octets -- no tag, no length --
     // because the parser preserves any leading sign byte for OCSP and
     // CRL comparison. It has to be re-wrapped here, and writing it raw

@@ -8,6 +8,36 @@ a paired phone. The document identifies what the holder can use. Its
 sources identify where an operation can run. The registry decides which
 sources a workflow can offer.
 
+[Card authentication](card-authentication.svg) shows the implemented local
+authentication path. The [crate map](core-dependencies.svg) shows direct
+dependencies from Cargo manifests. Regenerate it with
+`python Documentation/architecture/core_dependencies.py` using Python 3.11
+or newer.
+
+### Local authentication and issuer discovery
+
+A `LocalSource` belongs to one insertion. Its `AuthenticationReadiness` can
+change while the document remains present. Only a ready observation can
+produce an `AuthenticationCertificate`. A `CertBundle` links that leaf to
+its `IssuerPath`. The Windows watcher requests a fresh registry snapshot
+with `refresh_bundles`. PKCS#11 builds its bundle directly in its own card
+session. Neither client borrows readiness from another insertion.
+
+`OwnedCert` decodes the certificate at admission, checks the profile and
+requires lossless reconstruction of the signed encoding. Consumers borrow
+the fields. DER is generated for signature verification and wire formats.
+The public CA directories advertised by the PKCS#15 object directory
+supply candidate paths. A file identifier alone cannot identify the
+issuer. For example, an organizational card advertises `3F00/4333`, while
+a legacy profile can use `3F00/4336`. A different directory may reuse the
+same identifier for a different object.
+
+Issuer selection checks names, signing constraints, key identifiers when
+available and signatures. A complete path ends at a self-signed CA. Trust,
+revocation and permission to perform an operation remain separate decisions.
+
+### Shared model
+
 This is the shared domain model for platform applications. The names
 below describe responsibilities across the [Rust and Swift reference
 implementations](two-implementations.md). A platform owns its registry,

@@ -29,10 +29,12 @@ const CK_BBOOL_BYTES: usize = core::mem::size_of::<CkBbool>();
 /// Result of an attribute lookup: either a borrowed slice from certificate
 /// or token metadata, an inlined scalar byte array, or a marker that the
 /// attribute exists but is sensitive (the private key's [`CKA_VALUE`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttrValue<'a> {
     /// Borrowed slice from certificate / key DER or token metadata.
     Borrowed(&'a [u8]),
+    /// DER reconstructed for this one attribute request.
+    Encoded(std::borrow::Cow<'a, [u8]>),
     /// Inlined native-endian [`CkUlong`] bytes (zero heap allocations).
     Ulong([u8; CK_ULONG_BYTES]),
     /// Inlined [`CkBbool`] byte (zero heap allocations).
@@ -44,9 +46,10 @@ pub enum AttrValue<'a> {
 impl AttrValue<'_> {
     /// Borrow the underlying attribute bytes if available.
     #[must_use]
-    pub const fn as_bytes(&self) -> Option<&[u8]> {
+    pub fn as_bytes(&self) -> Option<&[u8]> {
         match self {
             Self::Borrowed(slice) => Some(slice),
+            Self::Encoded(der) => Some(der),
             Self::Ulong(buf) => Some(buf.as_slice()),
             Self::Bool(buf) => Some(buf.as_slice()),
             Self::Sensitive => None,
@@ -154,8 +157,8 @@ impl TokenObjects {
                 Some(bool_attr(CK_FALSE))
             }
             CKA_LABEL => Some(AttrValue::Borrowed(ca.label_bytes())),
-            CKA_ISSUER => non_empty(view.issuer.as_der()).map(AttrValue::Borrowed),
-            CKA_SUBJECT => non_empty(view.subject.as_der()).map(AttrValue::Borrowed),
+            CKA_ISSUER => Some(AttrValue::Encoded(view.issuer.to_der())),
+            CKA_SUBJECT => Some(AttrValue::Encoded(view.subject.to_der())),
             CKA_SERIAL_NUMBER => non_empty(ca.serial_der()).map(AttrValue::Borrowed),
             CKA_NSS_CERT_SHA1_HASH => Some(AttrValue::Borrowed(ca.der_sha1_bytes())),
             CKA_NSS_CERT_MD5_HASH => Some(AttrValue::Borrowed(ca.der_md5_bytes())),
@@ -189,9 +192,9 @@ impl TokenObjects {
             CKA_PRIVATE | CKA_TRUSTED => Some(bool_attr(CK_FALSE)),
             CKA_LABEL => Some(AttrValue::Borrowed(ca.label_bytes())),
             CKA_ID => Some(AttrValue::Borrowed(ca.id_bytes())),
-            CKA_VALUE => Some(AttrValue::Borrowed(ca.cert().as_der())),
-            CKA_ISSUER => non_empty(view.issuer.as_der()).map(AttrValue::Borrowed),
-            CKA_SUBJECT => non_empty(view.subject.as_der()).map(AttrValue::Borrowed),
+            CKA_VALUE => Some(AttrValue::Encoded(ca.cert().to_der().into())),
+            CKA_ISSUER => Some(AttrValue::Encoded(view.issuer.to_der())),
+            CKA_SUBJECT => Some(AttrValue::Encoded(view.subject.to_der())),
             CKA_SERIAL_NUMBER => non_empty(ca.serial_der()).map(AttrValue::Borrowed),
             _ => None,
         }
@@ -216,9 +219,9 @@ impl TokenObjects {
             CKA_PRIVATE | CKA_TRUSTED | CKA_LOCAL => Some(bool_attr(CK_FALSE)),
             CKA_LABEL => Some(AttrValue::Borrowed(self.auth_cert_label_bytes())),
             CKA_ID => Some(AttrValue::Borrowed(self.auth_cert_id_bytes())),
-            CKA_VALUE => Some(AttrValue::Borrowed(self.auth_cert().as_der())),
-            CKA_ISSUER => non_empty(view.issuer.as_der()).map(AttrValue::Borrowed),
-            CKA_SUBJECT => non_empty(view.subject.as_der()).map(AttrValue::Borrowed),
+            CKA_VALUE => Some(AttrValue::Encoded(self.auth_cert().to_der().into())),
+            CKA_ISSUER => Some(AttrValue::Encoded(view.issuer.to_der())),
+            CKA_SUBJECT => Some(AttrValue::Encoded(view.subject.to_der())),
             CKA_SERIAL_NUMBER => non_empty(self.auth_cert_serial_der()).map(AttrValue::Borrowed),
             _ => None,
         }
@@ -239,9 +242,7 @@ impl TokenObjects {
             }
             CKA_LABEL => Some(AttrValue::Borrowed(self.auth_cert_label_bytes())),
             CKA_ID => Some(AttrValue::Borrowed(self.auth_cert_id_bytes())),
-            CKA_SUBJECT => {
-                non_empty(self.auth_cert().view().subject.as_der()).map(AttrValue::Borrowed)
-            }
+            CKA_SUBJECT => Some(AttrValue::Encoded(self.auth_cert().view().subject.to_der())),
             CKA_MODULUS => match self.key_material() {
                 TokenKeyMaterial::Rsa { modulus, .. } => Some(AttrValue::Borrowed(modulus)),
                 TokenKeyMaterial::Ec { .. } => None,
@@ -302,9 +303,7 @@ impl TokenObjects {
             | CKA_DERIVE => Some(bool_attr(CK_FALSE)),
             CKA_LABEL => Some(AttrValue::Borrowed(self.auth_cert_label_bytes())),
             CKA_ID => Some(AttrValue::Borrowed(self.auth_cert_id_bytes())),
-            CKA_SUBJECT => {
-                non_empty(self.auth_cert().view().subject.as_der()).map(AttrValue::Borrowed)
-            }
+            CKA_SUBJECT => Some(AttrValue::Encoded(self.auth_cert().view().subject.to_der())),
             CKA_VALUE => Some(AttrValue::Sensitive),
             CKA_MODULUS => match self.key_material() {
                 TokenKeyMaterial::Rsa { modulus, .. } => Some(AttrValue::Borrowed(modulus)),

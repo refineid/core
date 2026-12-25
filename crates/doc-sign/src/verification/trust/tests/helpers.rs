@@ -252,7 +252,7 @@ pub(super) fn der_path(verdict: &super::super::ChainVerdict) -> Vec<Vec<u8>> {
         .path
         .certificates()
         .iter()
-        .map(|certificate| certificate.as_der().to_vec())
+        .map(|certificate| certificate.to_der().to_vec())
         .collect()
 }
 

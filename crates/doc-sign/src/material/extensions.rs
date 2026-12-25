@@ -401,8 +401,9 @@ fn exact_path_extension_tlv<'a, T: BerTag>(
 pub(super) fn validate_path_extensions(
     certificate: &Certificate<'_>,
 ) -> Result<PathExtensionProfile, String> {
-    let profile = path_extension_profile(certificate.extensions.unwrap_or_default())
-        .map_err(|error| error.to_string())?;
+    let profile =
+        path_extension_profile(certificate.extensions_der().as_deref().unwrap_or_default())
+            .map_err(|error| error.to_string())?;
     enforce_non_anchor_extension_policy(profile)?;
     Ok(profile)
 }

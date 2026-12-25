@@ -59,7 +59,7 @@ fn a_signature_timestamp_proves_existence() {
     );
     let [stamp] = exactly(signature.timestamps(), "one timestamp");
     let authority = stamp.authority().expect("a verified token");
-    assert_eq!(authority.signer().as_der(), world.tsa.as_slice());
+    assert_eq!(authority.signer().to_der(), world.tsa.as_slice());
     assert_eq!(
         ders(authority.chain()),
         [world.tsa_root.as_slice()],
@@ -176,8 +176,8 @@ fn a_compromise_on_another_path_to_an_anchor_makes_the_signature_not_valid() {
             assert_eq!(
                 signature
                     .compromise()
-                    .map(|compromise| compromise.certificate().as_der()),
-                Some(cross.as_slice()),
+                    .map(|compromise| compromise.certificate().to_der()),
+                Some(cross.clone()),
                 "the report names the certificate the compromise was found on"
             );
             assert_eq!(signature.verdict(), Verdict::NotValid);
@@ -236,7 +236,8 @@ fn an_untrusted_root_leaves_the_chain_unverified_but_names_the_issuer() {
             .chain()
             .certificates()
             .first()
-            .map(OwnedCert::as_der),
+            .map(OwnedCert::to_der)
+            .as_deref(),
         Some(world.intermediate.as_slice())
     );
     assert!(!report.is_valid());

@@ -80,7 +80,7 @@ pub(super) fn attribute(attribute_type: oid::Oid<'_>, value_der: Vec<u8>) -> Vec
 fn signing_certificate_v2(parameters: &SignerParameters<'_>) -> Vec<u8> {
     let cert_hash = parameters
         .digest_algorithm
-        .digest(parameters.certificate.raw_der);
+        .digest(&parameters.certificate.to_der());
 
     // ESSCertIDv2 ::= SEQUENCE { hashAlgorithm DEFAULT sha256,
     //                            certHash OCTET STRING, ... }

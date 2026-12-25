@@ -48,7 +48,7 @@ impl IssuerNameHash {
     /// sec.4.1.1).
     #[must_use]
     pub fn from_name(name: Name<'_>) -> Self {
-        Self::new(crate::digest::Sha1::of(name.as_der()).into_bytes())
+        Self::new(crate::digest::Sha1::of(&name.to_der()).into_bytes())
     }
 }
 

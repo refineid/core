@@ -161,14 +161,17 @@ impl<'a> VerifiedCrl<'a> {
         // The issuer is a CA (RFC 5280 sec.4.2.1.9) whose Key Usage, when
         // present, asserts cRLSign (sec.4.2.1.3); extensions that do not
         // parse strictly authorize nothing.
-        let authorized = issuer.extensions.is_some_and(|extensions| {
-            path_extension_profile(extensions).is_ok_and(|profile| {
-                profile.basic_constraints.ca
-                    && profile
-                        .key_usage
-                        .is_none_or(|usage| usage.key_usage.crl_sign)
-            })
-        });
+        let authorized = issuer
+            .extensions_der()
+            .as_deref()
+            .is_some_and(|extensions| {
+                path_extension_profile(extensions).is_ok_and(|profile| {
+                    profile.basic_constraints.ca
+                        && profile
+                            .key_usage
+                            .is_none_or(|usage| usage.key_usage.crl_sign)
+                })
+            });
         if !authorized {
             return Err(CrlVerifyError::IssuerNotAuthorized);
         }

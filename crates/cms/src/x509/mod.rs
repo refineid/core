@@ -23,6 +23,7 @@ mod eku;
 mod error;
 mod extensions;
 mod name;
+mod owned;
 mod path_extensions;
 mod spki;
 mod tbs;
@@ -45,7 +46,7 @@ pub use algorithm::{
     MessageSignatureAlgorithm, SignatureAlgorithm, extract_rsa_public_key,
     parse_hash_algorithm_identifier, parse_signature_algorithm_identifier,
 };
-pub use cert::{Certificate, OwnedCert};
+pub use cert::Certificate;
 pub use eku::{
     ExtendedKeyUsage, ExtendedKeyUsageMeta, ExtendedKeyUsageOwned, extract_extended_key_usage,
     extract_extended_key_usage_meta,
@@ -59,6 +60,7 @@ pub use extensions::{
     extract_key_usage, extract_key_usage_meta,
 };
 pub use name::Name;
+pub use owned::OwnedCert;
 pub use path_extensions::{PathExtensionError, PathExtensionProfile, path_extension_profile};
 pub use spki::{EcCurve, OwnedSpki, PublicKeyAlgorithm, SpkiDer, parse_subject_public_key_info};
 pub use verify::{

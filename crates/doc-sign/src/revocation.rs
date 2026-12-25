@@ -324,7 +324,7 @@ impl CachedCertId {
     /// the cache succeeding.
     fn for_cert(cert: Certificate<'_>) -> Option<Self> {
         use x509_cert::der::Decode as _;
-        let issuer = x509_cert::name::Name::from_der(cert.issuer.as_der()).ok()?;
+        let issuer = x509_cert::name::Name::from_der(&cert.issuer.to_der()).ok()?;
         Some(Self {
             issuer,
             serial: cert.serial(),
