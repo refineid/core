@@ -996,6 +996,7 @@ dependencies = [
  "refineid-auth",
  "refineid-ber",
  "refineid-cms",
+ "refineid-emrtd",
  "refineid-pace",
  "refineid-pcsc",
  "refineid-pkcs15",

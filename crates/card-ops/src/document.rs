@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Local discovery of certificate-bearing contact documents.
+//! Local discovery of eID documents and contactless passports.
 //!
 //! The platform owns the reader and calls [`LocalDocumentReader::refresh`]
 //! on startup and reader changes. Discovery establishes which authentication
@@ -11,20 +11,25 @@
 mod authentication;
 mod bundle;
 mod capabilities;
+mod discovery;
+mod kind;
 pub use authentication::{
     AuthenticationCertificate, AuthenticationFile, AuthenticationProfile, AuthenticationReadError,
     AuthenticationReadiness, LocalAuthentication,
 };
 pub use bundle::{CertBundle, IssuerPath, MAX_CA_CERTS};
-pub use capabilities::{AuthenticationKey, DocumentCapabilities, NamedCurvePoint};
+pub use capabilities::{
+    AuthenticationKey, DocumentCapabilities, NamedCurvePoint, TravelAccess, UnsealCredentialKind,
+};
+use discovery::Discovery;
+pub use discovery::PassportSource;
+pub use kind::DocumentKind;
 
+use crate::CardSessionTransport;
 use refineid_cms::x509::OwnedCert;
 use refineid_pcsc::{
     CardInsertion, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo, SmartCardAdapter,
 };
-use refineid_pkcs15::{Pkcs15Error, Pkcs15Ops as _};
-
-use crate::reader_pick::directory_authentication_certificate;
 
 /// One document observation. A second source for the same leaf does not
 /// inherit this insertion's readiness.
@@ -92,7 +97,7 @@ impl LocalSource {
 }
 
 /// A document observed through one or more live local insertions. Exact
-/// authentication certificate equality groups sources, never a holder name.
+/// authentication certificate equality and matching kind group sources.
 pub struct IdentityDocument {
     authentication: OwnedCert,
     capabilities: DocumentCapabilities,
@@ -100,6 +105,12 @@ pub struct IdentityDocument {
 }
 
 impl IdentityDocument {
+    /// Document profile shared by the sources of this certificate.
+    #[must_use]
+    pub const fn kind(&self) -> DocumentKind {
+        self.capabilities.kind()
+    }
+
     /// Parsed public authentication certificate, borrowed for this snapshot.
     #[must_use]
     pub const fn authentication_certificate(&self) -> &OwnedCert {
@@ -125,12 +136,25 @@ impl IdentityDocument {
 #[derive(Default)]
 pub struct DocumentRegistry {
     documents: Vec<IdentityDocument>,
+    passports: Vec<PassportSource>,
     unresolved: Vec<CardInsertion>,
     ambiguous: bool,
 }
 
 impl DocumentRegistry {
-    /// All documents with a live source.
+    /// Recognized travel-only insertions, separate from certificate publication.
+    #[must_use]
+    pub fn passports(&self) -> &[PassportSource] {
+        &self.passports
+    }
+
+    fn has_passport(&self, source: &CardInsertion) -> bool {
+        self.passports
+            .iter()
+            .any(|passport| passport.insertion() == source)
+    }
+
+    /// Certificate-bearing documents with a live source.
     #[must_use]
     pub fn documents(&self) -> &[IdentityDocument] {
         &self.documents
@@ -193,6 +217,8 @@ impl DocumentRegistry {
     }
 
     fn retain_current(&mut self, adapter: &SmartCardAdapter) {
+        self.passports
+            .retain(|passport| adapter.is_current(passport.insertion()));
         self.documents.retain_mut(|doc| {
             doc.sources
                 .retain(|source| adapter.is_current(source.insertion()));
@@ -201,10 +227,15 @@ impl DocumentRegistry {
     }
 
     fn register(&mut self, insertion: CardInsertion, observation: Discovery) {
-        let (certificate, readiness) = match observation {
-            Discovery::Fineid(auth) => {
+        let (kind, certificate, readiness) = match observation {
+            Discovery::Passport => {
+                self.passports.push(PassportSource::new(insertion));
+                return;
+            }
+            Discovery::Fineid(kind, auth) => {
                 let profile = auth.profile();
                 (
+                    kind,
                     auth.certificate,
                     DocumentReadiness::Fineid {
                         profile,
@@ -212,8 +243,9 @@ impl DocumentRegistry {
                     },
                 )
             }
-            Discovery::Directory(cert) => (cert, DocumentReadiness::Directory),
-            Discovery::Ready(bundle) => (
+            Discovery::Directory(kind, cert) => (kind, cert, DocumentReadiness::Directory),
+            Discovery::Ready(kind, bundle) => (
+                kind,
                 bundle.certificate().clone(),
                 DocumentReadiness::Bundled {
                     profile: AuthenticationProfile::from_leaf(bundle.certificate()),
@@ -228,23 +260,17 @@ impl DocumentRegistry {
         if let Some(document) = self
             .documents
             .iter_mut()
-            .find(|doc| doc.authentication == certificate)
+            .find(|doc| doc.kind() == kind && doc.authentication == certificate)
         {
             document.sources.push(source);
         } else {
             self.documents.push(IdentityDocument {
-                capabilities: DocumentCapabilities::from_leaf(&certificate),
+                capabilities: DocumentCapabilities::from_leaf(kind, &certificate),
                 authentication: certificate,
                 sources: vec![source],
             });
         }
     }
-}
-
-enum Discovery {
-    Fineid(LocalAuthentication),
-    Ready(CertBundle),
-    Directory(OwnedCert),
 }
 
 /// A local reader over a PC/SC inventory. Channels are short-lived read-only
@@ -285,23 +311,16 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
     /// A failed inventory invalidates local selections and returns the
     /// backend error. An OS publisher must defer destructive cleanup until
     /// a successful inventory confirms absence.
-    pub fn refresh(&mut self) -> Result<&DocumentRegistry, B::Error> {
+    pub fn refresh(&mut self) -> Result<&DocumentRegistry, B::Error>
+    where
+        B::Transport: CardSessionTransport,
+    {
         self.refresh_observations(
             |backend, source| {
                 let mut channel = backend
                     .open_session(source.reader(), ReaderAccessCap::Read)
                     .ok()?;
-                channel.read_token_info().ok()?;
-                match LocalAuthentication::read(&mut channel, AuthenticationFile::Primary) {
-                    Ok(observation) => Some(Discovery::Fineid(observation)),
-                    Err(AuthenticationReadError::File(Pkcs15Error::Status(
-                        refineid_apdu::StatusWord::FileNotFound
-                        | refineid_apdu::StatusWord::ReferenceDataNotFound,
-                    ))) => {
-                        directory_authentication_certificate(&mut channel).map(Discovery::Directory)
-                    }
-                    Err(_) => None,
-                }
+                Discovery::read(&mut channel)
             },
             |backend, source, profile| {
                 let mut channel = backend
@@ -324,9 +343,8 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
         mut accepts: impl FnMut(&ReaderId, &B::Transport) -> bool,
     ) -> Result<&DocumentRegistry, B::Error>
     where
-        B::Transport: refineid_pcsc::DocumentSession,
+        B::Transport: refineid_pcsc::DocumentSession + CardSessionTransport,
     {
-        use refineid_pcsc::DocumentSession as _;
         self.registry = DocumentRegistry::default();
         self.refresh_observations(
             |backend, source| {
@@ -339,19 +357,7 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
                 if !accepts(source.reader(), &channel) {
                     return None;
                 }
-                channel
-                    .read_document(|mut channel| {
-                        let auth =
-                            LocalAuthentication::read(&mut channel, AuthenticationFile::Primary)
-                                .ok()?;
-                        if auth.readiness() != AuthenticationReadiness::Ready {
-                            return Some(Discovery::Fineid(auth));
-                        }
-                        Some(Discovery::Ready(
-                            auth.into_offer()?.into_bundle(&mut channel, &[]),
-                        ))
-                    })
-                    .ok()?
+                Discovery::publication(channel)
             },
             |_, _, _| None,
         )
@@ -363,7 +369,10 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
         mut read: impl FnMut(&B, &CardInsertion) -> Option<LocalAuthentication>,
     ) -> Result<&DocumentRegistry, B::Error> {
         self.refresh_observations(
-            |backend, source| read(backend, source).map(Discovery::Fineid),
+            |backend, source| {
+                read(backend, source)
+                    .map(|auth| Discovery::Fineid(DocumentKind::FinnishCitizenV40, auth))
+            },
             |_, _, _| Some(AuthenticationReadiness::Ready),
         )
     }
@@ -395,7 +404,7 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
                 }
                 continue;
             }
-            if reader.card_mute {
+            if reader.card_mute || self.registry.has_passport(source) {
                 continue;
             }
             probed = true;
@@ -410,7 +419,9 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
         self.registry.unresolved = readers
             .iter()
             .filter_map(|reader| self.adapter.insertion(&reader.id))
-            .filter(|source| self.registry.resolve(source).is_none())
+            .filter(|source| {
+                self.registry.resolve(source).is_none() && !self.registry.has_passport(source)
+            })
             .cloned()
             .collect();
         Ok(&self.registry)

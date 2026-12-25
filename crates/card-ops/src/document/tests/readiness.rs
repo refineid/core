@@ -99,7 +99,10 @@ fn interrupted_readiness_retires_the_bundle_until_issuer_discovery() {
                 };
                 let bundle = offer.into_bundle(&mut card, &[]);
                 assert!(!card.credential_sent);
-                Some(Discovery::Ready(bundle))
+                Some(Discovery::Ready(
+                    crate::document::DocumentKind::FinnishCitizenV40,
+                    bundle,
+                ))
             },
             |_, _, _| None,
         )

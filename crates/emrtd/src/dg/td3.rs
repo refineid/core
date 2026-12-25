@@ -5,7 +5,9 @@
 //! ICAO Doc 9303 Part 4 check-digit verification.
 
 use super::mrz_names::{MrzGivenName, MrzSurname};
-use super::td1::{MrzFormat, MrzSex, ParsedMrz, TypedMrzError, verify_mrz_check_digit};
+use super::td1::{
+    MrzDocumentCode, MrzFormat, MrzSex, ParsedMrz, TypedMrzError, verify_mrz_check_digit,
+};
 use crate::country::IcaoCountry;
 use crate::iso8601::{MRZ_YYMMDD_LEN, MrzDate};
 
@@ -117,11 +119,11 @@ impl ParsedMrz {
         let line2_bytes = line2.as_bytes();
         verify_td3_check_digits(line2_bytes)?;
 
-        let document_type = line1
-            .get(0..TD3_DOC_TYPE_END)
-            .ok_or(TypedMrzError::Shape("td3_document_type"))?
-            .trim_end_matches('<')
-            .to_owned();
+        let document_type = MrzDocumentCode::parse(
+            line1
+                .get(0..TD3_DOC_TYPE_END)
+                .ok_or(TypedMrzError::Shape("td3_document_type"))?,
+        )?;
         let issuing_raw = line1
             .get(TD3_DOC_TYPE_END..TD3_ISSUING_END)
             .ok_or(TypedMrzError::Shape("td3_issuing_country"))?
