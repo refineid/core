@@ -458,6 +458,14 @@ impl core::fmt::Display for UnknownHashAlg {
 
 impl core::error::Error for UnknownHashAlg {}
 
+impl TryFrom<&str> for HashAlg {
+    type Error = UnknownHashAlg;
+
+    fn try_from(name: &str) -> Result<Self, Self::Error> {
+        name.parse()
+    }
+}
+
 impl core::str::FromStr for HashAlg {
     type Err = UnknownHashAlg;
 

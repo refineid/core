@@ -47,6 +47,14 @@ impl ApplicationLabel {
     }
 }
 
+impl TryFrom<&str> for ApplicationLabel {
+    type Error = EmptyApplicationLabel;
+
+    fn try_from(label: &str) -> Result<Self, Self::Error> {
+        label.parse()
+    }
+}
+
 impl core::str::FromStr for ApplicationLabel {
     type Err = EmptyApplicationLabel;
 

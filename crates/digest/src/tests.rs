@@ -166,7 +166,7 @@ fn digest_equality_is_by_value() {
 
 #[test]
 fn hash_alg_parses_names_case_insensitively() {
-    assert_eq!("SHA1".parse::<HashAlg>(), Ok(HashAlg::Sha1));
+    assert_eq!(HashAlg::try_from("SHA1"), Ok(HashAlg::Sha1));
     assert_eq!("sha256".parse::<HashAlg>(), Ok(HashAlg::Sha256));
     assert_eq!("Sha384".parse::<HashAlg>(), Ok(HashAlg::Sha384));
     assert_eq!("SHA512".parse::<HashAlg>(), Ok(HashAlg::Sha512));

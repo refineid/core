@@ -112,8 +112,7 @@ fn aid(bytes: &[u8]) -> Aid {
 }
 
 fn label(text: &str) -> ApplicationLabel {
-    text.parse::<ApplicationLabel>()
-        .expect("non-empty test label")
+    ApplicationLabel::try_from(text).expect("non-empty test label")
 }
 
 fn ef_dir_entry(text: &str, id: &[u8], path: Option<&[FileId]>) -> Vec<u8> {
