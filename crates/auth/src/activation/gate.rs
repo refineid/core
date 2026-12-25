@@ -55,9 +55,6 @@ fn require_configured_pin<T: CardTransport>(
     status: Option<PinStatus>,
     issuance: &mut Option<ActivationScheme>,
 ) -> Result<(), AuthError<T::Error>> {
-    if numbering == PinReferenceScheme::Estonian {
-        return Ok(());
-    }
     match checked_record(card, numbering, slot)? {
         PinChangeRecord::Changed => return Ok(()),
         PinChangeRecord::Unchanged => return Err(AuthError::ActivationRequired(slot)),
@@ -166,6 +163,18 @@ pub fn require_activated<T: CardTransport>(
     mut issuance: Option<ActivationScheme>,
     observed: Option<(PinSlot, PinStatus)>,
 ) -> Result<(), AuthError<T::Error>> {
+    if numbering == PinReferenceScheme::Estonian {
+        return Ok(());
+    }
+    if matches!(
+        observed,
+        Some((
+            _,
+            PinStatus::Other(StatusWord::SecurityNotSatisfied | StatusWord::SmDataObjectsIncorrect)
+        ))
+    ) {
+        return Err(AuthError::ActivationChannelRefused);
+    }
     for slot in [PinSlot::Pin1, PinSlot::Pin2] {
         let status = observed
             .filter(|(read, _)| *read == slot)

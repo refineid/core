@@ -146,16 +146,16 @@ impl<R: PinParameterRole> CardPinParameters<R> {
         scheme: PinReferenceScheme,
         object: &PasswordObject,
     ) -> Result<Self, AodPinParametersError> {
-        // Custom directory references are valid, but a known FINEID sibling
-        // must never stand in for the requested role.
-        let sibling = match R::ROLE {
-            CredentialRole::Pin1 => Some(super::PinSlot::Pin2),
-            CredentialRole::Pin2 => Some(super::PinSlot::Pin1),
+        // FINEID activation evidence is scoped to the scheme's PIN references.
+        // An arbitrary directory reference cannot inherit that evidence.
+        let expected_slot = match R::ROLE {
+            CredentialRole::Pin1 => Some(super::PinSlot::Pin1),
+            CredentialRole::Pin2 => Some(super::PinSlot::Pin2),
             _ => None,
         };
         if !R::accepts(object)
             || (scheme != PinReferenceScheme::Estonian
-                && sibling.is_some_and(|slot| scheme.reference(slot) == object.reference()))
+                && expected_slot.is_some_and(|slot| scheme.reference(slot) != object.reference()))
         {
             return Err(AodPinParametersError::WrongRole { expected: R::ROLE });
         }

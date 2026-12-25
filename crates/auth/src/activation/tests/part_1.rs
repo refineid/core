@@ -286,3 +286,32 @@ fn publication_can_distinguish_a_refused_channel_from_an_absent_flag() {
         assert!(matches!(result, Err(AuthError::ActivationChannelRefused)));
     }
 }
+
+#[test]
+fn refused_status_takes_precedence_over_a_changed_flag() {
+    for refusal in [
+        StatusWord::SecurityNotSatisfied,
+        StatusWord::SmDataObjectsIncorrect,
+    ] {
+        let mut transport = MockTransport::success(vec![
+            PIN_CHANGED_TAG_HIGH,
+            PIN_CHANGED_TAG_LOW,
+            PIN_CHANGED_LEN,
+            PIN_CHANGED_FLAG_CHANGED,
+        ]);
+        let outcome = crate::activation::require_activated(
+            &mut transport,
+            PinReferenceScheme::Citizen,
+            Some(ActivationScheme::ActivationCodeIsPuk),
+            Some((PinSlot::Pin1, PinStatus::Other(refusal))),
+        );
+        assert!(matches!(outcome, Err(AuthError::ActivationChannelRefused)));
+        let mut blocked = MockTransport::sw(refusal);
+        let recovery = crate::activation::require_recovery_for_slot(
+            &mut blocked,
+            PinReferenceScheme::Organizational,
+            Some(PinSlot::Pin1),
+        );
+        assert!(matches!(recovery, Err(AuthError::ActivationChannelRefused)));
+    }
+}
