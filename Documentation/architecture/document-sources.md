@@ -127,8 +127,13 @@ files invalidate the snapshot. CA discovery uses the parsed declaration
 on `OwnedCert`. Path selection separately enforces issuer constraints and
 checks the child signature.
 
-Deferred verification runs outside the module lock. Before publishing
-issuers, the search checks the module, session and token generation.
+Deferred verification, issuer reads and path construction run outside
+the module lock. The module observes grant sets in registry lookup order.
+A change reclassifies existing trust objects in place and invalidates
+outstanding reads. A retained trust handle must pass a new lookup before
+asserting delegation. An empty phone path remains retryable on the next
+issuer search. Before publishing issuers, the search checks the module,
+session, token generation and grant set.
 Local readers without insertion evidence must still finish in one card
 transaction.
 

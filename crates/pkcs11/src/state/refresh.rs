@@ -159,62 +159,36 @@ impl ModuleState {
         Ok(())
     }
 
-    /// A certificate search may be much later than slot discovery. Work on
-    /// a private copy and publish only to the same live insertion. Existing
-    /// object handles and sessions keep their generation.
-    pub(crate) fn resolve_issuers(
-        &mut self,
-        id: CkSlotId,
-        anchors: Vec<refineid_cms::x509::OwnedCert>,
-    ) -> Result<(), CkRv> {
-        if let Some(token) = self.token_cache.get_mut(&id)
-            && token.pending_phone()
-        {
-            token.resolve_phone(&anchors);
-            return Ok(());
-        }
-        let Some(token) = self
-            .token_cache
-            .get(&id)
-            .filter(|token| token.awaits_issuers())
-        else {
-            return Ok(());
-        };
-        let mut candidate = token.clone();
-        let reader = self
-            .slot_kind(id)
-            .and_then(SlotKind::local_reader)
-            .ok_or(CKR_DEVICE_REMOVED)?
-            .clone();
-        let source = self
-            .adapter
-            .insertion(&reader)
-            .cloned()
-            .ok_or(CKR_DEVICE_REMOVED)?;
-        let profile = self
-            .local_profiles
-            .iter()
-            .find(|(old, _)| old == &source)
-            .map(|(_, profile)| *profile)
-            .ok_or(CKR_DEVICE_REMOVED)?;
-        self.on_current_insertion(&PcscProber, &source, || {
-            candidate.read_issuers(&source, profile, anchors)
-        })?;
-        self.token_cache.insert(id, candidate);
-        Ok(())
-    }
-
+    #[cfg(test)]
     pub(super) fn on_current_insertion(
         &mut self,
         prober: &impl SlotProber,
         source: &refineid_pcsc::CardInsertion,
         read: impl FnOnce() -> Result<(), CkRv>,
     ) -> Result<(), CkRv> {
+        self.check_insertion(prober, source)?;
+        self.finish_read(prober, source, read())
+    }
+
+    pub(super) fn check_insertion(
+        &mut self,
+        prober: &impl SlotProber,
+        source: &refineid_pcsc::CardInsertion,
+    ) -> Result<(), CkRv> {
         self.inventory(prober)?;
-        if !self.adapter.is_current(source) {
-            return Err(CKR_DEVICE_REMOVED);
+        if self.adapter.is_current(source) {
+            Ok(())
+        } else {
+            Err(CKR_DEVICE_REMOVED)
         }
-        let result = read();
+    }
+
+    pub(super) fn finish_read(
+        &mut self,
+        prober: &impl SlotProber,
+        source: &refineid_pcsc::CardInsertion,
+        result: Result<(), CkRv>,
+    ) -> Result<(), CkRv> {
         self.inventory(prober)?;
         if !self.adapter.is_current(source) {
             return Err(CKR_DEVICE_REMOVED);

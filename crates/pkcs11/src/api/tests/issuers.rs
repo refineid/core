@@ -56,7 +56,23 @@ fn paged_phone_search_returns_the_issuer_once_even_if_another_search_resolved_it
         let mut guard = MODULE.lock().expect("lock");
         let module = guard.as_mut().expect("module");
         assert!(module.token_ref(1).expect("phone").pending_phone());
-        module.resolve_issuers(1, vec![root]).expect("resolve once");
+        module.observe_grants(vec![root.clone()]);
+        let stale = module
+            .issuer_read(1)
+            .expect("live")
+            .expect("pending")
+            .read();
+        module.observe_grants(Vec::new());
+        assert_eq!(stale.publish(module), Err(crate::ck::CKR_FUNCTION_FAILED));
+        assert!(module.token_ref(1).expect("phone").pending_phone());
+        module.observe_grants(vec![root]);
+        let request = module.issuer_read(1).expect("live").expect("pending");
+        drop(guard);
+        let result = request.read();
+        let mut guard = MODULE.lock().expect("lock");
+        result
+            .publish(guard.as_mut().expect("module"))
+            .expect("resolve once");
     }
     assert_eq!(next(), (1, token.handle(ObjectKind::Ca(0))));
     assert_eq!(next(), (0, CK_INVALID_HANDLE));
@@ -64,4 +80,21 @@ fn paged_phone_search_returns_the_issuer_once_even_if_another_search_resolved_it
         unsafe { super::super::c_find_objects_final(session) },
         CKR_OK
     );
+}
+
+#[test]
+fn replacing_a_phone_token_rejects_an_outstanding_read() {
+    use crate::state::{ModuleState, SlotRecord};
+    const NEXT_SLOT: crate::ck::CkSlotId = 2;
+    let slot = SlotRecord::remote_for_test(1, test_pair_id(), "Alpha Phone", "alpha-desk", true);
+    let mut state = ModuleState::from_parts_for_test(vec![slot], NEXT_SLOT);
+    let leaf = crate::remote::SessionCertificate::new(&phone_cert_der()).expect("fixture");
+    state.raise_remote_token_for_test(1, &leaf);
+    let request = state.issuer_read(1).expect("live").expect("pending");
+    state.raise_remote_token_for_test(1, &leaf);
+    assert_eq!(
+        request.read().publish(&mut state),
+        Err(crate::ck::CKR_DEVICE_REMOVED)
+    );
+    assert!(state.token_ref(1).expect("phone").pending_phone());
 }

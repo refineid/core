@@ -18,7 +18,11 @@ type ModuleGuard = MutexGuard<'static, Option<ModuleState>>;
 
 /// Never hold the process-wide module lock while verifying signed XML.
 /// Recheck the module, session and insertion before publishing the result.
-fn with_issuers(guard: ModuleGuard, session: CkSessionHandle) -> Result<ModuleGuard, CkRv> {
+fn with_issuers(
+    guard: ModuleGuard,
+    session: CkSessionHandle,
+    trust: bool,
+) -> Result<ModuleGuard, CkRv> {
     let module = guard.as_ref().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
     let id = module
         .session(session)
@@ -26,30 +30,69 @@ fn with_issuers(guard: ModuleGuard, session: CkSessionHandle) -> Result<ModuleGu
         .slot_id();
     let token = module.token_ref(id)?;
     let phone = token.pending_phone();
-    if !phone && !token.awaits_issuers() {
+    if !phone && !token.awaits_issuers() && !(trust && token.object_exists(ObjectKind::Trust(0))) {
         return Ok(guard);
     }
     let leaf = token.handle(ObjectKind::Certificate);
     let registry = Arc::clone(&module.issuers);
     drop(guard);
-    let anchors = {
-        let mut registry = registry.lock().map_err(|_| CKR_GENERAL_ERROR)?;
-        crate::token::registered_issuers(&mut registry)
+    // Publish the grant set in lookup order. No caller waits for the
+    // registry under the module lock. Release both before device I/O.
+    let mut lookup = registry.lock().map_err(|_| CKR_GENERAL_ERROR)?;
+    let anchors = crate::token::registered_issuers(&mut lookup);
+    let mut guard = lock_module()?;
+    let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
+    if !Arc::ptr_eq(&registry, &module.issuers) {
+        return Err(CKR_CRYPTOKI_NOT_INITIALIZED);
+    }
+    module.observe_grants(anchors);
+    drop(lookup);
+    let validate = |module: &ModuleState| -> Result<(), CkRv> {
+        if !Arc::ptr_eq(&registry, &module.issuers)
+            || module.session(session).map(Session::slot_id) != Some(id)
+        {
+            return Err(CKR_SESSION_HANDLE_INVALID);
+        }
+        if module.token_ref(id)?.handle(ObjectKind::Certificate) != leaf {
+            return Err(CKR_DEVICE_REMOVED);
+        }
+        Ok(())
     };
+    validate(module)?;
+    let Some(request) = module.issuer_read(id)? else {
+        return Ok(guard);
+    };
+    drop(guard);
+    let phone = request.phone();
+    let result = request.read();
     if phone {
         read_phone_for_session(session)?;
     }
     let mut guard = lock_module()?;
     let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
-    if !Arc::ptr_eq(&registry, &module.issuers)
-        || module.session(session).map(Session::slot_id) != Some(id)
+    validate(module)?;
+    result.publish(module)?;
+    Ok(guard)
+}
+
+/// A caller can retain a trust handle beyond the search that returned it.
+/// Check the active grants before returning a positive assertion again.
+pub(super) fn for_attributes(
+    session: CkSessionHandle,
+    object: CkObjectHandle,
+) -> Result<ModuleGuard, CkRv> {
+    let guard = lock_module()?;
+    let module = guard.as_ref().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
+    let id = module
+        .session(session)
+        .ok_or(CKR_SESSION_HANDLE_INVALID)?
+        .slot_id();
+    let token = module.token_ref(id)?;
+    if let Some(ObjectKind::Trust(index)) = token.kind_of(object)
+        && token.delegates_trust(index)
     {
-        return Err(CKR_SESSION_HANDLE_INVALID);
+        return with_issuers(guard, session, true);
     }
-    if module.token_ref(id)?.handle(ObjectKind::Certificate) != leaf {
-        return Err(CKR_DEVICE_REMOVED);
-    }
-    module.resolve_issuers(id, anchors)?;
     Ok(guard)
 }
 
@@ -78,7 +121,10 @@ pub(super) fn begin(session: CkSessionHandle, parsed: &[FindAttribute]) -> Resul
         return Ok(());
     }
     if SearchScope::for_template(parsed) == SearchScope::IncludeIssuers {
-        guard = with_issuers(guard, session)?;
+        let trust = parsed
+            .iter()
+            .all(|attr| attr.permits_class(crate::ck::CKO_NSS_TRUST));
+        guard = with_issuers(guard, session, trust)?;
     }
     let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
     let handles = matching_handles(module.token_ref(id)?, parsed);
@@ -98,7 +144,7 @@ pub(super) fn next_batch(
     let active = module.session(session).ok_or(CKR_SESSION_HANDLE_INVALID)?;
     let id = active.slot_id();
     if let Some(search) = active.pending_issuers(max) {
-        guard = with_issuers(guard, session)?;
+        guard = with_issuers(guard, session, false)?;
         let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
         let token = module.token_ref(id)?;
         if *search != token.handle(ObjectKind::Certificate) {

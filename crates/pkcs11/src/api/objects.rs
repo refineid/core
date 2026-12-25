@@ -289,7 +289,7 @@ pub(super) unsafe extern "C" fn c_get_attribute_value(
         if let Err(err) = read_phone_for_session(session) {
             return err;
         }
-        let mut guard = match lock_module() {
+        let mut guard = match issuers::for_attributes(session, object) {
             Ok(guard) => guard,
             Err(err) => return err,
         };

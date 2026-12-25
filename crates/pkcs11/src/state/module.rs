@@ -41,6 +41,7 @@ pub struct ModuleState {
     /// Public list signatures are checked outside the module mutex.
     pub(crate) issuers:
         Arc<Mutex<refineid_doc_sign::verification::trusted_list::cache::IssuerRegistry>>,
+    pub(super) grants: Arc<[refineid_cms::x509::OwnedCert]>,
     /// Cached token objects per slot while the same card stays
     /// present.
     pub(super) token_cache: BTreeMap<CkSlotId, TokenObjects>,
@@ -84,6 +85,7 @@ impl ModuleState {
             next_session_handle: SESSION_HANDLE_BASE,
             pin_caches: BTreeMap::new(),
             issuers: Arc::default(),
+            grants: Arc::default(),
             token_cache: BTreeMap::new(),
             event_reported: BTreeMap::new(),
             remote_logged_in: BTreeSet::new(),
@@ -322,6 +324,7 @@ impl ModuleState {
             next_session_handle: SESSION_HANDLE_BASE,
             pin_caches: BTreeMap::new(),
             issuers: Arc::default(),
+            grants: Arc::default(),
             token_cache: BTreeMap::new(),
             event_reported: BTreeMap::new(),
             remote_logged_in: BTreeSet::new(),
