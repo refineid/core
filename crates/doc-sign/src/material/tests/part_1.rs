@@ -402,3 +402,22 @@ fn embedded_candidate_can_build_a_link_but_cannot_become_an_anchor() -> TestResu
         "unanchored dead-end branch does not perform wasted revocation checks",
     )
 }
+
+#[test]
+fn reachability_requires_a_decodable_anchor_before_deferring_network_work() -> TestResult {
+    let bad = b"malformed anchor".as_slice();
+    check(
+        &check_path_reachable(dvv_intermediate_der(), reference_time()?, &[bad]),
+        &Err(MaterialError::NoTrustAnchor),
+        "invalid anchors cannot defer a trust decision",
+    )?;
+    check(
+        &check_path_reachable(
+            dvv_intermediate_der(),
+            reference_time()?,
+            &[bad, dvv_root_ecc_der()],
+        ),
+        &Ok(()),
+        "a malformed extra entry does not hide a valid anchor",
+    )
+}

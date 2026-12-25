@@ -259,14 +259,15 @@ impl<P: EvidenceProvider> PathSearch<'_, P> {
 }
 
 pub(super) fn approved_anchors(ders: &[&[u8]]) -> Result<Vec<OwnedCert>, MaterialError> {
-    if ders.is_empty() {
-        return Err(MaterialError::NoTrustAnchor);
-    }
     // A malformed optional entry cannot authorize a path or mask a usable anchor.
-    Ok(ders
+    let anchors: Vec<_> = ders
         .iter()
         .filter_map(|der| OwnedCert::from_der(der).ok())
-        .collect())
+        .collect();
+    if anchors.is_empty() {
+        return Err(MaterialError::NoTrustAnchor);
+    }
+    Ok(anchors)
 }
 
 pub(super) fn verify_chain_with<P: EvidenceProvider>(
