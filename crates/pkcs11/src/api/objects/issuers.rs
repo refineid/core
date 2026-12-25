@@ -12,6 +12,9 @@ use crate::ck::{
 };
 use crate::state::{ModuleState, Session, SlotRecord};
 use crate::token::ObjectKind;
+use crate::token::registered_issuers;
+use refineid_cms::x509::OwnedCert;
+use refineid_doc_sign::verification::trusted_list::cache::IssuerRegistry;
 use std::sync::{Arc, MutexGuard};
 
 type ModuleGuard = MutexGuard<'static, Option<ModuleState>>;
@@ -22,6 +25,7 @@ fn with_issuers(
     guard: ModuleGuard,
     session: CkSessionHandle,
     trust: bool,
+    load: impl FnOnce(&mut IssuerRegistry) -> Vec<OwnedCert>,
 ) -> Result<ModuleGuard, CkRv> {
     let module = guard.as_ref().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
     let id = module
@@ -39,7 +43,7 @@ fn with_issuers(
     // Publish the grant set in lookup order. No caller waits for the
     // registry under the module lock. Release both before device I/O.
     let mut lookup = registry.lock().map_err(|_| CKR_GENERAL_ERROR)?;
-    let anchors = crate::token::registered_issuers(&mut lookup);
+    let anchors = load(&mut lookup);
     let mut guard = lock_module()?;
     let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
     if !Arc::ptr_eq(&registry, &module.issuers) {
@@ -76,10 +80,12 @@ fn with_issuers(
 }
 
 /// A caller can retain a trust handle beyond the search that returned it.
-/// Check the active grants before returning a positive assertion again.
-pub(super) fn for_attributes(
+/// Re-evaluate both positive and negative assertions so a repaired cache
+/// can restore delegation on the same handle.
+pub(in crate::api) fn for_attributes(
     session: CkSessionHandle,
     object: CkObjectHandle,
+    load: impl FnOnce(&mut IssuerRegistry) -> Vec<OwnedCert>,
 ) -> Result<ModuleGuard, CkRv> {
     let guard = lock_module()?;
     let module = guard.as_ref().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
@@ -88,10 +94,8 @@ pub(super) fn for_attributes(
         .ok_or(CKR_SESSION_HANDLE_INVALID)?
         .slot_id();
     let token = module.token_ref(id)?;
-    if let Some(ObjectKind::Trust(index)) = token.kind_of(object)
-        && token.delegates_trust(index)
-    {
-        return with_issuers(guard, session, true);
+    if matches!(token.kind_of(object), Some(ObjectKind::Trust(_))) {
+        return with_issuers(guard, session, true, load);
     }
     Ok(guard)
 }
@@ -124,7 +128,7 @@ pub(super) fn begin(session: CkSessionHandle, parsed: &[FindAttribute]) -> Resul
         let trust = parsed
             .iter()
             .all(|attr| attr.permits_class(crate::ck::CKO_NSS_TRUST));
-        guard = with_issuers(guard, session, trust)?;
+        guard = with_issuers(guard, session, trust, registered_issuers)?;
     }
     let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
     let handles = matching_handles(module.token_ref(id)?, parsed);
@@ -144,7 +148,7 @@ pub(super) fn next_batch(
     let active = module.session(session).ok_or(CKR_SESSION_HANDLE_INVALID)?;
     let id = active.slot_id();
     if let Some(search) = active.pending_issuers(max) {
-        guard = with_issuers(guard, session, false)?;
+        guard = with_issuers(guard, session, false, registered_issuers)?;
         let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
         let token = module.token_ref(id)?;
         if *search != token.handle(ObjectKind::Certificate) {

@@ -163,6 +163,7 @@ pub struct RefinedTrustStore {
 }
 
 impl super::objects::TokenObjects {
+    #[cfg(test)]
     pub(crate) fn delegates_trust(&self, index: usize) -> bool {
         self.ca_store
             .get(index)

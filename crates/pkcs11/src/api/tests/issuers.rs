@@ -65,7 +65,7 @@ fn paged_phone_search_returns_the_issuer_once_even_if_another_search_resolved_it
         module.observe_grants(Vec::new());
         assert_eq!(stale.publish(module), Err(crate::ck::CKR_FUNCTION_FAILED));
         assert!(module.token_ref(1).expect("phone").pending_phone());
-        module.observe_grants(vec![root]);
+        module.observe_grants(vec![root.clone()]);
         let request = module.issuer_read(1).expect("live").expect("pending");
         drop(guard);
         let result = request.read();
@@ -76,6 +76,16 @@ fn paged_phone_search_returns_the_issuer_once_even_if_another_search_resolved_it
     }
     assert_eq!(next(), (1, token.handle(ObjectKind::Ca(0))));
     assert_eq!(next(), (0, CK_INVALID_HANDLE));
+    let trust = token.handle(ObjectKind::Trust(0));
+    let read = |grants| {
+        let guard = super::super::objects::for_attributes(session, trust, |_| grants)
+            .expect("retained trust handle");
+        let current = guard.as_ref().expect("module").token_ref(1).expect("phone");
+        assert_eq!(current.handle(ObjectKind::Trust(0)), trust);
+        current.delegates_trust(0)
+    };
+    assert!(!read(Vec::new()));
+    assert!(read(vec![root]));
     assert_eq!(
         unsafe { super::super::c_find_objects_final(session) },
         CKR_OK

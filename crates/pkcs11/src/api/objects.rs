@@ -6,6 +6,8 @@
 
 use core::ptr;
 mod issuers;
+#[cfg(test)]
+pub(super) use issuers::for_attributes;
 
 use super::abi::{
     catch_ffi_panic, lock_module, read_phone_for_session, ulong_from_usize, usize_from_ulong,
@@ -289,10 +291,11 @@ pub(super) unsafe extern "C" fn c_get_attribute_value(
         if let Err(err) = read_phone_for_session(session) {
             return err;
         }
-        let mut guard = match issuers::for_attributes(session, object) {
-            Ok(guard) => guard,
-            Err(err) => return err,
-        };
+        let mut guard =
+            match issuers::for_attributes(session, object, crate::token::registered_issuers) {
+                Ok(guard) => guard,
+                Err(err) => return err,
+            };
         let Some(module) = guard.as_mut() else {
             return CKR_CRYPTOKI_NOT_INITIALIZED;
         };
