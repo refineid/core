@@ -321,7 +321,7 @@ impl XadesSignature {
             )
             .is_ok();
         let bound = match &self.binding {
-            SignerBinding::Digest(digest) => digest.matches(signer.as_der()),
+            SignerBinding::Digest(digest) => digest.matches(&signer.to_der()),
             SignerBinding::Absent | SignerBinding::Unverifiable => false,
         };
         verifies && bound

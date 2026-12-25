@@ -9,10 +9,12 @@
 //! reports local authentication readiness and writes no OS certificate store.
 
 mod authentication;
+mod bundle;
 pub use authentication::{
     AuthenticationCertificate, AuthenticationFile, AuthenticationProfile, AuthenticationReadError,
     AuthenticationReadiness, LocalAuthentication,
 };
+pub use bundle::{CertBundle, IssuerPath, MAX_CA_CERTS};
 
 use refineid_cms::x509::OwnedCert;
 use refineid_pcsc::{
@@ -29,6 +31,7 @@ pub struct LocalSource {
     insertion: CardInsertion,
     authentication: AuthenticationReadiness,
     profile: Option<AuthenticationProfile>,
+    bundle: Option<CertBundle>,
 }
 
 impl LocalSource {
@@ -117,6 +120,19 @@ impl DocumentRegistry {
         Some(document.authentication_certificate())
     }
 
+    /// Path material belongs to this insertion only. A second source with
+    /// the same leaf cannot confer readiness or supply a missing issuer.
+    #[must_use]
+    pub fn eligible_bundle(&self, source: &CardInsertion) -> Option<&CertBundle> {
+        self.eligible_authentication(source)?;
+        self.resolve(source)?
+            .sources
+            .iter()
+            .find(|entry| entry.insertion() == source)?
+            .bundle
+            .as_ref()
+    }
+
     fn retain_current(&mut self, adapter: &SmartCardAdapter) {
         self.documents.retain_mut(|doc| {
             doc.sources
@@ -126,17 +142,24 @@ impl DocumentRegistry {
     }
 
     fn register(&mut self, insertion: CardInsertion, observation: Discovery) {
-        let (certificate, readiness, profile) = match observation {
+        let (certificate, readiness, profile, bundle) = match observation {
             Discovery::Fineid(auth) => {
                 let profile = auth.profile();
-                (auth.certificate, auth.readiness, Some(profile))
+                (auth.certificate, auth.readiness, Some(profile), None)
             }
-            Discovery::Directory(cert) => (cert, AuthenticationReadiness::Unavailable, None),
+            Discovery::Directory(cert) => (cert, AuthenticationReadiness::Unavailable, None, None),
+            Discovery::Ready(bundle) => (
+                bundle.certificate().clone(),
+                AuthenticationReadiness::Ready,
+                Some(AuthenticationProfile::from_leaf(bundle.certificate())),
+                Some(bundle),
+            ),
         };
         let source = LocalSource {
             insertion,
             authentication: readiness,
             profile,
+            bundle,
         };
         if let Some(document) = self
             .documents
@@ -155,6 +178,7 @@ impl DocumentRegistry {
 
 enum Discovery {
     Fineid(LocalAuthentication),
+    Ready(CertBundle),
     Directory(OwnedCert),
 }
 
@@ -220,6 +244,51 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
                     .ok()?;
                 profile.recheck(&mut channel)
             },
+        )
+    }
+
+    /// Build a fresh publication snapshot for registered FINEID readers.
+    /// Check the open session before any SELECT. Refresh even an unchanged
+    /// insertion so an interrupted directory read can recover in place.
+    ///
+    /// # Errors
+    /// On inventory failure the caller must defer store reconciliation.
+    pub fn refresh_bundles(
+        &mut self,
+        mut registered: impl FnMut(&ReaderId) -> bool,
+        mut accepts: impl FnMut(&ReaderId, &B::Transport) -> bool,
+    ) -> Result<&DocumentRegistry, B::Error>
+    where
+        B::Transport: refineid_pcsc::DocumentSession,
+    {
+        use refineid_pcsc::DocumentSession as _;
+        self.registry = DocumentRegistry::default();
+        self.refresh_observations(
+            |backend, source| {
+                if !registered(source.reader()) {
+                    return None;
+                }
+                let channel = backend
+                    .open_session(source.reader(), ReaderAccessCap::Read)
+                    .ok()?;
+                if !accepts(source.reader(), &channel) {
+                    return None;
+                }
+                channel
+                    .read_document(|mut channel| {
+                        let auth =
+                            LocalAuthentication::read(&mut channel, AuthenticationFile::Primary)
+                                .ok()?;
+                        if auth.readiness() != AuthenticationReadiness::Ready {
+                            return Some(Discovery::Fineid(auth));
+                        }
+                        Some(Discovery::Ready(
+                            auth.into_offer()?.into_bundle(&mut channel, &[]),
+                        ))
+                    })
+                    .ok()?
+            },
+            |_, _, _| None,
         )
     }
 

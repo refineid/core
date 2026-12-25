@@ -74,7 +74,7 @@ fn reencoded_semantically_equal_dn_links_to_signing_ca() {
 
     let chain = super::super::ca_chain_for_leaf(&leaf, std::slice::from_ref(&ca));
     assert_eq!(chain.len(), 1);
-    assert_eq!(chain[0].as_der(), ca.as_der());
+    assert_eq!(chain[0].to_der(), ca.to_der());
 }
 
 #[test]

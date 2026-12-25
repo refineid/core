@@ -1,8 +1,10 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
+mod file_card;
 use super::helpers::apdu_response;
 use super::{ObjectKind, OwnedCert, StatusWord};
+use file_card::FileCard;
 
 #[test]
 fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps_cka_trusted_false()
@@ -111,149 +113,6 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
         &new_ca_key,
     );
 
-    struct FileCard {
-        auth_cert: Vec<u8>,
-        issuing_ca: Vec<u8>,
-        root_ca: Vec<u8>,
-        selected_fid: Option<u16>,
-        ca_slot_reads: usize,
-        changed: bool,
-    }
-
-    impl refineid_apdu::CardTransport for FileCard {
-        type Error = String;
-
-        fn transmit(
-            &mut self,
-            command: &refineid_apdu::CommandApdu,
-        ) -> Result<refineid_apdu::TransportOutcome, Self::Error> {
-            const INS_SELECT: u8 = 0xA4;
-            const INS_READ_BINARY: u8 = 0xB0;
-            const P1_SELECT_BY_NAME: u8 = 0x04;
-            const FID_MF: u16 = 0x3F00;
-            const FID_PKCS15_DF: u16 = 0x5015;
-            const FID_AUTH: u16 = 0x4331;
-            const FID_ISSUING_CA: u16 = 0x4336;
-            const FID_ROOT_CA: u16 = 0x4334;
-            const CHUNK_LIMIT: usize = 256;
-            const SW_INS_NOT_SUPPORTED: u16 = 0x6D00;
-            const APDU_P1_INDEX: usize = 2;
-            const APDU_P2_INDEX: usize = 3;
-            const APDU_LC_OR_LE_INDEX: usize = 4;
-            const APDU_DATA_START: usize = 5;
-            const FID_BYTE_LEN: usize = 2;
-
-            let raw = command.as_bytes();
-            let ins = raw.get(1).copied().unwrap_or(0);
-            let p1 = raw.get(APDU_P1_INDEX).copied().unwrap_or(0);
-            let p2 = raw.get(APDU_P2_INDEX).copied().unwrap_or(0);
-
-            const INS_VERIFY: u8 = 0x20;
-            const GET_DATA: u8 = 0xCB;
-            const CHANGED_FLAG: &[u8] = &[0xDF, 0x2F, 0x01];
-            if ins == GET_DATA {
-                let mut record = CHANGED_FLAG.to_vec();
-                record.push(u8::from(self.changed));
-                return Ok(refineid_apdu::TransportOutcome::Response(apdu_response(
-                    &record,
-                    StatusWord::Success,
-                )));
-            }
-            if ins == INS_VERIFY {
-                assert!(raw.len() <= APDU_DATA_START);
-                return Ok(refineid_apdu::TransportOutcome::Response(apdu_response(
-                    &[],
-                    StatusWord::Success,
-                )));
-            }
-            if ins == INS_SELECT {
-                if p1 == P1_SELECT_BY_NAME {
-                    self.selected_fid = None;
-                    return Ok(refineid_apdu::TransportOutcome::Response(apdu_response(
-                        &[],
-                        StatusWord::Success,
-                    )));
-                }
-                let lc = usize::from(raw.get(APDU_LC_OR_LE_INDEX).copied().unwrap_or(0));
-                let data = raw
-                    .get(APDU_DATA_START..APDU_DATA_START + lc)
-                    .unwrap_or(&[]);
-                if data.len() == FID_BYTE_LEN {
-                    let fid = u16::from_be_bytes([data[0], data[1]]);
-                    if fid == FID_ISSUING_CA || fid == FID_ROOT_CA {
-                        self.ca_slot_reads = self.ca_slot_reads.saturating_add(1);
-                    }
-                    if matches!(fid, FID_MF | FID_PKCS15_DF) {
-                        self.selected_fid = None;
-                        return Ok(refineid_apdu::TransportOutcome::Response(apdu_response(
-                            &[],
-                            StatusWord::Success,
-                        )));
-                    }
-                    if matches!(fid, FID_AUTH | FID_ISSUING_CA | FID_ROOT_CA) {
-                        self.selected_fid = Some(fid);
-                        return Ok(refineid_apdu::TransportOutcome::Response(apdu_response(
-                            &[],
-                            StatusWord::Success,
-                        )));
-                    }
-                }
-                self.selected_fid = None;
-                return Ok(refineid_apdu::TransportOutcome::Response(apdu_response(
-                    &[],
-                    StatusWord::FileNotFound,
-                )));
-            }
-            if ins == INS_READ_BINARY {
-                let file: &[u8] = match self.selected_fid {
-                    Some(FID_AUTH) => &self.auth_cert,
-                    Some(FID_ISSUING_CA) => &self.issuing_ca,
-                    Some(FID_ROOT_CA) => &self.root_ca,
-                    _ => {
-                        return Ok(refineid_apdu::TransportOutcome::Response(apdu_response(
-                            &[],
-                            StatusWord::FileNotFound,
-                        )));
-                    }
-                };
-                let offset = usize::from(u16::from_be_bytes([p1, p2]));
-                if offset >= file.len() {
-                    return Ok(refineid_apdu::TransportOutcome::Response(apdu_response(
-                        &[],
-                        StatusWord::EndOfFile,
-                    )));
-                }
-                let le_byte = raw.get(APDU_LC_OR_LE_INDEX).copied().unwrap_or(0);
-                let wanted = if le_byte == 0 {
-                    CHUNK_LIMIT
-                } else {
-                    usize::from(le_byte)
-                };
-                let end = offset.saturating_add(wanted).min(file.len());
-                let sw = if end == file.len() {
-                    StatusWord::EndOfFile
-                } else {
-                    StatusWord::Success
-                };
-                return Ok(refineid_apdu::TransportOutcome::Response(apdu_response(
-                    &file[offset..end],
-                    sw,
-                )));
-            }
-            Ok(refineid_apdu::TransportOutcome::Response(apdu_response(
-                &[],
-                StatusWord::Other(SW_INS_NOT_SUPPORTED),
-            )))
-        }
-
-        fn transmit_credential(
-            &mut self,
-            _command: refineid_apdu::CredentialCommand,
-        ) -> Result<refineid_apdu::TransportOutcome, Self::Error> {
-            Err("credentials not used in token discovery test".to_owned())
-        }
-    }
-
     let old_ca = OwnedCert::from_der(&old_ca_der).expect("valid old CA");
     let new_ca = OwnedCert::from_der(&new_ca_der).expect("valid new CA");
     let root_ca = OwnedCert::from_der(&root_der).expect("valid root CA");
@@ -261,6 +120,7 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
     // EU TL list holds only the superseded CA (same DN, old key).
     // The card carries the reissued CA (new key) and the root.
     let mut card = FileCard {
+        directory: true,
         auth_cert: leaf_der.clone(),
         issuing_ca: new_ca_der.clone(),
         root_ca: root_der.clone(),
@@ -304,13 +164,13 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
         objects
             .ca_attribute(ObjectKind::Ca(0), crate::ck::CKA_VALUE)
             .and_then(|attr| attr.as_bytes().map(<[u8]>::to_vec)),
-        Some(new_ca.as_der().to_vec())
+        Some(new_ca.to_der().to_vec())
     );
     assert_eq!(
         objects
             .ca_attribute(ObjectKind::Ca(1), crate::ck::CKA_VALUE)
             .and_then(|attr| attr.as_bytes().map(<[u8]>::to_vec)),
-        Some(root_ca.as_der().to_vec())
+        Some(root_ca.to_der().to_vec())
     );
 
     // Neither on-card CA is in the EU TL set, so both stay MustVerifyTrust
@@ -343,6 +203,7 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
     // receives client_auth + email_protection delegator trust while the
     // on-card root above it stays MustVerifyTrust.
     let mut eu_card = FileCard {
+        directory: false,
         auth_cert: leaf_der,
         issuing_ca: new_ca_der,
         root_ca: root_der,
@@ -489,6 +350,6 @@ fn cross_signed_ca_pair_selects_the_ca_that_signed_the_leaf() {
     let chain =
         super::super::ca_chain_for_leaf(&leaf, &[ca_a, root_a, ca_b.clone(), root_b.clone()]);
     assert_eq!(chain.len(), EXPECTED_CHAIN_LEN);
-    assert_eq!(chain[0].as_der(), ca_b.as_der());
-    assert_eq!(chain[1].as_der(), root_b.as_der());
+    assert_eq!(chain[0].to_der(), ca_b.to_der());
+    assert_eq!(chain[1].to_der(), root_b.to_der());
 }

@@ -11,28 +11,55 @@ use crate::oid::{Oid, known};
 
 /// A typed X.509 `Name` (Distinguished Name) view.
 ///
-/// Wraps the DER bytes of a `RDNSequence` so callers pass a `Name`,
-/// never a raw `&[u8]` DN blob. A `Name` is one DER TLV; the
-/// `RelativeDistinguishedName`s inside it are not walked at
-/// construction. [`Name::try_from`] is the boundary that mints one
-/// from raw bytes.
-///
-/// `PartialEq`/`Eq` compare the underlying DN DER byte-for-byte --
-/// the exact-match test for OCSP `IssuerNameHash` and byte-identical
-/// comparisons. Use [`Name::semantically_eq`] for RFC 5280 §7.1
-/// Distinguished Name matching across re-encoded string types,
-/// case/whitespace differences, and unordered multi-valued RDNs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Name<'a> {
-    /// DER bytes of the `RDNSequence` (the whole `Name` SEQUENCE).
-    dn_der: &'a [u8],
+/// Temporary input views borrow DER. Owned certificates lend the already
+/// decoded RDNs. Use semantic matching for issuer discovery.
+#[derive(Debug, Clone, Copy)]
+pub struct Name<'a>(NameSource<'a>);
+
+#[derive(Debug, Clone, Copy)]
+enum NameSource<'a> {
+    Input(&'a [u8]),
+    Fields(&'a x509_cert::name::Name),
 }
 
+impl PartialEq for Name<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.0, other.0) {
+            (NameSource::Fields(a), NameSource::Fields(b)) => a == b,
+            _ => self.to_der() == other.to_der(),
+        }
+    }
+}
+
+impl Eq for Name<'_> {}
+
 impl<'a> Name<'a> {
-    /// The DN's DER bytes (e.g. for an OCSP `IssuerNameHash`).
+    pub(super) const fn from_fields(name: &'a x509_cert::name::Name) -> Self {
+        Self(NameSource::Fields(name))
+    }
+
+    /// The DN's DER bytes for wire consumers such as OCSP.
     #[must_use]
-    pub const fn as_der(&self) -> &'a [u8] {
-        self.dn_der
+    pub fn to_der(&self) -> std::borrow::Cow<'a, [u8]> {
+        match self.0 {
+            NameSource::Input(der) => std::borrow::Cow::Borrowed(der),
+            NameSource::Fields(name) => std::borrow::Cow::Owned(super::owned::encode(name)),
+        }
+    }
+
+    fn rdns(self) -> Option<Vec<Vec<(Oid<'a>, ::spki::der::asn1::AnyRef<'a>)>>> {
+        match self.0 {
+            NameSource::Input(der) => NameHelpers::decode_name_rdns(der),
+            NameSource::Fields(name) => Some(
+                name.iter_rdn()
+                    .map(|rdn| {
+                        rdn.iter()
+                            .map(|attr| (Oid::from_decoded(&attr.oid), (&attr.value).into()))
+                            .collect()
+                    })
+                    .collect(),
+            ),
+        }
     }
 
     /// Return the last matching `DirectoryString` (or `IA5String`) DN
@@ -42,7 +69,7 @@ impl<'a> Name<'a> {
     /// matching decodable attribute.
     #[must_use]
     pub fn dn_attribute(&self, oid_body: Oid<'_>) -> Option<String> {
-        let rdns = NameHelpers::decode_name_rdns(self.dn_der)?;
+        let rdns = self.rdns()?;
         let mut found: Option<String> = None;
         for rdn in rdns {
             for (oid, value) in rdn {
@@ -115,10 +142,10 @@ impl<'a> Name<'a> {
     /// Fails closed (`false`) if either `Name` is malformed.
     #[must_use]
     pub fn semantically_eq(&self, other: Name<'_>) -> bool {
-        let Some(lhs_rdns) = NameHelpers::decode_name_rdns(self.dn_der) else {
+        let Some(lhs_rdns) = self.rdns() else {
             return false;
         };
-        let Some(rhs_rdns) = NameHelpers::decode_name_rdns(other.dn_der) else {
+        let Some(rhs_rdns) = other.rdns() else {
             return false;
         };
         if lhs_rdns.len() != rhs_rdns.len() {
@@ -158,7 +185,7 @@ impl<'a> TryFrom<&'a [u8]> for Name<'a> {
         if any.tag() != Tag::Sequence {
             return Err(X509Error::UnexpectedStructure("Name not SEQUENCE"));
         }
-        Ok(Self { dn_der })
+        Ok(Self(NameSource::Input(dn_der)))
     }
 }
 

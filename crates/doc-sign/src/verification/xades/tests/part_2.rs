@@ -76,7 +76,10 @@ fn our_ecdsa_signature_is_intact_and_valid() {
     let document = signed_document(&key, &certificate, |_value| Vec::new());
     let (container, signature) = read(&objects(), &document);
     assert_eq!(
-        signature.signer_certificate().map(OwnedCert::as_der),
+        signature
+            .signer_certificate()
+            .map(OwnedCert::to_der)
+            .as_deref(),
         Some(certificate.as_slice())
     );
     let judgement = supported(signature.verify(&container));

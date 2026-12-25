@@ -232,7 +232,7 @@ pub(super) fn write_signed_properties(
     let certificate_digest = base64::encode(
         &parameters
             .digest_algorithm
-            .digest(parameters.certificate.raw_der),
+            .digest(&parameters.certificate.to_der()),
     );
 
     let mut out = String::new();

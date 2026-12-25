@@ -1,39 +1,26 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! T=0 APDU transport loop (`61xx` `GET RESPONSE` chaining, `6Cxx` wrong-Le
+//! T=0 and T=1 APDU transport loop (`61xx` `GET RESPONSE` chaining, `6Cxx` wrong-Le
 //! retry, and short case-4 adaptation) plus [`CardTransport`] implementations.
 
 use pcsc::{Card, Protocol, Transaction};
 
-use refineid_apdu::iso7816::GetResponse;
+pub(super) use refineid_apdu::continuation::EXTENDED_RESPONSE_DATA_MAX_BYTES;
+use refineid_apdu::continuation::ResponseChain;
+#[cfg(test)]
+pub(super) use refineid_apdu::continuation::{MAX_GET_RESPONSE_CHUNKS, SW1_BYTES_AVAILABLE};
 use refineid_apdu::{
-    ApduClass, CardTransport, CommandApdu, CredentialCommand, ResponseApdu, TransportOutcome,
+    CardTransport, CommandApdu, CredentialCommand, ResponseApdu, TransportOutcome,
 };
 
 use crate::card::{PcscCard, PcscError};
 
-/// Receive-buffer size for one PC/SC `transmit` call: the ISO 7816-4
-/// extended-length APDU max response data field (`2^16` bytes, §5.3.2)
-/// plus the 2 trailing status bytes (SW1, SW2). Allocated on the heap so
-/// transmitting a max-length response cannot stack-bust on embedded targets.
-pub(super) const EXTENDED_RESPONSE_DATA_MAX_BYTES: usize = 1 << 16;
 /// Status word length in bytes (SW1 + SW2).
 const STATUS_WORD_BYTES: usize = 2;
 /// Full PC/SC receive buffer size: max extended response data plus SW1/SW2.
 const EXTENDED_RESPONSE_BUFFER_BYTES: usize = EXTENDED_RESPONSE_DATA_MAX_BYTES + STATUS_WORD_BYTES;
-/// Maximum number of `61xx` `GET RESPONSE` chaining iterations permitted for
-/// a single logical APDU exchange, preventing a misbehaving card from
-/// looping indefinitely with 1-byte chunks.
-pub(super) const MAX_GET_RESPONSE_CHUNKS: usize = 256;
-
-/// ISO 7816-3 T=0 procedure-byte `SW1` prefixes the transport loop
-/// acts on. `61xx` -- more response bytes available; drive
-/// `GET RESPONSE` with `SW2` as `Le`. `6Cxx` -- wrong `Le`; resend
-/// the same command with `SW2` as the corrected `Le`. Every other
-/// `SW1` is terminal and handed back to the caller.
-pub(super) const SW1_BYTES_AVAILABLE: u8 = 0x61;
-/// See [`SW1_BYTES_AVAILABLE`]: `6Cxx` wrong-`Le` retry prefix.
+/// Wrong Le on a replay-safe read.
 pub(super) const SW1_WRONG_LE: u8 = 0x6C;
 
 /// Convert one short ISO 7816 case-4 command into the case-3 command
@@ -106,7 +93,6 @@ pub(super) fn run_t0_exchange<T: T0Transmitter>(
     apdu_bytes: &[u8],
 ) -> Result<TransportOutcome, PcscError> {
     let mut recv_buf = vec![0_u8; EXTENDED_RESPONSE_BUFFER_BYTES];
-    let mut chain_buf = vec![0_u8; EXTENDED_RESPONSE_BUFFER_BYTES];
 
     let response = match transmitter.transmit(apdu_bytes, &mut recv_buf) {
         Ok(response) => response,
@@ -119,70 +105,36 @@ pub(super) fn run_t0_exchange<T: T0Transmitter>(
     };
     let [sw1, sw2] = *sw_bytes;
 
-    if sw1 == SW1_BYTES_AVAILABLE {
-        let mut combined: Vec<u8> = body.to_vec();
-        let mut next_le = sw2;
-        let mut chained_sw1: u8;
-        let mut chained_sw2: u8;
-        let mut iterations: usize = 0;
-        loop {
-            if iterations >= MAX_GET_RESPONSE_CHUNKS {
-                return Err(PcscError::Transport(
-                    "61xx GET RESPONSE chain exceeded iteration ceiling".into(),
-                ));
-            }
-            iterations = iterations.saturating_add(1);
-            let get_resp = GetResponse {
-                class: ApduClass::Plain,
-                le: next_le,
-            }
-            .into_apdu();
-            let chain_resp = match transmitter.transmit(get_resp.as_bytes(), &mut chain_buf) {
-                Ok(response) => response,
-                Err(TransmitBreak::Outcome(outcome)) => return Ok(outcome),
-                Err(TransmitBreak::Error(e)) => return Err(e),
-            };
-            let Some((chain_body, chain_sw)) = chain_resp.split_last_chunk::<STATUS_WORD_BYTES>()
-            else {
-                return Ok(TransportOutcome::ProtocolDesync);
-            };
-            let progressed = !chain_body.is_empty();
-            let Some(next_len) = combined.len().checked_add(chain_body.len()) else {
-                return Err(PcscError::Transport(
-                    "61xx GET RESPONSE chain exceeded 64 KiB".into(),
-                ));
-            };
-            if next_len > EXTENDED_RESPONSE_DATA_MAX_BYTES {
-                return Err(PcscError::Transport(
-                    "61xx GET RESPONSE chain exceeded 64 KiB".into(),
-                ));
-            }
-            combined.extend_from_slice(chain_body);
-            chained_sw1 = chain_sw[0];
-            chained_sw2 = chain_sw[1];
-            if chained_sw1 == SW1_BYTES_AVAILABLE {
-                if !progressed {
-                    return Err(PcscError::Transport(
-                        "card signalled 61xx but returned no bytes (stalled chain)".into(),
-                    ));
-                }
-                next_le = chained_sw2;
-                continue;
-            }
-            break;
-        }
-        return Ok(TransportOutcome::Response(ResponseApdu {
-            body: combined,
-            sw1: chained_sw1,
-            sw2: chained_sw2,
-        }));
-    }
-
-    Ok(TransportOutcome::Response(ResponseApdu {
+    let mut chain = ResponseChain::start(ResponseApdu {
         body: body.to_vec(),
         sw1,
         sw2,
-    }))
+    })
+    .map_err(|error| PcscError::Transport(format!("GET RESPONSE: {error:?}")))?;
+    loop {
+        match chain {
+            ResponseChain::Complete(response) => return Ok(TransportOutcome::Response(response)),
+            ResponseChain::More(pending) => {
+                let command = pending.command();
+                let reply = match transmitter.transmit(command.as_bytes(), &mut recv_buf) {
+                    Ok(response) => response,
+                    Err(TransmitBreak::Outcome(outcome)) => return Ok(outcome),
+                    Err(TransmitBreak::Error(error)) => return Err(error),
+                };
+                let Some((chunk, &[sw1, sw2])) = reply.split_last_chunk::<STATUS_WORD_BYTES>()
+                else {
+                    return Ok(TransportOutcome::ProtocolDesync);
+                };
+                chain = pending
+                    .append(ResponseApdu {
+                        body: chunk.to_vec(),
+                        sw1,
+                        sw2,
+                    })
+                    .map_err(|error| PcscError::Transport(format!("GET RESPONSE: {error:?}")))?;
+            }
+        }
+    }
 }
 
 /// Begin a PC/SC transaction on `card`, mapping the card-state
@@ -324,5 +276,42 @@ impl core::fmt::Debug for PcscTransactionCard<'_, '_> {
             .field("tx", &"<pcsc transaction>")
             .field("protocol", &self.protocol)
             .finish()
+    }
+}
+
+/// A session that prevents another client from changing the current
+/// application or selected file between public document reads.
+pub trait DocumentSession: CardTransport + Sized {
+    /// Borrowed for exactly one read transaction.
+    type Channel<'a>: CardTransport<Error = Self::Error>;
+
+    /// Consume the session and run one public read, without credential access.
+    ///
+    /// # Errors
+    /// Returns an error if the session cannot start or finish the transaction.
+    fn read_document<R>(self, body: impl FnOnce(Self::Channel<'_>) -> R) -> Result<R, Self::Error>;
+}
+
+/// A public document read cannot send a credential or retain the transaction.
+pub struct PcscReadCard<'a>(PcscTransactionCard<'a, 'a>);
+
+impl CardTransport for PcscReadCard<'_> {
+    type Error = PcscError;
+
+    fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+        self.0.transmit(command)
+    }
+
+    fn transmit_credential(
+        &mut self,
+        _command: CredentialCommand,
+    ) -> Result<TransportOutcome, Self::Error> {
+        Err(PcscError::CredentialOutsideTransaction)
+    }
+}
+
+impl PcscReadCard<'_> {
+    pub(super) const fn new<'a>(tx: &'a Transaction<'a>, protocol: Protocol) -> PcscReadCard<'a> {
+        PcscReadCard(PcscTransactionCard::new(tx, protocol))
     }
 }

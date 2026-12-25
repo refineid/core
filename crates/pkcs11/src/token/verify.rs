@@ -67,7 +67,7 @@ impl TokenObjects {
             Ok(digest) => digest,
             Err(rv) => return rv,
         };
-        let Some(key) = extract_rsa_public_key(self.auth_cert().view().spki.as_der()) else {
+        let Some(key) = extract_rsa_public_key(&self.auth_cert().view().spki.to_der()) else {
             return CKR_DEVICE_ERROR;
         };
         let sig = Signature::<RsaPkcs1Sha256>::new(signature.as_bytes().to_vec());

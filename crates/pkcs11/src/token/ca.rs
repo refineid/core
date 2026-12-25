@@ -106,10 +106,10 @@ impl CaObject {
         let view = cert.view();
         let label =
             extract_common_name(&view.subject).unwrap_or_else(|| "CA Certificate".to_owned());
-        let id = Sha1::of(view.spki.as_der());
+        let id = Sha1::of(&view.spki.to_der());
         let serial_der = der_integer(view.serial_der.as_bytes());
-        let der_sha1 = Sha1::of(cert.as_der());
-        let der_md5 = Md5::of(cert.as_der());
+        let der_sha1 = Sha1::of(&cert.to_der());
+        let der_md5 = Md5::of(&cert.to_der());
         Self {
             cert,
             id,
@@ -220,7 +220,7 @@ impl RefinedTrustStore {
     pub fn contains(&self, cert: &OwnedCert) -> bool {
         self.distinct_anchors
             .iter()
-            .any(|existing| existing.cert.as_der() == cert.as_der())
+            .any(|existing| &existing.cert == cert)
     }
 
     /// Number of distinct CA certificates in the store.

@@ -50,7 +50,7 @@ impl TokenKeyMaterial {
     fn extract(spki: &SpkiDer<'_>) -> Result<Self, CkRv> {
         match spki.algorithm() {
             PublicKeyAlgorithm::Rsa { modulus_bits } => {
-                let public = extract_rsa_public_key(spki.as_der()).ok_or(CKR_DEVICE_ERROR)?;
+                let public = extract_rsa_public_key(&spki.to_der()).ok_or(CKR_DEVICE_ERROR)?;
                 let bits = CkUlong::try_from(modulus_bits).map_err(|_| CKR_DEVICE_ERROR)?;
                 Ok(Self::Rsa {
                     modulus: public.modulus.as_bytes().to_vec(),
@@ -167,7 +167,7 @@ impl TokenObjects {
     pub(crate) fn from_cert(auth_cert: OwnedCert, key_gate: KeyGate) -> Result<Self, CkRv> {
         let view = auth_cert.view();
         let key_material = TokenKeyMaterial::extract(&view.spki)?;
-        let auth_cert_id = Sha1::of(view.spki.as_der());
+        let auth_cert_id = Sha1::of(&view.spki.to_der());
         let serial_number = extract_dn_attribute(&view.subject, OID_SERIAL_NUMBER);
         let common_name = extract_common_name(&view.subject);
         let personal_code = serial_number
@@ -275,14 +275,15 @@ impl TokenObjects {
 
     /// The parsed leaf authentication certificate.
     #[must_use]
-    pub(super) const fn auth_cert(&self) -> &OwnedCert {
+    pub(crate) const fn auth_cert(&self) -> &OwnedCert {
         &self.auth_cert
     }
 
     /// The authentication certificate's DER, as the token carries it.
     #[must_use]
-    pub(crate) fn auth_cert_der(&self) -> &[u8] {
-        self.auth_cert.as_der()
+    #[cfg(test)]
+    pub(crate) fn auth_cert_der(&self) -> Vec<u8> {
+        self.auth_cert.to_der()
     }
 
     /// Borrow the authentication certificate's `CKA_ID` bytes.

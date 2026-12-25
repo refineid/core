@@ -31,7 +31,7 @@ const OID_BRAINPOOL_P256R1: Oid<'static> = known::BRAINPOOL_P256R1;
 /// borrowed bytes stored inside are guaranteed to be a valid
 /// SPKI DER blob; downstream code reads the algorithm without
 /// re-checking, and re-emits the DER bytes via
-/// [`SpkiDer::as_der`].
+/// [`SpkiDer::to_der`].
 ///
 /// `Copy` because the value is a borrow + a tiny algorithm
 /// summary; passing it by value is no more expensive than
@@ -40,7 +40,7 @@ const OID_BRAINPOOL_P256R1: Oid<'static> = known::BRAINPOOL_P256R1;
 pub struct SpkiDer<'a> {
     /// Validated SPKI DER bytes (SEQUENCE { `AlgorithmIdentifier`,
     /// BIT STRING }, including the outer SEQUENCE tag + length).
-    pub(super) der: &'a [u8],
+    source: SpkiSource<'a>,
     /// Parsed algorithm summary -- the result of
     /// [`parse_subject_public_key_info`], pinned at construction
     /// so callers don't pay the parse cost twice.
@@ -51,12 +51,32 @@ pub struct SpkiDer<'a> {
     subject_public_key: &'a [u8],
 }
 
+#[derive(Debug, Clone, Copy)]
+enum SpkiSource<'a> {
+    Input(&'a [u8]),
+    Fields(&'a ::spki::SubjectPublicKeyInfoOwned),
+}
+
 impl<'a> SpkiDer<'a> {
+    pub(super) fn from_fields(
+        info: &'a ::spki::SubjectPublicKeyInfoOwned,
+        algorithm: PublicKeyAlgorithm,
+    ) -> Self {
+        Self {
+            source: SpkiSource::Fields(info),
+            algorithm,
+            subject_public_key: info.subject_public_key.raw_bytes(),
+        }
+    }
+
     /// Validated DER bytes for wire re-emission (OCSP request,
     /// PEM body, ...).
     #[must_use]
-    pub const fn as_der(&self) -> &'a [u8] {
-        self.der
+    pub fn to_der(&self) -> std::borrow::Cow<'a, [u8]> {
+        match self.source {
+            SpkiSource::Input(der) => std::borrow::Cow::Borrowed(der),
+            SpkiSource::Fields(info) => std::borrow::Cow::Owned(super::owned::encode(info)),
+        }
     }
 
     /// Raw `subjectPublicKey` BIT STRING value (unused-bits octet stripped).
@@ -111,7 +131,7 @@ impl<'a> TryFrom<&'a [u8]> for SpkiDer<'a> {
             X509Error::UnexpectedStructure("malformed SubjectPublicKeyInfo"),
         )?;
         Ok(Self {
-            der,
+            source: SpkiSource::Input(der),
             algorithm,
             subject_public_key,
         })
@@ -121,7 +141,10 @@ impl<'a> TryFrom<&'a [u8]> for SpkiDer<'a> {
 /// Owned counterpart of [`SpkiDer<'_>`]: DER-encoded `SubjectPublicKeyInfo`
 /// validated once at construction through [`SpkiDer::try_from`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnedSpki(Vec<u8>);
+pub struct OwnedSpki {
+    info: ::spki::SubjectPublicKeyInfoOwned,
+    algorithm: PublicKeyAlgorithm,
+}
 
 impl OwnedSpki {
     /// Validate `der` as a `SubjectPublicKeyInfo` and take an owned copy.
@@ -130,27 +153,28 @@ impl OwnedSpki {
     /// [`X509Error`] when `der` does not decode as a `SubjectPublicKeyInfo`.
     pub fn new(der: &[u8]) -> Result<Self, X509Error> {
         let spki = SpkiDer::try_from(der)?;
-        Ok(Self(spki.as_der().to_vec()))
+        use ::spki::der::{Decode as _, Encode as _};
+        let info = ::spki::SubjectPublicKeyInfoOwned::from_der(der)
+            .map_err(|_| X509Error::UnexpectedStructure("SPKI schema"))?;
+        if info.to_der().as_deref().ok() != Some(der) {
+            return Err(X509Error::UnexpectedStructure("lossy SPKI encoding"));
+        }
+        Ok(Self {
+            info,
+            algorithm: spki.algorithm(),
+        })
     }
 
-    /// Re-parse the owned DER as a borrowed [`SpkiDer`].
-    ///
-    /// # Panics
-    /// Never -- [`Self::new`] validated these immutable bytes at construction.
+    /// Borrow the decoded key.
     #[must_use]
-    #[expect(
-        clippy::expect_used,
-        reason = "Invariant: `OwnedSpki::new` validated the same immutable DER buffer via `SpkiDer::try_from`."
-    )]
     pub fn view(&self) -> SpkiDer<'_> {
-        SpkiDer::try_from(self.0.as_slice())
-            .expect("OwnedSpki: new validated SPKI DER at construction")
+        SpkiDer::from_fields(&self.info, self.algorithm)
     }
 
-    /// Borrow the validated `SubjectPublicKeyInfo` DER bytes.
+    /// Reconstruct DER for wire consumers.
     #[must_use]
-    pub fn as_der(&self) -> &[u8] {
-        &self.0
+    pub fn to_der(&self) -> Vec<u8> {
+        super::owned::encode(&self.info)
     }
 }
 

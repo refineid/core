@@ -49,7 +49,8 @@ impl PhoneSignatureCertificate {
         })?;
         let view = cert.view();
         let non_repudiation = view
-            .extensions
+            .extensions_der()
+            .as_deref()
             .and_then(extract_key_usage)
             .is_some_and(|usage| usage.non_repudiation);
         if !non_repudiation {
@@ -179,7 +180,7 @@ pub fn sign_on_phone(
     for options in &documents {
         options
             .document
-            .check_signer_path(certificate.cert.as_der())?;
+            .check_signer_path(&certificate.cert.to_der())?;
     }
     let prepared = documents
         .into_iter()

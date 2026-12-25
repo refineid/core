@@ -1,17 +1,19 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! X.509 certificate views ([`Certificate`]) and owned container ([`OwnedCert`]).
+//! X.509 certificate views ([`Certificate`]) and owned container ([`super::OwnedCert`]).
 
 use super::DateTime;
 use super::algorithm::parse_signature_algorithm_identifier;
 use super::error::{SerialNumber, SignatureOctets, X509Error};
 use super::extensions::{extract_authority_key_identifier_key_id, extract_subject_key_identifier};
 use super::name::Name;
+use super::owned::{Source, encode};
 use super::spki::SpkiDer;
 use super::tbs::parse_tbs;
 use super::verify::{TbsSignature, VerifyError, verify_tbs_signature};
 use crate::oid::Oid;
+use std::borrow::Cow;
 
 /// X.509 v3 certificate, parsed for card-status purposes.
 ///
@@ -20,17 +22,14 @@ use crate::oid::Oid;
 /// over the same input buffer. Cheap to pass by value.
 #[derive(Debug, Clone, Copy)]
 pub struct Certificate<'a> {
-    /// Whole certificate DER as handed in.
-    pub raw_der: &'a [u8],
-    /// `tbsCertificate` SEQUENCE bytes including its outer tag +
-    /// length -- exactly the bytes covered by the signature.
-    pub tbs_der: &'a [u8],
+    /// Signed structure or a temporary view of the input during decoding.
+    pub(super) source: Source<'a>,
     /// `serialNumber` ([`SerialNumber`]).
     pub serial_der: SerialNumber<'a>,
     /// `issuer` Distinguished Name (the whole `Name` SEQUENCE,
     /// outer tag/length included). Typed [`Name`] so attribute
     /// lookups are methods and the DN bytes -- needed for an OCSP
-    /// `IssuerNameHash` -- come out via [`Name::as_der`].
+    /// `IssuerNameHash` -- come out via [`Name::to_der`].
     pub issuer: Name<'a>,
     /// `subject` Distinguished Name as a typed [`Name`] view.
     pub subject: Name<'a>,
@@ -45,13 +44,9 @@ pub struct Certificate<'a> {
     /// temporal validity per RFC 5280 §4.1.2.5.
     pub not_after: DateTime,
     /// `subjectPublicKeyInfo`, parse-validated at cert-parse
-    /// time. Access the DER bytes via [`SpkiDer::as_der`] and
+    /// time. Access the DER bytes via [`SpkiDer::to_der`] and
     /// the algorithm summary via [`SpkiDer::algorithm`].
     pub spki: SpkiDer<'a>,
-    /// `extensions` SEQUENCE value bytes (inside the `[3]` EXPLICIT
-    /// wrapper) -- a sequence of Extension SEQUENCEs, ready for
-    /// per-OID lookup. `None` for cert v1.
-    pub extensions: Option<&'a [u8]>,
     /// Signature algorithm OID body (the value of the `06 LL`
     /// TLV inside `signatureAlgorithm`). E.g.
     /// `1.2.840.113549.1.1.11` for sha256WithRSAEncryption.
@@ -139,7 +134,7 @@ impl<'a> Certificate<'a> {
     /// helpers (unsupported algorithm, RSA verify failure, etc.).
     pub fn verify_signed_by(&self, issuer: Certificate<'_>) -> Result<(), VerifyError> {
         verify_tbs_signature(TbsSignature {
-            tbs_der: self.tbs_der,
+            tbs_der: &self.tbs_der(),
             signature_alg_oid: self.signature_alg_oid,
             signature_bits: self.signature_bits,
             issuer_spki: issuer.spki,
@@ -152,7 +147,10 @@ impl<'a> Certificate<'a> {
     /// Returns `None` when the extension is absent, empty, or malformed.
     #[must_use]
     pub fn subject_key_identifier(&self) -> Option<&'a [u8]> {
-        self.extensions.and_then(extract_subject_key_identifier)
+        extract_subject_key_identifier(
+            self.source
+                .extension(crate::oid::known::SUBJECT_KEY_IDENTIFIER)?,
+        )
     }
 
     /// Return the `keyIdentifier` field (`[0] IMPLICIT OCTET STRING`)
@@ -163,70 +161,42 @@ impl<'a> Certificate<'a> {
     /// absent, empty, duplicated, or malformed.
     #[must_use]
     pub fn authority_key_identifier_key_id(&self) -> Option<&'a [u8]> {
-        self.extensions
-            .and_then(extract_authority_key_identifier_key_id)
-    }
-}
-
-/// Owning wrapper around a parsed X.509 certificate.
-///
-/// Holds the cert's DER bytes plus a re-parseable view. Public
-/// entry point under typing-discipline rule D: free
-/// `parse_certificate` returns `Certificate<'_>` (a borrowed
-/// view tied to the input) so the rule-D-clean form is to wrap
-/// the bytes in an [`OwnedCert`] and call [`OwnedCert::view`]
-/// when a borrowed view is needed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnedCert {
-    /// `der` field.
-    der: Vec<u8>,
-}
-
-impl OwnedCert {
-    /// Parse `der` as an X.509 certificate, allocating an owned
-    /// copy of the bytes so the wrapper is independent of the
-    /// input borrow.
-    ///
-    /// # Errors
-    /// [`X509Error`] from the cert parser.
-    pub fn from_der(der: &[u8]) -> Result<Self, X509Error> {
-        let bytes = der.as_ref().to_vec();
-        Certificate::from_der(&bytes)?;
-        Ok(Self { der: bytes })
+        extract_authority_key_identifier_key_id(
+            self.source
+                .extension(crate::oid::known::AUTHORITY_KEY_IDENTIFIER)?,
+        )
     }
 
-    /// Re-parse the owned DER and hand back the borrowed view.
-    ///
-    /// # Performance
-    /// Parses the DER on **every call** (O(n) in the DER length). For
-    /// repeated field access bind the view once (`let cert = owned.view();`)
-    /// and reuse it, rather than calling `view()` per field.
-    ///
-    /// # Panics
-    /// Never -- [`from_der`] validated at construction.
-    ///
-    /// [`from_der`]: Self::from_der.
-    // Invariant: OwnedCert::from_der ran the certificate parser
-    // over the same byte buffer; re-parse of identical bytes
-    // cannot fail.
+    /// Encode the certificate for a wire consumer.
     #[must_use]
-    pub fn view(&self) -> Certificate<'_> {
-        #[expect(
-            clippy::expect_used,
-            reason = "OwnedCert::from_der validated the exact DER bytes at construction"
-        )]
-        Certificate::from_der(&self.der).expect("invariant: from_der validated DER at construction")
+    pub fn to_der(&self) -> Cow<'a, [u8]> {
+        match self.source {
+            Source::Input { whole, .. } => Cow::Borrowed(whole),
+            Source::Fields(cert) => Cow::Owned(encode(cert)),
+        }
     }
 
-    /// Raw DER bytes the wrapper owns.
+    /// Exact signed bytes, including the outer sequence header.
     #[must_use]
-    pub fn as_der(&self) -> &[u8] {
-        &self.der
+    pub fn tbs_der(&self) -> Cow<'a, [u8]> {
+        match self.source {
+            Source::Input { tbs, .. } => Cow::Borrowed(tbs),
+            Source::Fields(cert) => Cow::Owned(encode(cert.tbs_certificate())),
+        }
     }
 
-    /// Consume the wrapper and return the owned DER bytes.
+    /// Sequence contents for extension-specific wire consumers.
     #[must_use]
-    pub fn into_der(self) -> Vec<u8> {
-        self.der
+    pub fn extensions_der(&self) -> Option<Cow<'a, [u8]>> {
+        match self.source {
+            Source::Input { extensions, .. } => extensions.map(Cow::Borrowed),
+            Source::Fields(cert) => Some(Cow::Owned(
+                cert.tbs_certificate()
+                    .extensions()?
+                    .iter()
+                    .flat_map(encode)
+                    .collect(),
+            )),
+        }
     }
 }

@@ -370,3 +370,32 @@ fn live_unactivated_document_is_discoverable_but_not_offered() {
             .is_none()
     );
 }
+
+#[test]
+#[ignore = "requires an activated FINEID organizational card with an issuing CA and root"]
+fn active_organization_path() {
+    use refineid_atr::fineid::FineidCardModel;
+    let mut reader = LocalDocumentReader::new(PcscBackend);
+    let registry = reader
+        .refresh_bundles(
+            |_| true,
+            |_, card| {
+                card.atr()
+                    .is_ok_and(|atr| FineidCardModel::from_exact_atr(&atr).is_some())
+            },
+        )
+        .expect("PC/SC inventory");
+    assert_eq!(registry.documents().len(), 1);
+    let document = registry.documents().first().expect("one document");
+    assert_eq!(document.sources().len(), 1);
+    let source = document.sources().first().expect("one insertion");
+    let bundle = registry
+        .eligible_bundle(source.insertion())
+        .expect("ready authentication");
+    let (_, intermediates) = bundle
+        .path()
+        .complete()
+        .expect("verified path to self-signed CA");
+    assert_eq!(intermediates.len(), 1);
+    assert_eq!(bundle.certificate(), document.authentication_certificate());
+}

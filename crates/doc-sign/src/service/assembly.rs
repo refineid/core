@@ -41,7 +41,7 @@ pub(crate) fn finish_document(
 ) -> Result<AssembledDocument, SignErrorKind> {
     let view = cert.view();
     let parameters = document_signer(&view, view.spki.algorithm(), slot, request.signing_time)?;
-    assemble_document(request, plan, &parameters, signature_bytes, cert.as_der())
+    assemble_document(request, plan, &parameters, signature_bytes, &cert.to_der())
 }
 
 /// Fetch the timestamps and evidence a document signature asked for,

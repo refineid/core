@@ -53,14 +53,14 @@ fn returned_token_signature_sid_ess_profile_and_time_are_verified() {
         .expect("fixture token verifies");
     assert_eq!(verified.token, token_der);
     assert_eq!(
-        verified.signer_certificate.as_der(),
+        verified.signer_certificate.to_der(),
         unhex(TIMESTAMP_CERTIFICATE_HEX)
     );
     assert_eq!(
         verified
             .embedded_certificates
             .iter()
-            .map(refineid_cms::x509::OwnedCert::as_der)
+            .map(refineid_cms::x509::OwnedCert::to_der)
             .collect::<Vec<_>>(),
         vec![unhex(TIMESTAMP_CERTIFICATE_HEX)],
         "duplicate signer DER is retained once"
@@ -87,7 +87,7 @@ fn embedded_signer_and_intermediate_certificates_are_retained_once() {
     .expect("token with an embedded intermediate verifies");
 
     let signer = unhex(TIMESTAMP_CERTIFICATE_HEX);
-    assert_eq!(verified.signer_certificate.as_der(), signer);
+    assert_eq!(verified.signer_certificate.to_der(), signer);
     assert_eq!(
         verified.embedded_certificates.len(),
         EXPECTED_EMBEDDED_CERT_COUNT
@@ -103,7 +103,7 @@ fn embedded_signer_and_intermediate_certificates_are_retained_once() {
         verified
             .embedded_certificates
             .iter()
-            .any(|certificate| certificate.as_der() == intermediate_der.as_slice()),
+            .any(|certificate| certificate.to_der() == intermediate_der.as_slice()),
         "intermediate certificate is retained"
     );
 }
@@ -434,7 +434,7 @@ fn tst_info_tsa_directory_name_is_exactly_bound_to_signer_subject() {
     let certificate_der = unhex(TIMESTAMP_CERTIFICATE_HEX);
     let certificate = crate::test_support::parse_certificate_for_test(&certificate_der);
     let digest = DigestAlgorithm::Sha256.digest(b"signature value");
-    let matching_name = tlv(TAG_GENERAL_NAME_DIR_NAME, certificate.subject.as_der());
+    let matching_name = tlv(TAG_GENERAL_NAME_DIR_NAME, &certificate.subject.to_der());
     let der = tst_info_with_tsa(&digest, DigestAlgorithm::Sha256, None, Some(&matching_name));
     let parsed = parse_tst_info(&der).expect("TSTInfo parses");
     assert!(

@@ -73,8 +73,9 @@ impl MaterialPool {
 
     /// Add one parsed certificate.
     pub fn add_certificate(&mut self, certificate: OwnedCert) {
-        if !self.held(certificate.as_der()) {
-            self.hold(certificate.as_der());
+        let der = certificate.to_der();
+        if !self.held(&der) {
+            self.hold(&der);
             self.certificates.push(certificate);
         }
     }
@@ -104,7 +105,7 @@ impl MaterialPool {
 /// and hashes every key for `byKey` — per response per step.
 pub(super) struct ResponderIndex<'a> {
     /// Pooled certificates by encoded subject name, in pool order.
-    by_name: HashMap<&'a [u8], Vec<Certificate<'a>>>,
+    by_name: HashMap<std::borrow::Cow<'a, [u8]>, Vec<Certificate<'a>>>,
     /// Pooled certificates by responder key hash, in pool order.
     by_key: HashMap<ResponderKeyHash, Vec<Certificate<'a>>>,
 }
@@ -112,11 +113,11 @@ pub(super) struct ResponderIndex<'a> {
 impl<'a> ResponderIndex<'a> {
     /// Every pool certificate under both its identities.
     pub(super) fn of_pool(pool: &'a MaterialPool) -> Self {
-        let mut by_name: HashMap<&'a [u8], Vec<Certificate<'a>>> = HashMap::new();
+        let mut by_name: HashMap<std::borrow::Cow<'a, [u8]>, Vec<Certificate<'a>>> = HashMap::new();
         let mut by_key: HashMap<ResponderKeyHash, Vec<Certificate<'a>>> = HashMap::new();
         for certificate in &pool.certificates {
             let view = certificate.view();
-            by_name.entry(view.subject.as_der()).or_default().push(view);
+            by_name.entry(view.subject.to_der()).or_default().push(view);
             by_key
                 .entry(ResponderKeyHash::from_subject_public_key(&view.spki))
                 .or_default()
@@ -129,7 +130,10 @@ impl<'a> ResponderIndex<'a> {
     /// matches a scan with [`ResponderId::matches_certificate`] finds.
     pub(super) fn matching(&self, id: ResponderId<'_>) -> &[Certificate<'a>] {
         match id {
-            ResponderId::ByName(name) => self.by_name.get(name.as_der()).map_or(&[], Vec::as_slice),
+            ResponderId::ByName(name) => self
+                .by_name
+                .get(name.to_der().as_ref())
+                .map_or(&[], Vec::as_slice),
             ResponderId::ByKey(hash) => self.by_key.get(&hash).map_or(&[], Vec::as_slice),
         }
     }

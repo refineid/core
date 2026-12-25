@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1350" viewBox="0 0 1600 1350" role="img" aria-labelledby="title description">
+<title id="title">RefineID Core · Card authentication</title>
+<desc id="description">One insertion can offer authentication only when ready. The Windows watcher and Firefox PKCS #11 independently read a leaf and build linked issuer paths. Path construction grants no trust.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#46617a"/></marker></defs>
+<rect width="1600" height="1350" fill="#f6f8fc"/>
+<g font-family="Segoe UI, Arial, sans-serif">
+<text x="55" y="50" font-size="18" font-weight="700" fill="#2458ae">REFINEID    /    CORE</text>
+<text x="1240" y="50" font-size="18" font-weight="700" fill="#2458ae">02    /    AUTHENTICATION</text>
+<text x="53" y="110" font-size="46" font-weight="700" fill="#152c44">What reaches the browser when a card changes?</text>
+<text x="55" y="154" font-size="24" font-weight="400" fill="#405875">One physical insertion supplies a leaf certificate. Readiness determines whether that insertion may offer it.</text>
+<rect x="40" y="195" width="1520" height="254" rx="14" fill="#e7eefb" stroke="none" stroke-width="1.5"/>
+<text x="62" y="228" font-size="17" font-weight="700" fill="#2458ae">01     WINDOWS WATCHER     /     ONE SNAPSHOT PER READER PASS</text>
+<g id="reader">
+<rect x="64" y="248" width="405" height="171" rx="14" fill="#fff" stroke="#cedbe8" stroke-width="1.5"/>
+<rect x="84" y="268" width="10" height="10" rx="2" fill="#2458ae" stroke="none" stroke-width="1.5"/>
+<text x="104" y="279" font-size="16" font-weight="700" fill="#2458ae">PCSC</text>
+<text x="84" y="317" font-size="26" font-weight="650" fill="#152c44">SmartCardAdapter</text>
+<text x="84" y="351" font-size="19" font-weight="400" fill="#405875">Tracks a CardInsertion per slot.</text>
+<text x="84" y="378" font-size="19" font-weight="400" fill="#405875">A removal retires that insertion.</text>
+<text x="84" y="405" font-size="19" font-weight="400" fill="#405875">A replacement gets a new one.</text>
+</g>
+<g id="reader-pass">
+<rect x="530" y="248" width="452" height="171" rx="14" fill="#fff" stroke="#cedbe8" stroke-width="1.5"/>
+<rect x="550" y="268" width="10" height="10" rx="2" fill="#2458ae" stroke="none" stroke-width="1.5"/>
+<text x="570" y="279" font-size="16" font-weight="700" fill="#2458ae">CARD-OPS</text>
+<text x="550" y="317" font-size="26" font-weight="650" fill="#152c44">LocalDocumentReader</text>
+<text x="550" y="351" font-size="19" font-weight="400" fill="#405875">Opens a read-only session.</text>
+<text x="550" y="378" font-size="19" font-weight="400" fill="#405875">Checks the registered reader and ATR.</text>
+<text x="550" y="405" font-size="19" font-weight="400" fill="#405875">Rechecks inventory after the read.</text>
+</g>
+<g id="registry">
+<rect x="1043" y="248" width="491" height="171" rx="14" fill="#fff" stroke="#cedbe8" stroke-width="1.5"/>
+<rect x="1063" y="268" width="10" height="10" rx="2" fill="#2458ae" stroke="none" stroke-width="1.5"/>
+<text x="1083" y="279" font-size="16" font-weight="700" fill="#2458ae">CARD-OPS</text>
+<text x="1063" y="317" font-size="26" font-weight="650" fill="#152c44">DocumentRegistry</text>
+<text x="1063" y="351" font-size="19" font-weight="400" fill="#405875">Groups equal leaves into IdentityDocument.</text>
+<text x="1063" y="378" font-size="19" font-weight="400" fill="#405875">Each LocalSource keeps its own insertion,</text>
+<text x="1063" y="405" font-size="19" font-weight="400" fill="#405875">readiness and optional CertBundle.</text>
+</g>
+<path d="M469 333H528" stroke="#46617a" stroke-width="2.5" stroke-linejoin="round" fill="none" marker-end="url(#arrow)" />
+<path d="M982 333H1041" stroke="#46617a" stroke-width="2.5" stroke-linejoin="round" fill="none" marker-end="url(#arrow)" />
+<rect x="40" y="472" width="1520" height="493" rx="14" fill="#e2f2ef" stroke="none" stroke-width="1.5"/>
+<text x="62" y="508" font-size="17" font-weight="700" fill="#006f62">02     SHARED CORE     /     EACH CLIENT READS ITS OWN SESSION</text>
+<path d="M845 419V547" stroke="#46617a" stroke-width="2.5" stroke-linejoin="round" fill="none" marker-end="url(#arrow)" />
+<g id="owned">
+<rect x="64" y="548" width="408" height="171" rx="14" fill="#fff" stroke="#cedbe8" stroke-width="1.5"/>
+<rect x="84" y="568" width="10" height="10" rx="2" fill="#674195" stroke="none" stroke-width="1.5"/>
+<text x="104" y="579" font-size="16" font-weight="700" fill="#674195">CMS   /   X.509</text>
+<text x="84" y="617" font-size="26" font-weight="650" fill="#152c44">OwnedCert</text>
+<text x="84" y="651" font-size="19" font-weight="400" fill="#405875">Owns decoded fields and key type.</text>
+<text x="84" y="678" font-size="19" font-weight="400" fill="#405875">Views borrow the fields directly.</text>
+<text x="84" y="705" font-size="19" font-weight="400" fill="#405875">DER is rebuilt for wire output.</text>
+</g>
+<g id="ready">
+<rect x="535" y="548" width="476" height="171" rx="14" fill="#fff" stroke="#cedbe8" stroke-width="1.5"/>
+<rect x="555" y="568" width="10" height="10" rx="2" fill="#006f62" stroke="none" stroke-width="1.5"/>
+<text x="575" y="579" font-size="16" font-weight="700" fill="#006f62">CARD-OPS   /   PIN1 STATE</text>
+<text x="555" y="617" font-size="26" font-weight="650" fill="#152c44">LocalAuthentication</text>
+<text x="555" y="651" font-size="19" font-weight="400" fill="#405875">Reads the authentication certificate.</text>
+<text x="555" y="678" font-size="19" font-weight="400" fill="#405875">Only Ready can produce an offer.</text>
+<text x="555" y="705" font-size="19" font-weight="400" fill="#405875">No PIN is submitted during discovery.</text>
+</g>
+<g id="hidden">
+<rect x="1074" y="548" width="460" height="171" rx="14" fill="#fff" stroke="#cedbe8" stroke-width="1.5"/>
+<rect x="1094" y="568" width="10" height="10" rx="2" fill="#934108" stroke="none" stroke-width="1.5"/>
+<text x="1114" y="579" font-size="16" font-weight="700" fill="#934108">AWAITING ACTIVATION OR UNAVAILABLE</text>
+<text x="1094" y="617" font-size="26" font-weight="650" fill="#152c44">No authentication offer</text>
+<text x="1094" y="651" font-size="19" font-weight="400" fill="#405875">The card can still be identified.</text>
+<text x="1094" y="678" font-size="19" font-weight="400" fill="#405875">No issuer discovery or certificate</text>
+<text x="1094" y="705" font-size="19" font-weight="400" fill="#405875">publication through this insertion.</text>
+</g>
+<path d="M472 631H533" stroke="#46617a" stroke-width="2.5" stroke-linejoin="round" fill="none" marker-end="url(#arrow)" />
+<path d="M1011 631H1072" stroke="#46617a" stroke-width="2.5" stroke-linejoin="round" fill="none" marker-end="url(#arrow)" />
+<path d="M773 719V760" stroke="#46617a" stroke-width="2.5" stroke-linejoin="round" fill="none" marker-end="url(#arrow)" />
+<g id="directory">
+<rect x="64" y="762" width="408" height="177" rx="14" fill="#fff" stroke="#cedbe8" stroke-width="1.5"/>
+<rect x="84" y="782" width="10" height="10" rx="2" fill="#006f62" stroke="none" stroke-width="1.5"/>
+<text x="104" y="793" font-size="16" font-weight="700" fill="#006f62">PKCS15   /   PUBLIC FILES</text>
+<text x="84" y="831" font-size="26" font-weight="650" fill="#152c44">ODF → CA directories</text>
+<text x="84" y="865" font-size="19" font-weight="400" fill="#405875">Read advertised X.509 paths.</text>
+<text x="84" y="892" font-size="19" font-weight="400" fill="#405875">Example issuer file    3F00 / 4333</text>
+<text x="84" y="919" font-size="19" font-weight="400" fill="#405875">Legacy slots remain a fallback.</text>
+</g>
+<g id="bundle">
+<rect x="535" y="762" width="476" height="177" rx="14" fill="#fff" stroke="#cedbe8" stroke-width="1.5"/>
+<rect x="555" y="782" width="10" height="10" rx="2" fill="#006f62" stroke="none" stroke-width="1.5"/>
+<text x="575" y="793" font-size="16" font-weight="700" fill="#006f62">CARD-OPS   /   READY ONLY</text>
+<text x="555" y="831" font-size="26" font-weight="650" fill="#152c44">AuthenticationCertificate</text>
+<text x="555" y="865" font-size="19" font-weight="400" fill="#405875">Resolves the issuer in this session.</text>
+<text x="555" y="892" font-size="19" font-weight="400" fill="#405875">CertBundle pairs the leaf with its</text>
+<text x="555" y="919" font-size="19" font-weight="400" fill="#405875">IssuerPath, nearest issuer first.</text>
+</g>
+<g id="issuer">
+<rect x="1074" y="762" width="460" height="177" rx="14" fill="#fff" stroke="#cedbe8" stroke-width="1.5"/>
+<rect x="1094" y="782" width="10" height="10" rx="2" fill="#006f62" stroke="none" stroke-width="1.5"/>
+<text x="1114" y="793" font-size="16" font-weight="700" fill="#006f62">CARD-OPS   /   PATH SELECTION</text>
+<text x="1094" y="831" font-size="26" font-weight="650" fill="#152c44">IssuerPath</text>
+<text x="1094" y="865" font-size="19" font-weight="400" fill="#405875">Checks names, CA constraints, key</text>
+<text x="1094" y="892" font-size="19" font-weight="400" fill="#405875">identifiers and signatures. A complete</text>
+<text x="1094" y="919" font-size="19" font-weight="400" fill="#405875">path ends at a self-signed CA.</text>
+</g>
+<path d="M472 846H533" stroke="#46617a" stroke-width="2.5" stroke-linejoin="round" fill="none" marker-end="url(#arrow)" />
+<path d="M1011 846H1072" stroke="#46617a" stroke-width="2.5" stroke-linejoin="round" fill="none" marker-end="url(#arrow)" />
+<path d="M773 939V985H410V1025" stroke="#46617a" stroke-width="2.5" stroke-linejoin="round" fill="none" marker-end="url(#arrow)" />
+<path d="M773 985H1185V1025" stroke="#46617a" stroke-width="2.5" stroke-linejoin="round" fill="none" marker-end="url(#arrow)" />
+<g id="windows">
+<rect x="64" y="1027" width="694" height="187" rx="14" fill="#fff" stroke="#cedbe8" stroke-width="1.5"/>
+<rect x="84" y="1047" width="10" height="10" rx="2" fill="#2458ae" stroke="none" stroke-width="1.5"/>
+<text x="104" y="1058" font-size="16" font-weight="700" fill="#2458ae">WINDOWS   /   EDGE</text>
+<text x="84" y="1096" font-size="26" font-weight="650" fill="#152c44">Minidriver + certificate watcher</text>
+<text x="84" y="1130" font-size="19" font-weight="400" fill="#405875">The minidriver exposes the ready leaf for Windows propagation.</text>
+<text x="84" y="1157" font-size="19" font-weight="400" fill="#405875">The watcher uses a stable snapshot to present intermediates</text>
+<text x="84" y="1184" font-size="19" font-weight="400" fill="#405875">in CurrentUser\CA. It removes its own entries on departure.</text>
+</g>
+<g id="firefox">
+<rect x="830" y="1027" width="704" height="187" rx="14" fill="#fff" stroke="#cedbe8" stroke-width="1.5"/>
+<rect x="850" y="1047" width="10" height="10" rx="2" fill="#674195" stroke="none" stroke-width="1.5"/>
+<text x="870" y="1058" font-size="16" font-weight="700" fill="#674195">PKCS#11   /   FIREFOX</text>
+<text x="850" y="1096" font-size="26" font-weight="650" fill="#152c44">TokenObjects</text>
+<text x="850" y="1130" font-size="19" font-weight="400" fill="#405875">Reads the offer directly from Core in its own card session.</text>
+<text x="850" y="1157" font-size="19" font-weight="400" fill="#405875">On-card issuers are chain material. Only an independently</text>
+<text x="850" y="1184" font-size="19" font-weight="400" fill="#405875">verified EU list match can confer NSS delegator trust.</text>
+</g>
+<rect x="64" y="1244" width="1470" height="78" rx="14" fill="#152c44" stroke="none" stroke-width="1.5"/>
+<text x="87" y="1292" font-size="23" font-weight="700" fill="#fff">Trust stays separate</text>
+<text x="374" y="1292" font-size="22" font-weight="400" fill="#edf5ff">A linked chain helps certificate selection. The relying service still decides whether to accept it.</text>
+</g></svg>

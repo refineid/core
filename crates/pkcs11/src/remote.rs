@@ -120,8 +120,8 @@ impl SessionCertificate {
 
     /// The certificate's DER.
     #[must_use]
-    pub fn as_der(&self) -> &[u8] {
-        self.0.as_der()
+    pub fn to_der(&self) -> Vec<u8> {
+        self.0.to_der()
     }
 }
 

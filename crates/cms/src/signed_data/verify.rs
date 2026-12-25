@@ -126,7 +126,7 @@ impl SignerInfo<'_> {
         match (self.signature_scheme, signer_spki.algorithm()) {
             (SignatureScheme::RsaPkcs1, PublicKeyAlgorithm::Rsa { .. }) => {
                 let key =
-                    extract_rsa_public_key(signer_spki.as_der()).ok_or(CmsError::BadSignerKey)?;
+                    extract_rsa_public_key(&signer_spki.to_der()).ok_or(CmsError::BadSignerKey)?;
                 // RFC 8017 sec.8.2.2 step 1: the signature is exactly
                 // the modulus length.
                 if self.signature.len() != key.modulus.byte_len() {
@@ -143,8 +143,8 @@ impl SignerInfo<'_> {
                 SignatureScheme::Ecdsa,
                 PublicKeyAlgorithm::Ec(EcCurve::Secp256r1 | EcCurve::Secp384r1),
             ) => {
-                let (curve, pubkey) =
-                    ecdsa::extract_ec_pubkey(signer_spki.as_der()).ok_or(CmsError::BadSignerKey)?;
+                let (curve, pubkey) = ecdsa::extract_ec_pubkey(&signer_spki.to_der())
+                    .ok_or(CmsError::BadSignerKey)?;
                 let digest = self.digest_algorithm.sha2_digest(payload);
                 let sig = Signature::<EcdsaDer>::new(self.signature.to_vec());
                 ecdsa::verify_prehashed(curve, &pubkey, &sig, EcdsaDigest::from(digest)).map_err(

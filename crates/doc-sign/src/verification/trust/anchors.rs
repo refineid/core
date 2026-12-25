@@ -147,7 +147,7 @@ impl TrustAnchor {
         self.role == role
             && self.granted.iter().any(|period| period.covers(at))
             && anchor.subject == certificate.subject
-            && anchor.spki.as_der() == certificate.spki.as_der()
+            && anchor.spki.to_der() == certificate.spki.to_der()
     }
 }
 

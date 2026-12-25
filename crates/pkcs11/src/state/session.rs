@@ -26,8 +26,8 @@ pub struct SlotRecord {
     /// Whether a validated FINEID card was present at the last
     /// slot-table refresh.
     pub(super) card_present: bool,
-    /// The reader's own vendor / IFD-version attributes, read once
-    /// when the slot is first seen (direct-mode, card-less).
+    /// The reader's own vendor / IFD-version attributes, read on the
+    /// same shared session that admitted the token.
     /// Reported in `CK_SLOT_INFO`: the slot describes the physical
     /// reader, not this module.
     pub(super) reader_identity: ReaderIdentity,

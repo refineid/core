@@ -38,7 +38,7 @@ fn a_self_made_timestamp_is_unproven_and_the_signature_is_judged_at_now() {
     assert_eq!(kinds(signature.timestamps()), [Kind::Claimed(day(STAMPED))]);
     let [stamp] = exactly(signature.timestamps(), "one timestamp");
     let authority = stamp.authority().expect("a verified token");
-    assert_eq!(authority.signer().as_der(), world.rogue_tsa.as_slice());
+    assert_eq!(authority.signer().to_der(), world.rogue_tsa.as_slice());
     assert!(
         authority.chain().certificates().is_empty(),
         "the self-made root is not in the evidence"

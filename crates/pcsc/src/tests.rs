@@ -286,3 +286,85 @@ fn get_response_chain_stops_at_iteration_ceiling() {
         .expect_err("endless 61xx chain hits iteration ceiling");
     assert!(matches!(err, PcscError::Transport(_)));
 }
+
+#[test]
+fn t1_collects_the_final_rsa_fragment_without_replaying_the_original_command() {
+    // Organizational RSA-3072 cards return 256 signature bytes then 61 80.
+    const FIRST: usize = 256;
+    const REST: u8 = 128;
+    let command = refineid_apdu::CommandApdu::case_1(CommandHeader {
+        class: ApduClass::Plain,
+        instruction: TEST_CREDENTIAL_INS,
+        p1: 0,
+        p2: 0,
+    });
+    let mut first = vec![CHAIN_BYTE_0; FIRST];
+    first.extend([super::SW1_BYTES_AVAILABLE, REST]);
+    let mut last = vec![CHAIN_BYTE_1; usize::from(REST)];
+    last.extend([SW_SUCCESS_HI, SW_SUCCESS_LO]);
+    let mut card = ScriptedCard::new(vec![Step::Reply(first), Step::Reply(last)]);
+    let reply = expect_response(
+        exchange_plain(&mut card, Protocol::T1, &command)
+            .expect("T=1 completes a fragmented response"),
+    );
+    assert!(reply.is_ok());
+    assert_eq!(reply.body.len(), FIRST + usize::from(REST));
+    assert_eq!(card.sent.len(), TWO_APDU_EXCHANGES);
+    assert_eq!(card.sent[0], command.as_bytes());
+    assert_eq!(
+        card.sent[1],
+        GetResponse {
+            class: ApduClass::Plain,
+            le: REST
+        }
+        .into_apdu()
+        .as_bytes()
+    );
+}
+
+#[test]
+fn credential_continuation_never_replays_even_after_a_failure() {
+    for protocol in [Protocol::T0, Protocol::T1] {
+        let run = |last: Step| {
+            let mut card = ScriptedCard::new(vec![
+                Step::Reply(vec![
+                    CHAIN_BYTE_0,
+                    super::SW1_BYTES_AVAILABLE,
+                    CHAIN_REMAINING_BYTES,
+                ]),
+                last,
+            ]);
+            let result = exchange_credential(&mut card, protocol, scripted_credential());
+            assert_eq!(card.sent.len(), TWO_APDU_EXCHANGES);
+            assert_eq!(
+                card.sent[1],
+                GetResponse {
+                    class: ApduClass::Plain,
+                    le: CHAIN_REMAINING_BYTES
+                }
+                .into_apdu()
+                .as_bytes()
+            );
+            result
+        };
+        assert!(run(Step::Reply(success_bytes())).is_err());
+        assert!(run(Step::Error(PcscError::Transport("disconnected".into()))).is_err());
+        assert!(matches!(
+            run(Step::Reply(vec![])),
+            Ok(TransportOutcome::ProtocolDesync)
+        ));
+        let wrong = run(Step::Reply(vec![SW1_WRONG_LE, CORRECTED_LE])).expect("terminal status");
+        assert_eq!(expect_response(wrong).sw1, SW1_WRONG_LE);
+        let ok = run(Step::Reply(vec![
+            CHAIN_BYTE_1,
+            CHAIN_BYTE_2,
+            SW_SUCCESS_HI,
+            SW_SUCCESS_LO,
+        ]))
+        .expect("continuation");
+        assert_eq!(
+            expect_response(ok).body,
+            [CHAIN_BYTE_0, CHAIN_BYTE_1, CHAIN_BYTE_2]
+        );
+    }
+}

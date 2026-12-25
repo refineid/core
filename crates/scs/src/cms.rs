@@ -130,7 +130,7 @@ pub fn prepare(
                 .is_ok_and(|serial| !serial.as_bytes().is_empty() && serial.as_bytes() != [0])
         })
         .ok_or_else(|| TransactionError::bad_request("leaf certificate is not DER X.509"))?;
-    let issuer_name = leaf_certificate.issuer.as_der().to_vec();
+    let issuer_name = leaf_certificate.issuer.to_der().to_vec();
     let serial_number = leaf_certificate.serial_der.as_bytes().to_vec();
     let digest_oid = match hash {
         HashAlg::Sha1 => known::SHA1.as_bytes(),

@@ -179,20 +179,17 @@ impl super::SlotProber for CountingProber {
         self.observation
     }
 
-    fn reader_identity(&self, _reader: &refineid_pcsc::ReaderId) -> ReaderIdentity {
-        ReaderIdentity::default()
-    }
-
     fn build_objects(
         &self,
         _reader: &refineid_pcsc::ReaderInfo,
         _profile: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
-    ) -> Result<crate::token::TokenObjects, super::CkRv> {
+    ) -> Result<(crate::token::TokenObjects, ReaderIdentity), super::CkRv> {
         let der = self
             .certificate
             .clone()
             .ok_or(crate::ck::CKR_DEVICE_ERROR)?;
         crate::token::TokenObjects::from_cert_der(der, crate::token::KeyGate::Login)
+            .map(|objects| (objects, ReaderIdentity::default()))
     }
 }
 
@@ -212,15 +209,11 @@ impl super::SlotProber for EmptyProber {
         FineidCardObservation::Absent
     }
 
-    fn reader_identity(&self, _reader: &refineid_pcsc::ReaderId) -> ReaderIdentity {
-        ReaderIdentity::default()
-    }
-
     fn build_objects(
         &self,
         _reader: &refineid_pcsc::ReaderInfo,
         _profile: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
-    ) -> Result<crate::token::TokenObjects, super::CkRv> {
+    ) -> Result<(crate::token::TokenObjects, ReaderIdentity), super::CkRv> {
         Err(crate::ck::CKR_DEVICE_ERROR)
     }
 }
@@ -243,15 +236,11 @@ impl super::SlotProber for ScriptedProber {
         self.observation
     }
 
-    fn reader_identity(&self, _reader: &refineid_pcsc::ReaderId) -> ReaderIdentity {
-        ReaderIdentity::default()
-    }
-
     fn build_objects(
         &self,
         _reader: &refineid_pcsc::ReaderInfo,
         _profile: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
-    ) -> Result<crate::token::TokenObjects, super::CkRv> {
+    ) -> Result<(crate::token::TokenObjects, ReaderIdentity), super::CkRv> {
         // A scripted prober cannot mint real TokenObjects (they
         // parse a certificate); the tests below only exercise
         // REFUSAL paths, so `objects_ok` must stay false.

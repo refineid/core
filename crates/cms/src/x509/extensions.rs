@@ -16,10 +16,6 @@ const TAG_AKI_KEY_IDENTIFIER: u16 = 0x80;
 pub(super) const OID_KEY_USAGE: Oid<'static> = known::KEY_USAGE;
 /// `OID_BASIC_CONSTRAINTS` constant.
 const OID_BASIC_CONSTRAINTS: Oid<'static> = known::BASIC_CONSTRAINTS;
-/// `OID_SUBJECT_KEY_IDENTIFIER` constant.
-const OID_SUBJECT_KEY_IDENTIFIER: Oid<'static> = known::SUBJECT_KEY_IDENTIFIER;
-/// `OID_AUTHORITY_KEY_IDENTIFIER` constant.
-const OID_AUTHORITY_KEY_IDENTIFIER: Oid<'static> = known::AUTHORITY_KEY_IDENTIFIER;
 
 /// DER-encoded `BOOLEAN FALSE` content octet (X.690 sec.11.1).
 pub(super) const DER_BOOLEAN_FALSE: u8 = 0x00;
@@ -135,8 +131,7 @@ pub(crate) fn find_extension_with_meta<'a>(
 }
 
 /// Decode `SubjectKeyIdentifier ::= OCTET STRING` (RFC 5280 §4.2.1.2).
-pub(super) fn extract_subject_key_identifier(extensions: &[u8]) -> Option<&[u8]> {
-    let extn_value = find_extension(extensions, OID_SUBJECT_KEY_IDENTIFIER)?;
+pub(super) fn extract_subject_key_identifier(extn_value: &[u8]) -> Option<&[u8]> {
     let octet = BerTlv::<OctetString>::parse(extn_value).ok()?;
     if octet.size() != extn_value.len() || octet.value().is_empty() {
         return None;
@@ -146,8 +141,7 @@ pub(super) fn extract_subject_key_identifier(extensions: &[u8]) -> Option<&[u8]>
 
 /// Decode `AuthorityKeyIdentifier.keyIdentifier` (`[0] IMPLICIT
 /// OCTET STRING`, RFC 5280 §4.2.1.1).
-pub(super) fn extract_authority_key_identifier_key_id(extensions: &[u8]) -> Option<&[u8]> {
-    let extn_value = find_extension(extensions, OID_AUTHORITY_KEY_IDENTIFIER)?;
+pub(super) fn extract_authority_key_identifier_key_id(extn_value: &[u8]) -> Option<&[u8]> {
     let seq = BerTlv::<Sequence>::parse(extn_value).ok()?;
     if seq.size() != extn_value.len() {
         return None;

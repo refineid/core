@@ -148,43 +148,38 @@ pub struct ReaderIdentity {
     pub ifd_version: Option<IfdVersion>,
 }
 
-/// Read the reader's own identity attributes via `SCardGetAttrib`
-/// on a direct-mode (card-less) connection.
-#[must_use]
-pub fn read_reader_identity(reader: &ReaderId) -> ReaderIdentity {
-    let Ok(ctx) = establish_context() else {
-        return ReaderIdentity::default();
-    };
-    let Ok(cstr) = CString::new(reader.as_str()) else {
-        return ReaderIdentity::default();
-    };
-    let Ok(card) = ctx.connect(&cstr, ShareMode::Direct, Protocols::UNDEFINED) else {
-        return ReaderIdentity::default();
-    };
-    let mut vendor_buf = [0_u8; VENDOR_NAME_BUFFER_BYTES];
-    let vendor_name = card
-        .get_attribute(pcsc::Attribute::VendorName, &mut vendor_buf)
-        .ok()
-        .map(|bytes| {
-            String::from_utf8_lossy(bytes)
-                .trim_matches(|c: char| c == '\0' || c.is_whitespace())
-                .to_owned()
-        })
-        .filter(|name| !name.is_empty());
-    let mut version_buf = [0_u8; IFD_VERSION_BUFFER_BYTES];
-    let ifd_version = card
-        .get_attribute(pcsc::Attribute::VendorIfdVersion, &mut version_buf)
-        .ok()
-        .and_then(|bytes| match bytes {
-            [_build_lo, _build_hi, minor, major, ..] => Some(IfdVersion {
-                major: *major,
-                minor: *minor,
-            }),
-            _short => None,
-        });
-    ReaderIdentity {
-        vendor_name,
-        ifd_version,
+impl PcscCard {
+    /// Read attributes from the existing shared session. A second,
+    /// direct-mode handle can make Windows report UNAVAILABLE and
+    /// advance the event counter even though the same card remains.
+    #[must_use]
+    pub fn reader_identity(&self) -> ReaderIdentity {
+        let card = &self.card;
+        let mut vendor_buf = [0_u8; VENDOR_NAME_BUFFER_BYTES];
+        let vendor_name = card
+            .get_attribute(pcsc::Attribute::VendorName, &mut vendor_buf)
+            .ok()
+            .map(|bytes| {
+                String::from_utf8_lossy(bytes)
+                    .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+                    .to_owned()
+            })
+            .filter(|name| !name.is_empty());
+        let mut version_buf = [0_u8; IFD_VERSION_BUFFER_BYTES];
+        let ifd_version = card
+            .get_attribute(pcsc::Attribute::VendorIfdVersion, &mut version_buf)
+            .ok()
+            .and_then(|bytes| match bytes {
+                [_build_lo, _build_hi, minor, major, ..] => Some(IfdVersion {
+                    major: *major,
+                    minor: *minor,
+                }),
+                _short => None,
+            });
+        ReaderIdentity {
+            vendor_name,
+            ifd_version,
+        }
     }
 }
 

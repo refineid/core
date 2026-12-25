@@ -30,7 +30,7 @@ fn a_synthetic_list_of_the_lists_reads_with_its_national_list() {
     assert_eq!(lotl.operator(), LOTL_OPERATOR);
     assert_eq!(lotl.issued_at(), day(ISSUED));
     assert_eq!(lotl.next_update(), Some(day(NEXT_UPDATE)));
-    assert_eq!(lotl.signer().as_der(), world.lotl.as_slice());
+    assert_eq!(lotl.signer().to_der(), world.lotl.as_slice());
     assert_eq!(lotl.pointers().len(), LOTL_POINTER_COUNT);
     assert_eq!(
         lotl.pointers()
@@ -56,7 +56,7 @@ fn a_synthetic_list_of_the_lists_reads_with_its_national_list() {
     assert_eq!(ca.current().since(), day(GRANTED));
     assert_eq!(ca.history().len(), 1);
     assert_eq!(ca.history()[0].status(), ServiceStatus::UnderSupervision);
-    assert_eq!(ca.certificates()[0].as_der(), world.ca.as_slice());
+    assert_eq!(ca.certificates()[0].to_der(), world.ca.as_slice());
     assert_eq!(
         *list.services()[OTHER_SERVICE_INDEX].service_type(),
         ServiceType::Other(OTHER_TYPE.to_owned())

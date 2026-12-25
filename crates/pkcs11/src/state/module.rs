@@ -13,7 +13,7 @@ use crate::ck::{
 use crate::pin_cache::PinSafetyCache;
 use crate::remote::RemoteReading;
 use crate::slot_kind::SlotKind;
-use crate::token::{TokenObjects, build_token_objects};
+use crate::token::TokenObjects;
 
 #[cfg(test)]
 use crate::token::remote_token_objects;
@@ -243,32 +243,25 @@ impl ModuleState {
         }
     }
 
-    /// Return the cached token objects for `slot_id`, building and
-    /// caching them from the card on first need.
-    ///
-    /// A remote slot's objects come from its offer alone, so an
-    /// uncached remote slot has no token.
+    /// Only a completed slot refresh can admit token objects. A cache miss
+    /// cannot authorize fresh reads against a possibly different insertion.
     ///
     /// # Errors
-    /// [`CKR_TOKEN_NOT_PRESENT`] for a remote slot with no cached
-    /// objects; [`CKR_DEVICE_ERROR`] if the slot is unknown or the
-    /// card read / parse fails.
-    pub(crate) fn ensure_token(&mut self, slot_id: CkSlotId) -> Result<TokenObjects, CkRv> {
-        let Some(slot) = self.slots.iter().find(|s| s.id == slot_id) else {
-            return Err(CKR_DEVICE_ERROR);
-        };
+    /// Returns `CKR_DEVICE_ERROR` for an unknown slot and
+    /// `CKR_TOKEN_NOT_PRESENT` for a missing or unadmitted token.
+    pub(crate) fn ensure_token(&self, slot_id: CkSlotId) -> Result<TokenObjects, CkRv> {
+        let slot = self
+            .slots
+            .iter()
+            .find(|s| s.id == slot_id)
+            .ok_or(CKR_DEVICE_ERROR)?;
         if !slot.card_present {
             return Err(CKR_TOKEN_NOT_PRESENT);
         }
-        if let Some(cached) = self.token_cache.get(&slot_id) {
-            return Ok(cached.clone());
-        }
-        if slot.kind.is_remote() {
-            return Err(CKR_TOKEN_NOT_PRESENT);
-        }
-        let reader = slot.kind.local_reader().ok_or(CKR_DEVICE_ERROR)?.clone();
-        let objects = build_token_objects(&reader, &mut None)?;
-        Ok(self.cache_token(slot_id, objects))
+        self.token_cache
+            .get(&slot_id)
+            .cloned()
+            .ok_or(CKR_TOKEN_NOT_PRESENT)
     }
 
     /// The number of open sessions (used by tests / diagnostics).
