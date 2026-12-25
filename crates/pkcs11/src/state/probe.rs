@@ -4,6 +4,7 @@
 //! Hardware slot probing and FINEID card presence detection.
 
 use refineid_apdu::{CardTransport, TransportErrorExt as _, TransportErrorKind, TransportOutcome};
+use refineid_card_ops::document::{AuthenticationProfile, AuthenticationReadiness};
 use refineid_pcsc::{
     PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId, ReaderIdentity, ReaderInfo,
     read_reader_identity,
@@ -25,6 +26,7 @@ pub(super) enum FineidCardObservation {
     Present,
     Absent,
     TemporarilyUnavailable,
+    Ineligible,
 }
 
 impl FineidCardObservation {
@@ -43,10 +45,19 @@ impl FineidCardObservation {
     }
 }
 
-fn probe_fineid_card(reader: &ReaderId) -> FineidCardObservation {
+fn probe_fineid_card(
+    reader: &ReaderId,
+    profile: Option<AuthenticationProfile>,
+) -> FineidCardObservation {
     let backend = PcscBackend;
     match backend.open_session(reader, ReaderAccessCap::Read) {
-        Ok(mut card) => probe_card_transport(&mut card),
+        Ok(mut card) => match profile {
+            None => probe_card_transport(&mut card),
+            Some(check) => match check.recheck(&mut card) {
+                Some(AuthenticationReadiness::Ready) => FineidCardObservation::Present,
+                _ => FineidCardObservation::Ineligible,
+            },
+        },
         Err(error) => FineidCardObservation::from_transport_error(error.kind()),
     }
 }
@@ -117,12 +128,19 @@ pub(super) fn probe_card_transport<T: CardTransport>(card: &mut T) -> FineidCard
 pub(super) trait SlotProber {
     /// Enumerate readers with their raw card-present flags.
     fn enumerate(&self) -> Result<Vec<ReaderInfo>, CkRv>;
-    /// Cheap FINEID probe: does the inserted card answer the
-    /// PKCS#15 AID SELECT?
-    fn probe(&self, reader: &ReaderId) -> FineidCardObservation;
+    /// Discover a new application or recheck an existing insertion's readiness.
+    fn probe(
+        &self,
+        reader: &ReaderId,
+        profile: Option<AuthenticationProfile>,
+    ) -> FineidCardObservation;
     /// Strong FINEID proof: read and parse the token objects
     /// (EF.TokenInfo + authentication certificate).
-    fn build_objects(&self, reader: &ReaderInfo) -> Result<TokenObjects, CkRv>;
+    fn build_objects(
+        &self,
+        reader: &ReaderInfo,
+        profile: &mut Option<AuthenticationProfile>,
+    ) -> Result<TokenObjects, CkRv>;
     /// The reader's own driver-reported identity attributes.
     fn reader_identity(&self, reader: &ReaderId) -> ReaderIdentity;
 }
@@ -137,12 +155,20 @@ impl SlotProber for PcscProber {
             .map_err(|_enum_err| CKR_DEVICE_ERROR)
     }
 
-    fn probe(&self, reader: &ReaderId) -> FineidCardObservation {
-        probe_fineid_card(reader)
+    fn probe(
+        &self,
+        reader: &ReaderId,
+        profile: Option<AuthenticationProfile>,
+    ) -> FineidCardObservation {
+        probe_fineid_card(reader, profile)
     }
 
-    fn build_objects(&self, reader: &ReaderInfo) -> Result<TokenObjects, CkRv> {
-        let objects = build_token_objects(&reader.id)?;
+    fn build_objects(
+        &self,
+        reader: &ReaderInfo,
+        profile: &mut Option<AuthenticationProfile>,
+    ) -> Result<TokenObjects, CkRv> {
+        let objects = build_token_objects(&reader.id, profile)?;
         // The channel may close after a read while the slot changes. Never
         // attach a delayed result to the next insertion.
         let after = PcscBackend

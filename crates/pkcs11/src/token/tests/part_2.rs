@@ -269,16 +269,27 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
         changed: false,
     };
     let mut loaded = false;
-    let refused = super::super::build_token_objects_from_card(&mut card, || {
-        loaded = true;
-        Vec::new()
-    });
+    let mut profile = None;
+    let refused = super::super::build_token_objects_from_card(
+        &mut card,
+        || {
+            loaded = true;
+            Vec::new()
+        },
+        &mut profile,
+    );
+    let profile = profile.expect("setup profile retained");
+    assert_eq!(
+        profile.recheck(&mut card),
+        Some(refineid_card_ops::document::AuthenticationReadiness::AwaitingActivation)
+    );
     assert!(matches!(refused, Err(crate::ck::CKR_DEVICE_ERROR)));
     assert!(!loaded);
     assert_eq!(card.ca_slot_reads, 0);
     card.changed = true;
-    let objects = super::super::build_token_objects_from_card(&mut card, || vec![old_ca])
-        .expect("token discovery succeeds");
+    let objects =
+        super::super::build_token_objects_from_card(&mut card, || vec![old_ca], &mut None)
+            .expect("token discovery succeeds");
 
     const ON_CARD_CA_COUNT: usize = 2;
 
@@ -339,9 +350,12 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
         ca_slot_reads: 0,
         changed: true,
     };
-    let eu_objects =
-        super::super::build_token_objects_from_card(&mut eu_card, || vec![new_ca.clone()])
-            .expect("EU-TL-backed token discovery succeeds");
+    let eu_objects = super::super::build_token_objects_from_card(
+        &mut eu_card,
+        || vec![new_ca.clone()],
+        &mut None,
+    )
+    .expect("EU-TL-backed token discovery succeeds");
     assert_eq!(
         eu_objects.attribute(ObjectKind::Trust(0), crate::ck::CKA_NSS_TRUST_CLIENT_AUTH),
         Some(super::super::ulong_attr(

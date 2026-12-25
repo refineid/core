@@ -306,7 +306,17 @@ fn readiness_belongs_to_one_insertion_even_for_the_same_certificate() {
             .eligible_authentication(sources[1].insertion())
             .is_some()
     );
-    reader.invalidate_readiness(&setup);
+    let registry = reader
+        .refresh_observations(|_, _| None, |_, _, _| None)
+        .expect("busy");
+    assert!(registry.resolve(&setup).is_some());
+    assert!(registry.eligible_authentication(&setup).is_none());
+    assert!(
+        registry.documents()[0]
+            .sources()
+            .iter()
+            .all(|source| source.authentication() == AuthenticationReadiness::Unavailable)
+    );
     let registry = reader
         .refresh_with(|_, _| Some(ready(CARD_A)))
         .expect("activated");

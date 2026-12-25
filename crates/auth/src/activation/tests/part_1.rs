@@ -263,3 +263,19 @@ fn read_puk_status_handles_missing_or_corrupt_tlv_as_no_info() {
     let status = read_puk_status_from_container(&mut t_corrupt).expect("clean response");
     assert_eq!(status, PinStatus::NoInfo);
 }
+
+#[test]
+fn publication_can_distinguish_a_refused_channel_from_an_absent_flag() {
+    for refusal in [
+        StatusWord::SecurityNotSatisfied,
+        StatusWord::SmDataObjectsIncorrect,
+    ] {
+        let mut transport = MockTransport::sw(refusal);
+        let probe = crate::probe_pin_change_record_with_scheme(
+            &mut transport,
+            PinReferenceScheme::Citizen,
+            PinSlot::Pin1,
+        );
+        assert!(matches!(probe, Ok(crate::PinChangeProbe::Refused(sw)) if sw == refusal));
+    }
+}

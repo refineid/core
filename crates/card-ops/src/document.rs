@@ -10,14 +10,15 @@
 
 mod authentication;
 pub use authentication::{
-    AuthenticationCertificate, AuthenticationFile, AuthenticationReadiness, LocalAuthentication,
+    AuthenticationCertificate, AuthenticationFile, AuthenticationProfile, AuthenticationReadError,
+    AuthenticationReadiness, LocalAuthentication,
 };
 
 use refineid_cms::x509::OwnedCert;
 use refineid_pcsc::{
     CardInsertion, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo, SmartCardAdapter,
 };
-use refineid_pkcs15::Pkcs15Ops as _;
+use refineid_pkcs15::{Pkcs15Error, Pkcs15Ops as _};
 
 use crate::reader_pick::directory_authentication_certificate;
 
@@ -27,6 +28,7 @@ use crate::reader_pick::directory_authentication_certificate;
 pub struct LocalSource {
     insertion: CardInsertion,
     authentication: AuthenticationReadiness,
+    profile: Option<AuthenticationProfile>,
 }
 
 impl LocalSource {
@@ -123,14 +125,18 @@ impl DocumentRegistry {
         });
     }
 
-    fn register(&mut self, insertion: CardInsertion, observation: LocalAuthentication) {
-        let LocalAuthentication {
-            certificate,
-            readiness,
-        } = observation;
+    fn register(&mut self, insertion: CardInsertion, observation: Discovery) {
+        let (certificate, readiness, profile) = match observation {
+            Discovery::Fineid(auth) => {
+                let profile = auth.profile();
+                (auth.certificate, auth.readiness, Some(profile))
+            }
+            Discovery::Directory(cert) => (cert, AuthenticationReadiness::Unavailable, None),
+        };
         let source = LocalSource {
             insertion,
             authentication: readiness,
+            profile,
         };
         if let Some(document) = self
             .documents
@@ -145,6 +151,11 @@ impl DocumentRegistry {
             });
         }
     }
+}
+
+enum Discovery {
+    Fineid(LocalAuthentication),
+    Directory(OwnedCert),
 }
 
 /// A local reader over a PC/SC inventory. Channels are short-lived read-only
@@ -164,15 +175,6 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
             adapter: SmartCardAdapter::default(),
             registry: DocumentRegistry::default(),
         }
-    }
-
-    /// Invalidate a setup or recovery result for this insertion after a
-    /// local management operation. The next refresh re-probes the slot.
-    pub fn invalidate_readiness(&mut self, source: &CardInsertion) {
-        self.registry.documents.retain_mut(|doc| {
-            doc.sources.retain(|entry| entry.insertion() != source);
-            !doc.sources.is_empty()
-        });
     }
 
     /// Report a known departure or fresh arrival before the next refresh.
@@ -195,25 +197,51 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
     /// backend error. An OS publisher must defer destructive cleanup until
     /// a successful inventory confirms absence.
     pub fn refresh(&mut self) -> Result<&DocumentRegistry, B::Error> {
-        self.refresh_with(|backend, source| {
-            let mut channel = backend
-                .open_session(source.reader(), ReaderAccessCap::Read)
-                .ok()?;
-            channel.read_token_info().ok()?;
-            match LocalAuthentication::read(&mut channel, AuthenticationFile::Primary) {
-                Ok(observation) => Some(observation),
-                Err(_) => Some(LocalAuthentication {
-                    certificate: directory_authentication_certificate(&mut channel)?,
-                    // Directory-discovered eID uses its own AOD profile.
-                    readiness: AuthenticationReadiness::Unavailable,
-                }),
-            }
-        })
+        self.refresh_observations(
+            |backend, source| {
+                let mut channel = backend
+                    .open_session(source.reader(), ReaderAccessCap::Read)
+                    .ok()?;
+                channel.read_token_info().ok()?;
+                match LocalAuthentication::read(&mut channel, AuthenticationFile::Primary) {
+                    Ok(observation) => Some(Discovery::Fineid(observation)),
+                    Err(AuthenticationReadError::File(Pkcs15Error::Status(
+                        refineid_apdu::StatusWord::FileNotFound
+                        | refineid_apdu::StatusWord::ReferenceDataNotFound,
+                    ))) => {
+                        directory_authentication_certificate(&mut channel).map(Discovery::Directory)
+                    }
+                    Err(_) => None,
+                }
+            },
+            |backend, source, profile| {
+                let mut channel = backend
+                    .open_session(source.reader(), ReaderAccessCap::Read)
+                    .ok()?;
+                profile.recheck(&mut channel)
+            },
+        )
     }
 
+    #[cfg(test)]
     fn refresh_with(
         &mut self,
         mut read: impl FnMut(&B, &CardInsertion) -> Option<LocalAuthentication>,
+    ) -> Result<&DocumentRegistry, B::Error> {
+        self.refresh_observations(
+            |backend, source| read(backend, source).map(Discovery::Fineid),
+            |_, _, _| Some(AuthenticationReadiness::Ready),
+        )
+    }
+
+    fn refresh_observations(
+        &mut self,
+        mut read: impl FnMut(&B, &CardInsertion) -> Option<Discovery>,
+        mut recheck: impl FnMut(
+            &B,
+            &CardInsertion,
+            AuthenticationProfile,
+        ) -> Option<AuthenticationReadiness>,
     ) -> Result<&DocumentRegistry, B::Error> {
         let mut readers = self.inventory()?;
         let mut probed = false;
@@ -221,7 +249,24 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
             let Some(source) = self.adapter.insertion(&reader.id) else {
                 continue;
             };
-            if reader.card_mute || self.registry.resolve(source).is_some() {
+            if let Some(entry) = self
+                .registry
+                .documents
+                .iter_mut()
+                .flat_map(|doc| &mut doc.sources)
+                .find(|entry| entry.insertion() == source)
+            {
+                entry.authentication = AuthenticationReadiness::Unavailable;
+                if !reader.card_mute
+                    && let Some(profile) = entry.profile
+                {
+                    probed = true;
+                    entry.authentication = recheck(&self.backend, source, profile)
+                        .unwrap_or(AuthenticationReadiness::Unavailable);
+                }
+                continue;
+            }
+            if reader.card_mute {
                 continue;
             }
             probed = true;

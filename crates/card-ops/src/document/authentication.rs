@@ -3,11 +3,11 @@
 
 //! Authentication readiness of a single local document source.
 
-use refineid_apdu::CardTransport;
+use refineid_apdu::{CardTransport, StatusWord};
 use refineid_auth::{
-    ActivationScheme, FlooredCredential, PinChangeRecord, PinOps as _, PinReferenceScheme, PinSlot,
-    PinStatus, check_retry_floor_with_scheme, pin_awaits_activation,
-    read_pin_change_record_with_scheme,
+    ActivationScheme, FlooredCredential, PinChangeProbe, PinChangeRecord, PinOps as _,
+    PinReferenceScheme, PinSlot, PinStatus, check_retry_floor_with_scheme, pin_awaits_activation,
+    probe_pin_change_record_with_scheme,
 };
 use refineid_cms::x509::OwnedCert;
 use refineid_pkcs15::{CertSlot, Pkcs15Error, Pkcs15Ops as _};
@@ -34,6 +34,17 @@ pub enum AuthenticationReadiness {
     Unavailable,
 }
 
+/// Failure to identify the leaf versus a terminal error after selecting it.
+#[derive(Debug)]
+pub enum AuthenticationReadError<E> {
+    /// The file could not be opened or read. Only a missing file permits
+    /// profile discovery on the same connection.
+    File(Pkcs15Error<E>),
+    /// The leaf did not parse or the channel failed during readiness checks.
+    /// No more commands may be sent on that channel.
+    Interrupted,
+}
+
 /// A certificate and its readiness from the same live card channel.
 /// Its fields cannot be assembled from independent sources.
 pub struct LocalAuthentication {
@@ -46,23 +57,33 @@ impl LocalAuthentication {
     /// A failed probe never turns into a file miss or triggers file fallback.
     ///
     /// # Errors
-    /// The selected file could not be read or was not a certificate.
+    /// The selected file could not be read or parsed, or a probe was interrupted.
     pub fn read<T: CardTransport>(
         card: &mut T,
         file: AuthenticationFile,
-    ) -> Result<Self, Pkcs15Error<T::Error>> {
+    ) -> Result<Self, AuthenticationReadError<T::Error>> {
         let slot = match file {
             AuthenticationFile::Primary => CertSlot::Authentication,
             AuthenticationFile::Alternate => CertSlot::AuthenticationAlt,
         };
-        let raw = card.read_certificate(slot)?;
+        let raw = card
+            .read_certificate(slot)
+            .map_err(AuthenticationReadError::File)?;
         let certificate = OwnedCert::from_der(raw.as_bytes())
-            .map_err(|_| Pkcs15Error::InvalidData("authentication certificate"))?;
-        let readiness = probe(card, &certificate).unwrap_or(AuthenticationReadiness::Unavailable);
+            .map_err(|_| AuthenticationReadError::Interrupted)?;
+        let readiness = AuthenticationProfile::from_leaf(&certificate)
+            .recheck(card)
+            .ok_or(AuthenticationReadError::Interrupted)?;
         Ok(Self {
             certificate,
             readiness,
         })
+    }
+
+    /// Non-secret profile used to repeat the status probes on this insertion.
+    #[must_use]
+    pub fn profile(&self) -> AuthenticationProfile {
+        AuthenticationProfile::from_leaf(&self.certificate)
     }
 
     /// The discovery leaf for document identification, including setup.
@@ -97,19 +118,45 @@ impl AuthenticationCertificate {
     }
 }
 
-fn probe<T: CardTransport>(
-    card: &mut T,
-    certificate: &OwnedCert,
-) -> Option<AuthenticationReadiness> {
-    card.select_pkcs15_application().ok()?;
-    let (numbering, status) = card.pin1_status_and_scheme().ok()?;
-    let scheme = activation_scheme_for_card(numbering, Some(certificate.view().not_before));
-    let record = if numbering == PinReferenceScheme::Citizen {
-        read_pin_change_record_with_scheme(card, numbering, PinSlot::Pin1).ok()?
-    } else {
-        PinChangeRecord::Unreadable
-    };
-    Some(classify(numbering, scheme, record, status))
+/// Issuance evidence retained with one insertion, without a second copy
+/// of the certificate. A recheck cannot construct a new certificate offer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AuthenticationProfile(refineid_cms::x509::DateTime);
+
+impl core::fmt::Debug for AuthenticationProfile {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        out.write_str("AuthenticationProfile")
+    }
+}
+
+impl AuthenticationProfile {
+    pub(super) fn from_leaf(certificate: &OwnedCert) -> Self {
+        Self(certificate.view().not_before)
+    }
+
+    /// Check mutable state on the original insertion. A broken or refused
+    /// channel returns `None` and must not be used for further commands.
+    pub fn recheck<T: CardTransport>(&self, card: &mut T) -> Option<AuthenticationReadiness> {
+        card.select_pkcs15_application().ok()?;
+        let (numbering, status) = card.pin1_status_and_scheme().ok()?;
+        if matches!(status, PinStatus::Other(_)) {
+            return None;
+        }
+        let scheme = activation_scheme_for_card(numbering, Some(self.0));
+        let record = if numbering == PinReferenceScheme::Citizen {
+            match probe_pin_change_record_with_scheme(card, numbering, PinSlot::Pin1).ok()? {
+                PinChangeProbe::Record(record) => record,
+                // Older profiles can reject the optional PIN container.
+                PinChangeProbe::Refused(
+                    StatusWord::SecurityNotSatisfied | StatusWord::SmDataObjectsIncorrect,
+                ) => return None,
+                PinChangeProbe::Refused(_) => PinChangeRecord::Unreadable,
+            }
+        } else {
+            PinChangeRecord::Unreadable
+        };
+        Some(classify(numbering, scheme, record, status))
+    }
 }
 
 fn classify(

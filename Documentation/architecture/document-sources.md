@@ -82,8 +82,8 @@ source. Duplicate reader names set `has_ambiguous_slots()` and an inventory
 error invalidates selections. None of these establishes physical absence
 for an OS certificate cleanup decision. The registry exposes each insertion's authentication readiness. Use
 `eligible_authentication` for publication and retain the discovery leaf for
-setup. After management changes PIN1 in place, invalidate that insertion's
-readiness and refresh. Retirement still ends a selection.
+setup. Refresh after an in-place PIN1 change. A refresh checks readiness
+again on each live FINEID insertion without rereading its leaf. Retirement still ends a selection.
 
 For FINEID the reader and local PKCS#11 use the same `LocalAuthentication`
 observation as the Windows Card Module. The leaf and PIN1 status come

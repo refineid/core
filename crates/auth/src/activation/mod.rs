@@ -28,7 +28,8 @@ use container::{
     PIN_ATTRIBUTES_TAG_HIGH, PIN_ATTRIBUTES_TAG_LOW, PIN_CONTAINER_TEMPLATE_LEN,
 };
 pub use container::{
-    read_pin_change_record, read_pin_change_record_with_scheme, read_puk_status_from_container,
+    PinChangeProbe, probe_pin_change_record_with_scheme, read_pin_change_record,
+    read_pin_change_record_with_scheme, read_puk_status_from_container,
     read_puk_status_from_container_with_scheme,
 };
 

@@ -50,6 +50,12 @@ pub struct ModuleState {
     pub(super) remote_logged_in: BTreeSet<CkSlotId>,
     /// Physical insertion lifetimes are independent of stable PKCS#11 slot IDs.
     pub(super) adapter: refineid_pcsc::SmartCardAdapter,
+    /// Only issuance evidence survives non-admission. It is bound to the
+    /// insertion, never to the slot name or to a user identity.
+    pub(super) local_profiles: Vec<(
+        refineid_pcsc::CardInsertion,
+        refineid_card_ops::document::AuthenticationProfile,
+    )>,
     /// The handle range the next raised token takes.
     next_token_generation: CkObjectHandle,
     /// Process id that initialized this [`ModuleState`]; a mismatch after
@@ -72,6 +78,7 @@ impl ModuleState {
             event_reported: BTreeMap::new(),
             remote_logged_in: BTreeSet::new(),
             adapter: refineid_pcsc::SmartCardAdapter::default(),
+            local_profiles: Vec::new(),
             next_token_generation: FIRST_TOKEN_GENERATION,
             owner_pid: std::process::id(),
         };
@@ -260,7 +267,7 @@ impl ModuleState {
             return Err(CKR_TOKEN_NOT_PRESENT);
         }
         let reader = slot.kind.local_reader().ok_or(CKR_DEVICE_ERROR)?.clone();
-        let objects = build_token_objects(&reader)?;
+        let objects = build_token_objects(&reader, &mut None)?;
         Ok(self.cache_token(slot_id, objects))
     }
 
@@ -314,6 +321,7 @@ impl ModuleState {
             event_reported: BTreeMap::new(),
             remote_logged_in: BTreeSet::new(),
             adapter: refineid_pcsc::SmartCardAdapter::default(),
+            local_profiles: Vec::new(),
             next_token_generation: FIRST_TOKEN_GENERATION,
             owner_pid: std::process::id(),
         }
