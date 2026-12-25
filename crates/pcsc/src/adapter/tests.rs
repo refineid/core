@@ -17,6 +17,19 @@ fn occupied(name: &str) -> ReaderInfo {
 }
 
 #[test]
+fn ambiguous_slot_names_cannot_keep_or_admit_an_insertion() {
+    let mut adapter = SmartCardAdapter::default();
+    let card = occupied("Contact");
+    adapter.observe(core::slice::from_ref(&card));
+    let old = adapter.insertion(&card.id).expect("occupied").clone();
+    let duplicate = [card.clone(), card.clone(), card.clone()];
+    assert_eq!(adapter.observe(&duplicate), vec![old]);
+    assert!(adapter.insertion(&card.id).is_none());
+    assert!(adapter.observe(&duplicate).is_empty());
+    assert!(adapter.insertion(&card.id).is_none());
+}
+
+#[test]
 fn a_swap_retires_just_that_insertion_before_a_card_answers() {
     let mut adapter = SmartCardAdapter::default();
     let mut contact = occupied("Contact");

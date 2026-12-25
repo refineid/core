@@ -67,8 +67,11 @@ The [adapter](../../crates/pcsc/src/adapter.rs) retires an insertion on
 an empty slot, a missing reader or a changed PC/SC event count. Even
 when a replacement is busy, the old insertion ends. The reader checks
 the inventory again after certificate reads, discarding results from
-insertions that ended during discovery. A backend without event counts
-needs an observed absence or reader loss to distinguish a quick swap.
+insertions that ended during discovery. On an independent notification
+of removal or fresh arrival, call `retire_slot(&reader_id)` before
+`refresh()`. This also works when the reader reports zero events. Without
+a counter, an observed gap or a specific notification, two occupied
+snapshots cannot distinguish a quick swap.
 
 An unrecognized, busy or newly arrived card can leave an unresolved
 source. An inventory error invalidates selections. Neither establishes

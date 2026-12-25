@@ -64,13 +64,12 @@ pub trait ReaderBackend {
     /// Enumerate all visible readers and their card-present status.
     fn enumerate(&self) -> Result<Vec<ReaderInfo>, Self::Error>;
 
-    /// The card insertion and removal count of the named reader, as
-    /// [`ReaderInfo::card_events`] reports it, read now. Two equal
-    /// reads bracket a span in which the platform saw no card arrive
-    /// or leave.
+    /// The current insertion and removal count of an occupied reader,
+    /// as [`ReaderInfo::card_events`] reports it. Equal counts cannot
+    /// rule out a swap on platforms without event counters.
     ///
     /// # Errors
-    /// The platform cannot report the reader's state.
+    /// The reader has no card or its state cannot be confirmed.
     fn card_events(&self, reader: &ReaderId) -> Result<u32, Self::Error>;
 
     /// Open a session on the named reader for `access`. The PC/SC

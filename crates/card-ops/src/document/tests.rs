@@ -89,6 +89,37 @@ fn each_source_ends_independently_and_names_do_not_merge_cards() {
 }
 
 #[test]
+fn independent_arrival_retires_only_the_notified_counterless_slot() {
+    let first = occupied("First", 0);
+    let other = occupied("Other", 0);
+    let inventory = Inventory(RefCell::new(Some(vec![first.clone(), other])));
+    let mut reader = LocalDocumentReader::new(inventory);
+    let registry = reader
+        .refresh_with(|_, _| Some(auth(CARD_A)))
+        .expect("initial");
+    let sources = registry.documents()[0].sources().to_vec();
+    let mut reread = false;
+    let registry = reader
+        .refresh_with(|_, _| {
+            reread = true;
+            None
+        })
+        .expect("stable");
+    assert!(!reread);
+    assert_eq!(registry.documents()[0].sources(), sources);
+    reader.retire_slot(&first.id);
+    let registry = reader
+        .refresh_with(|_, source| {
+            assert_eq!(source.reader(), &first.id);
+            Some(auth(CARD_B))
+        })
+        .expect("replacement");
+    assert!(registry.resolve(&sources[0]).is_none());
+    assert!(registry.resolve(&sources[1]).is_some());
+    assert_eq!(registry.documents().len(), TWO);
+}
+
+#[test]
 fn a_late_read_cannot_register_a_card_in_the_replacement_slot() {
     let mut reader =
         LocalDocumentReader::new(Inventory(RefCell::new(Some(vec![occupied("Slot", FIRST)]))));

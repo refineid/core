@@ -63,9 +63,17 @@ impl SmartCardAdapter {
     /// Apply a complete, successful [enumeration](crate::ReaderBackend::enumerate).
     /// Return the insertions that ended. A busy card without physical change
     /// keeps its identity. An enumeration failure is not an empty inventory.
+    /// Duplicate slot names cannot identify a source and retire that slot.
     pub fn observe(&mut self, readers: &[ReaderInfo]) -> Vec<CardInsertion> {
-        let mut next = BTreeMap::new();
+        let mut unique = BTreeMap::new();
         for reader in readers {
+            unique
+                .entry(&reader.id)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(reader));
+        }
+        let mut next = BTreeMap::new();
+        for reader in unique.into_values().flatten() {
             let insertion = reader.card_present.then(|| {
                 self.slots
                     .get_mut(&reader.id)
@@ -85,6 +93,13 @@ impl SmartCardAdapter {
             .into_values()
             .filter_map(|slot| slot.insertion)
             .collect()
+    }
+
+    /// End this slot's insertion on independent evidence of removal or a
+    /// fresh arrival, even when the platform reports no event count. The
+    /// next observation of an occupied slot starts a new insertion.
+    pub fn retire_slot(&mut self, reader: &ReaderId) -> Option<CardInsertion> {
+        self.slots.remove(reader)?.insertion
     }
 
     /// The current insertion of this slot, if occupied.

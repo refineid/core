@@ -157,6 +157,7 @@ struct CountingProber {
     reader: &'static str,
     card_events: u32,
     observation: FineidCardObservation,
+    certificate: Option<Vec<u8>>,
 }
 
 impl super::SlotProber for CountingProber {
@@ -181,14 +182,19 @@ impl super::SlotProber for CountingProber {
         &self,
         _reader: &refineid_pcsc::ReaderInfo,
     ) -> Result<crate::token::TokenObjects, super::CkRv> {
-        Err(crate::ck::CKR_DEVICE_ERROR)
+        let der = self
+            .certificate
+            .clone()
+            .ok_or(crate::ck::CKR_DEVICE_ERROR)?;
+        crate::token::TokenObjects::from_cert_der(der, crate::token::KeyGate::Login)
     }
 }
 
-struct EmptyProber;
+struct EmptyProber(Result<(), super::CkRv>);
 
 impl super::SlotProber for EmptyProber {
     fn enumerate(&self) -> Result<Vec<refineid_pcsc::ReaderInfo>, super::CkRv> {
+        self.0?;
         Ok(Vec::new())
     }
 

@@ -50,6 +50,10 @@ impl ModuleState {
         let readers = match prober.enumerate() {
             Ok(readers) => readers,
             Err(error) => {
+                // A failed inventory cannot establish continuity. Stop
+                // offering local tokens until they can be proved again.
+                self.adapter = refineid_pcsc::SmartCardAdapter::default();
+                self.withdraw_ended_insertions(&[]);
                 self.clear_all_positive_pins();
                 return Err(error);
             }
@@ -57,23 +61,12 @@ impl ModuleState {
         // Apply physical departures first. The replacement can be busy or
         // unsupported and still ends the old card's login and object lifetime.
         let ended = self.adapter.observe(&readers);
-        let departures: Vec<_> = self
-            .slots
-            .iter()
-            .filter(|slot| {
-                slot.card_present
-                    && slot.kind.local_reader().is_some_and(|reader| {
-                        self.adapter.insertion(reader).is_none()
-                            || ended.iter().any(|source| source.reader() == reader)
-                    })
-            })
-            .map(|slot| slot.id)
-            .collect();
-        for id in departures {
-            self.withdraw_token(id);
-        }
+        self.withdraw_ended_insertions(&ended);
 
-        for reader in readers.into_iter().filter(|reader| reader.card_present) {
+        for reader in readers {
+            if self.adapter.insertion(&reader.id).is_none() {
+                continue;
+            }
             let existing = self
                 .slots
                 .iter()
@@ -119,6 +112,24 @@ impl ModuleState {
             self.cache_token(id, objects);
         }
         Ok(())
+    }
+
+    fn withdraw_ended_insertions(&mut self, ended: &[refineid_pcsc::CardInsertion]) {
+        let departures: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|slot| {
+                slot.card_present
+                    && slot.kind.local_reader().is_some_and(|reader| {
+                        self.adapter.insertion(reader).is_none()
+                            || ended.iter().any(|source| source.reader() == reader)
+                    })
+            })
+            .map(|slot| slot.id)
+            .collect();
+        for id in departures {
+            self.withdraw_token(id);
+        }
     }
 
     /// Admit the paired phone as one reading of the host's installed
@@ -243,19 +254,13 @@ impl ModuleState {
         if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == slot_id) {
             slot.card_present = false;
         }
-        self.remote_logged_in.remove(&slot_id);
-        self.invalidate_slot(slot_id);
-    }
-
-    /// Drop cached objects and PIN1 login for a slot (on card
-    /// removal). Zeroizes the PIN1 secret via `PinBytes`'s drop.
-    fn invalidate_slot(&mut self, slot_id: CkSlotId) {
         self.token_cache.remove(&slot_id);
-        if let Some(cache) = self.pin_caches.get(&slot_id) {
-            cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear_positive();
+        if self.slot_kind(slot_id).is_some_and(SlotKind::is_remote) {
+            self.logout(slot_id);
+        } else {
+            // A stable slot ID must never let a session on the old
+            // insertion keep the replacement token logged in.
+            self.close_all_sessions(slot_id);
         }
     }
 

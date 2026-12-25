@@ -9,7 +9,9 @@
 //! makes no readiness decision and writes no OS certificate store.
 
 use refineid_cms::x509::OwnedCert;
-use refineid_pcsc::{CardInsertion, ReaderAccessCap, ReaderBackend, ReaderInfo, SmartCardAdapter};
+use refineid_pcsc::{
+    CardInsertion, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo, SmartCardAdapter,
+};
 use refineid_pkcs15::Pkcs15Ops as _;
 
 use crate::reader_pick::authentication_certificate;
@@ -107,6 +109,16 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
             backend,
             adapter: SmartCardAdapter::default(),
             registry: DocumentRegistry::default(),
+        }
+    }
+
+    /// Report a known departure or fresh arrival before the next refresh.
+    /// Use this for a slot-specific notification even if the backend has
+    /// no event counter. A generic wake-up or busy reader is insufficient.
+    pub fn retire_slot(&mut self, reader: &ReaderId) {
+        if let Some(source) = self.adapter.retire_slot(reader) {
+            self.registry.retain_current(&self.adapter);
+            self.registry.unresolved.retain(|entry| entry != &source);
         }
     }
 

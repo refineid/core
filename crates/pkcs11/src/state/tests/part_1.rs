@@ -297,6 +297,7 @@ fn a_card_that_left_between_refreshes_takes_the_held_pin1() {
         reader: READER,
         card_events: EVENTS_AT_LOGIN,
         observation: FineidCardObservation::Present,
+        certificate: None,
     };
     let mut state = state_with_slots(&[READER]);
     state
@@ -318,6 +319,7 @@ fn a_card_that_left_between_refreshes_takes_the_held_pin1() {
         .refresh_slots_with(&at_login)
         .expect("refresh succeeds");
     assert!(state.is_logged_in(1));
+    let session = state.open_session(1, CKF_SERIAL_SESSION);
     let mut busy = CountingProber {
         observation: FineidCardObservation::TemporarilyUnavailable,
         ..at_login
@@ -326,10 +328,12 @@ fn a_card_that_left_between_refreshes_takes_the_held_pin1() {
     state
         .refresh_slots_with(&busy)
         .expect("busy, same insertion");
+    assert!(state.session(session).is_some());
     assert!(state.is_logged_in(1));
     assert_eq!(state.take_slot_event(), None);
     busy.card_events = EVENTS_AFTER_RETURN;
     state.refresh_slots_with(&busy).expect("busy replacement");
+    assert!(state.session(session).is_none());
     assert_eq!(state.take_slot_event(), Some(1));
     assert_eq!(state.take_slot_event(), None);
     assert!(!state.is_logged_in(1));
@@ -338,6 +342,47 @@ fn a_card_that_left_between_refreshes_takes_the_held_pin1() {
     state
         .refresh_slots_with(&busy)
         .expect("unproven replacement");
+    assert!(!state.slot(1).is_some_and(SlotRecord::card_present));
+}
+
+#[test]
+fn proven_swap_reuses_the_slot_but_never_sessions_or_object_handles() {
+    const AFTER_SWAP: u32 = 2;
+    let mut prober = CountingProber {
+        reader: "Occupied Reader",
+        card_events: 0,
+        observation: FineidCardObservation::Present,
+        certificate: Some(offered_cert_der()),
+    };
+    let mut state = state_with_slots(&[]);
+    state.refresh_slots_with(&prober).expect("first admission");
+    assert_eq!(state.take_slot_event(), Some(1));
+    let session = state.open_session(1, CKF_SERIAL_SESSION);
+    let handle = state
+        .ensure_token(1)
+        .expect("first token")
+        .handle(crate::token::ObjectKind::Certificate);
+    prober.card_events = AFTER_SWAP;
+    let replacement = replacement_cert_der();
+    prober.certificate = Some(replacement.clone());
+    state.refresh_slots_with(&prober).expect("replacement");
+    assert_eq!(state.slot_ids(), vec![1]);
+    assert!(state.session(session).is_none());
+    assert_eq!(state.take_slot_event(), Some(1));
+    let objects = state.ensure_token(1).expect("replacement token");
+    assert_eq!(objects.auth_cert_der(), replacement);
+    assert_eq!(objects.kind_of(handle), None);
+    state.refresh_slots_with(&prober).expect("same insertion");
+    assert_eq!(state.take_slot_event(), None);
+}
+
+#[test]
+fn losing_the_inventory_ends_local_sessions_without_reusing_their_selection() {
+    let mut state = state_with_slots(&["Lost Reader"]);
+    let session = state.open_session(1, CKF_SERIAL_SESSION);
+    let failure = EmptyProber(Err(crate::ck::CKR_DEVICE_ERROR));
+    assert!(state.refresh_slots_with(&failure).is_err());
+    assert!(state.session(session).is_none());
     assert!(!state.slot(1).is_some_and(SlotRecord::card_present));
 }
 
@@ -357,6 +402,7 @@ fn a_vanished_reader_withdraws_its_slot_and_clears_pin1() {
         reader: READER,
         card_events: EVENTS_AT_LOGIN,
         observation: FineidCardObservation::Present,
+        certificate: None,
     };
     let mut state = state_with_slots(&[READER]);
     state
@@ -378,7 +424,7 @@ fn a_vanished_reader_withdraws_its_slot_and_clears_pin1() {
     assert!(state.slot(1).is_some_and(SlotRecord::card_present));
 
     state
-        .refresh_slots_with(&EmptyProber)
+        .refresh_slots_with(&EmptyProber(Ok(())))
         .expect("refresh after unplug succeeds");
     assert!(!state.is_logged_in(1));
     assert!(!state.slot(1).is_some_and(SlotRecord::card_present));

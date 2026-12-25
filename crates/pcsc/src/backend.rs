@@ -210,21 +210,38 @@ fn reader_status(ctx: &Context, reader: &str) -> Result<ReaderStatus, PcscError>
         Err(e) => return Err(e.into()),
     };
     let [state] = &states;
-    let event = state.event_state();
+    decode_status(answered, state.event_state(), state.event_count())
+}
+
+fn decode_status(
+    answered: bool,
+    event: State,
+    card_events: u32,
+) -> Result<ReaderStatus, PcscError> {
     // An unanswered zero-wait query has no presence or event count. Never
     // interpret that initial state as evidence that the slot is empty.
     if !answered && !event.contains(State::CHANGED) {
         return Err(PcscError::Pcsc(pcsc::Error::Timeout));
     }
-    if event.intersects(State::UNAVAILABLE | State::UNKNOWN) {
+    if event.intersects(State::UNAVAILABLE | State::UNKNOWN)
+        || event.contains(State::PRESENT) == event.contains(State::EMPTY)
+    {
         return Err(PcscError::Pcsc(pcsc::Error::ReaderUnavailable));
     }
-    let card_present = event.contains(State::PRESENT) && !event.contains(State::EMPTY);
+    let card_present = event.contains(State::PRESENT);
     Ok(ReaderStatus {
         card_present,
         card_mute: card_present && event.contains(State::MUTE),
-        card_events: state.event_count(),
+        card_events,
     })
+}
+
+impl ReaderStatus {
+    fn occupied_events(&self) -> Result<u32, PcscError> {
+        self.card_present
+            .then_some(self.card_events)
+            .ok_or(PcscError::Pcsc(pcsc::Error::NoSmartcard))
+    }
 }
 
 /// Default desktop PC/SC reader backend implementation.
@@ -253,7 +270,7 @@ impl ReaderBackend for PcscBackend {
 
     fn card_events(&self, reader: &ReaderId) -> Result<u32, Self::Error> {
         let ctx = establish_context()?;
-        Ok(reader_status(&ctx, reader.as_str())?.card_events)
+        reader_status(&ctx, reader.as_str())?.occupied_events()
     }
 
     fn open_exclusive(
@@ -265,3 +282,6 @@ impl ReaderBackend for PcscBackend {
         connect(&ctx, reader.as_str(), access)?.ok_or(PcscError::Pcsc(pcsc::Error::NoSmartcard))
     }
 }
+
+#[cfg(test)]
+mod tests;
