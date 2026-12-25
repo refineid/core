@@ -162,6 +162,25 @@ pub struct RefinedTrustStore {
     distinct_anchors: Vec<CaObject>,
 }
 
+impl super::objects::TokenObjects {
+    #[cfg(test)]
+    pub(crate) fn delegates_trust(&self, index: usize) -> bool {
+        self.ca_store
+            .get(index)
+            .is_some_and(|ca| ca.trust() == EU_TRUSTED_LIST_CA_TRUST)
+    }
+
+    pub(crate) fn refresh_grants(&mut self, grants: &[OwnedCert]) {
+        for object in &mut self.ca_store.distinct_anchors {
+            object.trust = if grants.contains(object.cert()) {
+                EU_TRUSTED_LIST_CA_TRUST
+            } else {
+                UNVERIFIED_CA_TRUST
+            };
+        }
+    }
+}
+
 impl RefinedTrustStore {
     /// Construct a store from an initial set of distinct CA objects.
     #[expect(

@@ -52,10 +52,34 @@ pub struct OwnedCert(Arc<ValidatedCertificate>);
 
 struct ValidatedCertificate {
     fields: Fields,
-    issuer: Option<super::BasicConstraints>,
+    authority: Authority,
     algorithm: PublicKeyAlgorithm,
     not_before: DateTime,
     not_after: DateTime,
+}
+
+/// A CA declaration is useful for discovery. A path additionally requires
+/// a supported extension profile and key usage permitting certification.
+enum Authority {
+    NotDeclared,
+    DeclaredOnly,
+    Issuer(super::BasicConstraints),
+}
+
+impl Authority {
+    fn classify(extensions: &[u8]) -> Self {
+        match super::path_extension_profile(extensions) {
+            Ok(ext)
+                if ext.basic_constraints.ca
+                    && ext.key_usage.is_none_or(|ku| ku.key_usage.key_cert_sign) =>
+            {
+                Self::Issuer(ext.basic_constraints)
+            }
+            Ok(ext) if ext.basic_constraints.ca => Self::DeclaredOnly,
+            Err(_) if super::extract_basic_constraints(extensions).ca => Self::DeclaredOnly,
+            _ => Self::NotDeclared,
+        }
+    }
 }
 
 impl PartialEq for ValidatedCertificate {
@@ -85,16 +109,12 @@ impl OwnedCert {
         if fields.to_der().as_deref().ok() != Some(der) {
             return Err(X509Error::UnexpectedStructure("lossy certificate encoding"));
         }
-        let issuer = profile
+        let authority = profile
             .extensions_der()
-            .and_then(|exts| super::path_extension_profile(&exts).ok())
-            .filter(|ext| {
-                ext.basic_constraints.ca
-                    && ext.key_usage.is_none_or(|ku| ku.key_usage.key_cert_sign)
-            })
-            .map(|ext| ext.basic_constraints);
+            .as_deref()
+            .map_or(Authority::NotDeclared, Authority::classify);
         Ok(Self(Arc::new(ValidatedCertificate {
-            issuer,
+            authority,
             fields,
             algorithm: profile.spki.algorithm(),
             not_before: profile.not_before,
@@ -106,7 +126,17 @@ impl OwnedCert {
     /// This does not establish trust or verify a child signature.
     #[must_use]
     pub fn issuer_constraints(&self) -> Option<super::BasicConstraints> {
-        self.0.issuer
+        match self.0.authority {
+            Authority::Issuer(constraints) => Some(constraints),
+            Authority::NotDeclared | Authority::DeclaredOnly => None,
+        }
+    }
+
+    /// Whether Basic Constraints declares a CA. Discovery only. Use
+    /// `issuer_constraints` and signature verification for path building.
+    #[must_use]
+    pub fn declares_ca(&self) -> bool {
+        !matches!(self.0.authority, Authority::NotDeclared)
     }
 
     /// Borrow the typed fields directly, without parsing or encoding.

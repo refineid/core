@@ -15,6 +15,7 @@ pub(super) use crate::ck::{
     CkInfo, CkRv, CkSessionHandle, CkUlong, CkUlongPtr, CkUtf8Char, CkVersion,
 };
 
+mod issuers;
 mod part_1;
 
 mod part_2;

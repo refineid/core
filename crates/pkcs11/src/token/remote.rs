@@ -19,8 +19,8 @@ use crate::sign::{
 };
 use crate::slot_kind::RemoteSlotId;
 
-use super::objects::{KeyGate, TokenObjects};
-use super::trust::{attach_ca_chain, ca_chain_for_leaf, load_eu_trusted_list_cas};
+use super::objects::{KeyGate, TokenLeaf, TokenObjects};
+use super::trust::{attach_ca_chain, ca_chain_for_leaf};
 
 /// Ask the paired phone of `pair_id` for the signature of `input`
 /// under `mechanism`.
@@ -135,8 +135,8 @@ impl RemoteKey {
 }
 
 /// Token objects for a phone-served card, from the certificate the
-/// source checked on its session; the serial names the pairing, the
-/// persisted CA certificates complete the chain, and the phone gates
+/// source checked on its session; the serial names the pairing and
+/// offline chain discovery waits for an issuer request. The phone gates
 /// the key ([`KeyGate::Device`]).
 ///
 /// # Errors
@@ -146,19 +146,30 @@ pub(crate) fn remote_token_objects(
     pair_id: &RemoteSlotId,
     certificate: &SessionCertificate,
 ) -> Result<TokenObjects, CkRv> {
-    let eu_tl_cas = load_eu_trusted_list_cas();
-    remote_token_objects_with_eu_cas(pair_id, certificate, &eu_tl_cas)
-}
-
-pub(super) fn remote_token_objects_with_eu_cas(
-    pair_id: &RemoteSlotId,
-    certificate: &SessionCertificate,
-    eu_tl_cas: &[OwnedCert],
-) -> Result<TokenObjects, CkRv> {
-    let mut objects = TokenObjects::from_cert(certificate.certificate().clone(), KeyGate::Device)?;
+    let leaf = refineid_card_ops::document::AuthenticationLeaf::from_certificate(
+        certificate.certificate().clone(),
+    );
+    let mut objects = TokenObjects::from_leaf(TokenLeaf::Phone(leaf), KeyGate::Device)?;
     objects.remote_key()?;
     objects.set_token_serial(pair_id.token_serial());
-    let chain = ca_chain_for_leaf(objects.auth_cert(), eu_tl_cas);
-    attach_ca_chain(&mut objects, chain, eu_tl_cas);
     Ok(objects)
+}
+
+impl TokenObjects {
+    pub(crate) const fn pending_phone(&self) -> bool {
+        matches!(self.leaf, TokenLeaf::Phone(_))
+    }
+
+    pub(crate) fn resolve_phone(&mut self, issuers: &[OwnedCert]) {
+        if let TokenLeaf::Phone(leaf) = &self.leaf {
+            let chain = ca_chain_for_leaf(self.auth_cert(), issuers);
+            // The cache may be temporarily absent, stale or still being
+            // populated. Keep discovery retryable until a path exists.
+            if chain.is_empty() {
+                return;
+            }
+            self.leaf = TokenLeaf::Resolved(leaf.clone());
+            attach_ca_chain(self, chain, issuers);
+        }
+    }
 }

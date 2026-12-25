@@ -100,8 +100,8 @@ pub enum KeyGate {
     Device,
 }
 
-/// Only a ready local offer can trigger issuer reads. The other sources
-/// arrive with their issuer selection complete.
+/// A ready local offer can resume a card transaction. A phone leaf
+/// needs only offline issuers. Both retain their validated identity.
 #[derive(Debug, Clone)]
 pub(super) enum TokenLeaf {
     Local {
@@ -109,6 +109,7 @@ pub(super) enum TokenLeaf {
         chip: refineid_pkcs15::ChipSerial,
         issuers: IssuerState,
     },
+    Phone(AuthenticationLeaf),
     Resolved(AuthenticationLeaf),
 }
 
@@ -126,7 +127,7 @@ impl TokenLeaf {
     const fn facts(&self) -> &AuthenticationLeaf {
         match self {
             Self::Local { offer, .. } => offer.leaf(),
-            Self::Resolved(certificate) => certificate,
+            Self::Resolved(certificate) | Self::Phone(certificate) => certificate,
         }
     }
 }

@@ -17,6 +17,7 @@
 //! session, card removal, and `C_Finalize`.
 
 mod fork;
+mod issuers;
 mod module;
 mod probe;
 mod refresh;

@@ -91,7 +91,7 @@ fn all_published_ca_fixtures_assert_ca_basic_constraints() {
     for name in FIXTURE_NAMES {
         let der = read_test_cert(name);
         let cert = OwnedCert::from_der(&der).expect("valid cert");
-        assert!(super::super::is_ca_cert(&cert));
+        assert!(cert.declares_ca());
     }
 }
 

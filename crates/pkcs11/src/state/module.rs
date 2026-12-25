@@ -38,6 +38,10 @@ pub struct ModuleState {
     /// Entries survive logout/removal so rejection fingerprints cannot
     /// be bypassed without restarting the process.
     pub(super) pin_caches: BTreeMap<CkSlotId, Arc<Mutex<PinSafetyCache>>>,
+    /// Public list signatures are checked outside the module mutex.
+    pub(crate) issuers:
+        Arc<Mutex<refineid_doc_sign::verification::trusted_list::cache::IssuerRegistry>>,
+    pub(super) grants: Arc<[refineid_cms::x509::OwnedCert]>,
     /// Cached token objects per slot while the same card stays
     /// present.
     pub(super) token_cache: BTreeMap<CkSlotId, TokenObjects>,
@@ -64,6 +68,12 @@ pub struct ModuleState {
 }
 
 impl ModuleState {
+    pub(super) fn exhaust_searches(&mut self, slot: CkSlotId) {
+        for session in self.sessions.values_mut().filter(|s| s.slot_id() == slot) {
+            session.exhaust_find();
+        }
+    }
+
     /// Build empty module state without touching local readers,
     /// admitting the paired phone as `remote` read it.
     #[must_use]
@@ -74,6 +84,8 @@ impl ModuleState {
             sessions: BTreeMap::new(),
             next_session_handle: SESSION_HANDLE_BASE,
             pin_caches: BTreeMap::new(),
+            issuers: Arc::default(),
+            grants: Arc::default(),
             token_cache: BTreeMap::new(),
             event_reported: BTreeMap::new(),
             remote_logged_in: BTreeSet::new(),
@@ -250,6 +262,10 @@ impl ModuleState {
     /// Returns `CKR_DEVICE_ERROR` for an unknown slot and
     /// `CKR_TOKEN_NOT_PRESENT` for a missing or unadmitted token.
     pub(crate) fn ensure_token(&self, slot_id: CkSlotId) -> Result<TokenObjects, CkRv> {
+        self.token_ref(slot_id).cloned()
+    }
+
+    pub(crate) fn token_ref(&self, slot_id: CkSlotId) -> Result<&TokenObjects, CkRv> {
         let slot = self
             .slots
             .iter()
@@ -258,10 +274,7 @@ impl ModuleState {
         if !slot.card_present {
             return Err(CKR_TOKEN_NOT_PRESENT);
         }
-        self.token_cache
-            .get(&slot_id)
-            .cloned()
-            .ok_or(CKR_TOKEN_NOT_PRESENT)
+        self.token_cache.get(&slot_id).ok_or(CKR_TOKEN_NOT_PRESENT)
     }
 
     /// The number of open sessions (used by tests / diagnostics).
@@ -310,6 +323,8 @@ impl ModuleState {
             sessions: BTreeMap::new(),
             next_session_handle: SESSION_HANDLE_BASE,
             pin_caches: BTreeMap::new(),
+            issuers: Arc::default(),
+            grants: Arc::default(),
             token_cache: BTreeMap::new(),
             event_reported: BTreeMap::new(),
             remote_logged_in: BTreeSet::new(),
