@@ -61,6 +61,8 @@ pub(super) enum CacheLoad {
     Empty,
     /// A consistent generation manifest and all referenced entries loaded.
     Ready {
+        /// Identifies the manifest after every referenced record has passed its digest check.
+        manifest_digest: crate::digest::Sha256,
         /// Monotonic generation counter.
         generation: u64,
         /// Highest authenticated LOTL `TSLSequenceNumber` recorded.
@@ -372,6 +374,7 @@ impl ListCache {
             };
         }
         CacheLoad::Ready {
+            manifest_digest: crate::digest::Sha256::of(&manifest_bytes),
             generation: manifest.generation,
             lotl_sequence: manifest.lotl_sequence,
             records,

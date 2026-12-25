@@ -387,3 +387,34 @@ fn name_extracts_citizen_and_organization_subject_attributes() {
     assert_eq!(rejected_name.common_name(), None);
     assert_eq!(rejected_name.surname(), None);
 }
+
+#[test]
+fn ca_discovery_does_not_authorize_an_issuer_without_key_cert_sign() {
+    use crate::testkit::{self, CertificateSpec};
+    use crate::x509::OwnedCert;
+    const LAST_DAY: u8 = 2;
+    const DIGITAL_SIGNATURE: u8 = 0x80;
+    const UNUSED_BITS: u8 = 7;
+    let (key, _) = strictness_fixture();
+    let mut spec = CertificateSpec {
+        serial: 1,
+        subject: "Discovery",
+        issuer: "Discovery",
+        not_before: testkit::day(1),
+        not_after: testkit::day(LAST_DAY),
+        extensions: vec![
+            testkit::ca_basic_constraints(),
+            testkit::key_usage(UNUSED_BITS, DIGITAL_SIGNATURE),
+        ],
+    };
+    let parse = |spec: &CertificateSpec<'_>| {
+        OwnedCert::from_der(&testkit::certificate(spec, &key, &key)).expect("fixture")
+    };
+    let declared = parse(&spec);
+    assert!(declared.declares_ca());
+    assert!(declared.issuer_constraints().is_none());
+    spec.extensions = testkit::ca_extensions();
+    let eligible = parse(&spec);
+    assert!(eligible.declares_ca());
+    assert!(eligible.issuer_constraints().is_some());
+}

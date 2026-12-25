@@ -5,6 +5,7 @@
 //! (OASIS PKCS#11 v2.40 s5.7).
 
 use core::ptr;
+mod issuers;
 
 use super::abi::{
     catch_ffi_panic, lock_module, read_phone_for_session, ulong_from_usize, usize_from_ulong,
@@ -17,7 +18,7 @@ use crate::ck::{
     CkRv, CkSessionHandle, CkUlong, CkUlongPtr,
 };
 use crate::diag::diag;
-use crate::state::{Session, SlotRecord};
+use crate::state::Session;
 use crate::token::{AttrValue, ObjectKind, TokenObjects};
 
 /// A query lives only during C_FindObjectsInit. Classes drive discovery.
@@ -156,8 +157,7 @@ impl SearchScope {
     }
 }
 
-/// `C_FindObjectsInit`: begin a search, computing the matching object
-/// handles up front (v2.40 s5.7.1).
+/// Begin an object search (v2.40 s5.7.1).
 pub(super) unsafe extern "C" fn c_find_objects_init(
     session: CkSessionHandle,
     template: CkAttributePtr,
@@ -186,32 +186,7 @@ pub(super) unsafe extern "C" fn c_find_objects_init(
         if let Err(err) = read_phone_for_session(session) {
             return err;
         }
-        let mut guard = match lock_module() {
-            Ok(guard) => guard,
-            Err(err) => return err,
-        };
-        let Some(module) = guard.as_mut() else {
-            return CKR_CRYPTOKI_NOT_INITIALIZED;
-        };
-        let Some(slot_id) = module.session(session).map(Session::slot_id) else {
-            return CKR_SESSION_HANDLE_INVALID;
-        };
-        if SearchScope::for_template(&parsed) == SearchScope::IncludeIssuers
-            && let Err(error) = module.resolve_local_issuers(slot_id)
-        {
-            return error;
-        }
-        let token = match module.ensure_token(slot_id) {
-            Ok(token) => token,
-            Err(err) => return err,
-        };
-        let matches = matching_handles(&token, &parsed);
-        let Some(session_mut) = module.session_mut(session) else {
-            return CKR_SESSION_HANDLE_INVALID;
-        };
-        session_mut.begin_find(matches);
-        drop(guard);
-        CKR_OK
+        issuers::begin(session, &parsed).map_or_else(|err| err, |()| CKR_OK)
     })
 }
 
@@ -252,29 +227,10 @@ pub(super) unsafe extern "C" fn c_find_objects(
         if let Err(err) = read_phone_for_session(session) {
             return err;
         }
-        let mut guard = match lock_module() {
-            Ok(guard) => guard,
+        let batch = match issuers::next_batch(session, usize_from_ulong(max_count)) {
+            Ok(batch) => batch,
             Err(err) => return err,
         };
-        let Some(module) = guard.as_mut() else {
-            return CKR_CRYPTOKI_NOT_INITIALIZED;
-        };
-        let Some(slot_id) = module.session(session).map(Session::slot_id) else {
-            return CKR_SESSION_HANDLE_INVALID;
-        };
-        // A token withdrawn since the search began has nothing more to
-        // find: its handles name nothing.
-        let withdrawn = !module.slot(slot_id).is_some_and(SlotRecord::card_present);
-        let Some(session_mut) = module.session_mut(session) else {
-            return CKR_SESSION_HANDLE_INVALID;
-        };
-        if withdrawn {
-            session_mut.exhaust_find();
-        }
-        let Some(batch) = session_mut.next_find_batch(usize_from_ulong(max_count)) else {
-            return CKR_OPERATION_NOT_INITIALIZED;
-        };
-        drop(guard);
         diag!("C_FindObjects session={session} returned={}", batch.len());
         for (index, handle) in batch.iter().enumerate() {
             // SAFETY: index < wanted <= max_count, so object.add(index)

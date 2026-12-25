@@ -338,7 +338,7 @@ fn leaf_and_expired_certs_fail_ca_and_validity_checks() {
         .expect("BasicConstraints found");
     leaf_der[pos..pos + BASIC_CONSTRAINTS_OID_DER.len()].copy_from_slice(NON_CA_EXTENSION_OID_DER);
     let leaf = OwnedCert::from_der(&leaf_der).expect("valid leaf cert DER");
-    assert!(!super::super::is_ca_cert(&leaf));
+    assert!(!leaf.declares_ca());
 
     let parsed_fixture = OwnedCert::from_der(&ca_der).expect("valid fixture DER");
     let original_not_after_tlv = UtcTime::from_date_time(parsed_fixture.view().not_after)
@@ -360,7 +360,7 @@ fn leaf_and_expired_certs_fail_ca_and_validity_checks() {
         .expect("notAfter TLV found in CA");
     expired_der[pos..pos + tlv_len].copy_from_slice(&expired_not_after_tlv);
     let expired_cert = OwnedCert::from_der(&expired_der).expect("valid DER structure");
-    assert!(super::super::is_ca_cert(&expired_cert));
+    assert!(expired_cert.declares_ca());
     assert!(!super::super::is_cert_valid(&expired_cert));
 }
 
@@ -380,8 +380,8 @@ fn empty_or_corrupt_trusted_lists_dir_yields_no_eu_cas() {
         refineid_cms::x509::DateTime::new(TEST_YEAR, TEST_MONTH, TEST_DAY, TEST_NOON_HOUR, 0, 0)
             .expect("valid date");
     let loaded = super::super::load_eu_trusted_list_cas_from(
-        &temp_dir,
-        &refineid_doc_sign::verification::trusted_list::lotl_signers(),
+        &mut Default::default(),
+        &refineid_doc_sign::verification::trusted_list::cache::ListCache::at(temp_dir.clone()),
         now,
     );
     assert!(loaded.is_empty());
@@ -404,19 +404,20 @@ fn remote_token_attaches_only_eu_trusted_ca_and_grants_delegator_trust() {
         crate::remote::SessionCertificate::new(&leaf_der).expect("valid test certificate");
     let root = OwnedCert::from_der(&root_der).expect("valid root");
 
-    // Without any verified EU TL anchors, remote token exposes zero CAs.
-    let unverified = super::super::remote_token_objects_with_eu_cas(&pair_id, &session_cert, &[])
-        .expect("remote token without EU TL");
+    let mut verified =
+        super::super::remote_token_objects(&pair_id, &session_cert).expect("phone leaf");
+    let handle = verified.handle(ObjectKind::Certificate);
+    assert!(verified.pending_phone());
+    assert!(!verified.object_exists(ObjectKind::Ca(0)));
+    let mut unverified = verified.clone();
+    unverified.resolve_phone(&[]);
+    assert!(!unverified.pending_phone());
     assert!(!unverified.object_exists(ObjectKind::Ca(0)));
 
-    // With the verified EU TL CA present, remote token attaches it with
-    // client_auth + email_protection delegator trust only.
-    let verified = super::super::remote_token_objects_with_eu_cas(
-        &pair_id,
-        &session_cert,
-        core::slice::from_ref(&root),
-    )
-    .expect("remote token with EU TL");
+    verified.resolve_phone(core::slice::from_ref(&root));
+    assert!(!verified.pending_phone());
+    assert_eq!(verified.handle(ObjectKind::Certificate), handle);
+    verified.resolve_phone(&[]);
     assert!(verified.object_exists(ObjectKind::Ca(0)));
     assert_eq!(
         verified.attribute(ObjectKind::Trust(0), CKA_NSS_TRUST_CLIENT_AUTH),

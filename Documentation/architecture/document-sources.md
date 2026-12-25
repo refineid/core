@@ -109,6 +109,29 @@ issuer lookup keeps the original offer. Both paths use the existing key
 when creating token objects. PKCS#11 accepts RSA and P-384 and rejects
 unsupported keys. Each insertion still has to prove its own readiness.
 
+### Offline issuer discovery
+
+A phone offer supplies the authentication leaf immediately. A PKCS#11
+search for the certificate class alone can return that leaf on the first
+page. Asking for a larger page or continuing the search resolves the
+issuer path. Searches with other predicates that can match issuers,
+including NSS trust records, resolve the path before matching. Withdrawal
+discards pending search results, even if a replacement uses the same slot.
+
+One `IssuerRegistry` per initialized module shares authenticated EU lists
+across phone offers and deferred local card searches. It holds public list
+data only. Each lookup checks every committed record against the manifest,
+then evaluates list freshness, grant periods and CA validity at lookup time.
+A new manifest requires signature and rollback checks. Missing or damaged
+files invalidate the snapshot. CA discovery uses the parsed declaration
+on `OwnedCert`. Path selection separately enforces issuer constraints and
+checks the child signature.
+
+Deferred verification runs outside the module lock. Before publishing
+issuers, the search checks the module, session and token generation.
+Local readers without insertion evidence must still finish in one card
+transaction.
+
 ### Shared model
 
 This is the shared domain model for platform applications. The names

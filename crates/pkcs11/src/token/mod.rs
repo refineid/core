@@ -45,6 +45,7 @@ mod objects;
 mod personal_code;
 mod remote;
 mod trust;
+pub(super) use trust::registered_issuers;
 mod verify;
 
 pub use attributes::AttrValue;
@@ -147,11 +148,9 @@ use refineid_cms::x509::OwnedCert;
 #[cfg(test)]
 use refineid_pkcs15::ChipSerial;
 #[cfg(test)]
-use remote::{remote_signature_request, remote_token_objects_with_eu_cas};
+use remote::remote_signature_request;
 #[cfg(test)]
-use trust::{
-    ca_chain_for_leaf, is_ca_cert, is_cert_valid, is_cert_valid_at, load_eu_trusted_list_cas_from,
-};
+use trust::{ca_chain_for_leaf, is_cert_valid, is_cert_valid_at, load_eu_trusted_list_cas_from};
 
 #[cfg(test)]
 mod personal_code_tests;

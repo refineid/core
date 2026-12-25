@@ -13,6 +13,7 @@ use crate::ck::{
 };
 use crate::sign::Mechanism;
 use crate::slot_kind::SlotKind;
+use std::sync::Arc;
 
 /// One PKCS#11 slot, bound to a device.
 #[derive(Debug, Clone)]
@@ -98,6 +99,8 @@ pub struct FindState {
     /// Handles matching the active template not yet returned to the
     /// caller.
     remaining: Vec<CkObjectHandle>,
+    // A distinct search identity, even when two searches name the same leaf.
+    pending: Option<Arc<CkObjectHandle>>,
 }
 
 /// An in-progress `C_Sign` operation on a session.
@@ -163,9 +166,47 @@ impl Session {
         self.sign.is_some()
     }
 
-    /// Begin a find operation with the given matching handles.
     pub(crate) fn begin_find(&mut self, handles: Vec<CkObjectHandle>) {
-        self.find = Some(FindState { remaining: handles });
+        self.find = Some(FindState {
+            remaining: handles,
+            pending: None,
+        });
+    }
+
+    /// The class-only certificate search always starts with the document leaf.
+    pub(crate) fn begin_certificates(&mut self, leaf: CkObjectHandle) {
+        self.find = Some(FindState {
+            remaining: vec![leaf],
+            pending: Some(Arc::new(leaf)),
+        });
+    }
+
+    pub(crate) fn pending_issuers(&self, max: usize) -> Option<Arc<CkObjectHandle>> {
+        let find = self.find.as_ref()?;
+        if max <= find.remaining.len() {
+            return None;
+        }
+        find.pending.clone()
+    }
+
+    pub(crate) fn append_issuers(
+        &mut self,
+        search: &Arc<CkObjectHandle>,
+        handles: impl Iterator<Item = CkObjectHandle>,
+    ) -> bool {
+        let Some(find) = self.find.as_mut() else {
+            return false;
+        };
+        if !find
+            .pending
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, search))
+        {
+            return false;
+        }
+        find.pending = None;
+        find.remaining.extend(handles);
+        true
     }
 
     /// Return the next batch of up to `max` find handles, or `None`
@@ -181,6 +222,7 @@ impl Session {
     pub(crate) fn exhaust_find(&mut self) {
         if let Some(find) = self.find.as_mut() {
             find.remaining.clear();
+            find.pending = None;
         }
     }
 

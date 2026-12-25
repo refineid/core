@@ -214,7 +214,7 @@ impl TokenObjects {
     pub(crate) const fn chip(&self) -> Option<&refineid_pkcs15::ChipSerial> {
         match &self.leaf {
             TokenLeaf::Local { chip, .. } => Some(chip),
-            TokenLeaf::Resolved(_) => None,
+            TokenLeaf::Resolved(_) | TokenLeaf::Phone(_) => None,
         }
     }
 
@@ -243,10 +243,9 @@ impl TokenObjects {
         &mut self,
         source: &refineid_pcsc::CardInsertion,
         profile: AuthenticationProfile,
+        anchors: Vec<OwnedCert>,
     ) -> Result<(), CkRv> {
         use refineid_pcsc::DocumentSession as _;
-        // Verify offline lists without holding a PC/SC transaction.
-        let anchors = load_eu_trusted_list_cas();
         let card = PcscBackend
             .open_session(source.reader(), ReaderAccessCap::Read)
             .map_err(reader_error)?;

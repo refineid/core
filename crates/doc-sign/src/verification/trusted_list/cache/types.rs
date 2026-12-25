@@ -190,11 +190,8 @@ pub(super) fn without_lists() -> TrustAnchors {
 #[must_use]
 pub fn certificate_issuing_ders(anchors: &TrustAnchors, now: DateTime) -> Vec<Vec<u8>> {
     anchors
-        .anchors()
-        .iter()
-        .filter(|anchor| anchor.role() == AnchorRole::CertificateIssuing)
-        .filter(|anchor| anchors.is_anchor(anchor.certificate().view(), anchor.role(), now))
-        .map(|anchor| anchor.certificate().to_der().to_vec())
+        .certificate_issuers(now)
+        .map(|cert| cert.to_der())
         .collect()
 }
 
@@ -208,7 +205,7 @@ pub fn timestamping_ders(anchors: &TrustAnchors, now: DateTime) -> Vec<Vec<u8>> 
         .iter()
         .filter(|anchor| anchor.role() == AnchorRole::TimeStamping)
         .filter(|anchor| anchors.is_anchor(anchor.certificate().view(), anchor.role(), now))
-        .map(|anchor| anchor.certificate().to_der().to_vec())
+        .map(|anchor| anchor.certificate().to_der())
         .collect()
 }
 

@@ -225,3 +225,25 @@ pub(crate) fn check_suspended_offer(objects: TokenObjects) {
     assert!(state.ensure_token(1).is_err());
     assert!(!state.adapter.is_current(&source));
 }
+
+#[test]
+fn certificate_batches_keep_issuers_with_the_original_search() {
+    const ISSUER: crate::ck::CkObjectHandle = 2;
+    const BOTH: usize = 2;
+    let mut session = super::super::Session::new(1, 0);
+    session.begin_certificates(1);
+    assert!(session.pending_issuers(1).is_none());
+    assert_eq!(session.next_find_batch(1), Some(vec![1]));
+    let stale = session.pending_issuers(1).expect("next page");
+    session.begin_certificates(1);
+    assert!(!session.append_issuers(&stale, [ISSUER].into_iter()));
+    let current = session.pending_issuers(BOTH).expect("larger first page");
+    assert!(session.append_issuers(&current, [ISSUER].into_iter()));
+    assert_eq!(session.next_find_batch(BOTH), Some(vec![1, ISSUER]));
+    assert!(session.pending_issuers(1).is_none());
+    assert_eq!(session.next_find_batch(1), Some(vec![]));
+    session.begin_certificates(1);
+    session.exhaust_find();
+    assert!(session.pending_issuers(BOTH).is_none());
+    assert_eq!(session.next_find_batch(BOTH), Some(vec![]));
+}

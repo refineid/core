@@ -162,7 +162,17 @@ impl ModuleState {
     /// A certificate search may be much later than slot discovery. Work on
     /// a private copy and publish only to the same live insertion. Existing
     /// object handles and sessions keep their generation.
-    pub(crate) fn resolve_local_issuers(&mut self, id: CkSlotId) -> Result<(), CkRv> {
+    pub(crate) fn resolve_issuers(
+        &mut self,
+        id: CkSlotId,
+        anchors: Vec<refineid_cms::x509::OwnedCert>,
+    ) -> Result<(), CkRv> {
+        if let Some(token) = self.token_cache.get_mut(&id)
+            && token.pending_phone()
+        {
+            token.resolve_phone(&anchors);
+            return Ok(());
+        }
         let Some(token) = self
             .token_cache
             .get(&id)
@@ -188,7 +198,7 @@ impl ModuleState {
             .map(|(_, profile)| *profile)
             .ok_or(CKR_DEVICE_REMOVED)?;
         self.on_current_insertion(&PcscProber, &source, || {
-            candidate.read_issuers(&source, profile)
+            candidate.read_issuers(&source, profile, anchors)
         })?;
         self.token_cache.insert(id, candidate);
         Ok(())
@@ -393,6 +403,7 @@ impl ModuleState {
         }
         self.token_cache.remove(&slot_id);
         if self.slot_kind(slot_id).is_some_and(SlotKind::is_remote) {
+            self.exhaust_searches(slot_id);
             self.logout(slot_id);
         } else {
             // A stable slot ID must never let a session on the old
