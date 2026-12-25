@@ -171,7 +171,11 @@ impl super::SlotProber for CountingProber {
         }])
     }
 
-    fn probe(&self, _reader: &refineid_pcsc::ReaderId) -> FineidCardObservation {
+    fn probe(
+        &self,
+        _reader: &refineid_pcsc::ReaderId,
+        _profile: Option<refineid_card_ops::document::AuthenticationProfile>,
+    ) -> FineidCardObservation {
         self.observation
     }
 
@@ -182,6 +186,7 @@ impl super::SlotProber for CountingProber {
     fn build_objects(
         &self,
         _reader: &refineid_pcsc::ReaderInfo,
+        _profile: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
     ) -> Result<crate::token::TokenObjects, super::CkRv> {
         let der = self
             .certificate
@@ -199,7 +204,11 @@ impl super::SlotProber for EmptyProber {
         Ok(Vec::new())
     }
 
-    fn probe(&self, _reader: &refineid_pcsc::ReaderId) -> FineidCardObservation {
+    fn probe(
+        &self,
+        _reader: &refineid_pcsc::ReaderId,
+        _profile: Option<refineid_card_ops::document::AuthenticationProfile>,
+    ) -> FineidCardObservation {
         FineidCardObservation::Absent
     }
 
@@ -210,6 +219,7 @@ impl super::SlotProber for EmptyProber {
     fn build_objects(
         &self,
         _reader: &refineid_pcsc::ReaderInfo,
+        _profile: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
     ) -> Result<crate::token::TokenObjects, super::CkRv> {
         Err(crate::ck::CKR_DEVICE_ERROR)
     }
@@ -225,7 +235,11 @@ impl super::SlotProber for ScriptedProber {
         }])
     }
 
-    fn probe(&self, _reader: &refineid_pcsc::ReaderId) -> FineidCardObservation {
+    fn probe(
+        &self,
+        _reader: &refineid_pcsc::ReaderId,
+        _profile: Option<refineid_card_ops::document::AuthenticationProfile>,
+    ) -> FineidCardObservation {
         self.observation
     }
 
@@ -236,6 +250,7 @@ impl super::SlotProber for ScriptedProber {
     fn build_objects(
         &self,
         _reader: &refineid_pcsc::ReaderInfo,
+        _profile: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
     ) -> Result<crate::token::TokenObjects, super::CkRv> {
         // A scripted prober cannot mint real TokenObjects (they
         // parse a certificate); the tests below only exercise

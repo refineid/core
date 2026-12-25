@@ -80,9 +80,18 @@ They recheck occupied slots after probing, including cached tokens.
 An unrecognized, busy or newly arrived card can leave an unresolved
 source. Duplicate reader names set `has_ambiguous_slots()` and an inventory
 error invalidates selections. None of these establishes physical absence
-for an OS certificate cleanup decision. Discovery
-alone grants no operation. The platform controls OS publication and
-must check source readiness separately.
+for an OS certificate cleanup decision. The registry exposes each insertion's authentication readiness. Use
+`eligible_authentication` for publication and retain the discovery leaf for
+setup. Refresh after an in-place PIN1 change. A refresh checks readiness
+again on each live FINEID insertion without rereading its leaf. Retirement still ends a selection.
+
+For FINEID the reader and local PKCS#11 use the same `LocalAuthentication`
+observation as the Windows Card Module. The leaf and PIN1 status come
+from one channel. Under the preset scheme a full counter is also possible
+at the factory, so publication requires a positive PIN-changed flag.
+Legacy cards can lack the flag. They use the existing scheme-specific
+activation and retry checks. The directory-discovered Estonian profile
+keeps its own AOD path. Discovery never authorizes a key operation.
 
 Run the read-only hardware checks with one supported contact card.
 The second check requires removing it, waiting for the empty inventory

@@ -254,8 +254,9 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     ));
 
     let mut discovery_card = ScriptedLoginCard::new(discovery_steps, None);
-    let objects = super::super::build_token_objects_from_card(&mut discovery_card, &[])
-        .expect("directory-driven discovery builds Estonian TokenObjects");
+    let objects =
+        super::super::build_token_objects_from_card(&mut discovery_card, Vec::new, &mut None)
+            .expect("directory-driven discovery builds Estonian TokenObjects");
     discovery_card.assert_drained();
     assert_eq!(
         objects.pin_scheme(),

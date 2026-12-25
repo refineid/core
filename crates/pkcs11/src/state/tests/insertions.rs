@@ -86,11 +86,19 @@ impl SlotProber for TwoReaders {
             .collect())
     }
 
-    fn probe(&self, _: &ReaderId) -> FineidCardObservation {
+    fn probe(
+        &self,
+        _: &ReaderId,
+        _: Option<refineid_card_ops::document::AuthenticationProfile>,
+    ) -> FineidCardObservation {
         FineidCardObservation::Present
     }
 
-    fn build_objects(&self, reader: &ReaderInfo) -> Result<TokenObjects, CkRv> {
+    fn build_objects(
+        &self,
+        reader: &ReaderInfo,
+        _: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
+    ) -> Result<TokenObjects, CkRv> {
         if reader.id.as_str() != FIRST {
             return Err(CKR_DEVICE_ERROR);
         }
@@ -122,4 +130,28 @@ fn a_slow_read_cannot_hide_a_swap_in_an_already_admitted_slot() {
     assert!(state.session(session).is_none());
     assert!(state.ensure_token(1).is_err());
     assert!(state.ensure_token(NEW_SLOT).is_ok());
+}
+
+#[test]
+fn loss_of_readiness_ends_the_session_without_ending_the_insertion() {
+    let mut prober = CountingProber {
+        reader: "Contact",
+        card_events: 0,
+        observation: FineidCardObservation::Present,
+        certificate: Some(offered_cert_der()),
+    };
+    let reader = ReaderId::new(prober.reader.to_owned());
+    let mut state = state_with_slots(&[]);
+    state.refresh_slots_with(&prober).expect("admit");
+    let source = state.adapter.insertion(&reader).expect("insertion").clone();
+    let session = state.open_session(1, CKF_SERIAL_SESSION);
+    prober.observation = FineidCardObservation::Ineligible;
+    state.refresh_slots_with(&prober).expect("withdraw");
+    assert!(state.session(session).is_none());
+    assert!(state.ensure_token(1).is_err());
+    assert!(state.adapter.is_current(&source));
+    prober.observation = FineidCardObservation::Present;
+    state.refresh_slots_with(&prober).expect("ready again");
+    assert!(state.ensure_token(1).is_ok());
+    assert!(state.session(session).is_none());
 }

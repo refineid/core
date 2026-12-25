@@ -149,17 +149,43 @@ pub fn read_pin_change_record_with_scheme<T: CardTransport + ?Sized>(
     scheme: PinReferenceScheme,
     slot: PinSlot,
 ) -> Result<PinChangeRecord, AuthError<T::Error>> {
+    Ok(
+        match probe_pin_change_record_with_scheme(transport, scheme, slot)? {
+            PinChangeProbe::Record(record) => record,
+            PinChangeProbe::Refused(_) => PinChangeRecord::Unreadable,
+        },
+    )
+}
+
+/// A missing flag and a refusal of the command have different implications
+/// for certificate publication.
+pub enum PinChangeProbe {
+    /// Result of reading the flag, including profiles with no flag.
+    Record(PinChangeRecord),
+    /// The card rejected GET DATA with this status.
+    Refused(StatusWord),
+}
+
+/// Query the change record without losing the card's refusal status.
+///
+/// # Errors
+/// A transport failure or card state transition ends the probe.
+pub fn probe_pin_change_record_with_scheme<T: CardTransport + ?Sized>(
+    transport: &mut T,
+    scheme: PinReferenceScheme,
+    slot: PinSlot,
+) -> Result<PinChangeProbe, AuthError<T::Error>> {
     if scheme == PinReferenceScheme::Organizational {
-        return Ok(PinChangeRecord::Unreadable);
+        return Ok(PinChangeProbe::Record(PinChangeRecord::Unreadable));
     }
     let reference = scheme.reference(slot);
     let Some(apdu) = pin_container_query(reference) else {
-        return Ok(PinChangeRecord::Unreadable);
+        return Ok(PinChangeProbe::Record(PinChangeRecord::Unreadable));
     };
     let outcome = transport.transmit(&apdu).map_err(AuthError::Transport)?;
     let response = outcome.into_response().map_err(AuthError::Outcome)?;
     if response.status_word() != StatusWord::Success {
-        return Ok(PinChangeRecord::Unreadable);
+        return Ok(PinChangeProbe::Refused(response.status_word()));
     }
     let flag = find_pin_container_tag(
         &response.body,
@@ -168,11 +194,11 @@ pub fn read_pin_change_record_with_scheme<T: CardTransport + ?Sized>(
         usize::from(PIN_CHANGED_LEN),
     )
     .and_then(|value| value.first().copied());
-    Ok(match flag {
+    Ok(PinChangeProbe::Record(match flag {
         Some(PIN_CHANGED_FLAG_UNCHANGED) => PinChangeRecord::Unchanged,
         Some(PIN_CHANGED_FLAG_CHANGED) => PinChangeRecord::Changed,
         _ => PinChangeRecord::Unreadable,
-    })
+    }))
 }
 
 /// Read a PIN's changed-since-manufacture record from the citizen card's

@@ -23,18 +23,12 @@ impl ModuleState {
     /// since the last refresh -- its cached objects and login state are
     /// dropped.
     ///
-    /// Proof of FINEID has two stages. Answering the PKCS#15 AID
-    /// SELECT (`probe_fineid_card`) is the cheap steady-state
-    /// check, but it is not sufficient: an unrelated token could
-    /// answer that SELECT and still surface as a slot to NSS. A card
-    /// TRANSITIONING into presence must additionally yield a
-    /// parseable authentication certificate
-    /// ([`crate::token::build_token_objects`]) -- the same bar the CLI reader
-    /// picker sets -- and the parsed objects are cached for the new
-    /// slot, so the stronger proof costs nothing extra
-    /// ([`Self::ensure_token`] needed them anyway). A transient read
-    /// failure on a genuine card self-heals on the next refresh
-    /// (the transition re-runs until the proof succeeds).
+    /// On arrival, the card must pass application discovery and supply a
+    /// parseable, eligible authentication certificate. For a known FINEID
+    /// insertion, repeat the status and activation probes on each refresh.
+    /// A setup-only insertion keeps only its issuance profile. It can
+    /// become eligible without a physical removal. Withdrawing eligibility
+    /// ends token sessions even if the insertion itself remains current.
     ///
     /// The paired phone is admitted as `remote`, read before the
     /// module lock was taken, found it.
@@ -47,6 +41,8 @@ impl ModuleState {
     /// when this platform cannot report event counts.
     pub(crate) fn retire_local_slot(&mut self, reader: &ReaderId) {
         self.adapter.retire_slot(reader);
+        self.local_profiles
+            .retain(|(source, _)| self.adapter.is_current(source));
         if let Some(slot) = self
             .slots
             .iter()
@@ -81,16 +77,27 @@ impl ModuleState {
     pub(super) fn refresh_slots_with(&mut self, prober: &impl SlotProber) -> Result<(), CkRv> {
         let mut probed = false;
         for reader in self.inventory(prober)? {
-            if self.adapter.insertion(&reader.id).is_none() {
+            let Some(source) = self.adapter.insertion(&reader.id).cloned() else {
                 continue;
-            }
+            };
             probed = true;
             let existing = self
                 .slots
                 .iter()
                 .find(|slot| slot.kind.local_reader() == Some(&reader.id))
                 .map(|slot| (slot.id, slot.card_present));
-            let observation = prober.probe(&reader.id);
+            let profile = self
+                .local_profiles
+                .iter()
+                .find(|(insertion, _)| insertion == &source)
+                .map(|(_, profile)| *profile);
+            let observation = prober.probe(&reader.id, profile);
+            if observation == FineidCardObservation::Ineligible {
+                if let Some((id, true)) = existing {
+                    self.withdraw_token(id);
+                }
+                continue;
+            }
             if observation.preserves_last_known_state() {
                 continue;
             }
@@ -101,7 +108,13 @@ impl ModuleState {
             if matches!(existing, Some((_, true))) {
                 continue;
             }
-            let Ok(objects) = prober.build_objects(&reader) else {
+            let mut observed = None;
+            let result = prober.build_objects(&reader, &mut observed);
+            self.local_profiles.retain(|(old, _)| old != &source);
+            if let Some(profile) = observed {
+                self.local_profiles.push((source, profile));
+            }
+            let Ok(objects) = result else {
                 continue;
             };
             let id = if let Some((id, _)) = existing {

@@ -5,6 +5,9 @@
 
 use refineid_apdu::{CardTransport, StatusWord};
 use refineid_auth::{CardPinParameters, PinReferenceScheme};
+use refineid_card_ops::document::{
+    AuthenticationFile, AuthenticationProfile, AuthenticationReadError, LocalAuthentication,
+};
 use refineid_cms::x509::OwnedCert;
 use refineid_pcsc::{PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId};
 use refineid_pkcs15::{
@@ -62,13 +65,15 @@ fn token_info_serial(info: Option<TokenInfo>) -> Option<String> {
 /// [`CKR_DEVICE_ERROR`] if the reader cannot be opened, directory
 /// discovery fails or omits required EF.AOD parameters, or the
 /// certificate cannot be read or parsed.
-pub(crate) fn build_token_objects(reader: &ReaderId) -> Result<TokenObjects, CkRv> {
+pub(crate) fn build_token_objects(
+    reader: &ReaderId,
+    profile: &mut Option<AuthenticationProfile>,
+) -> Result<TokenObjects, CkRv> {
     let backend = PcscBackend;
     let mut card = backend
         .open_session(reader, ReaderAccessCap::Read)
         .map_err(|_open_err| CKR_DEVICE_ERROR)?;
-    let eu_tl_cas = load_eu_trusted_list_cas();
-    let objects = build_token_objects_from_card(&mut card, &eu_tl_cas)?;
+    let objects = build_token_objects_from_card(&mut card, load_eu_trusted_list_cas, profile)?;
     drop(card);
     Ok(objects)
 }
@@ -77,19 +82,29 @@ pub(crate) fn build_token_objects(reader: &ReaderId) -> Result<TokenObjects, CkR
 /// PC/SC hardware.
 pub(super) fn build_token_objects_from_card<T: CardTransport>(
     card: &mut T,
-    eu_tl_cas: &[OwnedCert],
+    load_anchors: impl FnOnce() -> Vec<OwnedCert>,
+    profile: &mut Option<AuthenticationProfile>,
 ) -> Result<TokenObjects, CkRv> {
-    let (cert_der, directory_profile, token_serial) =
-        match card.read_certificate(CertSlot::Authentication) {
+    let (leaf, directory_profile, token_serial) =
+        match LocalAuthentication::read(card, AuthenticationFile::Primary) {
             Ok(cert) => {
+                *profile = Some(cert.profile());
+                let leaf = cert
+                    .into_offer()
+                    .ok_or(CKR_DEVICE_ERROR)?
+                    .into_certificate();
                 let serial = token_info_serial(card.read_token_info().ok());
-                (cert.as_bytes().to_vec(), None, serial)
+                (leaf, None, serial)
             }
             Err(
-                Pkcs15Error::Transport(_)
-                | Pkcs15Error::Outcome(_)
-                | Pkcs15Error::Status(
-                    StatusWord::SecurityNotSatisfied | StatusWord::SmDataObjectsIncorrect,
+                AuthenticationReadError::Interrupted
+                | AuthenticationReadError::File(
+                    Pkcs15Error::Transport(_)
+                    | Pkcs15Error::Outcome(_)
+                    | Pkcs15Error::InvalidData(_)
+                    | Pkcs15Error::Status(
+                        StatusWord::SecurityNotSatisfied | StatusWord::SmDataObjectsIncorrect,
+                    ),
                 ),
             ) => return Err(CKR_DEVICE_ERROR),
             Err(_) => {
@@ -130,7 +145,11 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
                             discovered.pin1_auth_id().clone(),
                             pin1,
                         );
-                        (cert.as_bytes().to_vec(), Some(profile), serial)
+                        (
+                            OwnedCert::from_der(cert.as_bytes()).map_err(|_| CKR_DEVICE_ERROR)?,
+                            Some(profile),
+                            serial,
+                        )
                     }
                     Err(
                         Pkcs15Error::Transport(_)
@@ -140,17 +159,21 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
                         ),
                     ) => return Err(CKR_DEVICE_ERROR),
                     Err(_) => {
-                        let cert = card
-                            .read_certificate(CertSlot::AuthenticationAlt)
+                        let cert = LocalAuthentication::read(card, AuthenticationFile::Alternate)
                             .map_err(|_read_err| CKR_DEVICE_ERROR)?;
+                        *profile = Some(cert.profile());
+                        let leaf = cert
+                            .into_offer()
+                            .ok_or(CKR_DEVICE_ERROR)?
+                            .into_certificate();
                         let serial = token_info_serial(card.read_token_info().ok());
-                        (cert.as_bytes().to_vec(), None, serial)
+                        (leaf, None, serial)
                     }
                 }
             }
         };
 
-    let mut objects = TokenObjects::from_cert_der(cert_der, KeyGate::Login)?;
+    let mut objects = TokenObjects::from_cert(leaf, KeyGate::Login)?;
     let is_directory = directory_profile.is_some();
     if let Some(profile) = directory_profile {
         objects.set_directory_profile(profile);
@@ -163,6 +186,10 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
     // optional in-memory on-card CA certificates (never written to
     // disk). Only CAs present in `eu_tl_cas` receive NSS delegator
     // trust; any on-card-only CA stays `MustVerifyTrust`.
+    // A setup-only insertion is rechecked on each poll. Never load the
+    // offline trust lists for a certificate we cannot offer.
+    let anchors = load_anchors();
+    let eu_tl_cas = anchors.as_slice();
     let eu_chain = ca_chain_for_leaf(objects.auth_cert(), eu_tl_cas);
     let selected_chain = if !is_directory {
         let on_card_cas: Vec<OwnedCert> = ON_CARD_CA_SLOTS

@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::LocalDocumentReader;
+use super::{AuthenticationReadiness, LocalAuthentication, LocalDocumentReader};
 use refineid_cms::testkit::{CertificateSpec, TestCurve, TestKey, certificate};
 use refineid_cms::x509::{DateTime, OwnedCert};
 use refineid_pcsc::{PcscBackend, PcscCard, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo};
@@ -30,6 +30,13 @@ fn auth(serial: u8) -> OwnedCert {
         extensions: Vec::new(),
     };
     OwnedCert::from_der(&certificate(&spec, &key, &issuer)).expect("fixture")
+}
+
+fn ready(serial: u8) -> LocalAuthentication {
+    LocalAuthentication {
+        certificate: auth(serial),
+        readiness: AuthenticationReadiness::Ready,
+    }
 }
 
 fn occupied(name: &str, events: u32) -> ReaderInfo {
@@ -68,7 +75,7 @@ fn each_source_ends_independently_and_names_do_not_merge_cards() {
     let both = vec![contact, second.clone()];
     let mut reader = LocalDocumentReader::new(Inventory(RefCell::new(Some(both))));
     let registry = reader
-        .refresh_with(|_, _| Some(auth(CARD_A)))
+        .refresh_with(|_, _| Some(ready(CARD_A)))
         .expect("same document");
     assert_eq!(registry.documents().len(), 1);
     let document = registry.documents().first().expect("one document");
@@ -76,15 +83,15 @@ fn each_source_ends_independently_and_names_do_not_merge_cards() {
     assert_eq!(sources.len(), TWO);
     *reader.backend.0.borrow_mut() = Some(vec![occupied("Contact", SWAPPED), second]);
     let registry = reader
-        .refresh_with(|_, _| Some(auth(CARD_B)))
+        .refresh_with(|_, _| Some(ready(CARD_B)))
         .expect("two documents");
     assert_eq!(registry.documents().len(), TWO);
-    assert!(registry.resolve(&sources[0]).is_none());
-    assert!(registry.resolve(&sources[1]).is_some());
+    assert!(registry.resolve(sources[0].insertion()).is_none());
+    assert!(registry.resolve(sources[1].insertion()).is_some());
     *reader.backend.0.borrow_mut() = Some(vec![occupied("Contact", SWAPPED)]);
     let registry = reader.refresh().expect("second reader gone");
     assert_eq!(registry.documents().len(), 1);
-    assert!(registry.resolve(&sources[1]).is_none());
+    assert!(registry.resolve(sources[1].insertion()).is_none());
     assert!(registry.documents()[0].authentication_certificate() == &auth(CARD_B));
 }
 
@@ -94,9 +101,9 @@ fn duplicate_reader_ids_do_not_establish_absence() {
     let backend = Inventory(RefCell::new(Some(vec![card.clone()])));
     let mut reader = LocalDocumentReader::new(backend);
     let snapshot = reader
-        .refresh_with(|_, _| Some(auth(CARD_A)))
+        .refresh_with(|_, _| Some(ready(CARD_A)))
         .expect("initial");
-    let first = snapshot.documents()[0].sources()[0].clone();
+    let first = snapshot.documents()[0].sources()[0].insertion().clone();
     assert!(!snapshot.has_ambiguous_slots());
     *reader.backend.0.borrow_mut() = Some(vec![card.clone(), card]);
     let snapshot = reader.refresh().expect("ambiguous");
@@ -114,7 +121,7 @@ fn independent_arrival_retires_only_the_notified_counterless_slot() {
     let inventory = Inventory(RefCell::new(Some(vec![first.clone(), other])));
     let mut reader = LocalDocumentReader::new(inventory);
     let registry = reader
-        .refresh_with(|_, _| Some(auth(CARD_A)))
+        .refresh_with(|_, _| Some(ready(CARD_A)))
         .expect("initial");
     let sources = registry.documents()[0].sources().to_vec();
     let mut reread = false;
@@ -130,11 +137,11 @@ fn independent_arrival_retires_only_the_notified_counterless_slot() {
     let registry = reader
         .refresh_with(|_, source| {
             assert_eq!(source.reader(), &first.id);
-            Some(auth(CARD_B))
+            Some(ready(CARD_B))
         })
         .expect("replacement");
-    assert!(registry.resolve(&sources[0]).is_none());
-    assert!(registry.resolve(&sources[1]).is_some());
+    assert!(registry.resolve(sources[0].insertion()).is_none());
+    assert!(registry.resolve(sources[1].insertion()).is_some());
     assert_eq!(registry.documents().len(), TWO);
 }
 
@@ -145,13 +152,13 @@ fn a_late_read_cannot_register_a_card_in_the_replacement_slot() {
     let registry = reader
         .refresh_with(|backend, _| {
             *backend.0.borrow_mut() = Some(vec![occupied("Slot", SWAPPED)]);
-            Some(auth(CARD_A))
+            Some(ready(CARD_A))
         })
         .expect("swap during read");
     assert!(registry.documents().is_empty());
     assert_eq!(registry.unresolved().len(), 1);
     let registry = reader
-        .refresh_with(|_, _| Some(auth(CARD_B)))
+        .refresh_with(|_, _| Some(ready(CARD_B)))
         .expect("new insertion");
     assert!(registry.unresolved().is_empty());
     assert!(registry.documents()[0].authentication_certificate() == &auth(CARD_B));
@@ -162,10 +169,11 @@ fn busy_replacement_and_inventory_failure_cannot_restore_an_old_selection() {
     let mut reader =
         LocalDocumentReader::new(Inventory(RefCell::new(Some(vec![occupied("Slot", FIRST)]))));
     let original = reader
-        .refresh_with(|_, _| Some(auth(CARD_A)))
+        .refresh_with(|_, _| Some(ready(CARD_A)))
         .expect("first")
         .documents()[0]
         .sources()[0]
+        .insertion()
         .clone();
     *reader.backend.0.borrow_mut() = Some(vec![occupied("Slot", SWAPPED)]);
     let registry = reader.refresh().expect("busy");
@@ -176,13 +184,13 @@ fn busy_replacement_and_inventory_failure_cannot_restore_an_old_selection() {
         reader
             .refresh_with(|backend, _| {
                 *backend.0.borrow_mut() = None;
-                Some(auth(CARD_B))
+                Some(ready(CARD_B))
             })
             .is_err()
     );
     *reader.backend.0.borrow_mut() = Some(vec![occupied("Slot", SWAPPED)]);
     let recovered = reader
-        .refresh_with(|_, _| Some(auth(CARD_B)))
+        .refresh_with(|_, _| Some(ready(CARD_B)))
         .expect("restored");
     assert!(recovered.resolve(&busy).is_none());
     assert!(recovered.resolve(&original).is_none());
@@ -201,6 +209,7 @@ fn live_contact_insertion_survives_a_second_inventory() {
         .sources()
         .first()
         .expect("missing source")
+        .insertion()
         .clone();
     assert!(
         reader
@@ -227,6 +236,7 @@ fn live_departure_ends_the_original_selection() {
         .sources()
         .first()
         .expect("one contact source")
+        .insertion()
         .clone();
     let deadline = Instant::now() + TIMEOUT;
     eprintln!("Remove the contact card.");
@@ -265,9 +275,71 @@ fn live_departure_ends_the_original_selection() {
         if current.documents().iter().any(|doc| {
             doc.sources()
                 .iter()
-                .any(|source| source.reader() == original.reader())
+                .any(|source| source.insertion().reader() == original.reader())
         }) {
             break;
         }
     }
+}
+
+#[test]
+fn readiness_belongs_to_one_insertion_even_for_the_same_certificate() {
+    let first = occupied("First", FIRST);
+    let second = occupied("Second", FIRST);
+    let mut reader =
+        LocalDocumentReader::new(Inventory(RefCell::new(Some(vec![first.clone(), second]))));
+    let registry = reader
+        .refresh_with(|_, source| {
+            let mut observation = ready(CARD_A);
+            if source.reader() == &first.id {
+                observation.readiness = AuthenticationReadiness::AwaitingActivation;
+            }
+            Some(observation)
+        })
+        .expect("discovery");
+    let sources = registry.documents()[0].sources();
+    let setup = sources[0].insertion().clone();
+    assert!(registry.resolve(&setup).is_some());
+    assert!(registry.eligible_authentication(&setup).is_none());
+    assert!(
+        registry
+            .eligible_authentication(sources[1].insertion())
+            .is_some()
+    );
+    let registry = reader
+        .refresh_observations(|_, _| None, |_, _, _| None)
+        .expect("busy");
+    assert!(registry.resolve(&setup).is_some());
+    assert!(registry.eligible_authentication(&setup).is_none());
+    assert!(
+        registry.documents()[0]
+            .sources()
+            .iter()
+            .all(|source| source.authentication() == AuthenticationReadiness::Unavailable)
+    );
+    let registry = reader
+        .refresh_with(|_, _| Some(ready(CARD_A)))
+        .expect("activated");
+    assert!(registry.eligible_authentication(&setup).is_some());
+    reader.retire_slot(&first.id);
+    let registry = reader.refresh_with(|_, _| None).expect("replacement busy");
+    assert!(registry.eligible_authentication(&setup).is_none());
+}
+
+#[test]
+#[ignore = "requires one unactivated FINEID contact card"]
+fn live_unactivated_document_is_discoverable_but_not_offered() {
+    let mut reader = LocalDocumentReader::new(PcscBackend);
+    let registry = reader.refresh().expect("inventory");
+    let document = registry.documents().first().expect("contact document");
+    let source = document.sources().first().expect("source");
+    assert_eq!(
+        source.authentication(),
+        AuthenticationReadiness::AwaitingActivation
+    );
+    assert!(
+        registry
+            .eligible_authentication(source.insertion())
+            .is_none()
+    );
 }

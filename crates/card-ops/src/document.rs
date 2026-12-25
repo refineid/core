@@ -6,21 +6,50 @@
 //! The platform owns the reader and calls [`LocalDocumentReader::refresh`]
 //! on startup and reader changes. Discovery establishes which authentication
 //! certificate was read through which insertion. It grants no operation,
-//! makes no readiness decision and writes no OS certificate store.
+//! reports local authentication readiness and writes no OS certificate store.
+
+mod authentication;
+pub use authentication::{
+    AuthenticationCertificate, AuthenticationFile, AuthenticationProfile, AuthenticationReadError,
+    AuthenticationReadiness, LocalAuthentication,
+};
 
 use refineid_cms::x509::OwnedCert;
 use refineid_pcsc::{
     CardInsertion, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo, SmartCardAdapter,
 };
-use refineid_pkcs15::Pkcs15Ops as _;
+use refineid_pkcs15::{Pkcs15Error, Pkcs15Ops as _};
 
-use crate::reader_pick::authentication_certificate;
+use crate::reader_pick::directory_authentication_certificate;
+
+/// One document observation. A second source for the same leaf does not
+/// inherit this insertion's readiness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalSource {
+    insertion: CardInsertion,
+    authentication: AuthenticationReadiness,
+    profile: Option<AuthenticationProfile>,
+}
+
+impl LocalSource {
+    /// Retain the insertion to resolve the selection after a refresh.
+    #[must_use]
+    pub const fn insertion(&self) -> &CardInsertion {
+        &self.insertion
+    }
+
+    /// The local authentication decision, independent of PIN2.
+    #[must_use]
+    pub const fn authentication(&self) -> AuthenticationReadiness {
+        self.authentication
+    }
+}
 
 /// A document observed through one or more live local insertions. Exact
 /// authentication certificate equality groups sources, never a holder name.
 pub struct IdentityDocument {
     authentication: OwnedCert,
-    sources: Vec<CardInsertion>,
+    sources: Vec<LocalSource>,
 }
 
 impl IdentityDocument {
@@ -32,7 +61,7 @@ impl IdentityDocument {
 
     /// The insertions that independently supplied this certificate.
     #[must_use]
-    pub fn sources(&self) -> &[CardInsertion] {
+    pub fn sources(&self) -> &[LocalSource] {
         &self.sources
     }
 }
@@ -75,17 +104,40 @@ impl DocumentRegistry {
     pub fn resolve(&self, source: &CardInsertion) -> Option<&IdentityDocument> {
         self.documents
             .iter()
-            .find(|doc| doc.sources.contains(source))
+            .find(|doc| doc.sources.iter().any(|entry| entry.insertion() == source))
+    }
+
+    /// Only offer a certificate through the insertion that proved readiness.
+    #[must_use]
+    pub fn eligible_authentication(&self, source: &CardInsertion) -> Option<&OwnedCert> {
+        let document = self.resolve(source)?;
+        document.sources.iter().find(|entry| {
+            entry.insertion() == source && entry.authentication() == AuthenticationReadiness::Ready
+        })?;
+        Some(document.authentication_certificate())
     }
 
     fn retain_current(&mut self, adapter: &SmartCardAdapter) {
         self.documents.retain_mut(|doc| {
-            doc.sources.retain(|source| adapter.is_current(source));
+            doc.sources
+                .retain(|source| adapter.is_current(source.insertion()));
             !doc.sources.is_empty()
         });
     }
 
-    fn register(&mut self, source: CardInsertion, certificate: OwnedCert) {
+    fn register(&mut self, insertion: CardInsertion, observation: Discovery) {
+        let (certificate, readiness, profile) = match observation {
+            Discovery::Fineid(auth) => {
+                let profile = auth.profile();
+                (auth.certificate, auth.readiness, Some(profile))
+            }
+            Discovery::Directory(cert) => (cert, AuthenticationReadiness::Unavailable, None),
+        };
+        let source = LocalSource {
+            insertion,
+            authentication: readiness,
+            profile,
+        };
         if let Some(document) = self
             .documents
             .iter_mut()
@@ -99,6 +151,11 @@ impl DocumentRegistry {
             });
         }
     }
+}
+
+enum Discovery {
+    Fineid(LocalAuthentication),
+    Directory(OwnedCert),
 }
 
 /// A local reader over a PC/SC inventory. Channels are short-lived read-only
@@ -140,18 +197,51 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
     /// backend error. An OS publisher must defer destructive cleanup until
     /// a successful inventory confirms absence.
     pub fn refresh(&mut self) -> Result<&DocumentRegistry, B::Error> {
-        self.refresh_with(|backend, source| {
-            let mut channel = backend
-                .open_session(source.reader(), ReaderAccessCap::Read)
-                .ok()?;
-            channel.read_token_info().ok()?;
-            authentication_certificate(&mut channel)
-        })
+        self.refresh_observations(
+            |backend, source| {
+                let mut channel = backend
+                    .open_session(source.reader(), ReaderAccessCap::Read)
+                    .ok()?;
+                channel.read_token_info().ok()?;
+                match LocalAuthentication::read(&mut channel, AuthenticationFile::Primary) {
+                    Ok(observation) => Some(Discovery::Fineid(observation)),
+                    Err(AuthenticationReadError::File(Pkcs15Error::Status(
+                        refineid_apdu::StatusWord::FileNotFound
+                        | refineid_apdu::StatusWord::ReferenceDataNotFound,
+                    ))) => {
+                        directory_authentication_certificate(&mut channel).map(Discovery::Directory)
+                    }
+                    Err(_) => None,
+                }
+            },
+            |backend, source, profile| {
+                let mut channel = backend
+                    .open_session(source.reader(), ReaderAccessCap::Read)
+                    .ok()?;
+                profile.recheck(&mut channel)
+            },
+        )
     }
 
+    #[cfg(test)]
     fn refresh_with(
         &mut self,
-        mut read: impl FnMut(&B, &CardInsertion) -> Option<OwnedCert>,
+        mut read: impl FnMut(&B, &CardInsertion) -> Option<LocalAuthentication>,
+    ) -> Result<&DocumentRegistry, B::Error> {
+        self.refresh_observations(
+            |backend, source| read(backend, source).map(Discovery::Fineid),
+            |_, _, _| Some(AuthenticationReadiness::Ready),
+        )
+    }
+
+    fn refresh_observations(
+        &mut self,
+        mut read: impl FnMut(&B, &CardInsertion) -> Option<Discovery>,
+        mut recheck: impl FnMut(
+            &B,
+            &CardInsertion,
+            AuthenticationProfile,
+        ) -> Option<AuthenticationReadiness>,
     ) -> Result<&DocumentRegistry, B::Error> {
         let mut readers = self.inventory()?;
         let mut probed = false;
@@ -159,7 +249,24 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
             let Some(source) = self.adapter.insertion(&reader.id) else {
                 continue;
             };
-            if reader.card_mute || self.registry.resolve(source).is_some() {
+            if let Some(entry) = self
+                .registry
+                .documents
+                .iter_mut()
+                .flat_map(|doc| &mut doc.sources)
+                .find(|entry| entry.insertion() == source)
+            {
+                entry.authentication = AuthenticationReadiness::Unavailable;
+                if !reader.card_mute
+                    && let Some(profile) = entry.profile
+                {
+                    probed = true;
+                    entry.authentication = recheck(&self.backend, source, profile)
+                        .unwrap_or(AuthenticationReadiness::Unavailable);
+                }
+                continue;
+            }
+            if reader.card_mute {
                 continue;
             }
             probed = true;

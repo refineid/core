@@ -152,6 +152,7 @@ impl TokenObjects {
     /// [`CKR_DEVICE_ERROR`] if the DER does not parse or the key
     /// algorithm is neither RSA nor secp384r1 EC (the only two FINEID
     /// auth profiles).
+    #[cfg(test)]
     pub(crate) fn from_cert_der(cert_der: Vec<u8>, key_gate: KeyGate) -> Result<Self, CkRv> {
         let auth_cert = OwnedCert::from_der(&cert_der).map_err(|_parse_err| CKR_DEVICE_ERROR)?;
         Self::from_cert(auth_cert, key_gate)
