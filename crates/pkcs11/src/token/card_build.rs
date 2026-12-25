@@ -199,7 +199,8 @@ fn fineid_objects<T: CardTransport>(
     } else {
         let anchors = load_anchors();
         let bundle = offer.into_bundle(card, &anchors);
-        let mut objects = TokenObjects::from_cert(bundle.certificate().clone(), KeyGate::Login)?;
+        let mut objects =
+            TokenObjects::from_leaf(TokenLeaf::Resolved(bundle.leaf().clone()), KeyGate::Login)?;
         attach_ca_chain(
             &mut objects,
             bundle.path().certificates().to_vec(),

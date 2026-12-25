@@ -4,13 +4,14 @@
 //! Static capabilities of one document. An insertion supplies
 //! readiness separately. A usable key shape implies neither activation nor trust.
 
-use super::DocumentKind;
+use super::{AuthenticationLeaf, DocumentKind};
 use refineid_cms::ecdsa::Sec1UncompressedPoint;
 use refineid_cms::rsa::RsaPublicKey;
 use refineid_cms::x509::{EcCurve, OwnedCert, PublicKeyAlgorithm};
 
 /// The authentication key described by a document's leaf certificate.
 /// Platforms choose which of these profiles they can present.
+#[derive(Clone)]
 pub enum AuthenticationKey {
     /// Both PKCS#1 integers passed the RSA component constructors.
     Rsa(RsaPublicKey),
@@ -130,10 +131,10 @@ pub struct DocumentCapabilities {
 }
 
 impl DocumentCapabilities {
-    pub(super) fn from_leaf(kind: DocumentKind, leaf: &OwnedCert) -> Self {
+    pub(super) fn from_leaf(kind: DocumentKind, leaf: &AuthenticationLeaf) -> Self {
         let mut result = kind.capabilities();
         if result.can_authenticate() {
-            result.authentication = AuthenticationKey::from_certificate(leaf);
+            result.authentication = leaf.key().cloned();
         }
         result
     }

@@ -10,6 +10,7 @@ use refineid_auth::{
 use refineid_cms::x509::OwnedCert;
 use refineid_pkcs15::{CertSlot, Pkcs15Error, Pkcs15Ops as _};
 
+use super::AuthenticationKey;
 use crate::pin::activation_scheme_for_card;
 
 /// Only authentication files can supply a local browser identity.
@@ -52,10 +53,64 @@ pub enum AuthenticationReadError<E> {
     Interrupted,
 }
 
+/// Immutable facts derived from one parsed authentication leaf. Possession
+/// conveys no insertion readiness, issuer trust or permission to sign.
+#[derive(Clone)]
+pub struct AuthenticationLeaf {
+    certificate: OwnedCert,
+    profile: AuthenticationProfile,
+    key: Option<std::sync::Arc<AuthenticationKey>>,
+}
+
+impl AuthenticationLeaf {
+    /// Derive the status-probe profile and optional public key together.
+    /// Unsupported keys still identify a document during setup.
+    #[must_use]
+    pub fn from_certificate(certificate: OwnedCert) -> Self {
+        Self {
+            profile: AuthenticationProfile::from_leaf(&certificate),
+            key: AuthenticationKey::from_certificate(&certificate).map(std::sync::Arc::new),
+            certificate,
+        }
+    }
+
+    /// The original parsed public certificate.
+    #[must_use]
+    pub const fn certificate(&self) -> &OwnedCert {
+        &self.certificate
+    }
+
+    /// Observed public key when the encoding is supported.
+    #[must_use]
+    pub fn key(&self) -> Option<&AuthenticationKey> {
+        self.key.as_deref()
+    }
+
+    /// Evidence for activation probes, independent of the current status.
+    #[must_use]
+    pub const fn profile(&self) -> AuthenticationProfile {
+        self.profile
+    }
+}
+
+impl PartialEq for AuthenticationLeaf {
+    fn eq(&self, other: &Self) -> bool {
+        self.certificate() == other.certificate()
+    }
+}
+
+impl Eq for AuthenticationLeaf {}
+
+impl core::fmt::Debug for AuthenticationLeaf {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        out.write_str("AuthenticationLeaf")
+    }
+}
+
 /// A certificate and its readiness from the same live card channel.
 /// Its fields cannot be assembled from independent sources.
 pub struct LocalAuthentication {
-    pub(super) certificate: OwnedCert,
+    pub(super) certificate: AuthenticationLeaf,
     pub(super) file: AuthenticationFile,
     pub(super) readiness: AuthenticationReadiness,
 }
@@ -76,7 +131,9 @@ impl LocalAuthentication {
             .map_err(AuthenticationReadError::File)?;
         let certificate = OwnedCert::from_der(raw.as_bytes())
             .map_err(|_| AuthenticationReadError::Interrupted)?;
-        let readiness = AuthenticationProfile::from_leaf(&certificate)
+        let certificate = AuthenticationLeaf::from_certificate(certificate);
+        let readiness = certificate
+            .profile()
             .recheck(card)
             .ok_or(AuthenticationReadError::Interrupted)?;
         Ok(Self {
@@ -88,14 +145,14 @@ impl LocalAuthentication {
 
     /// Non-secret profile used to repeat the status probes on this insertion.
     #[must_use]
-    pub fn profile(&self) -> AuthenticationProfile {
-        AuthenticationProfile::from_leaf(&self.certificate)
+    pub const fn profile(&self) -> AuthenticationProfile {
+        self.certificate.profile()
     }
 
     /// The discovery leaf for document identification, including setup.
     #[must_use]
     pub const fn certificate(&self) -> &OwnedCert {
-        &self.certificate
+        self.certificate.certificate()
     }
 
     /// Authentication readiness of this observation.
@@ -118,7 +175,7 @@ impl LocalAuthentication {
 /// It grants no private-key operation.
 #[derive(Clone, Debug)]
 pub struct AuthenticationCertificate {
-    certificate: OwnedCert,
+    pub(super) certificate: AuthenticationLeaf,
     pub(super) file: AuthenticationFile,
 }
 
@@ -126,13 +183,19 @@ impl AuthenticationCertificate {
     /// Borrow the validated leaf for token metadata before resolving issuers.
     #[must_use]
     pub const fn certificate(&self) -> &OwnedCert {
-        &self.certificate
+        self.certificate.certificate()
     }
 
-    /// Consume this offer at the platform publication boundary.
+    /// Consume the offer at a platform boundary that owns its parsed certificate.
     #[must_use]
     pub fn into_certificate(self) -> OwnedCert {
-        self.certificate
+        self.certificate.certificate
+    }
+
+    /// Share the key and issuance facts with the token while retaining the offer.
+    #[must_use]
+    pub const fn leaf(&self) -> &AuthenticationLeaf {
+        &self.certificate
     }
 }
 
@@ -148,7 +211,7 @@ impl core::fmt::Debug for AuthenticationProfile {
 }
 
 impl AuthenticationProfile {
-    pub(super) fn from_leaf(certificate: &OwnedCert) -> Self {
+    fn from_leaf(certificate: &OwnedCert) -> Self {
         Self(certificate.view().not_before)
     }
 

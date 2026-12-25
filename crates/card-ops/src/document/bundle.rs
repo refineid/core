@@ -4,7 +4,7 @@
 //! Public authentication material for one ready FINEID insertion.
 //! A directory entry locates a candidate. It never grants trust.
 
-use super::AuthenticationCertificate;
+use super::{AuthenticationCertificate, AuthenticationLeaf};
 use refineid_apdu::{Aid, CardTransport};
 use refineid_cms::x509::{Certificate, OwnedCert};
 use refineid_pkcs15::{CertSlot, ObjectClass, PKCS15_AID, Pkcs15Ops as _};
@@ -21,7 +21,7 @@ const CERTIFICATE_LIMIT: usize = 12;
 /// The offered leaf and the path selected for it, never a trust decision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CertBundle {
-    leaf: OwnedCert,
+    leaf: AuthenticationLeaf,
     path: IssuerPath,
 }
 
@@ -29,6 +29,12 @@ impl CertBundle {
     /// Public authentication identity.
     #[must_use]
     pub const fn certificate(&self) -> &OwnedCert {
+        self.leaf.certificate()
+    }
+
+    /// The same profiled leaf that supplied the readiness evidence.
+    #[must_use]
+    pub const fn leaf(&self) -> &AuthenticationLeaf {
         &self.leaf
     }
 
@@ -50,7 +56,7 @@ impl AuthenticationCertificate {
         // The issuer directory is untrusted. A relative, absolute or
         // sliced reference back to the admitted leaf is never an issuer.
         let leaf_file = self.file.slot().fid();
-        let leaf = self.into_certificate();
+        let leaf = self.certificate();
         let mut candidates = additional.to_vec();
         let mut files = Vec::new();
         if let Ok(aid) = Aid::from_slice(PKCS15_AID)
@@ -98,7 +104,7 @@ impl AuthenticationCertificate {
                 admit(&mut candidates, raw.as_bytes(), now);
             }
         }
-        let mut path = IssuerPath::prefer(&leaf, &candidates, additional);
+        let mut path = IssuerPath::prefer(leaf, &candidates, additional);
         if !path.reaches_root
             || (!additional.is_empty()
                 && !path.certificates.iter().any(|ca| additional.contains(ca)))
@@ -116,11 +122,14 @@ impl AuthenticationCertificate {
                 let mut reordered = additional.to_vec();
                 reordered.extend(fixed);
                 reordered.extend(candidates);
-                let fallback = IssuerPath::prefer(&leaf, &reordered, additional);
+                let fallback = IssuerPath::prefer(leaf, &reordered, additional);
                 path = path.better_of(fallback, additional);
             }
         }
-        CertBundle { leaf, path }
+        CertBundle {
+            leaf: self.certificate,
+            path,
+        }
     }
 }
 

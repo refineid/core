@@ -38,9 +38,22 @@ fn auth_for_key(serial: u8, key: &TestKey) -> OwnedCert {
     OwnedCert::from_der(&certificate(&spec, key, &issuer)).expect("fixture")
 }
 
+#[test]
+fn offer_reuses_checked_key_and_debug_omits_identity() {
+    let observation = ready(CARD_A);
+    let status = observation.profile();
+    let offer = observation.into_offer().expect("ready observation");
+    let leaf = offer.leaf().clone();
+    assert_eq!(format!("{leaf:?}"), "AuthenticationLeaf");
+    assert_eq!(leaf.profile(), status);
+    let key = leaf.key().expect("supported fixture key");
+    assert!(std::ptr::eq(key, offer.leaf().key().expect("offer key")));
+    assert_eq!(&offer.into_certificate(), leaf.certificate());
+}
+
 fn ready(serial: u8) -> LocalAuthentication {
     LocalAuthentication {
-        certificate: auth(serial),
+        certificate: super::AuthenticationLeaf::from_certificate(auth(serial)),
         file: super::AuthenticationFile::Primary,
         readiness: AuthenticationReadiness::Ready,
     }
@@ -410,4 +423,8 @@ fn active_organization_path() {
         .expect("verified path to self-signed CA");
     assert_eq!(intermediates.len(), 1);
     assert_eq!(bundle.certificate(), document.authentication_certificate());
+    assert!(std::ptr::eq(
+        bundle.leaf().key().expect("bundle key"),
+        document.authentication_leaf().key().expect("document key"),
+    ));
 }

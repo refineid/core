@@ -14,8 +14,8 @@ mod capabilities;
 mod discovery;
 mod kind;
 pub use authentication::{
-    AuthenticationCertificate, AuthenticationFile, AuthenticationProfile, AuthenticationReadError,
-    AuthenticationReadiness, LocalAuthentication,
+    AuthenticationCertificate, AuthenticationFile, AuthenticationLeaf, AuthenticationProfile,
+    AuthenticationReadError, AuthenticationReadiness, LocalAuthentication,
 };
 pub use bundle::{CertBundle, IssuerPath, MAX_CA_CERTS};
 pub use capabilities::{
@@ -49,10 +49,7 @@ enum DocumentReadiness {
         profile: AuthenticationProfile,
         authentication: AuthenticationReadiness,
     },
-    Bundled {
-        profile: AuthenticationProfile,
-        bundle: CertBundle,
-    },
+    Bundled(CertBundle),
 }
 
 impl LocalSource {
@@ -68,15 +65,15 @@ impl LocalSource {
         match &self.readiness {
             DocumentReadiness::Directory => AuthenticationReadiness::Unavailable,
             DocumentReadiness::Fineid { authentication, .. } => *authentication,
-            DocumentReadiness::Bundled { .. } => AuthenticationReadiness::Ready,
+            DocumentReadiness::Bundled(_) => AuthenticationReadiness::Ready,
         }
     }
 
     fn profile(&self) -> Option<AuthenticationProfile> {
         match &self.readiness {
             DocumentReadiness::Directory => None,
-            DocumentReadiness::Fineid { profile, .. }
-            | DocumentReadiness::Bundled { profile, .. } => Some(*profile),
+            DocumentReadiness::Fineid { profile, .. } => Some(*profile),
+            DocumentReadiness::Bundled(bundle) => Some(bundle.leaf().profile()),
         }
     }
 
@@ -85,7 +82,7 @@ impl LocalSource {
             return;
         };
         if authentication == AuthenticationReadiness::Ready
-            && matches!(self.readiness, DocumentReadiness::Bundled { .. })
+            && matches!(self.readiness, DocumentReadiness::Bundled(_))
         {
             return;
         }
@@ -99,7 +96,7 @@ impl LocalSource {
 /// A document observed through one or more live local insertions. Exact
 /// authentication certificate equality and matching kind group sources.
 pub struct IdentityDocument {
-    authentication: OwnedCert,
+    authentication: AuthenticationLeaf,
     capabilities: DocumentCapabilities,
     sources: Vec<LocalSource>,
 }
@@ -111,10 +108,16 @@ impl IdentityDocument {
         self.capabilities.kind()
     }
 
+    /// Immutable certificate and key facts, independent of source readiness.
+    #[must_use]
+    pub const fn authentication_leaf(&self) -> &AuthenticationLeaf {
+        &self.authentication
+    }
+
     /// Parsed public authentication certificate, borrowed for this snapshot.
     #[must_use]
     pub const fn authentication_certificate(&self) -> &OwnedCert {
-        &self.authentication
+        self.authentication.certificate()
     }
 
     /// Static facts shared by every insertion supplying this leaf.
@@ -204,7 +207,7 @@ impl DocumentRegistry {
             .iter()
             .find(|entry| entry.insertion() == source)?;
         match &entry.readiness {
-            DocumentReadiness::Bundled { bundle, .. } => Some(bundle),
+            DocumentReadiness::Bundled(bundle) => Some(bundle),
             DocumentReadiness::Directory | DocumentReadiness::Fineid { .. } => None,
         }
     }
@@ -243,14 +246,15 @@ impl DocumentRegistry {
                     },
                 )
             }
-            Discovery::Directory(kind, cert) => (kind, cert, DocumentReadiness::Directory),
+            Discovery::Directory(kind, cert) => (
+                kind,
+                AuthenticationLeaf::from_certificate(cert),
+                DocumentReadiness::Directory,
+            ),
             Discovery::Ready(kind, bundle) => (
                 kind,
-                bundle.certificate().clone(),
-                DocumentReadiness::Bundled {
-                    profile: AuthenticationProfile::from_leaf(bundle.certificate()),
-                    bundle,
-                },
+                bundle.leaf().clone(),
+                DocumentReadiness::Bundled(bundle),
             ),
         };
         let source = LocalSource {

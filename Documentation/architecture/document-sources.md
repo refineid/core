@@ -50,10 +50,10 @@ flowchart TD
     slot[CardInsertion] --> atr{Connected ATR}
     atr -->|Finnish passport| nfc[PassportSource]
     nfc --> can[Travel only / NFC with CAN]
-    atr -->|FINEID| leaf[Authentication leaf]
+    atr -->|FINEID| leaf[AuthenticationLeaf]
     atr -->|Other token| dir[Estonian eID directory lookup]
-    dir -->|Directory certificate| doc[IdentityDocument]
-    leaf --> doc
+    dir -->|Directory certificate| leaf
+    leaf --> doc[IdentityDocument]
     doc --> caps[DocumentKind and DocumentCapabilities]
     doc --> src[LocalSource per insertion]
     src -->|Ready FINEID only| pub[Eligible authentication]
@@ -81,17 +81,33 @@ Classification neither starts a session nor establishes issuer trust.
 
 ### Authentication keys and readiness in Rust
 
-An identity document derives its authentication key once when the registry
-admits its leaf. `DocumentCapabilities` describes the key even when the
-holder still needs to activate the card. The RSA profile retains a checked
+`AuthenticationLeaf` binds one parsed certificate to its issuance profile
+and optional checked key. The registry and PKCS#11 share these facts
+within the observation. `DocumentCapabilities` retains only the checked
+key, even when the holder still needs to activate the card.
+The RSA profile retains a checked
 modulus and exponent. The EC profile couples a named curve to an uncompressed
 point of the corresponding width. These properties describe the public key
 format. They confer no trust and grant no permission to sign.
 
-The PKCS#11 session applies the same `AuthenticationKey` constructor to its
-own leaf. It exposes RSA and P-384. Both public and private handles draw
-their public attributes from the same key. The module encodes EC points
-and certificate serial numbers when a caller requests those attributes.
+```mermaid
+flowchart LR
+    cert[OwnedCert] --> leaf[AuthenticationLeaf]
+    leaf --> key[AuthenticationKey]
+    leaf --> profile[AuthenticationProfile]
+    key --> caps[DocumentCapabilities]
+    profile --> check{Current insertion ready?}
+    check -->|Yes| offer[AuthenticationCertificate]
+    offer -->|Immediate issuer resolution| bundle[CertBundle]
+    offer -->|Deferred issuer resolution| token[PKCS#11]
+    bundle --> token
+    check -->|No| stop[No browser offer]
+```
+
+A `CertBundle` carries the same leaf and its own issuer path. Deferred
+issuer lookup keeps the original offer. Both paths use the existing key
+when creating token objects. PKCS#11 accepts RSA and P-384 and rejects
+unsupported keys. Each insertion still has to prove its own readiness.
 
 ### Shared model
 
