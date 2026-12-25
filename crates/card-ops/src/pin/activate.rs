@@ -195,20 +195,16 @@ fn activate_slot_setup<T: CardTransport>(
     activation_code: &ValidatedActivationCode,
     target: UnblockPinTarget,
 ) -> Result<ManageOutcome, CardPinError> {
-    match (activation_code.scheme, target) {
-        (ActivationScheme::PresetActivationPin, UnblockPinTarget::Pin1(new)) => transport
-            .change_pin1(lengths, activation_code.as_pin1()?, new)
-            .map_err(auth_to_card_pin),
-        (ActivationScheme::PresetActivationPin, UnblockPinTarget::Pin2(new)) => transport
-            .change_pin2(lengths, activation_code.as_pin2()?, new)
-            .map_err(auth_to_card_pin),
-        (ActivationScheme::ActivationCodeIsPuk, UnblockPinTarget::Pin1(new)) => transport
-            .unblock_pin1(lengths, activation_code.as_puk()?, new)
-            .map_err(auth_to_card_pin),
-        (ActivationScheme::ActivationCodeIsPuk, UnblockPinTarget::Pin2(new)) => transport
-            .unblock_pin2(lengths, activation_code.as_puk()?, new)
-            .map_err(auth_to_card_pin),
-    }
+    let (pin1, pin2) = match target {
+        UnblockPinTarget::Pin1(new) => (Some(new), None),
+        UnblockPinTarget::Pin2(new) => (None, Some(new)),
+    };
+    let report = transport
+        .activate_card(lengths, activation_code.as_activation_code()?, pin1, pin2)
+        .map_err(auth_to_card_pin)?;
+    report.pin1.or(report.pin2).ok_or_else(|| {
+        CardPinError::Transport("activation did not update the requested PIN".into())
+    })
 }
 
 /// Runs the counter-safe activation pre-flight gate on a read-only session so

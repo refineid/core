@@ -127,6 +127,8 @@ fn citizen_qualified_ecdsa_p384_verifies_pin2_in_place_and_signs_over_the_loaded
             probe_pin2_wire(PinReferenceScheme::Citizen),
             probe_served(TRIES_PRISTINE),
         ),
+        super::harness::configured_pin(refineid_auth::PinSlot::Pin1),
+        super::harness::configured_pin(refineid_auth::PinSlot::Pin2),
         (
             Path::Credential,
             verify_pin2_wire(PinReferenceScheme::Citizen),

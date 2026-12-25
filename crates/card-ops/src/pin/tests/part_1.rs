@@ -366,7 +366,24 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
     assert!(matches!(err, CardPinError::CardSessionRevoked { .. }));
     assert_eq!(backend.state.borrow().pin_sequences_run, 0);
 
-    // Matching displayed serial succeeds for activated PIN 2.
+    // Matching serial and configured PIN 2 are insufficient while PIN 1 is at issuance.
+    let result = crate::inspect::change_pin_displayed(
+        &backend,
+        &snapshot.serial,
+        None,
+        ChangePinCredentials::Pin2 {
+            current: pin2(INITIAL_PIN2_DIGITS),
+            new: pin2(UPDATED_PIN2_DIGITS),
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(CardPinError::CardLooksUnactivated { .. })
+    ));
+    assert!(backend.state.borrow().credential_ins_sent.is_empty());
+
+    backend.state.borrow_mut().pin1_changed = Some(true);
+    let previous_sequences = backend.state.borrow().pin_sequences_run;
     let report = crate::inspect::change_pin_displayed(
         &backend,
         &snapshot.serial,
@@ -378,7 +395,10 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
     )
     .expect("matching displayed serial succeeds");
     assert_eq!(report.outcome, ManageOutcome::Ok);
-    assert_eq!(backend.state.borrow().pin_sequences_run, 1);
+    assert_eq!(
+        backend.state.borrow().pin_sequences_run,
+        previous_sequences + 1
+    );
 }
 
 #[test]

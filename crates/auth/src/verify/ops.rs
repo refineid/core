@@ -21,7 +21,10 @@ use super::scheme::{PinReferenceScheme, PinSlot, VERIFY_INS, VERIFY_P1};
 /// Bring the trait into scope to use the methods; the blanket
 /// implementation applies to every transport, so a plain contact
 /// transport and a PACE secure-messaging transport both gain the same
-/// PIN operations. The scheme-free entry points resolve the card's
+/// PIN operations. FINEID verification requires both slots to have left
+/// issuance, independently of the retry floor. An unconfigured or ambiguous
+/// slot returns an activation error before presenting either PIN.
+/// The scheme-free entry points resolve the card's
 /// credential numbering first; a caller that will issue several
 /// operations resolves once with [`PinOps::resolve_pin_reference_scheme`]
 /// and passes the result to the `_with_scheme` forms.
@@ -282,6 +285,12 @@ pub trait PinOps: CardTransport {
         let status = self.pin_status_for_parameters(parameters)?;
         check_retry_floor_with_scheme(FlooredCredential::Pin1, status, parameters.scheme())
             .map_err(AuthError::RetryFloor)?;
+        crate::activation::require_activated(
+            self,
+            parameters.scheme(),
+            None,
+            Some((PinSlot::Pin1, status)),
+        )?;
         let header = CommandHeader {
             class: ApduClass::Plain,
             instruction: VERIFY_INS,

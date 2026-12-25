@@ -196,12 +196,25 @@ fn the_floor_refuses_a_suspended_pin_and_sends_nothing_further() {
 }
 
 #[test]
-fn the_floor_lets_the_card_answer_a_blocked_pin() {
-    // A blocked PIN is the card's to refuse, at no cost: the
-    // handshake goes on past `MSE:Set AT` like it does for the PUK.
+fn a_blocked_organizational_pin_never_starts_general_authenticate() {
     let (exchanges, result) = pin1_run_with_mse_status(counter(0));
-    assert_eq!(exchanges, EXCHANGES_THROUGH_TOKENS);
-    assert!(result.is_ok(), "the card answers for itself");
+    assert_eq!(exchanges, EXCHANGES_THROUGH_MSE);
+    assert!(matches!(result, Err(PaceError::Status("MSE:Set AT", _))));
+}
+
+#[test]
+fn an_unconfigured_partner_pin_stops_before_general_authenticate() {
+    let card_access = access(organizational_card_access());
+    let suite = generic(PaceDomain::NistP384, &card_access);
+    let mut card = HonestCard::<p384::NistP384>::new(suite, pin2_ref());
+    card.partner_status = StatusWord::AuthenticationBlocked;
+    let pin = pin2();
+    let result = run(&mut card, &card_access, &Password::Pin2(&pin));
+    assert!(matches!(
+        result,
+        Err(PaceError::Status("other PIN activation", _))
+    ));
+    assert_eq!(card.exchanges, 0);
 }
 
 #[test]

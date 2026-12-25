@@ -39,7 +39,7 @@ fn a_change_at_an_unreadable_counter_sends_only_the_probe() {
 }
 
 #[test]
-fn a_change_at_no_tries_left_or_blocked_goes_to_the_card() {
+fn a_blocked_change_requires_evidence_of_prior_activation() {
     for &scheme in SCHEMES {
         for slot in [PinSlot::Pin1, PinSlot::Pin2] {
             for probe in [
@@ -48,6 +48,11 @@ fn a_change_at_no_tries_left_or_blocked_goes_to_the_card() {
             ] {
                 let (outcome, transport) =
                     change_against(scheme, slot, probe, StatusWord::AuthenticationBlocked);
+                if scheme == PinReferenceScheme::Organizational {
+                    assert!(matches!(outcome, Err(AuthError::ActivationRequired(_))));
+                    assert_eq!(transport.commands.len(), PROBE_ONLY_COMMAND_COUNT);
+                    continue;
+                }
                 assert_eq!(
                     outcome.expect("the card answers for itself"),
                     ManageOutcome::Locked

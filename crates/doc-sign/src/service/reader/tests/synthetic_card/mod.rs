@@ -204,6 +204,11 @@ impl SyntheticCard {
             .instructions
             .borrow_mut()
             .push(ins.unwrap_or_default());
+        if ins == Some(GET_DATA_INS) && self.0.numbering == PinReferenceScheme::Citizen {
+            let mut answer = BerEncoder::default();
+            let _flag = answer.push_tlv_tag2(PIN_CHANGED_TAG, &[PIN_CHANGED_FLAG_CHANGED]);
+            return respond(answer.finish(), StatusWord::Success);
+        }
         if ins == Some(GET_DATA_INS) && self.0.numbering == PinReferenceScheme::Estonian {
             let requested_ref = apdu.get(GET_DATA_REF_OFFSET).copied();
             let pin2_ref = PinReferenceScheme::Estonian.reference(PinSlot::Pin2);

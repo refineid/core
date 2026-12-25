@@ -68,11 +68,25 @@ impl HandshakeState {
     /// The `MSE:Set AT` the terminal must open with, assembled as the
     /// handshake assembles it.
     pub(super) fn expected_mse(&self) -> Result<Vec<u8>, String> {
+        self.mse_for(self.password_reference)
+    }
+
+    pub(super) fn is_partner_probe(&self, command: &CommandApdu) -> Result<bool, String> {
+        use refineid_auth::{PIN1_REFERENCE_ORGANIZATIONAL, PIN2_REFERENCE_ORGANIZATIONAL};
+        let partner = match self.password_reference {
+            PIN1_REFERENCE_ORGANIZATIONAL => PIN2_REFERENCE_ORGANIZATIONAL,
+            PIN2_REFERENCE_ORGANIZATIONAL => PIN1_REFERENCE_ORGANIZATIONAL,
+            _ => return Ok(false),
+        };
+        Ok(command.as_bytes() == self.mse_for(partner)?)
+    }
+
+    fn mse_for(&self, reference: u8) -> Result<Vec<u8>, String> {
         let mechanism = self.suite.protocol_oid();
         let mut encoder = BerEncoder::with_capacity(mechanism.len());
         encoder
             .push_tlv(TAG_MSE_MECHANISM, mechanism)
-            .and_then(|()| encoder.push_tlv(TAG_MSE_PASSWORD, &[self.password_reference]))
+            .and_then(|()| encoder.push_tlv(TAG_MSE_PASSWORD, &[reference]))
             .and_then(|()| encoder.push_tlv(TAG_MSE_DOMAIN, &[self.suite.domain().parameter_id()]))
             .map_err(|_e| "MSE:Set AT does not encode".to_owned())?;
         let command = MseSetAt {

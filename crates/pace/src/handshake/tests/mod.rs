@@ -113,6 +113,7 @@ impl Deterministic {
 struct HonestCard<C: PaceCurve> {
     expected_mse: Vec<u8>,
     mse_status: StatusWord,
+    partner_status: StatusWord,
     token_status: StatusWord,
     suite: PaceInfo,
     exchanges: usize,
@@ -131,6 +132,7 @@ impl<C: PaceCurve> HonestCard<C> {
         Self {
             expected_mse: expected_mse_wire(suite, password_ref),
             mse_status: StatusWord::Success,
+            partner_status: StatusWord::Success,
             token_status: StatusWord::Success,
             suite,
             exchanges: 0,
@@ -239,6 +241,17 @@ impl<C: PaceCurve> CardTransport for HonestCard<C> {
     type Error = String;
 
     fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+        let pin1 = expected_mse_wire(self.suite, helpers::pin1_ref());
+        let pin2 = expected_mse_wire(self.suite, helpers::pin2_ref());
+        if self.exchanges == EXCHANGE_MSE
+            && ((self.expected_mse == pin1 && command.as_bytes() == pin2)
+                || (self.expected_mse == pin2 && command.as_bytes() == pin1))
+        {
+            return Ok(TransportOutcome::Response(response(
+                Vec::new(),
+                self.partner_status,
+            )));
+        }
         let index = self.exchanges;
         self.exchanges += 1;
         self.commands.push(command.as_bytes().to_vec());

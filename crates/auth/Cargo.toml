@@ -14,9 +14,13 @@ doctest = false
 [lints]
 workspace = true
 
+[features]
+testkit = []
+
 [dependencies]
 refineid-apdu.workspace = true
 refineid-ber.workspace = true
+refineid-cms.workspace = true
 refineid-pkcs15.workspace = true
 getrandom.workspace = true
 hmac.workspace = true

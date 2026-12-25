@@ -7,7 +7,7 @@ use refineid_apdu::CardTransport;
 
 use crate::activation::{
     ActivationCode, ActivationReport, ActivationScheme, CardActivationNeeds,
-    CredentialHealthReport, pin_awaits_activation, read_pin_change_record_with_scheme,
+    CredentialHealthReport, checked_record, pin_awaits_activation,
 };
 use crate::credentials::{Pin1, Pin2};
 use crate::pin_lengths::CardPinLengths;
@@ -48,7 +48,7 @@ pub(super) fn read_activation<T: CardTransport>(
     numbering: PinReferenceScheme,
 ) -> Result<ActivationReading, AuthError<T::Error>> {
     let mut read = |slot: PinSlot| -> Result<(bool, PinStatus), AuthError<T::Error>> {
-        let record = read_pin_change_record_with_scheme(transport, numbering, slot)?;
+        let record = checked_record(transport, numbering, slot)?;
         let status = transport.pin_status_with_scheme(numbering, slot)?;
         Ok((pin_awaits_activation(scheme, record, status), status))
     };
@@ -147,6 +147,7 @@ pub(super) fn activate_card<T: CardTransport>(
                 fresh_pin1.digits(),
             )?,
             ActivationScheme::ActivationCodeIsPuk => unblock(
+                super::commands::ResetPurpose::Activation,
                 transport,
                 ref_scheme,
                 PinSlot::Pin1,
@@ -172,6 +173,7 @@ pub(super) fn activate_card<T: CardTransport>(
                 fresh_pin2.digits(),
             )?,
             ActivationScheme::ActivationCodeIsPuk => unblock(
+                super::commands::ResetPurpose::Activation,
                 transport,
                 ref_scheme,
                 PinSlot::Pin2,

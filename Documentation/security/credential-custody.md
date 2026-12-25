@@ -9,8 +9,41 @@ any store that survives the process, a device restart, card removal, or
 RAPP identity removal.** (An OS-reaped process component such as macOS
 CryptoTokenKit extension memory is process memory, not storage.)
 
+## FINEID activation before PIN use
+
+A previously spent retry is possible even on a factory card. Treating a
+counter of four as proof of activation would let a stale prompt or a held
+PIN spend another retry and could lock the card. The same risk exists
+when only one PIN has been set.
+
+- Check **both** PINs on the current insertion before offering a local
+  authentication identity, presenting either PIN, or changing a PIN.
+  A factory flag on either PIN limits eID use to explicit activation.
+  Credential primitives repeat the check independently of discovery and
+  pre-prompt checks, including when using directory-derived parameters.
+- Under FINEID S4-1 §4.6.2 both changed flags must confirm setup. Neither
+  a readable certificate nor a full, reduced, or verified retry state proves
+  that an unreadable flag has changed. Refuse when issuance is unknown.
+- Only §4.6.1 cards without readable flags can use the blocked-at-issuance
+  rule. For ordinary use, require a credible nonblocked state for each
+  such PIN. A PUK reset on this profile is also the activation operation,
+  so a blocked state alone cannot exclude legitimate recovery. A known
+  unchanged flag still requires the explicit activation flow.
+- Organization PIN-PACE checks the other PIN first with `MSE:Set AT`,
+  then the intended PIN. A blocked PIN stops before the first
+  `GENERAL AUTHENTICATE`. PUK activation and recovery remain separate.
+- Activation rechecks the target and applies the presenting credential's
+  retry floor. It must never try the issuance code on a configured PIN.
+  CAN/MRZ access to eMRTD and EstEID first-use rules are independent.
+
+Regression tests use synthetic cards and assert that no credential command
+is transmitted on refusal. On a real unactivated card use read-only probes
+and compare both counters before and after discovery. Never test refusal
+by submitting a real or invented PIN to that card.
+
 ## Retry floor (never spend the last try)
 
+The floor applies to operations admitted by the activation check.
 RefineID never spends a credential's last try, regardless of card
 profile (FINEID 5-try or Estonian eID 3-try). Before any command that
 can spend a PIN1, PIN2, PUK, or activation-code try (`VERIFY`,
@@ -28,7 +61,7 @@ probes the card's tries left without spending one:
   verified in current security context; or 0 tries left / blocked (the
   card answers without spending a try, preserving card-allowed
   recovery).
-- **PUK recovery:** allowed at any PIN1/PIN2 counter (0, blocked, 1, or
+- **PUK recovery:** when recovery applies, allowed at any PIN1/PIN2 counter (0, blocked, 1, or
   higher) and gated solely by the PUK's own counter — only the last PUK
   try (or an unreadable PUK counter) is refused. Over PACE, `MSE:Set AT`
   supplies the initial counter and each refusal lowers the channel's

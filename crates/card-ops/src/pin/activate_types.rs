@@ -90,6 +90,14 @@ impl ValidatedActivationCode {
         Ok(Self { digits, scheme })
     }
 
+    pub(super) fn as_activation_code(&self) -> Result<ActivationCode, CardPinError> {
+        ActivationCode::reconstruct(
+            UnvalidatedSecret::from_owned_bytes(self.digits.to_vec()),
+            self.scheme,
+        )
+        .map_err(CardPinError::PinInput)
+    }
+
     pub(super) fn as_pin1(&self) -> Result<Pin1, CardPinError> {
         Pin1::reconstruct(UnvalidatedSecret::from_owned_bytes(self.digits.to_vec()))
             .map_err(CardPinError::PinInput)

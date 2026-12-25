@@ -168,6 +168,9 @@ impl CheckedOutPin1 {
                 | AuthError::PinLength(_)
                 | AuthError::Pin2ChangeRequired
                 | AuthError::UnsupportedSlot { .. }
+                | AuthError::ActivationRequired(_)
+                | AuthError::ActivationChannelRefused
+                | AuthError::ActivationUnconfirmed
                 | AuthError::PinNotAwaitingActivation(_),
             ) => {
                 return None;

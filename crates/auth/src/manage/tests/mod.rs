@@ -177,6 +177,20 @@ impl CardTransport for Recorder {
     type Error = String;
 
     fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+        if let Some(response) = crate::activation::configured_response(command) {
+            return Ok(response);
+        }
+        // The extra counter-safe probe of the other organizational PIN.
+        if self.cursor > 0
+            && command.as_bytes()[INS_INDEX] == VERIFY_INS
+            && [PinSlot::Pin1, PinSlot::Pin2].into_iter().any(|slot| {
+                command.as_bytes()[P2_INDEX] == PinReferenceScheme::Organizational.reference(slot)
+            })
+        {
+            return Ok(TransportOutcome::Response(response(pin_counter(
+                RETRIES_PRISTINE,
+            ))));
+        }
         self.commands.push(command.as_bytes().to_vec());
         let sw = *self
             .responses

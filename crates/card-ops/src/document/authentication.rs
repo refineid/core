@@ -3,11 +3,9 @@
 
 //! Authentication readiness of a single local document source.
 
-use refineid_apdu::{CardTransport, StatusWord};
+use refineid_apdu::CardTransport;
 use refineid_auth::{
-    ActivationScheme, FlooredCredential, PinChangeProbe, PinChangeRecord, PinOps as _,
-    PinReferenceScheme, PinSlot, PinStatus, check_retry_floor_with_scheme, pin_awaits_activation,
-    probe_pin_change_record_with_scheme,
+    AuthError, FlooredCredential, PinOps as _, PinSlot, PinStatus, check_retry_floor_with_scheme,
 };
 use refineid_cms::x509::OwnedCert;
 use refineid_pkcs15::{CertSlot, Pkcs15Error, Pkcs15Ops as _};
@@ -53,7 +51,7 @@ pub struct LocalAuthentication {
 }
 
 impl LocalAuthentication {
-    /// Read the leaf and check PIN1 on the caller's current insertion.
+    /// Read the leaf and check activation and PIN1 on the caller's current insertion.
     /// A failed probe never turns into a file miss or triggers file fallback.
     ///
     /// # Errors
@@ -137,56 +135,32 @@ impl AuthenticationProfile {
     /// Check mutable state on the original insertion. A broken or refused
     /// channel returns `None` and must not be used for further commands.
     pub fn recheck<T: CardTransport>(&self, card: &mut T) -> Option<AuthenticationReadiness> {
+        use AuthenticationReadiness::{AwaitingActivation, Ready, Unavailable};
         card.select_pkcs15_application().ok()?;
         let (numbering, status) = card.pin1_status_and_scheme().ok()?;
         if matches!(status, PinStatus::Other(_)) {
             return None;
         }
         let scheme = activation_scheme_for_card(numbering, Some(self.0));
-        let record = if numbering == PinReferenceScheme::Citizen {
-            match probe_pin_change_record_with_scheme(card, numbering, PinSlot::Pin1).ok()? {
-                PinChangeProbe::Record(record) => record,
-                // Older profiles can reject the optional PIN container.
-                PinChangeProbe::Refused(
-                    StatusWord::SecurityNotSatisfied | StatusWord::SmDataObjectsIncorrect,
-                ) => return None,
-                PinChangeProbe::Refused(_) => PinChangeRecord::Unreadable,
-            }
-        } else {
-            PinChangeRecord::Unreadable
-        };
-        Some(classify(numbering, scheme, record, status))
-    }
-}
-
-fn classify(
-    numbering: PinReferenceScheme,
-    scheme: Option<ActivationScheme>,
-    record: PinChangeRecord,
-    status: PinStatus,
-) -> AuthenticationReadiness {
-    use AuthenticationReadiness::{AwaitingActivation, Ready, Unavailable};
-    if let Some(scheme) = scheme {
-        // FINEID S4-1 §4.6.2: even an untouched preset PIN has retries.
-        // The management preflight avoids *attempting* an ambiguous activation.
-        // Publication needs positive evidence that setup finished instead.
-        if scheme == ActivationScheme::PresetActivationPin && record == PinChangeRecord::Unreadable
+        match refineid_auth::activation::require_activated(
+            card,
+            numbering,
+            scheme,
+            Some((PinSlot::Pin1, status)),
+        ) {
+            Ok(()) => {}
+            Err(AuthError::ActivationRequired(_)) => return Some(AwaitingActivation),
+            Err(AuthError::ActivationUnconfirmed) => return Some(Unavailable),
+            Err(_) => return None,
+        }
+        if matches!(status, PinStatus::Locked)
+            || matches!(status, PinStatus::Remaining(count) if count.is_exhausted())
+            || check_retry_floor_with_scheme(FlooredCredential::Pin1, status, numbering).is_err()
         {
-            return Unavailable;
+            return Some(Unavailable);
         }
-        if pin_awaits_activation(scheme, record, status) {
-            return AwaitingActivation;
-        }
-    } else if numbering != PinReferenceScheme::Estonian {
-        return Unavailable;
+        Some(Ready)
     }
-    if matches!(status, PinStatus::Locked)
-        || matches!(status, PinStatus::Remaining(count) if count.is_exhausted())
-        || check_retry_floor_with_scheme(FlooredCredential::Pin1, status, numbering).is_err()
-    {
-        return Unavailable;
-    }
-    Ready
 }
 
 #[cfg(test)]

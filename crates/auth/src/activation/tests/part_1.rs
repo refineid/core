@@ -277,5 +277,12 @@ fn publication_can_distinguish_a_refused_channel_from_an_absent_flag() {
             PinSlot::Pin1,
         );
         assert!(matches!(probe, Ok(crate::PinChangeProbe::Refused(sw)) if sw == refusal));
+        let result = crate::activation::require_activated(
+            &mut MockTransport::sw(refusal),
+            PinReferenceScheme::Citizen,
+            Some(ActivationScheme::ActivationCodeIsPuk),
+            Some((PinSlot::Pin1, pristine())),
+        );
+        assert!(matches!(result, Err(AuthError::ActivationChannelRefused)));
     }
 }

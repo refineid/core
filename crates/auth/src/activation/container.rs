@@ -34,10 +34,10 @@ pub(crate) const PIN_CONTAINER_REF_LEN: u8 = 1;
 /// section 8.3.4).
 pub(crate) const PIN_CHANGED_TAG: u16 = 0xDF2F;
 /// High byte of PIN changed tag (DF 2F, FINEID S1 v4.2 section 3.15.3).
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 pub(crate) const PIN_CHANGED_TAG_HIGH: u8 = 0xDF;
 /// Low byte of PIN changed tag (DF 2F, FINEID S1 v4.2 section 3.15.3).
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 pub(crate) const PIN_CHANGED_TAG_LOW: u8 = 0x2F;
 /// Value length for PIN changed tag.
 pub(crate) const PIN_CHANGED_LEN: u8 = 1;

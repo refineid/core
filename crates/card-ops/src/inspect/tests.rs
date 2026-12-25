@@ -383,7 +383,13 @@ fn contactless_unblock_with_can_runs_inside_pin_sequence_and_resets_card() {
     // 5. read_card_pin_lengths_with_scheme -> select PKCS#15, select EF.AOD (Ok),
     //    READ BINARY (empty -> InvalidData -> skip AODF), then 3 GET DATA probes
     //    (PIN1, PIN2, PUK -> FileNotFound -> fall back to Citizen scheme bounds)
-    // 6. unblock_pin1 -> probe PUK status (5 retries), RESET RETRY COUNTER (9000)
+    // 6. Check the PUK counter and both changed flags before RESET RETRY COUNTER.
+    const PIN_CHANGED_TAG: u16 = 0xDF2F;
+    let mut configured = refineid_ber::BerEncoder::default();
+    configured
+        .push_tlv_tag2(PIN_CHANGED_TAG, &[u8::from(true)])
+        .expect("PIN flag");
+    let flags = configured.finish();
     let answers = vec![
         ok_apdu(Vec::new()),
         ok_apdu(Vec::new()),
@@ -398,6 +404,8 @@ fn contactless_unblock_with_can_runs_inside_pin_sequence_and_resets_card() {
         status_apdu(StatusWord::FileNotFound),
         status_apdu(StatusWord::FileNotFound),
         status_apdu(five),
+        ok_apdu(flags.clone()),
+        ok_apdu(flags),
         ok_apdu(Vec::new()),
     ];
     let resets = Rc::new(RefCell::new(0_usize));
