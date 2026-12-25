@@ -93,6 +93,12 @@ pub enum AuthError<E> {
     /// is not awaiting activation; refused rather than silently skipping
     /// the caller's PIN.
     PinNotAwaitingActivation(PinSlot),
+    /// An ordinary operation was requested before FINEID activation.
+    ActivationRequired(PinSlot),
+    /// This insertion did not confirm both FINEID PINs have been set.
+    ActivationUnconfirmed,
+    /// A failed channel cannot supply further activation evidence.
+    ActivationChannelRefused,
 }
 
 impl<E: core::fmt::Display> core::fmt::Display for AuthError<E> {
@@ -109,6 +115,9 @@ impl<E: core::fmt::Display> core::fmt::Display for AuthError<E> {
             Self::UnsupportedSlot { scheme, slot } => {
                 write!(f, "auth: {slot:?} is not supported under {scheme:?}")
             }
+            Self::ActivationRequired(slot) => write!(f, "auth: {slot:?} awaits activation"),
+            Self::ActivationChannelRefused => f.write_str("auth: channel refused activation check"),
+            Self::ActivationUnconfirmed => f.write_str("auth: activation could not be confirmed"),
             Self::PinNotAwaitingActivation(slot) => {
                 write!(f, "auth: {slot:?} is not awaiting activation")
             }
@@ -284,7 +293,7 @@ pub(crate) fn credential_exchange<T: CardTransport + ?Sized>(
 /// [`AuthError::RetryFloor`] when `status` is one try left or carries no
 /// readable counter; nothing is sent. [`AuthError`] on a command-assembly
 /// failure, a transport failure, or a transport state transition.
-pub(crate) fn verify_under_floor<T: CardTransport + ?Sized>(
+pub(crate) fn verify_under_floor<T: CardTransport>(
     transport: &mut T,
     scheme: PinReferenceScheme,
     slot: PinSlot,
@@ -292,6 +301,7 @@ pub(crate) fn verify_under_floor<T: CardTransport + ?Sized>(
     digits: &[u8],
 ) -> Result<VerifyOutcome, AuthError<T::Error>> {
     check_retry_floor_with_scheme(slot.into(), status, scheme).map_err(AuthError::RetryFloor)?;
+    crate::activation::require_activated(transport, scheme, None, Some((slot, status)))?;
     let pin_is_blocked = matches!(status, PinStatus::Locked)
         || matches!(status, PinStatus::Remaining(retries) if retries.is_exhausted());
     if scheme == PinReferenceScheme::Estonian && slot == PinSlot::Pin2 && !pin_is_blocked {

@@ -23,6 +23,10 @@
 //! own object before a reset that carries only the new PIN (FINEID S4-2
 //! v4.0 section 4.3.2).
 //!
+//! For ordinary FINEID changes both PINs must have been configured.
+//! A factory flag requires explicit activation, including for a PUK reset.
+//! On older cards with no flag PUK recovery and initial setup coincide.
+//!
 //! Every flow here that presents a credential -- the current PIN of a
 //! change, the PUK of an unblock, the activation code -- reads that
 //! credential's counter without spending a try and applies the one
@@ -40,11 +44,12 @@ mod commands;
 #[cfg(test)]
 mod tests;
 
+use commands::unblock;
 pub use commands::{
     CHANGE_P1_CURRENT_THEN_NEW, CHANGE_REFERENCE_DATA_INS, ManageOutcome, RESET_P1_CODE_THEN_NEW,
     RESET_P1_NEW_ONLY, RESET_RETRY_COUNTER_INS, classify_manage_sw,
 };
-pub(crate) use commands::{change, reset_new_only, unblock, verify_puk};
+pub(crate) use commands::{change, reset_new_only, verify_puk};
 
 use refineid_apdu::CardTransport;
 
@@ -253,6 +258,7 @@ pub trait PinManageOps: PinOps {
         lengths.check_puk(&puk).map_err(AuthError::PinLength)?;
         lengths.check_pin1(&new).map_err(AuthError::PinLength)?;
         unblock(
+            commands::ResetPurpose::Maintenance,
             self,
             lengths.numbering(),
             PinSlot::Pin1,
@@ -281,6 +287,7 @@ pub trait PinManageOps: PinOps {
         lengths.check_puk(&puk).map_err(AuthError::PinLength)?;
         lengths.check_pin2(&new).map_err(AuthError::PinLength)?;
         unblock(
+            commands::ResetPurpose::Maintenance,
             self,
             lengths.numbering(),
             PinSlot::Pin2,

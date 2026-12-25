@@ -37,7 +37,7 @@ pub use password::{
     Pin2PresentationSpent,
 };
 pub(crate) use protocol::random_scalar_mod_n;
-pub use protocol::run_pace;
+pub use protocol::{check_org_recovery, run_pace};
 pub use session::{PaceError, PaceSession, Ssc};
 
 #[cfg(any(test, feature = "testkit"))]

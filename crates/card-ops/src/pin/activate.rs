@@ -86,6 +86,14 @@ const fn validate_activation_entries(
             });
         }
     };
+    // A caller may relax the requirement to set every awaiting PIN together.
+    // It may never request a write to an already configured or unknown PIN.
+    if (pin1_entered && !pin1_awaits) || (pin2_entered && !pin2_awaits) {
+        return Err(CardPinError::ActivationEntriesMismatch {
+            pin1_awaits,
+            pin2_awaits,
+        });
+    }
     match mode {
         ActivationMode::AllAwaiting => {
             let matches_card = pin1_entered == pin1_awaits && pin2_entered == pin2_awaits;
@@ -195,28 +203,24 @@ fn activate_slot_setup<T: CardTransport>(
     activation_code: &ValidatedActivationCode,
     target: UnblockPinTarget,
 ) -> Result<ManageOutcome, CardPinError> {
-    match (activation_code.scheme, target) {
-        (ActivationScheme::PresetActivationPin, UnblockPinTarget::Pin1(new)) => transport
-            .change_pin1(lengths, activation_code.as_pin1()?, new)
-            .map_err(auth_to_card_pin),
-        (ActivationScheme::PresetActivationPin, UnblockPinTarget::Pin2(new)) => transport
-            .change_pin2(lengths, activation_code.as_pin2()?, new)
-            .map_err(auth_to_card_pin),
-        (ActivationScheme::ActivationCodeIsPuk, UnblockPinTarget::Pin1(new)) => transport
-            .unblock_pin1(lengths, activation_code.as_puk()?, new)
-            .map_err(auth_to_card_pin),
-        (ActivationScheme::ActivationCodeIsPuk, UnblockPinTarget::Pin2(new)) => transport
-            .unblock_pin2(lengths, activation_code.as_puk()?, new)
-            .map_err(auth_to_card_pin),
-    }
+    let (pin1, pin2) = match target {
+        UnblockPinTarget::Pin1(new) => (Some(new), None),
+        UnblockPinTarget::Pin2(new) => (None, Some(new)),
+    };
+    let report = transport
+        .activate_card(lengths, activation_code.as_activation_code()?, pin1, pin2)
+        .map_err(auth_to_card_pin)?;
+    report.pin1.or(report.pin2).ok_or_else(|| {
+        CardPinError::Transport("activation did not update the requested PIN".into())
+    })
 }
 
 /// Runs the counter-safe activation pre-flight gate on a read-only session so
 /// CLI/UI callers can refuse before prompting for the activation PIN and new
 /// PINs.
 ///
-/// Returns `Ok(Some(report))` when the card looks activated and
-/// `allow_reactivate` is `false`, or `Ok(None)` when activation may proceed.
+/// Returns `Ok(Some(report))` when the card looks activated, or
+/// `Ok(None)` when activation may proceed.
 ///
 /// # Errors
 /// Returns [`CardPinError::ActivationUnsupported`],
@@ -227,7 +231,7 @@ pub fn probe_activation_gate<B: CardOpsBackend>(
     ctx: &ActivationCardContext,
     target: ActivationTarget,
     mode: ActivationMode,
-    allow_reactivate: bool,
+    _allow_reactivate: bool,
 ) -> Result<Option<ActivateReport>, CardPinError> {
     let scheme = require_activation_scheme(ctx)?;
     let mut transport = backend
@@ -253,7 +257,7 @@ pub fn probe_activation_gate<B: CardOpsBackend>(
         }
     };
 
-    if !allow_reactivate && preflight.looks_activated() {
+    if preflight.looks_activated() {
         return Ok(Some(ActivateReport {
             reader: ctx.reader_id.as_str().to_owned(),
             target,
@@ -345,7 +349,7 @@ pub fn activate<B: CardOpsBackend>(
                     }
                 };
 
-                if !allow_reactivate && preflight.looks_activated() {
+                if preflight.looks_activated() {
                     return Ok(ActivateReport {
                         reader: reader_label,
                         target: requested_target,

@@ -21,7 +21,7 @@ use super::session::{
     PinManagementCardContext, re_verify_session, restore_pkcs15_if_pin2_selected,
     select_pin2_application_if_needed,
 };
-use super::types::{PinActivation, PinManageSlot, fmt_line, probe_pin_activation};
+use super::types::{PinManageSlot, fmt_line};
 
 /// Typed credentials for `change_pin`.
 #[derive(Debug)]
@@ -187,21 +187,24 @@ pub struct UnblockGateReport {
     pub target_status: Option<PinStatus>,
 }
 
-/// Requires that `slot` does not await factory activation and returns its
+/// Requires whole-card FINEID activation and returns the selected PIN’s
 /// counter-safe [`PinStatus`].
 fn require_activated<T: CardTransport>(
     transport: &mut T,
     ctx: &PinManagementCardContext,
     slot: PinManageSlot,
 ) -> Result<PinStatus, CardPinError> {
-    let (probe, verdict) =
-        probe_pin_activation(transport, ctx.numbering(), ctx.scheme(), slot.as_pin_slot());
-    match (verdict, probe) {
-        (PinActivation::Activated, Some(status)) => Ok(status),
-        (PinActivation::AwaitsActivation, _) | (PinActivation::Activated, None) => {
-            Err(CardPinError::CardLooksUnactivated { slot, probe })
-        }
-    }
+    let status = transport
+        .pin_status_with_scheme(ctx.numbering(), slot.as_pin_slot())
+        .map_err(auth_to_card_pin)?;
+    refineid_auth::activation::require_activated(
+        transport,
+        ctx.numbering(),
+        ctx.scheme(),
+        Some((slot.as_pin_slot(), status)),
+    )
+    .map_err(auth_to_card_pin)?;
+    Ok(status)
 }
 
 /// Runs the counter-safe pre-prompt gate for [`change_pin`] on a read-only
@@ -249,6 +252,8 @@ pub fn probe_unblock_gate<B: CardOpsBackend>(
         .select_pkcs15_application()
         .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
     re_verify_session(&mut transport, ctx.bound_serial())?;
+    refineid_auth::activation::require_recovery(&mut transport, ctx.numbering())
+        .map_err(auth_to_card_pin)?;
     let status = transport
         .probe_puk_status_with_scheme(ctx.numbering())
         .unwrap_or(PinStatus::NoInfo);
@@ -275,6 +280,12 @@ pub fn probe_unblock_gate_for_slot<B: CardOpsBackend>(
         .select_pkcs15_application()
         .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
     re_verify_session(&mut transport, ctx.bound_serial())?;
+    refineid_auth::activation::require_recovery_for_slot(
+        &mut transport,
+        ctx.numbering(),
+        Some(slot.as_pin_slot()),
+    )
+    .map_err(auth_to_card_pin)?;
     let puk_status = transport
         .probe_puk_status_with_scheme(ctx.numbering())
         .unwrap_or(PinStatus::NoInfo);

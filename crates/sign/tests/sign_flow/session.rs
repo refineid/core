@@ -53,6 +53,8 @@ fn qualified_sign_session_drives_citizen_organizational_cancel_and_refuses_eston
             probe_pin2_wire(PinReferenceScheme::Citizen),
             probe_served(TRIES_PRISTINE),
         ),
+        super::harness::configured_pin(refineid_auth::PinSlot::Pin1),
+        super::harness::configured_pin(refineid_auth::PinSlot::Pin2),
         (
             Path::Credential,
             verify_pin2_wire(PinReferenceScheme::Citizen),
@@ -98,6 +100,8 @@ fn qualified_sign_session_drives_citizen_organizational_cancel_and_refuses_eston
             probe_pin2_wire(PinReferenceScheme::Citizen),
             probe_served(TRIES_PRISTINE),
         ),
+        super::harness::configured_pin(refineid_auth::PinSlot::Pin1),
+        super::harness::configured_pin(refineid_auth::PinSlot::Pin2),
         (
             Path::Credential,
             verify_pin2_wire(PinReferenceScheme::Citizen),
@@ -190,6 +194,8 @@ fn qualified_sign_session_drives_citizen_organizational_cancel_and_refuses_eston
             probe_pin2_wire(PinReferenceScheme::Citizen),
             probe_served(TRIES_PRISTINE),
         ),
+        super::harness::configured_pin(refineid_auth::PinSlot::Pin1),
+        super::harness::configured_pin(refineid_auth::PinSlot::Pin2),
         (
             Path::Credential,
             verify_pin2_wire(PinReferenceScheme::Citizen),

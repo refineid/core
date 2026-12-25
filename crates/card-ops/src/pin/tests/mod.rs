@@ -44,6 +44,7 @@ pub(super) use super::{
 
 pub(super) use crate::backend::{CardOpsBackend, CardSessionTransport, PinSequenceTransport};
 
+mod activation_gate;
 mod part_1;
 
 mod helpers;
@@ -133,6 +134,38 @@ struct MockCard<'a> {
     state: &'a RefCell<CardState>,
     allow_credentials: bool,
     selected: SelectedFile,
+}
+
+const PIN_SLOTS: usize = 2;
+
+/// Run discovery against the same card model as the credential tests.
+pub(crate) fn authentication_readiness(
+    scheme: ActivationScheme,
+    numbering: PinReferenceScheme,
+    records: [Option<bool>; PIN_SLOTS],
+    statuses: [StatusWord; PIN_SLOTS],
+) -> crate::document::AuthenticationReadiness {
+    use crate::document::{AuthenticationFile, LocalAuthentication};
+    let mut state = match (numbering, scheme) {
+        (PinReferenceScheme::Organizational, _) => CardState::organizational(),
+        (_, ActivationScheme::PresetActivationPin) => {
+            CardState::citizen(helpers::POST_CUTOVER_YEAR, helpers::POST_CUTOVER_MONTH)
+        }
+        (_, ActivationScheme::ActivationCodeIsPuk) => {
+            CardState::citizen(PRE_CUTOVER_YEAR, PRE_CUTOVER_MONTH)
+        }
+    };
+    [state.pin1_changed, state.pin2_changed] = records;
+    [state.pin1_status, state.pin2_status] = statuses;
+    let state = RefCell::new(state);
+    let mut card = MockCard {
+        state: &state,
+        allow_credentials: false,
+        selected: SelectedFile::None,
+    };
+    LocalAuthentication::read(&mut card, AuthenticationFile::Primary)
+        .expect("scripted certificate and status probes")
+        .readiness()
 }
 
 impl CardSessionTransport for MockCard<'_> {

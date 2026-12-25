@@ -118,6 +118,9 @@ impl super::CardTransport for ScriptedLoginCard {
         &mut self,
         command: &refineid_apdu::CommandApdu,
     ) -> Result<refineid_apdu::TransportOutcome, Self::Error> {
+        if let Some(response) = refineid_auth::activation::configured_response(command) {
+            return Ok(response);
+        }
         let (expected, scripted) = self
             .plain_steps
             .get(self.cursor)

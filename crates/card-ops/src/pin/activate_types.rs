@@ -90,6 +90,14 @@ impl ValidatedActivationCode {
         Ok(Self { digits, scheme })
     }
 
+    pub(super) fn as_activation_code(&self) -> Result<ActivationCode, CardPinError> {
+        ActivationCode::reconstruct(
+            UnvalidatedSecret::from_owned_bytes(self.digits.to_vec()),
+            self.scheme,
+        )
+        .map_err(CardPinError::PinInput)
+    }
+
     pub(super) fn as_pin1(&self) -> Result<Pin1, CardPinError> {
         Pin1::reconstruct(UnvalidatedSecret::from_owned_bytes(self.digits.to_vec()))
             .map_err(CardPinError::PinInput)
@@ -124,7 +132,7 @@ pub enum ActivationMode {
     /// UI forms that display both awaiting slots together.
     AllAwaiting,
     /// Activate only the supplied slot(s), checking preflight on the targeted
-    /// slot(s) alone (unless `allow_reactivate` is set). Suitable for CLI
+    /// slot(s) alone. Suitable for CLI
     /// commands such as `pin activate 1` or `pin activate 2`.
     SelectedSlots,
 }
@@ -138,8 +146,8 @@ pub struct ActivateOptions {
     pub new_pin1: Option<Pin1>,
     /// New Signature PIN 2 value, if PIN 2 is being activated.
     pub new_pin2: Option<Pin2>,
-    /// Override the pre-flight refusal when targeted PINs already look
-    /// activated.
+    /// Permit a subset of awaiting PINs in all-awaiting mode. A configured
+    /// or unknown PIN can never be targeted.
     pub allow_reactivate: bool,
     /// Slot-matching policy against the card's awaiting flags.
     pub mode: ActivationMode,
@@ -157,8 +165,7 @@ pub enum ActivatePreflightOutcome {
         pin2: PinActivation,
     },
     /// No targeted PIN awaits factory activation (or a targeted PIN in
-    /// [`ActivationMode::SelectedSlots`] already looks activated). Refused
-    /// unless `allow_reactivate` is set.
+    /// [`ActivationMode::SelectedSlots`] already looks activated). Refused.
     NothingAwaits {
         /// PIN 1 verdict.
         pin1: PinActivation,

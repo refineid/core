@@ -9,7 +9,7 @@ use subtle::ConstantTimeEq as _;
 use zeroize::Zeroizing;
 
 use refineid_apdu::{CardTransport, PinRetries, ResponseApdu, StatusWord};
-use refineid_auth::{FlooredCredential, PinStatus, check_retry_floor};
+use refineid_auth::{FlooredCredential, PinReferenceScheme, PinSlot, PinStatus, check_retry_floor};
 use refineid_ber::BerTlv;
 
 use super::password::{initial_tries, sealed::Password};
@@ -72,6 +72,41 @@ pub fn run_pace<T: CardTransport, P: PacePassword>(
         keys: completed.keys,
         opened_by: password.opened_by(completed.counter),
     })
+}
+
+/// Check the targeted organization PIN before a recovery PUK is spent.
+/// A blocked target admits recovery. An unblocked target requires a configured sibling.
+///
+/// # Errors
+/// Returns the refused password state, missing suite, or transport failure.
+pub fn check_org_recovery<T: CardTransport>(
+    transport: &mut T,
+    card_access: &CardAccess,
+    target: PinSlot,
+) -> Result<(), PaceError<T::Error>> {
+    let suite = card_access
+        .generic_mapping_suite()
+        .ok_or(PaceError::NoSupportedSuite)?;
+    let other = match target {
+        PinSlot::Pin1 => PinSlot::Pin2,
+        PinSlot::Pin2 => PinSlot::Pin1,
+    };
+    for slot in [target, other] {
+        let reference = PinReferenceScheme::Organizational.reference(slot);
+        let status = template_response(transport, suite, reference)?.status_word();
+        let blocked = status == StatusWord::AuthenticationBlocked
+            || matches!(status, StatusWord::PinIncorrect { retries } if retries.is_exhausted());
+        if blocked && slot == target {
+            return Ok(());
+        }
+        match status {
+            StatusWord::Success => {}
+            StatusWord::PinIncorrect { retries }
+                if !blocked && retries.get() <= initial_tries(FlooredCredential::Pin1) => {}
+            _ => return Err(PaceError::Status("PIN recovery target", status)),
+        }
+    }
+    Ok(())
 }
 
 /// [`run_pace`] with the terminal's scalars drawn from `draw`.
@@ -163,16 +198,25 @@ fn set_authentication_template<T: CardTransport>(
     suite: PaceInfo,
     password: &Password<'_>,
 ) -> Result<Option<PinStatus>, PaceError<T::Error>> {
-    let mechanism = suite.protocol_oid();
-    let mut encoder = refineid_ber::BerEncoder::with_capacity(mechanism.len());
-    encoder.push_tlv(TAG_MSE_MECHANISM, mechanism)?;
-    encoder.push_tlv(TAG_MSE_PASSWORD, &[password.reference()])?;
-    encoder.push_tlv(TAG_MSE_DOMAIN, &[suite.domain().parameter_id()])?;
-    let command = MseSetAt {
-        data: encoder.finish(),
+    // The organization profile ships with both PINs blocked. MSE:Set AT
+    // reports their state before the first retry-consuming GA. Select the
+    // intended password last so that it owns the handshake.
+    let other = match password.floored_credential() {
+        Some(FlooredCredential::Pin1) => Some(PinSlot::Pin2),
+        Some(FlooredCredential::Pin2) => Some(PinSlot::Pin1),
+        Some(FlooredCredential::Puk) | None => None,
+    };
+    if let Some(slot) = other {
+        let reference = PinReferenceScheme::Organizational.reference(slot);
+        match template_response(transport, suite, reference)?.status_word() {
+            StatusWord::Success => {}
+            StatusWord::PinIncorrect { retries }
+                if !retries.is_exhausted()
+                    && retries.get() <= initial_tries(FlooredCredential::Pin1) => {}
+            status => return Err(PaceError::Status("other PIN activation", status)),
+        }
     }
-    .into_apdu()?;
-    let response = transmit(transport, &command)?;
+    let response = template_response(transport, suite, password.reference())?;
     let status = response.status_word();
     let Some(credential) = password.floored_credential() else {
         return if response.is_ok() {
@@ -189,8 +233,28 @@ fn set_authentication_template<T: CardTransport>(
         StatusWord::Other(SW_PASSWORD_DEACTIVATED) => return Err(PaceError::PasswordDeactivated),
         other => return Err(PaceError::Status("MSE:Set AT", other)),
     };
+    if credential != FlooredCredential::Puk && pin_status == PinStatus::Locked {
+        return Err(PaceError::Status("MSE:Set AT", status));
+    }
     check_retry_floor(credential, pin_status).map_err(PaceError::RetryFloor)?;
     Ok(Some(pin_status))
+}
+
+fn template_response<T: CardTransport>(
+    transport: &mut T,
+    suite: PaceInfo,
+    reference: u8,
+) -> Result<ResponseApdu, PaceError<T::Error>> {
+    let mechanism = suite.protocol_oid();
+    let mut encoder = refineid_ber::BerEncoder::with_capacity(mechanism.len());
+    encoder.push_tlv(TAG_MSE_MECHANISM, mechanism)?;
+    encoder.push_tlv(TAG_MSE_PASSWORD, &[reference])?;
+    encoder.push_tlv(TAG_MSE_DOMAIN, &[suite.domain().parameter_id()])?;
+    let command = MseSetAt {
+        data: encoder.finish(),
+    }
+    .into_apdu()?;
+    transmit(transport, &command)
 }
 
 /// Step two: fetch and decrypt the card's nonce: a non-zero multiple of

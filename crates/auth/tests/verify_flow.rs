@@ -13,6 +13,8 @@
     reason = "integration test helpers panic on setup failure"
 )]
 
+mod support;
+
 use refineid_apdu::{
     CardTransport, CommandApdu, CredentialCommand, PinRetries, ResponseApdu, StatusWord,
     TransportOutcome,
@@ -90,6 +92,9 @@ impl CardTransport for Recorder {
     type Error = String;
 
     fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+        if let Some(response) = support::configured(command) {
+            return Ok(response);
+        }
         self.plain_wire = Some(command.as_bytes().to_vec());
         Ok(TransportOutcome::Response(response(self.probe_sw)))
     }

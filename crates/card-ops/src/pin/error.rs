@@ -174,6 +174,16 @@ pub(crate) fn auth_to_card_pin(e: AuthError<impl fmt::Display>) -> CardPinError 
         AuthError::UnsupportedSlot { scheme, slot } => {
             CardPinError::Transport(format!("{slot:?} is not supported under {scheme:?}"))
         }
+        AuthError::ActivationRequired(slot) => CardPinError::CardLooksUnactivated {
+            slot: match slot {
+                refineid_auth::PinSlot::Pin1 => PinManageSlot::Pin1,
+                refineid_auth::PinSlot::Pin2 => PinManageSlot::Pin2,
+            },
+            probe: None,
+        },
+        AuthError::ActivationChannelRefused | AuthError::ActivationUnconfirmed => {
+            CardPinError::Transport("activation could not be confirmed".into())
+        }
         AuthError::PinNotAwaitingActivation(slot) => {
             CardPinError::Transport(format!("{slot:?} is not awaiting activation"))
         }

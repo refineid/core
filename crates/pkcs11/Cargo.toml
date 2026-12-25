@@ -46,5 +46,6 @@ zeroize.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+refineid-auth = { workspace = true, features = ["testkit"] }
 refineid-cms = { workspace = true, features = ["testkit"] }
 trybuild.workspace = true

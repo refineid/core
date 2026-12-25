@@ -239,6 +239,9 @@ where
             | AuthError::Outcome(_)
             | AuthError::Command(_)
             | AuthError::UnsupportedSlot { .. }
+            | AuthError::ActivationRequired(_)
+            | AuthError::ActivationChannelRefused
+            | AuthError::ActivationUnconfirmed
             | AuthError::PinNotAwaitingActivation(_),
         ) => {
             clear_positive(pin_cache);

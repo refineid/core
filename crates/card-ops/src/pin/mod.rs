@@ -53,4 +53,4 @@ pub use types::{
 pub(crate) use types::{activation_scheme_for_card, probe_pin_change_record};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

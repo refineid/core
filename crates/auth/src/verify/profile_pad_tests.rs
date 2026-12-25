@@ -151,11 +151,18 @@ fn card_pin_parameters_enforce_aod_padding_and_drive_custom_wire_encoding() {
 
     // Bare (unpadded) EF.AOD object produces Bare encoding.
     let bare = build_aod(BARE_FLAGS, CUSTOM_MIN, CUSTOM_STORED, None);
-    let bare_params = CardPinParameters::<Pin1Role>::from_aod(
+    for scheme in [
+        PinReferenceScheme::Citizen,
         PinReferenceScheme::Organizational,
-        &bare.passwords()[0],
-    )
-    .expect("bare AOD object builds parameters");
+    ] {
+        assert!(matches!(
+            CardPinParameters::<Pin1Role>::from_aod(scheme, &bare.passwords()[0]),
+            Err(AodPinParametersError::WrongRole { .. })
+        ));
+    }
+    let bare_params =
+        CardPinParameters::<Pin1Role>::from_aod(PinReferenceScheme::Estonian, &bare.passwords()[0])
+            .expect("bare AOD object builds parameters");
     assert_eq!(bare_params.encoding(), PinBlockEncoding::Bare);
 
     // Custom stored length (8) + custom padChar (FF) + custom reference (84).

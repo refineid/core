@@ -9,6 +9,8 @@
     reason = "integration test helpers panic on setup failure"
 )]
 
+mod support;
+
 use refineid_apdu::{
     CardTransport, CommandApdu, CredentialCommand, PinRetries, ResponseApdu, StatusWord,
     TransportOutcome,
@@ -88,6 +90,7 @@ fn puk(digits: &[u8]) -> Puk {
 /// records the credential commands it is handed and answers each from a
 /// scripted queue.
 struct ResolvingRecorder {
+    configured: bool,
     citizen_probe: StatusWord,
     organizational_probe: StatusWord,
     puk_probe: StatusWord,
@@ -100,6 +103,11 @@ impl CardTransport for ResolvingRecorder {
     type Error = String;
 
     fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+        if self.configured
+            && let Some(response) = support::configured(command)
+        {
+            return Ok(response);
+        }
         let sw = match command.as_bytes().get(P2_INDEX).copied() {
             Some(PIN1_REFERENCE | PIN2_REFERENCE) => self.citizen_probe,
             Some(PUK_REFERENCE | PUK_REFERENCE_ORGANIZATIONAL) => self.puk_probe,
@@ -127,6 +135,7 @@ fn change_pin1_resolves_the_citizen_numbering_then_updates() {
     // The citizen probe answers a real state, so resolution settles on
     // the citizen numbering without a second probe.
     let mut transport = ResolvingRecorder {
+        configured: true,
         citizen_probe: StatusWord::Success,
         organizational_probe: StatusWord::ReferenceDataNotFound,
         puk_probe: counter(RETRIES_PRISTINE),
@@ -152,6 +161,7 @@ fn unblock_pin1_resolves_organizational_then_sends_the_two_command_flow() {
     // re-probes and settles on the organizational numbering.
     let two = PinRetries::from_nibble(TWO_RETRIES).expect("fits a nibble");
     let mut transport = ResolvingRecorder {
+        configured: true,
         citizen_probe: StatusWord::ReferenceDataNotFound,
         organizational_probe: StatusWord::PinIncorrect { retries: two },
         puk_probe: counter(RETRIES_FLOOR),
@@ -182,6 +192,7 @@ fn unblock_refuses_a_puk_below_the_floor_whatever_the_pin_counter() {
     // PIN 1 has five tries left; the PUK has one. Nothing carrying the
     // PUK goes out.
     let mut transport = ResolvingRecorder {
+        configured: true,
         citizen_probe: counter(RETRIES_PRISTINE),
         organizational_probe: StatusWord::ReferenceDataNotFound,
         puk_probe: counter(RETRIES_LOCKDOWN_IMMINENT),
@@ -204,6 +215,7 @@ fn unblock_refuses_a_puk_below_the_floor_whatever_the_pin_counter() {
 #[test]
 fn unblock_serves_a_blocked_pin_while_the_puk_counter_is_at_the_floor() {
     let mut transport = ResolvingRecorder {
+        configured: true,
         citizen_probe: StatusWord::AuthenticationBlocked,
         organizational_probe: StatusWord::ReferenceDataNotFound,
         puk_probe: counter(RETRIES_FLOOR),
@@ -223,6 +235,7 @@ fn unblock_serves_a_blocked_pin_while_the_puk_counter_is_at_the_floor() {
 fn activation_with_the_code_as_puk_follows_the_puk_floor() {
     let activate = |puk_probe| {
         let mut transport = ResolvingRecorder {
+            configured: false,
             citizen_probe: StatusWord::AuthenticationBlocked,
             organizational_probe: StatusWord::ReferenceDataNotFound,
             puk_probe,
@@ -278,6 +291,7 @@ const ORG_ACTIVATION_COMMAND_COUNT: usize = 4;
 /// the PIN container does not answer the citizen-numbered GET DATA.
 fn factory_organization_card() -> ResolvingRecorder {
     ResolvingRecorder {
+        configured: false,
         citizen_probe: StatusWord::ReferenceDataNotFound,
         organizational_probe: counter(RETRIES_EXHAUSTED),
         puk_probe: counter(RETRIES_PRISTINE),
@@ -309,6 +323,7 @@ fn health_of_an_organization_card_is_the_puk_scheme_whatever_the_date() {
 #[test]
 fn health_of_a_citizen_card_follows_the_validity_start() {
     let citizen_card = || ResolvingRecorder {
+        configured: false,
         citizen_probe: StatusWord::AuthenticationBlocked,
         organizational_probe: StatusWord::ReferenceDataNotFound,
         puk_probe: counter(RETRIES_PRISTINE),

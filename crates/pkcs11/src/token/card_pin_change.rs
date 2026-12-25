@@ -115,6 +115,9 @@ pub(super) fn run_card_change_pin1_with_profile<T: CardTransport>(
         | AuthError::Outcome(_)
         | AuthError::Command(_)
         | AuthError::UnsupportedSlot { .. }
+        | AuthError::ActivationRequired(_)
+        | AuthError::ActivationChannelRefused
+        | AuthError::ActivationUnconfirmed
         | AuthError::PinNotAwaitingActivation(_) => CKR_DEVICE_ERROR,
     })?;
     match outcome {

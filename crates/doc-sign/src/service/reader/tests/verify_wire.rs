@@ -51,6 +51,9 @@ impl CardTransport for Recorder {
     type Error = String;
 
     fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+        if let Some(response) = refineid_auth::activation::configured_response(command) {
+            return Ok(response);
+        }
         self.plain.push(command.as_bytes().to_vec());
         Ok(TransportOutcome::Response(success()))
     }
@@ -109,7 +112,8 @@ fn organization_signing_verify_sends_a_twelve_digit_pin_unpadded() -> TestResult
             SignSlot::Qualified => vec![Some(SelectFile::INS); QUALIFIED_SELECT_COUNT],
             SignSlot::Authentication => Vec::new(),
         };
-        plain.push(Some(VERIFY_INS));
+        // Each organizational PIN reports its state separately.
+        plain.extend([Some(VERIFY_INS), Some(VERIFY_INS)]);
         check(
             &card.plain_instructions(),
             &plain,

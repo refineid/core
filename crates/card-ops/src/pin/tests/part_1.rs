@@ -125,6 +125,29 @@ fn change_pin_refuses_unactivated_slot_and_retry_floor() {
 }
 
 #[test]
+fn recovery_cannot_overwrite_a_configured_pin_during_partial_setup() {
+    let mut state = CardState::organizational();
+    state.pin1_status = StatusWord::PinIncorrect {
+        retries: PinRetries::from_nibble(THREE_RETRIES).expect("fixture"),
+    };
+    let backend = OwnedMockBackend::new(state);
+    let ctx = establish_card_session(&backend, None)
+        .expect("org session")
+        .into_pin_management_context();
+    let result = unblock_pin(
+        &backend,
+        ctx,
+        puk(PUK_CODE_DIGITS),
+        UnblockPinTarget::Pin1(pin1(ORG_UNBLOCK_PIN1_DIGITS)),
+    );
+    assert!(matches!(
+        result,
+        Err(CardPinError::CardLooksUnactivated { .. })
+    ));
+    assert!(backend.state.borrow().credential_ins_sent.is_empty());
+}
+
+#[test]
 fn organizational_unblock_succeeds_on_locked_pin_without_pin_changed_flag() {
     let backend = OwnedMockBackend::new(CardState::organizational());
     let ctx = establish_card_session(&backend, None)
@@ -146,6 +169,34 @@ fn organizational_unblock_succeeds_on_locked_pin_without_pin_changed_flag() {
         backend.state.borrow().credential_ins_sent,
         vec![VERIFY_INS, RESET_RETRY_COUNTER_INS]
     );
+}
+
+#[test]
+fn override_never_starts_a_pair_with_a_configured_second_pin() {
+    for mode in [ActivationMode::AllAwaiting, ActivationMode::SelectedSlots] {
+        let mut state = CardState::citizen(POST_CUTOVER_YEAR, POST_CUTOVER_MONTH);
+        state.pin1_changed = Some(false);
+        state.pin2_changed = Some(true);
+        let backend = OwnedMockBackend::new(state);
+        let ctx = classify_card_for_activation(&backend, None).expect("activation context");
+        let result = activate(
+            &backend,
+            ctx,
+            ActivateOptions {
+                activation_code: ActivationInput::new(PRESET_ACTIVATION_CODE_DIGITS.to_vec())
+                    .expect("fixture"),
+                new_pin1: Some(pin1(INITIAL_PIN1_DIGITS)),
+                new_pin2: Some(pin2(INITIAL_PIN2_DIGITS)),
+                allow_reactivate: true,
+                mode,
+            },
+        );
+        assert!(
+            matches!(result, Err(CardPinError::ActivationEntriesMismatch { .. }))
+                || result.is_ok_and(|report| report.preflight.looks_activated())
+        );
+        assert!(backend.state.borrow().credential_ins_sent.is_empty());
+    }
 }
 
 #[test]
@@ -366,7 +417,24 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
     assert!(matches!(err, CardPinError::CardSessionRevoked { .. }));
     assert_eq!(backend.state.borrow().pin_sequences_run, 0);
 
-    // Matching displayed serial succeeds for activated PIN 2.
+    // Matching serial and configured PIN 2 are insufficient while PIN 1 is at issuance.
+    let result = crate::inspect::change_pin_displayed(
+        &backend,
+        &snapshot.serial,
+        None,
+        ChangePinCredentials::Pin2 {
+            current: pin2(INITIAL_PIN2_DIGITS),
+            new: pin2(UPDATED_PIN2_DIGITS),
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(CardPinError::CardLooksUnactivated { .. })
+    ));
+    assert!(backend.state.borrow().credential_ins_sent.is_empty());
+
+    backend.state.borrow_mut().pin1_changed = Some(true);
+    let previous_sequences = backend.state.borrow().pin_sequences_run;
     let report = crate::inspect::change_pin_displayed(
         &backend,
         &snapshot.serial,
@@ -378,7 +446,10 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
     )
     .expect("matching displayed serial succeeds");
     assert_eq!(report.outcome, ManageOutcome::Ok);
-    assert_eq!(backend.state.borrow().pin_sequences_run, 1);
+    assert_eq!(
+        backend.state.borrow().pin_sequences_run,
+        previous_sequences + 1
+    );
 }
 
 #[test]
