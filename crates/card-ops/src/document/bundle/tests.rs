@@ -70,3 +70,30 @@ fn duplicate_dead_ends_cannot_starve_a_complete_path() {
     let path = IssuerPath::select(&leaf, &candidates);
     assert_eq!(path.certificates(), &[linked, root]);
 }
+
+#[test]
+fn an_independently_listed_path_wins_over_a_longer_directory_path() {
+    let signer = key(b"issuer");
+    let listed = key(b"listed");
+    let alternate = key(b"directory");
+    let middle = key(b"extra");
+    let root = issued("Listed", "Listed", &listed, &listed, ca_extensions());
+    let other = issued("Other", "Other", &alternate, &alternate, ca_extensions());
+    let extra = issued("Extra", "Other", &middle, &alternate, ca_extensions());
+    let leaf = issued("Holder", "CA", &key(b"holder"), &signer, vec![]);
+    let fixed = issued("CA", "Listed", &signer, &listed, ca_extensions());
+    for directory in [
+        issued("CA", "Other", &signer, &alternate, ca_extensions()),
+        issued("CA", "Extra", &signer, &middle, ca_extensions()),
+    ] {
+        let candidates = [
+            root.clone(),
+            directory,
+            extra.clone(),
+            other.clone(),
+            fixed.clone(),
+        ];
+        let path = IssuerPath::prefer(&leaf, &candidates, core::slice::from_ref(&root));
+        assert_eq!(path.certificates(), &[fixed.clone(), root.clone()]);
+    }
+}

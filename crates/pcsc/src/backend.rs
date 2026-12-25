@@ -182,6 +182,11 @@ pub fn read_reader_identity(reader: &ReaderId) -> ReaderIdentity {
             }),
             _short => None,
         });
+    // A direct reader-metadata handle owns no card session. The default
+    // Card drop requests RESET_CARD, which can disturb an active insertion.
+    if let Err((handle, _disconnect_error)) = card.disconnect(pcsc::Disposition::LeaveCard) {
+        drop(handle);
+    }
     ReaderIdentity {
         vendor_name,
         ifd_version,

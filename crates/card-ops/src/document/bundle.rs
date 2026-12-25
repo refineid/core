@@ -93,7 +93,7 @@ impl AuthenticationCertificate {
                 admit(&mut candidates, raw.as_bytes(), now);
             }
         }
-        let mut path = IssuerPath::select(&leaf, &candidates);
+        let mut path = IssuerPath::prefer(&leaf, &candidates, additional);
         if !path.reaches_root
             || (!additional.is_empty()
                 && !path.certificates.iter().any(|ca| additional.contains(ca)))
@@ -106,7 +106,7 @@ impl AuthenticationCertificate {
                 }
             }
             if previous != candidates.len() {
-                path = IssuerPath::select(&leaf, &candidates);
+                path = IssuerPath::prefer(&leaf, &candidates, additional);
             }
         }
         CertBundle { leaf, path }
@@ -198,7 +198,15 @@ impl IssuerPath {
     /// from another card's chain or from a superseded CA key with the same DN.
     #[must_use]
     pub fn select(leaf: &OwnedCert, candidates: &[OwnedCert]) -> Self {
-        struct SearchState {
+        Self::prefer(leaf, candidates, &[])
+    }
+
+    // Preference is separate from proof. Only the publisher can grant
+    // trust, and only for an exact match to its authenticated list.
+    fn prefer(leaf: &OwnedCert, candidates: &[OwnedCert], preferred: &[OwnedCert]) -> Self {
+        struct SearchState<'a> {
+            preferred: &'a [OwnedCert],
+            best_preferred: bool,
             best_indices: Vec<usize>,
             best_reaches_root: bool,
             steps: usize,
@@ -210,7 +218,7 @@ impl IssuerPath {
             candidates: &[OwnedCert],
             path: &mut Vec<usize>,
             subordinate_cas: u32,
-            state: &mut SearchState,
+            state: &mut SearchState<'_>,
         ) {
             if state.steps >= MAX_CA_CHAIN_SEARCH_STEPS {
                 return;
@@ -218,13 +226,21 @@ impl IssuerPath {
             state.steps = state.steps.saturating_add(1);
 
             let reached_root = !path.is_empty() && is_self_signed_ca(current);
-            let better = if reached_root != state.best_reaches_root {
+            let preferred = path.iter().any(|&index| {
+                candidates
+                    .get(index)
+                    .is_some_and(|cert| state.preferred.contains(cert))
+            });
+            let better = if preferred != state.best_preferred {
+                preferred
+            } else if reached_root != state.best_reaches_root {
                 reached_root
             } else {
                 path.len() > state.best_indices.len()
             };
             if better {
                 state.best_indices.clone_from(path);
+                state.best_preferred = preferred;
                 state.best_reaches_root = reached_root;
             }
             if reached_root || path.len() >= MAX_CA_CERTS {
@@ -268,6 +284,8 @@ impl IssuerPath {
         let candidates = unique.as_slice();
         let mut path = Vec::new();
         let mut state = SearchState {
+            preferred,
+            best_preferred: false,
             best_indices: Vec::new(),
             best_reaches_root: false,
             steps: 0,
