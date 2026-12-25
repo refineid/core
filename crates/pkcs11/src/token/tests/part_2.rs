@@ -120,12 +120,14 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
     // EU TL list holds only the superseded CA (same DN, old key).
     // The card carries the reissued CA (new key) and the root.
     let mut card = FileCard {
+        info: super::helpers::token_info_der_fixture(),
         directory: true,
         auth_cert: leaf_der.clone(),
         issuing_ca: new_ca_der.clone(),
         root_ca: root_der.clone(),
         selected_fid: None,
         ca_slot_reads: 0,
+        leaf_selections: 0,
         changed: false,
     };
     let mut loaded = false;
@@ -147,9 +149,49 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
     assert!(!loaded);
     assert_eq!(card.ca_slot_reads, 0);
     card.changed = true;
-    let objects =
-        super::super::build_token_objects_from_card(&mut card, || vec![old_ca], &mut None)
-            .expect("token discovery succeeds");
+    let mut objects = super::super::build_token_objects_from_card(
+        &mut card,
+        || {
+            loaded = true;
+            Vec::new()
+        },
+        &mut None,
+    )
+    .expect("token discovery succeeds");
+    assert!(objects.awaits_issuers());
+    crate::state::check_suspended_offer(objects.clone());
+    let leaf_selections = card.leaf_selections;
+    assert_eq!(card.ca_slot_reads, 0);
+    assert!(objects.object_exists(ObjectKind::Profile));
+    let original = core::mem::replace(
+        &mut card.info,
+        super::helpers::token_info_for_serial("replacement"),
+    );
+    assert_eq!(
+        objects.resume_issuers(&mut card, profile, Vec::new),
+        Err(crate::ck::CKR_DEVICE_REMOVED)
+    );
+    card.info = original;
+    card.changed = false;
+    assert_eq!(
+        objects.resume_issuers(&mut card, profile, Vec::new),
+        Err(crate::ck::CKR_DEVICE_ERROR)
+    );
+    assert_eq!(card.ca_slot_reads, 0);
+    card.changed = true;
+    objects
+        .resume_issuers(&mut card, profile, || vec![old_ca])
+        .expect("same ready chip");
+    assert!(!objects.awaits_issuers());
+    assert!(objects.chip().is_some());
+    let reads = card.ca_slot_reads;
+    objects.resolve_issuers(&mut card, || {
+        loaded = true;
+        Vec::new()
+    });
+    assert_eq!(card.ca_slot_reads, reads);
+    assert_eq!(card.leaf_selections, leaf_selections);
+    assert!(!loaded);
 
     const ON_CARD_CA_COUNT: usize = 2;
 
@@ -203,20 +245,27 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
     // receives client_auth + email_protection delegator trust while the
     // on-card root above it stays MustVerifyTrust.
     let mut eu_card = FileCard {
+        info: super::helpers::token_info_der_fixture(),
         directory: false,
         auth_cert: leaf_der,
         issuing_ca: new_ca_der,
         root_ca: root_der,
         selected_fid: None,
         ca_slot_reads: 0,
+        leaf_selections: 0,
         changed: true,
     };
-    let eu_objects = super::super::build_token_objects_from_card(
+    let mut eu_objects = super::super::build_token_objects_from_card(
         &mut eu_card,
-        || vec![new_ca.clone()],
+        || {
+            loaded = true;
+            Vec::new()
+        },
         &mut None,
     )
     .expect("EU-TL-backed token discovery succeeds");
+    assert!(!loaded);
+    eu_objects.resolve_issuers(&mut eu_card, || vec![new_ca.clone()]);
     assert_eq!(
         eu_objects.attribute(ObjectKind::Trust(0), crate::ck::CKA_NSS_TRUST_CLIENT_AUTH),
         Some(super::super::ulong_attr(

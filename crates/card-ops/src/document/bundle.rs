@@ -47,6 +47,9 @@ impl AuthenticationCertificate {
         card: &mut T,
         additional: &[OwnedCert],
     ) -> CertBundle {
+        // The issuer directory is untrusted. A relative, absolute or
+        // sliced reference back to the admitted leaf is never an issuer.
+        let leaf_file = self.file.slot().fid();
         let leaf = self.into_certificate();
         let mut candidates = additional.to_vec();
         let mut files = Vec::new();
@@ -59,6 +62,7 @@ impl AuthenticationCertificate {
             ]
             .into_iter()
             .flat_map(|class| odf.plain_file_paths(class).unwrap_or_default())
+            .filter(|path| path.file() != leaf_file)
             .take(DIRECTORY_LIMIT);
             for path in paths {
                 if card.select_pkcs15_application().is_err() {
@@ -72,6 +76,7 @@ impl AuthenticationCertificate {
                     .iter()
                     .filter(|entry| entry.is_x509())
                     .filter_map(|entry| entry.path())
+                    .filter(|file| file.file() != leaf_file)
                 {
                     if files.len() == CERTIFICATE_LIMIT {
                         break;

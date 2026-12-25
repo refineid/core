@@ -108,12 +108,36 @@ pub enum KeyGate {
     Device,
 }
 
+/// Only a ready local offer can trigger issuer reads. The other sources
+/// arrive with their issuer selection complete.
+#[derive(Debug, Clone)]
+pub(super) enum TokenLeaf {
+    AwaitingIssuers {
+        offer: refineid_card_ops::document::AuthenticationCertificate,
+        chip: refineid_pkcs15::ChipSerial,
+    },
+    Linked {
+        certificate: OwnedCert,
+        chip: refineid_pkcs15::ChipSerial,
+    },
+    Resolved(OwnedCert),
+}
+
+impl TokenLeaf {
+    const fn certificate(&self) -> &OwnedCert {
+        match self {
+            Self::AwaitingIssuers { offer, .. } => offer.certificate(),
+            Self::Linked { certificate, .. } | Self::Resolved(certificate) => certificate,
+        }
+    }
+}
+
 /// The token objects, parsed from the card's authentication
 /// certificate and cached per slot while the same card stays present.
 #[derive(Debug, Clone)]
 pub struct TokenObjects {
     /// The parsed leaf authentication certificate.
-    auth_cert: OwnedCert,
+    pub(super) leaf: TokenLeaf,
     /// [`crate::ck::CKA_ID`]: SHA-1 of the SPKI DER, shared by cert and key.
     auth_cert_id: Sha1,
     /// Human-readable label for [`crate::ck::CKA_LABEL`]: the holder's personal
@@ -165,7 +189,11 @@ impl TokenObjects {
     /// [`CKR_DEVICE_ERROR`] if the key algorithm is neither RSA nor
     /// secp384r1 EC (the only two FINEID auth profiles).
     pub(crate) fn from_cert(auth_cert: OwnedCert, key_gate: KeyGate) -> Result<Self, CkRv> {
-        let view = auth_cert.view();
+        Self::from_leaf(TokenLeaf::Resolved(auth_cert), key_gate)
+    }
+
+    pub(super) fn from_leaf(leaf: TokenLeaf, key_gate: KeyGate) -> Result<Self, CkRv> {
+        let view = leaf.certificate().view();
         let key_material = TokenKeyMaterial::extract(&view.spki)?;
         let auth_cert_id = Sha1::of(&view.spki.to_der());
         let serial_number = extract_dn_attribute(&view.subject, OID_SERIAL_NUMBER);
@@ -185,7 +213,7 @@ impl TokenObjects {
         let auth_cert_serial_der = der_integer(view.serial_der.as_bytes());
         let ca_store = RefinedTrustStore::default();
         Ok(Self {
-            auth_cert,
+            leaf,
             auth_cert_id,
             auth_cert_label,
             auth_cert_serial_der,
@@ -276,14 +304,14 @@ impl TokenObjects {
     /// The parsed leaf authentication certificate.
     #[must_use]
     pub(crate) const fn auth_cert(&self) -> &OwnedCert {
-        &self.auth_cert
+        self.leaf.certificate()
     }
 
     /// The authentication certificate's DER, as the token carries it.
     #[must_use]
     #[cfg(test)]
     pub(crate) fn auth_cert_der(&self) -> Vec<u8> {
-        self.auth_cert.to_der()
+        self.auth_cert().to_der()
     }
 
     /// Borrow the authentication certificate's `CKA_ID` bytes.

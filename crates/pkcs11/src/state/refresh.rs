@@ -5,7 +5,7 @@
 
 use refineid_pcsc::{ReaderId, ReaderIdentity, ReaderInfo};
 
-use crate::ck::{CkRv, CkSlotId};
+use crate::ck::{CKR_DEVICE_REMOVED, CkRv, CkSlotId};
 use crate::remote::{RemoteOffer, RemoteReading};
 use crate::slot_kind::SlotKind;
 use crate::token::remote_token_objects;
@@ -43,13 +43,7 @@ impl ModuleState {
         self.adapter.retire_slot(reader);
         self.local_profiles
             .retain(|(source, _)| self.adapter.is_current(source));
-        if let Some(slot) = self
-            .slots
-            .iter()
-            .find(|slot| slot.kind.local_reader() == Some(reader))
-        {
-            self.withdraw_token(slot.id);
-        }
+        self.withdraw_token_for_reader(reader);
     }
 
     fn inventory(&mut self, prober: &impl SlotProber) -> Result<Vec<ReaderInfo>, CkRv> {
@@ -91,10 +85,13 @@ impl ModuleState {
                 .iter()
                 .find(|(insertion, _)| insertion == &source)
                 .map(|(_, profile)| *profile);
-            let observation = prober.probe(&reader.id, profile);
+            let chip = existing
+                .and_then(|(id, _)| self.token_cache.get(&id))
+                .and_then(crate::token::TokenObjects::chip);
+            let observation = prober.probe(&reader.id, profile, chip);
             if observation == FineidCardObservation::Ineligible {
                 if let Some((id, true)) = existing {
-                    self.withdraw_token(id);
+                    self.suspend_local_token(id);
                 }
                 continue;
             }
@@ -106,6 +103,18 @@ impl ModuleState {
                 continue;
             }
             if matches!(existing, Some((_, true))) {
+                continue;
+            }
+            // Only a new proof of readiness and the same full chip serial
+            // can re-admit a suspended offer. Never reuse session handles.
+            if let Some((id, false)) = existing
+                && let Some(objects) = self.token_cache.remove(&id)
+            {
+                self.cache_token(id, objects);
+                if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
+                    slot.card_present = true;
+                }
+                self.event_reported.remove(&id);
                 continue;
             }
             let mut observed = None;
@@ -150,16 +159,108 @@ impl ModuleState {
         Ok(())
     }
 
+    /// A certificate search may be much later than slot discovery. Work on
+    /// a private copy and publish only to the same live insertion. Existing
+    /// object handles and sessions keep their generation.
+    pub(crate) fn resolve_local_issuers(&mut self, id: CkSlotId) -> Result<(), CkRv> {
+        let Some(token) = self
+            .token_cache
+            .get(&id)
+            .filter(|token| token.awaits_issuers())
+        else {
+            return Ok(());
+        };
+        let mut candidate = token.clone();
+        let reader = self
+            .slot_kind(id)
+            .and_then(SlotKind::local_reader)
+            .ok_or(CKR_DEVICE_REMOVED)?
+            .clone();
+        let source = self
+            .adapter
+            .insertion(&reader)
+            .cloned()
+            .ok_or(CKR_DEVICE_REMOVED)?;
+        let profile = self
+            .local_profiles
+            .iter()
+            .find(|(old, _)| old == &source)
+            .map(|(_, profile)| *profile)
+            .ok_or(CKR_DEVICE_REMOVED)?;
+        self.on_current_insertion(&PcscProber, &source, || {
+            candidate.read_issuers(&source, profile)
+        })?;
+        self.token_cache.insert(id, candidate);
+        Ok(())
+    }
+
+    pub(super) fn on_current_insertion(
+        &mut self,
+        prober: &impl SlotProber,
+        source: &refineid_pcsc::CardInsertion,
+        read: impl FnOnce() -> Result<(), CkRv>,
+    ) -> Result<(), CkRv> {
+        self.inventory(prober)?;
+        if !self.adapter.is_current(source) {
+            return Err(CKR_DEVICE_REMOVED);
+        }
+        let result = read();
+        self.inventory(prober)?;
+        if !self.adapter.is_current(source) {
+            return Err(CKR_DEVICE_REMOVED);
+        }
+        if result == Err(CKR_DEVICE_REMOVED) {
+            self.retire_local_slot(source.reader());
+        } else if result.is_err()
+            && let Some(slot) = self
+                .slots
+                .iter()
+                .find(|slot| slot.kind.local_reader() == Some(source.reader()))
+        {
+            self.suspend_local_token(slot.id);
+        }
+        result
+    }
+
+    /// Keep a chip-bound offer private while readiness is unknown. A
+    /// failed inventory or an ended insertion drops even suspended offers.
+    fn suspend_local_token(&mut self, id: CkSlotId) {
+        if self
+            .token_cache
+            .get(&id)
+            .and_then(crate::token::TokenObjects::chip)
+            .is_none()
+        {
+            self.withdraw_token(id);
+            return;
+        }
+        if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
+            slot.card_present = false;
+        }
+        self.close_all_sessions(id);
+    }
+
+    fn withdraw_token_for_reader(&mut self, reader: &ReaderId) {
+        if let Some(slot) = self
+            .slots
+            .iter()
+            .find(|slot| slot.kind.local_reader() == Some(reader))
+        {
+            self.withdraw_token(slot.id);
+        }
+    }
+
     fn withdraw_ended_insertions(&mut self, ended: &[refineid_pcsc::CardInsertion]) {
+        self.local_profiles
+            .retain(|(source, _)| self.adapter.is_current(source));
         let departures: Vec<_> = self
             .slots
             .iter()
             .filter(|slot| {
-                slot.card_present
-                    && slot.kind.local_reader().is_some_and(|reader| {
-                        self.adapter.insertion(reader).is_none()
-                            || ended.iter().any(|source| source.reader() == reader)
-                    })
+                slot.kind.local_reader().is_some_and(|reader| {
+                    self.adapter.insertion(reader).is_none()
+                        || ended.iter().any(|source| source.reader() == reader)
+                })
             })
             .map(|slot| slot.id)
             .collect();

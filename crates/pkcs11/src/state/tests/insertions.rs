@@ -90,6 +90,7 @@ impl SlotProber for TwoReaders {
         &self,
         _: &ReaderId,
         _: Option<refineid_card_ops::document::AuthenticationProfile>,
+        _chip: Option<&refineid_pkcs15::ChipSerial>,
     ) -> FineidCardObservation {
         FineidCardObservation::Present
     }
@@ -151,4 +152,77 @@ fn loss_of_readiness_ends_the_session_without_ending_the_insertion() {
     state.refresh_slots_with(&prober).expect("ready again");
     assert!(state.ensure_token(1).is_ok());
     assert!(state.session(session).is_none());
+}
+
+#[test]
+fn issuer_read_requires_continuity_before_and_after_the_transaction() {
+    use crate::ck::CKR_DEVICE_REMOVED;
+    let initial = CountingProber {
+        reader: OTHER,
+        card_events: 0,
+        observation: FineidCardObservation::Present,
+        certificate: Some(offered_cert_der()),
+    };
+    let reader = ReaderId::new(OTHER.to_owned());
+    for swapped_before in [true, false] {
+        let mut state = state_with_slots(&[]);
+        state.refresh_slots_with(&initial).expect("one card");
+        let source = state.adapter.insertion(&reader).expect("insertion").clone();
+        let session = state.open_session(1, CKF_SERIAL_SESSION);
+        let prober = TwoReaders {
+            replaced: Cell::new(swapped_before),
+        };
+        let result = state.on_current_insertion(&prober, &source, || {
+            assert!(!swapped_before, "no reads from the replacement");
+            prober.replaced.set(true);
+            Ok(())
+        });
+        assert!(prober.replaced.get());
+        assert_eq!(result, Err(CKR_DEVICE_REMOVED));
+        assert!(state.session(session).is_none());
+        assert!(state.ensure_token(1).is_err());
+    }
+}
+
+/// Exercise the real typed offer from the file-card fixture. After the
+/// initial admission the prober cannot supply another leaf.
+pub(crate) fn check_suspended_offer(objects: TokenObjects) {
+    use crate::token::ObjectKind;
+    let mut prober = CountingProber {
+        reader: OTHER,
+        card_events: SWAPPED,
+        observation: FineidCardObservation::Present,
+        certificate: Some(offered_cert_der()),
+    };
+    let mut state = state_with_slots(&[]);
+    state.refresh_slots_with(&prober).expect("admit");
+    let source = state
+        .adapter
+        .insertion(&ReaderId::new(OTHER.to_owned()))
+        .expect("insertion")
+        .clone();
+    let token = state.raise_token_for_test(1, objects);
+    let handle = token.handle(ObjectKind::Certificate);
+    let session = state.open_session(1, CKF_SERIAL_SESSION);
+    prober.certificate = None;
+    assert_eq!(
+        state.on_current_insertion(&prober, &source, || Err(CKR_DEVICE_ERROR)),
+        Err(CKR_DEVICE_ERROR)
+    );
+    assert!(state.session(session).is_none());
+    assert!(state.ensure_token(1).is_err());
+    assert!(state.adapter.is_current(&source));
+    state.refresh_slots_with(&prober).expect("ready again");
+    let restored = state.ensure_token(1).expect("no second leaf read");
+    assert!(restored.kind_of(handle).is_none());
+    assert!(state.session(session).is_none());
+
+    prober.observation = FineidCardObservation::Ineligible;
+    state.refresh_slots_with(&prober).expect("ineligible");
+    assert!(state.ensure_token(1).is_err());
+    prober.observation = FineidCardObservation::Present;
+    prober.card_events += 1;
+    state.refresh_slots_with(&prober).expect("replacement");
+    assert!(state.ensure_token(1).is_err());
+    assert!(!state.adapter.is_current(&source));
 }

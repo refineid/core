@@ -4,11 +4,13 @@
 use super::{StatusWord, apdu_response};
 pub(super) struct FileCard {
     pub(super) directory: bool,
+    pub(super) info: Vec<u8>,
     pub(super) auth_cert: Vec<u8>,
     pub(super) issuing_ca: Vec<u8>,
     pub(super) root_ca: Vec<u8>,
     pub(super) selected_fid: Option<u16>,
     pub(super) ca_slot_reads: usize,
+    pub(super) leaf_selections: usize,
     pub(super) changed: bool,
 }
 
@@ -24,17 +26,20 @@ impl refineid_apdu::CardTransport for FileCard {
         const P1_SELECT_BY_NAME: u8 = 0x04;
         const FID_MF: u16 = 0x3F00;
         const FID_PKCS15_DF: u16 = 0x5015;
+        // ISO 7816-15 EF.TokenInfo, FINEID PKCS#15 application.
+        const FID_TOKEN_INFO: u16 = 0x5032;
         const FID_AUTH: u16 = 0x4331;
         const FID_ODF: u16 = 0x5031;
         const FID_CDF: u16 = 0x5035;
         const FID_DIRECTORY_ISSUER: u16 = 0x4333;
         // TrustedCertificates → CDF, inside the PKCS#15 application.
         const ODF: &[u8] = &[0xa5, 6, 0x30, 4, 4, 2, 0x50, 0x35];
-        // Two X.509 entries with absolute paths under the master file.
+        // Two issuers and a misleading entry pointing back to the leaf.
         const CDF: &[u8] = &[
             0x30, 0x13, 0x30, 0, 0x30, 3, 4, 1, 1, 0xa1, 0x0a, 0x30, 8, 0x30, 6, 4, 4, 0x3f, 0,
             0x43, 0x33, 0x30, 0x13, 0x30, 0, 0x30, 3, 4, 1, 2, 0xa1, 0x0a, 0x30, 8, 0x30, 6, 4, 4,
-            0x3f, 0, 0x43, 0x34,
+            0x3f, 0, 0x43, 0x34, 0x30, 0x13, 0x30, 0, 0x30, 3, 4, 1, 3, 0xa1, 0x0a, 0x30, 8, 0x30,
+            6, 4, 4, 0x3f, 0, 0x43, 0x31,
         ];
         const FID_ISSUING_CA: u16 = 0x4336;
         const FID_ROOT_CA: u16 = 0x4334;
@@ -83,6 +88,9 @@ impl refineid_apdu::CardTransport for FileCard {
                 .unwrap_or(&[]);
             if data.len() == FID_BYTE_LEN {
                 let fid = u16::from_be_bytes([data[0], data[1]]);
+                if fid == FID_AUTH {
+                    self.leaf_selections = self.leaf_selections.saturating_add(1);
+                }
                 if matches!(
                     fid,
                     FID_ISSUING_CA | FID_ROOT_CA | FID_ODF | FID_CDF | FID_DIRECTORY_ISSUER
@@ -96,7 +104,7 @@ impl refineid_apdu::CardTransport for FileCard {
                         StatusWord::Success,
                     )));
                 }
-                if matches!(fid, FID_AUTH | FID_ROOT_CA)
+                if matches!(fid, FID_AUTH | FID_ROOT_CA | FID_TOKEN_INFO)
                     || if self.directory {
                         matches!(fid, FID_ODF | FID_CDF | FID_DIRECTORY_ISSUER)
                     } else {
@@ -118,6 +126,7 @@ impl refineid_apdu::CardTransport for FileCard {
         }
         if ins == INS_READ_BINARY {
             let file: &[u8] = match self.selected_fid {
+                Some(FID_TOKEN_INFO) => &self.info,
                 Some(FID_AUTH) => &self.auth_cert,
                 Some(FID_CDF) => CDF,
                 Some(FID_ODF) => ODF,
