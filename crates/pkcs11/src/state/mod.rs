@@ -65,3 +65,5 @@ pub use session::{Session, SlotRecord, session_state};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::check_suspended_offer;

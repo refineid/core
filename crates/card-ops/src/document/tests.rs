@@ -35,6 +35,7 @@ fn auth(serial: u8) -> OwnedCert {
 fn ready(serial: u8) -> LocalAuthentication {
     LocalAuthentication {
         certificate: auth(serial),
+        file: super::AuthenticationFile::Primary,
         readiness: AuthenticationReadiness::Ready,
     }
 }

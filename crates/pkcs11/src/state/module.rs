@@ -64,7 +64,7 @@ pub struct ModuleState {
 }
 
 impl ModuleState {
-    /// Build empty module state with an initial slot-table refresh,
+    /// Build empty module state without touching local readers,
     /// admitting the paired phone as `remote` read it.
     #[must_use]
     pub(crate) fn new(remote: RemoteReading) -> Self {
@@ -82,7 +82,7 @@ impl ModuleState {
             next_token_generation: FIRST_TOKEN_GENERATION,
             owner_pid: std::process::id(),
         };
-        state.refresh_slots(remote);
+        state.admit_remote(remote);
         state
     }
 

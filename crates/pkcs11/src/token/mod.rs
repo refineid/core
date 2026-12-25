@@ -88,7 +88,7 @@ pub(crate) use card_session::{CardSessionProfile, clear_card_lanes};
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
-pub(super) use card_build::build_token_objects;
+pub(super) use card_build::{build_token_objects, check_chip};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"

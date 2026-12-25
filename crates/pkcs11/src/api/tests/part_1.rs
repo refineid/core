@@ -447,3 +447,30 @@ fn an_absent_phone_holds_one_call_and_that_one_within_the_bound() {
     assert_eq!(granted.len(), 1, "one wait in the handshake: {granted:?}");
     assert!(granted.iter().all(|wait| *wait <= REMOTE_WAKE_WAIT));
 }
+
+#[test]
+fn only_searches_that_can_return_issuers_require_discovery() {
+    use super::super::objects::SearchScope;
+    use crate::ck::{CKO_CERTIFICATE, CKO_NSS_TRUST, CKO_PRIVATE_KEY, CKO_PROFILE, CKO_PUBLIC_KEY};
+    assert_eq!(
+        SearchScope::from_classes(core::iter::empty()),
+        SearchScope::IncludeIssuers
+    );
+    for class in [
+        Some(CKO_PROFILE),
+        Some(CKO_PRIVATE_KEY),
+        Some(CKO_PUBLIC_KEY),
+        None,
+    ] {
+        assert_eq!(
+            SearchScope::from_classes(core::iter::once(class)),
+            SearchScope::TokenOnly
+        );
+    }
+    for class in [CKO_CERTIFICATE, CKO_NSS_TRUST] {
+        assert_eq!(
+            SearchScope::from_classes(core::iter::once(Some(class))),
+            SearchScope::IncludeIssuers
+        );
+    }
+}

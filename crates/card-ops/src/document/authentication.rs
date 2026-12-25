@@ -15,12 +15,21 @@ use refineid_pkcs15::{CertSlot, Pkcs15Error, Pkcs15Ops as _};
 use crate::pin::activation_scheme_for_card;
 
 /// Only authentication files can supply a local browser identity.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum AuthenticationFile {
     /// Standard FINEID authentication file.
     Primary,
     /// Alternate FINEID authentication file.
     Alternate,
+}
+
+impl AuthenticationFile {
+    pub(super) const fn slot(self) -> CertSlot {
+        match self {
+            Self::Primary => CertSlot::Authentication,
+            Self::Alternate => CertSlot::AuthenticationAlt,
+        }
+    }
 }
 
 /// Public result of a counter-safe PIN1 check. No counter or secret escapes.
@@ -49,6 +58,7 @@ pub enum AuthenticationReadError<E> {
 /// Its fields cannot be assembled from independent sources.
 pub struct LocalAuthentication {
     pub(super) certificate: OwnedCert,
+    pub(super) file: AuthenticationFile,
     pub(super) readiness: AuthenticationReadiness,
 }
 
@@ -62,10 +72,7 @@ impl LocalAuthentication {
         card: &mut T,
         file: AuthenticationFile,
     ) -> Result<Self, AuthenticationReadError<T::Error>> {
-        let slot = match file {
-            AuthenticationFile::Primary => CertSlot::Authentication,
-            AuthenticationFile::Alternate => CertSlot::AuthenticationAlt,
-        };
+        let slot = file.slot();
         let raw = card
             .read_certificate(slot)
             .map_err(AuthenticationReadError::File)?;
@@ -76,6 +83,7 @@ impl LocalAuthentication {
             .ok_or(AuthenticationReadError::Interrupted)?;
         Ok(Self {
             certificate,
+            file,
             readiness,
         })
     }
@@ -101,20 +109,32 @@ impl LocalAuthentication {
     /// Only a usable observation can become a browser certificate.
     #[must_use]
     pub fn into_offer(self) -> Option<AuthenticationCertificate> {
-        (self.readiness == AuthenticationReadiness::Ready)
-            .then_some(AuthenticationCertificate(self.certificate))
+        (self.readiness == AuthenticationReadiness::Ready).then_some(AuthenticationCertificate {
+            certificate: self.certificate,
+            file: self.file,
+        })
     }
 }
 
 /// A local authentication certificate admitted for publication on this insertion.
 /// It grants no private-key operation.
-pub struct AuthenticationCertificate(OwnedCert);
+#[derive(Clone, Debug)]
+pub struct AuthenticationCertificate {
+    certificate: OwnedCert,
+    pub(super) file: AuthenticationFile,
+}
 
 impl AuthenticationCertificate {
+    /// Borrow the validated leaf for token metadata before resolving issuers.
+    #[must_use]
+    pub const fn certificate(&self) -> &OwnedCert {
+        &self.certificate
+    }
+
     /// Consume this offer at the platform publication boundary.
     #[must_use]
     pub fn into_certificate(self) -> OwnedCert {
-        self.0
+        self.certificate
     }
 }
 

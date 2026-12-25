@@ -185,8 +185,12 @@ pub(super) fn pin1_probe_wire() -> Vec<u8> {
 }
 
 pub(super) fn token_info_der_fixture() -> Vec<u8> {
+    token_info_for_serial(LOGIN_CARD_SERIAL)
+}
+
+pub(super) fn token_info_for_serial(serial: &str) -> Vec<u8> {
     let version = der_integer(&[1]);
-    let serial = der_octet_string(LOGIN_CARD_SERIAL.as_bytes());
+    let serial = der_octet_string(serial.as_bytes());
     let content_len = version.len().saturating_add(serial.len());
     let mut out = Vec::with_capacity(content_len.saturating_add(SHORT_DER_HEADER_RESERVE));
     out.push(DER_TAG_SEQUENCE);

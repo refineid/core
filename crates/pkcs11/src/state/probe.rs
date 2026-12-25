@@ -47,18 +47,30 @@ impl FineidCardObservation {
 fn probe_fineid_card(
     reader: &ReaderId,
     profile: Option<AuthenticationProfile>,
+    chip: Option<&refineid_pkcs15::ChipSerial>,
 ) -> FineidCardObservation {
     let backend = PcscBackend;
     use refineid_pcsc::DocumentSession as _;
     let result = backend
         .open_session(reader, ReaderAccessCap::Read)
         .and_then(|card| {
-            card.read_document(|mut card| match profile {
-                None => probe_card_transport(&mut card),
-                Some(check) => match check.recheck(&mut card) {
+            card.read_document(|mut card| {
+                let Some(check) = profile else {
+                    return probe_card_transport(&mut card);
+                };
+                if let Some(expected) = chip
+                    && let Err(error) = crate::token::check_chip(&mut card, expected)
+                {
+                    return if error == crate::ck::CKR_DEVICE_REMOVED {
+                        FineidCardObservation::Absent
+                    } else {
+                        FineidCardObservation::Ineligible
+                    };
+                }
+                match check.recheck(&mut card) {
                     Some(AuthenticationReadiness::Ready) => FineidCardObservation::Present,
                     _ => FineidCardObservation::Ineligible,
-                },
+                }
             })
         });
     result.unwrap_or_else(|error| FineidCardObservation::from_transport_error(error.kind()))
@@ -135,6 +147,7 @@ pub(super) trait SlotProber {
         &self,
         reader: &ReaderId,
         profile: Option<AuthenticationProfile>,
+        chip: Option<&refineid_pkcs15::ChipSerial>,
     ) -> FineidCardObservation;
     /// Strong FINEID proof: read and parse the token objects
     /// (EF.TokenInfo + authentication certificate).
@@ -159,8 +172,9 @@ impl SlotProber for PcscProber {
         &self,
         reader: &ReaderId,
         profile: Option<AuthenticationProfile>,
+        chip: Option<&refineid_pkcs15::ChipSerial>,
     ) -> FineidCardObservation {
-        probe_fineid_card(reader, profile)
+        probe_fineid_card(reader, profile, chip)
     }
 
     fn build_objects(
@@ -168,7 +182,7 @@ impl SlotProber for PcscProber {
         reader: &ReaderInfo,
         profile: &mut Option<AuthenticationProfile>,
     ) -> Result<(TokenObjects, ReaderIdentity), CkRv> {
-        let objects = build_token_objects(&reader.id, profile)?;
+        let objects = build_token_objects(reader, profile)?;
         // The channel may close after a read while the slot changes. Never
         // attach a delayed result to the next insertion.
         let after = PcscBackend

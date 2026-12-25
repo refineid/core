@@ -10,11 +10,11 @@ use super::abi::{
     catch_ffi_panic, lock_module, read_phone_for_session, ulong_from_usize, usize_from_ulong,
 };
 use crate::ck::{
-    CK_UNAVAILABLE_INFORMATION, CKR_ARGUMENTS_BAD, CKR_ATTRIBUTE_SENSITIVE,
-    CKR_ATTRIBUTE_TYPE_INVALID, CKR_BUFFER_TOO_SMALL, CKR_CRYPTOKI_NOT_INITIALIZED,
-    CKR_OBJECT_HANDLE_INVALID, CKR_OK, CKR_OPERATION_NOT_INITIALIZED, CKR_SESSION_HANDLE_INVALID,
-    CkAttributePtr, CkAttributeType, CkObjectHandle, CkObjectHandlePtr, CkRv, CkSessionHandle,
-    CkUlong, CkUlongPtr,
+    CK_UNAVAILABLE_INFORMATION, CKA_CLASS, CKO_CERTIFICATE, CKO_NSS_TRUST, CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID, CKR_BUFFER_TOO_SMALL,
+    CKR_CRYPTOKI_NOT_INITIALIZED, CKR_OBJECT_HANDLE_INVALID, CKR_OK, CKR_OPERATION_NOT_INITIALIZED,
+    CKR_SESSION_HANDLE_INVALID, CkAttributePtr, CkAttributeType, CkObjectHandle, CkObjectHandlePtr,
+    CkRv, CkSessionHandle, CkUlong, CkUlongPtr,
 };
 use crate::diag::diag;
 use crate::state::{Session, SlotRecord};
@@ -51,6 +51,25 @@ unsafe fn read_template(
         out.push((entry.attr_type, value));
     }
     out
+}
+
+/// NSS reads profiles during slot initialization. Only searches that can
+/// match a certificate or trust object require a complete issuer path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SearchScope {
+    TokenOnly,
+    IncludeIssuers,
+}
+
+impl SearchScope {
+    pub(super) fn from_classes(classes: impl Iterator<Item = Option<CkUlong>>) -> Self {
+        for class in classes {
+            if !matches!(class, Some(CKO_CERTIFICATE | CKO_NSS_TRUST)) {
+                return Self::TokenOnly;
+            }
+        }
+        Self::IncludeIssuers
+    }
 }
 
 /// `C_FindObjectsInit`: begin a search, computing the matching object
@@ -90,6 +109,15 @@ pub(super) unsafe extern "C" fn c_find_objects_init(
         let Some(slot_id) = module.session(session).map(Session::slot_id) else {
             return CKR_SESSION_HANDLE_INVALID;
         };
+        let classes = parsed
+            .iter()
+            .filter(|(attr, _)| *attr == CKA_CLASS)
+            .map(|(_, value)| value.as_slice().try_into().ok().map(CkUlong::from_ne_bytes));
+        if SearchScope::from_classes(classes) == SearchScope::IncludeIssuers
+            && let Err(error) = module.resolve_local_issuers(slot_id)
+        {
+            return error;
+        }
         let token = match module.ensure_token(slot_id) {
             Ok(token) => token,
             Err(err) => return err,
