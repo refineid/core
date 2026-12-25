@@ -60,7 +60,7 @@ pub(super) fn probe_card_transport<T: CardTransport>(card: &mut T) -> FineidCard
             | Pkcs15Error::InvalidData(_),
         ) => {}
     }
-    let Ok(label) = ApplicationLabel::try_from(ESTONIAN_EID_APPLICATION_LABEL) else {
+    let Ok(label) = ESTONIAN_EID_APPLICATION_LABEL.parse::<ApplicationLabel>() else {
         return FineidCardObservation::Absent;
     };
     let aid = match card.discover_application_by_label(&label) {

@@ -47,10 +47,10 @@ impl ApplicationLabel {
     }
 }
 
-impl TryFrom<&str> for ApplicationLabel {
-    type Error = EmptyApplicationLabel;
+impl core::str::FromStr for ApplicationLabel {
+    type Err = EmptyApplicationLabel;
 
-    fn try_from(label: &str) -> Result<Self, Self::Error> {
+    fn from_str(label: &str) -> Result<Self, Self::Err> {
         if label.is_empty() {
             Err(EmptyApplicationLabel)
         } else {
@@ -203,7 +203,7 @@ fn parse_application_template(template: &[u8]) -> Option<ApplicationDirectoryEnt
             saw_label = true;
             if !child.value().is_empty() {
                 let text = core::str::from_utf8(child.value()).ok()?;
-                label = Some(ApplicationLabel::try_from(text).ok()?);
+                label = Some(text.parse::<ApplicationLabel>().ok()?);
             }
         } else if child.tag() == TAG_APPLICATION_PATH {
             if saw_path {

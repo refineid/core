@@ -93,7 +93,8 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
                 ),
             ) => return Err(CKR_DEVICE_ERROR),
             Err(_) => {
-                let label = ApplicationLabel::try_from(ESTONIAN_EID_APPLICATION_LABEL)
+                let label = ESTONIAN_EID_APPLICATION_LABEL
+                    .parse::<ApplicationLabel>()
                     .map_err(|_empty| CKR_DEVICE_ERROR)?;
                 match card.discover_application_by_label(&label) {
                     Ok(aid) => {
