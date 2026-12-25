@@ -43,8 +43,10 @@ fn the_leaf_determines_capabilities_even_before_activation() {
         .refresh_with(|_, _| {
             let mut auth = ready(CARD_A);
             auth.readiness = AuthenticationReadiness::AwaitingActivation;
-            auth.certificate =
-                auth_for_key(CARD_A, &TestKey::derive(TestCurve::P256, b"setup-key"));
+            auth.certificate = super::super::AuthenticationLeaf::from_certificate(auth_for_key(
+                CARD_A,
+                &TestKey::derive(TestCurve::P256, b"setup-key"),
+            ));
             Some(auth)
         })
         .expect("discovery");
@@ -58,7 +60,10 @@ fn the_leaf_determines_capabilities_even_before_activation() {
     let registry = reader
         .refresh_with(|_, _| {
             let mut auth = ready(CARD_B);
-            auth.certificate = auth_for_key(CARD_B, &TestKey::rsa_2048());
+            auth.certificate = super::super::AuthenticationLeaf::from_certificate(auth_for_key(
+                CARD_B,
+                &TestKey::rsa_2048(),
+            ));
             Some(auth)
         })
         .expect("replacement");

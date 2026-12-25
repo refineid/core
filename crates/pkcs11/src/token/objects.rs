@@ -4,7 +4,7 @@
 //! Token key material, gating, and cached [`TokenObjects`].
 
 use refineid_auth::{PasswordLengthRange, PinReferenceScheme};
-use refineid_card_ops::document::{AuthenticationKey, NamedCurvePoint};
+use refineid_card_ops::document::{AuthenticationKey, AuthenticationLeaf, NamedCurvePoint};
 use refineid_cms::rsa::RsaPublicKey;
 use refineid_cms::x509::{EcCurve, OwnedCert};
 use refineid_digest::Sha1;
@@ -51,8 +51,8 @@ impl core::fmt::Debug for TokenKeyMaterial {
 }
 
 impl TokenKeyMaterial {
-    fn extract(leaf: &OwnedCert) -> Result<Self, CkRv> {
-        match AuthenticationKey::from_certificate(leaf) {
+    fn extract(leaf: &AuthenticationLeaf) -> Result<Self, CkRv> {
+        match leaf.key().cloned() {
             Some(AuthenticationKey::Rsa(key)) => Ok(Self::Rsa(key)),
             Some(AuthenticationKey::Ec(key)) if key.curve() == EcCurve::Secp384r1 => {
                 Ok(Self::P384(P384Point(key)))
@@ -109,7 +109,7 @@ pub(super) enum TokenLeaf {
         chip: refineid_pkcs15::ChipSerial,
         issuers: IssuerState,
     },
-    Resolved(OwnedCert),
+    Resolved(AuthenticationLeaf),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,8 +120,12 @@ pub(super) enum IssuerState {
 
 impl TokenLeaf {
     const fn certificate(&self) -> &OwnedCert {
+        self.facts().certificate()
+    }
+
+    const fn facts(&self) -> &AuthenticationLeaf {
         match self {
-            Self::Local { offer, .. } => offer.certificate(),
+            Self::Local { offer, .. } => offer.leaf(),
             Self::Resolved(certificate) => certificate,
         }
     }
@@ -168,12 +172,15 @@ impl TokenObjects {
     /// [`CKR_DEVICE_ERROR`] if the key algorithm is neither RSA nor
     /// secp384r1 EC (the only two FINEID auth profiles).
     pub(crate) fn from_cert(auth_cert: OwnedCert, key_gate: KeyGate) -> Result<Self, CkRv> {
-        Self::from_leaf(TokenLeaf::Resolved(auth_cert), key_gate)
+        Self::from_leaf(
+            TokenLeaf::Resolved(AuthenticationLeaf::from_certificate(auth_cert)),
+            key_gate,
+        )
     }
 
     pub(super) fn from_leaf(leaf: TokenLeaf, key_gate: KeyGate) -> Result<Self, CkRv> {
         let view = leaf.certificate().view();
-        let key_material = TokenKeyMaterial::extract(leaf.certificate())?;
+        let key_material = TokenKeyMaterial::extract(leaf.facts())?;
         let auth_cert_id = Sha1::of(&view.spki.to_der());
         let serial_number = extract_dn_attribute(&view.subject, OID_SERIAL_NUMBER);
         let common_name = extract_common_name(&view.subject);
