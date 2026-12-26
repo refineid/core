@@ -418,6 +418,10 @@ mod directory_fixture {
     pub(super) const CUSTOM_MAX: u8 = 8;
     pub(super) const CUSTOM_PAD: u8 = 0xFF;
     pub(crate) fn estonian_session() -> crate::token::CardSessionProfile {
+        crate::token::CardSessionProfile::Directory(parameters())
+    }
+
+    pub(super) fn parameters() -> crate::token::DirectoryAuthProfile {
         let aod = build_aod_record(
             CUSTOM_AUTH_ID,
             CUSTOM_PIN1_REF,
@@ -426,14 +430,14 @@ mod directory_fixture {
             CUSTOM_MAX,
             Some(CUSTOM_PAD),
         );
-        crate::token::CardSessionProfile::Directory(parsed_directory_profile(
+        parsed_directory_profile(
             CUSTOM_AID,
             CUSTOM_AOD_EF,
             CUSTOM_KEY_REF,
             CUSTOM_AUTH_ID,
             &aod,
             CUSTOM_PIN1_REF,
-        ))
+        )
     }
 }
 pub(crate) use directory_fixture::estonian_session;

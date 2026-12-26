@@ -410,23 +410,36 @@ fn rsa_citizen_discovery_advertises_pin_change_only_for_accepted_issuance() {
     use refineid_card_ops::document::DocumentKind;
     use refineid_cms::testkit::{self, CertificateSpec, TestKey};
     use refineid_cms::x509::DateTime;
-    // FINEID S1 sections 4.6.1 and 4.6.2. The issuance boundary is 13 January 2026.
+    // FINEID S4-1 sections 4.6.1 and 4.6.2. The issuance boundary is 13 January 2026.
     const YEAR: u16 = 2026;
     const JANUARY: u8 = 1;
     const LAST_PUK_DAY: u8 = 12;
     const FIRST_PRESET_DAY: u8 = 13;
     const EXPIRY_YEAR: u16 = 2036;
     const SERIAL: u8 = 1;
-    let date = |year, day| DateTime::new(year, JANUARY, day, 0, 0, 0).expect("fixture date");
+    const LAST_HOUR: u8 = 23;
+    const LAST_MINUTE: u8 = 59;
+    const LAST_SECOND: u8 = 59;
+    let before = DateTime::new(
+        YEAR,
+        JANUARY,
+        LAST_PUK_DAY,
+        LAST_HOUR,
+        LAST_MINUTE,
+        LAST_SECOND,
+    )
+    .expect("before cutoff");
+    let cutoff = DateTime::new(YEAR, JANUARY, FIRST_PRESET_DAY, 0, 0, 0).expect("cutoff");
+    let expiry = DateTime::new(EXPIRY_YEAR, JANUARY, FIRST_PRESET_DAY, 0, 0, 0).expect("expiry");
     let rsa = TestKey::rsa_2048();
-    for day in [LAST_PUK_DAY, FIRST_PRESET_DAY] {
+    for not_before in [before, cutoff] {
         let auth_cert = testkit::certificate(
             &CertificateSpec {
                 serial: SERIAL,
                 subject: "Synthetic citizen",
                 issuer: "Synthetic citizen",
-                not_before: date(YEAR, day),
-                not_after: date(EXPIRY_YEAR, 1),
+                not_before,
+                not_after: expiry,
                 extensions: Vec::new(),
             },
             &rsa,
@@ -446,6 +459,7 @@ fn rsa_citizen_discovery_advertises_pin_change_only_for_accepted_issuance() {
         let mut objects =
             super::super::build_token_objects_from_card(&mut card, Vec::new, &mut None)
                 .expect("activated RSA card");
+        assert_only_local_offers_can_bind(objects.auth_cert());
         objects.bind_fineid_kind(DocumentKind::FinnishCitizenV31);
         let token = crate::api::token_info_value(
             "TEST",
@@ -455,8 +469,26 @@ fn rsa_citizen_discovery_advertises_pin_change_only_for_accepted_issuance() {
         );
         assert!(token.flags & CKF_LOGIN_REQUIRED != 0);
         #[cfg(not(feature = "pin-change"))]
-        assert_eq!(token.flags & CKF_WRITE_PROTECTED == 0, day == LAST_PUK_DAY);
+        assert_eq!(token.flags & CKF_WRITE_PROTECTED == 0, not_before == before);
         #[cfg(feature = "pin-change")]
         assert_eq!(token.flags & CKF_WRITE_PROTECTED, 0);
+    }
+}
+
+fn assert_only_local_offers_can_bind(cert: &OwnedCert) {
+    use super::super::{KeyGate, TokenObjects, objects::TokenLeaf};
+    use refineid_card_ops::document::{AuthenticationLeaf, DocumentKind};
+    let mut resolved = TokenObjects::from_cert(cert.clone(), KeyGate::Login).expect("resolved");
+    let mut phone = TokenObjects::from_leaf(
+        TokenLeaf::Phone(AuthenticationLeaf::from_certificate(cert.clone())),
+        KeyGate::Device,
+    )
+    .expect("phone");
+    let mut discovered = resolved.clone();
+    discovered.set_directory_profile(super::directory_fixture::parameters());
+    for token in [&mut resolved, &mut phone, &mut discovered] {
+        let prior = token.session_profile().clone();
+        token.bind_fineid_kind(DocumentKind::FinnishCitizenV31);
+        assert_eq!(token.session_profile(), &prior);
     }
 }
