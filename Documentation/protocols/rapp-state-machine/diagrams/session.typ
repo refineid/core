@@ -1,5 +1,5 @@
 #import "style.typ": *
-// One session instance (rapp-state-machine-v26.12.25.yaml, `session`).
+// One session instance (rapp-state-machine-v26.12.26.yaml, `session`).
 #set text(font: ("Helvetica Neue", "Helvetica", "Arial"))
 #diagram(
   spacing: (13mm, 16mm),

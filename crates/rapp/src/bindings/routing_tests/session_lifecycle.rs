@@ -108,7 +108,11 @@ fn the_requester_learns_the_card_and_the_custodians_reader() {
             .receive_frame(
                 frame(
                     custodian
-                        .report_card_status(certificate, reader)
+                        .report_card_status(
+                            certificate,
+                            reader,
+                            crate::RappSigningAvailability::Unavailable,
+                        )
                         .expect("card status"),
                 ),
                 NOW_MS,
@@ -128,7 +132,11 @@ fn a_read_is_served_without_consent() {
         .receive_frame(
             frame(
                 custodian
-                    .report_card_status(None, RappCardReader::Absent)
+                    .report_card_status(
+                        None,
+                        RappCardReader::Absent,
+                        crate::RappSigningAvailability::Unavailable,
+                    )
                     .expect("card status"),
             ),
             NOW_MS,
@@ -236,7 +244,11 @@ fn a_requester_withdrawal_reaches_the_custodian_and_ends_its_operation() {
     assert_eq!(closed.operation_id, Some(operation_id()));
     assert!(!closed.card_exchange_continues);
     assert!(matches!(
-        custodian.report_card_status(None, RappCardReader::Absent),
+        custodian.report_card_status(
+            None,
+            RappCardReader::Absent,
+            crate::RappSigningAvailability::Unavailable
+        ),
         Err(RappBindingError::WrongPhase)
     ));
 }
@@ -387,7 +399,11 @@ fn a_withdrawal_in_either_direction_keeps_the_pairing() {
         .receive_frame(
             frame(
                 custodian
-                    .report_card_status(None, RappCardReader::Absent)
+                    .report_card_status(
+                        None,
+                        RappCardReader::Absent,
+                        crate::RappSigningAvailability::Unavailable,
+                    )
                     .expect("card status"),
             ),
             NOW_MS,

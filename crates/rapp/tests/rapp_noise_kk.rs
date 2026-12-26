@@ -45,7 +45,7 @@ fn wire_version_value() -> WireValue {
     ])
 }
 
-/// The session prologue of the fixed transcript (RAPP v26.12.25 section 4.3):
+/// The session prologue of the fixed transcript (RAPP v26.12.26 section 4.3):
 /// the corpus pair identifier, a constant-fill grants hash, and the BLE profile.
 fn session_prologue_ble() -> Vec<u8> {
     let pair_id = hex::decode("8ab9b8bcde5c6eec845d9b1ca0d3a7be").expect("valid pair_id hex");
@@ -99,7 +99,7 @@ fn native_kk_replays_the_fixed_transcript() {
         .expect("message 1");
     assert_eq!(
         hex::encode(&message[..length]),
-        "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b146f6c070a7ee02debf77123310f1638bc"
+        "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14b4aa1e0fe9d0a8e48cdd77440285d184"
     );
     assert_eq!(
         responder
@@ -112,7 +112,7 @@ fn native_kk_replays_the_fixed_transcript() {
         .expect("message 2");
     assert_eq!(
         hex::encode(&message[..length]),
-        "ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b6be9adab50292ea78418d692f310893a"
+        "ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b6d5f6fe19c401af7a0b494ae32d7ad72"
     );
     assert_eq!(
         initiator
@@ -120,12 +120,12 @@ fn native_kk_replays_the_fixed_transcript() {
             .expect("read 2"),
         0
     );
-    let expected_hash = "f79095dbe4aa913da1909385319a19071392f8d743340a7ef3b552e1641d879d5e26180757a721985c9495fb5795392f73ac8431027268f0804a044aa12b13fb";
+    let expected_hash = "9fbc47fea2bfbd9463b79e4f3b7d993281db534cd8270fd39e0c018fb460a00156f29d9fc1c3978f89d22747c416571bbb0abc328d79e6d6dfec47f9d7049ede";
     assert_eq!(hex::encode(initiator.handshake_hash()), expected_hash);
     assert_eq!(hex::encode(responder.handshake_hash()), expected_hash);
     assert_eq!(
         hex::encode(refineid_rapp::derive_session_id(&initiator.handshake_hash()).as_bytes()),
-        "3ec572e06a91b0110a92f9980ec79e4d"
+        "e72f8799d646f5a50fb6dc79cafc5393"
     );
 
     let mut initiator_transport = initiator.into_transport().expect("initiator transport");

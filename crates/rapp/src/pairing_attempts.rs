@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The pairing ceremony's attempt admission, post-PAKE deadlines and
-//! pre-authentication rate limit (RAPP v26.12.25 §3.3).
+//! pre-authentication rate limit (RAPP v26.12.26 §3.3).
 
 /// Non-extendable window from admission to a verified `T_A`.
 pub const CPACE_ATTEMPT_WINDOW_MS: u64 = 5_000;

@@ -106,6 +106,7 @@ impl<Store: PairingStore> Requester<Store> {
             started,
             end: None,
             card: None,
+            signing_leaf: None,
         })
     }
 

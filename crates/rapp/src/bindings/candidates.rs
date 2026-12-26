@@ -55,7 +55,7 @@ impl RappPreAuthenticationLimiter {
 }
 
 /// What a requester does after a pairing connection closed without its
-/// custodian taking the code (RAPP v26.12.25 §4.2, "Trying Each Custodian in
+/// custodian taking the code (RAPP v26.12.26 §4.2, "Trying Each Custodian in
 /// Pairing Mode").
 #[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum RappNextCandidate {
@@ -86,7 +86,7 @@ impl From<NextCandidate> for RappNextCandidate {
     }
 }
 
-/// The endpoint a requester opens next (RAPP v26.12.25 §4.2, "Trying Each
+/// The endpoint a requester opens next (RAPP v26.12.26 §4.2, "Trying Each
 /// Custodian in Pairing Mode" item 1).
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum RappNextEndpoint {
@@ -107,7 +107,7 @@ pub enum RappNextEndpoint {
 }
 
 /// The custodians in pairing mode a requester tries with one typed code
-/// (RAPP v26.12.25 §4.2, "Trying Each Custodian in Pairing Mode"). The
+/// (RAPP v26.12.26 §4.2, "Trying Each Custodian in Pairing Mode"). The
 /// platform creates one per submitted code, reports every endpoint
 /// discovery finds in pairing mode by its own name for it (a service
 /// instance, a peripheral identifier), opens the endpoints the ledger hands
@@ -215,7 +215,7 @@ impl RappPairingCandidates {
     /// `retry_after_ms`: the value [`rapp_pairing_busy_retry_after_ms`]
     /// read from its bootstrap or from the frame in place of CPace step 2,
     /// or zero when, on BLE, the custodian refused step 1 and then served
-    /// its offer (RAPP v26.12.25 §4.2, "Busy Refusal"). The endpoint is
+    /// its offer (RAPP v26.12.26 §4.2, "Busy Refusal"). The endpoint is
     /// opened again after its wait; nothing is shown to the user.
     ///
     /// # Errors

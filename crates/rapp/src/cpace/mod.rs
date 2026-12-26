@@ -61,7 +61,7 @@ const CPACE_RISTRETTO255_DSI: &[u8] = b"CPaceRistretto255";
 const CPACE_RISTRETTO255_ISK_DSI: &[u8] = b"CPaceRistretto255_ISK";
 /// SHA-512 input block size in bytes (draft-irtf-cfrg-cpace-21).
 const SHA512_INPUT_BLOCK_SIZE: usize = 128;
-/// Pairing context array domain identifier (RAPP v26.12.25 §6.1.1).
+/// Pairing context array domain identifier (RAPP v26.12.26 §6.1.1).
 const CPACE_CONTEXT_DOMAIN: &str = "rapp-pairing-context";
 /// Domain separation prefix for KC2 transcript hash ($TH$).
 const CPACE_TRANSCRIPT_PREFIX: &[u8] = b"rapp-cpace-transcript";
@@ -82,7 +82,7 @@ type HmacSha512 = Hmac<Sha512>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CpaceError {
     /// The entered pairing code is not six symbols of the pairing-code
-    /// alphabet (RAPP v26.12.25 section 3.1).
+    /// alphabet (RAPP v26.12.26 section 3.1).
     InvalidCode,
     /// Random scalar generation produced an invalid/zero scalar.
     InvalidScalar,
@@ -121,13 +121,13 @@ impl fmt::Display for CpaceError {
 impl core::error::Error for CpaceError {}
 
 /// Symbols of the pairing code, in order: Crockford's Base32 alphabet
-/// without `I`, `L`, `O` and `U` (RAPP v26.12.25 section 3.1).
+/// without `I`, `L`, `O` and `U` (RAPP v26.12.26 section 3.1).
 pub const PAIRING_CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-/// Symbols in a complete pairing code (RAPP v26.12.25 section 3.1).
+/// Symbols in a complete pairing code (RAPP v26.12.26 section 3.1).
 pub const PAIRING_CODE_LENGTH: usize = 6;
-/// Separator the display inserts between groups (RAPP v26.12.25 section 3.2).
+/// Separator the display inserts between groups (RAPP v26.12.26 section 3.2).
 const PAIRING_CODE_GROUP_SEPARATOR: char = ' ';
-/// Separator a user may type between groups (RAPP v26.12.25 section 3.1).
+/// Separator a user may type between groups (RAPP v26.12.26 section 3.1).
 const PAIRING_CODE_TYPED_SEPARATOR: char = '-';
 
 /// A complete pairing code: exactly six uppercase symbols of
@@ -137,7 +137,7 @@ pub struct PairingCode([u8; PAIRING_CODE_LENGTH]);
 
 impl PairingCode {
     /// Parse an entered code: folds lowercase to uppercase, drops spaces
-    /// and hyphens, and refuses anything else (RAPP v26.12.25 section 3.1).
+    /// and hyphens, and refuses anything else (RAPP v26.12.26 section 3.1).
     ///
     /// # Errors
     /// [`CpaceError::InvalidCode`] for a symbol outside the alphabet or a
@@ -167,7 +167,7 @@ impl PairingCode {
     }
 
     /// The password octets: the UTF-8 encoding of the six uppercase
-    /// symbols (RAPP v26.12.25 section 3.1).
+    /// symbols (RAPP v26.12.26 section 3.1).
     const fn as_prs(&self) -> &[u8; PAIRING_CODE_LENGTH] {
         &self.0
     }

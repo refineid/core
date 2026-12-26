@@ -188,7 +188,7 @@ impl RappOperationBridge {
     /// authentication certificate of a present card, or `None` when the
     /// custodian holds no card, and the reader's attachment. Call it once
     /// right after `begin_proxy` and again whenever the card, its presence
-    /// or the reader's attachment changes; a card busy with another
+    /// signing availability or the reader's attachment changes; a card busy with another
     /// session's operation is present, and detaching a reader removes the
     /// card in it.
     ///
@@ -199,10 +199,16 @@ impl RappOperationBridge {
         &self,
         authentication_certificate: Option<Vec<u8>>,
         card_reader: RappCardReader,
+        signing: crate::RappSigningAvailability,
     ) -> Result<RappBridgeAction, RappBindingError> {
         let card = match authentication_certificate {
             Some(der) if der.is_empty() => return Err(RappBindingError::InvalidInput),
-            Some(der) => CardPresence::Present(CertificateFingerprint::of_certificate(&der)),
+            Some(der) => {
+                CardPresence::Present(CertificateFingerprint::of_certificate(&der), signing)
+            }
+            None if signing != crate::RappSigningAvailability::Unavailable => {
+                return Err(RappBindingError::InvalidInput);
+            }
             None => CardPresence::Absent,
         };
         let status = CardStatusMessage {

@@ -26,9 +26,9 @@ const LEB128_PAYLOAD_MASK: usize = 0x7F;
 const LEB128_CONTINUATION_BIT: u8 = 0x80;
 /// Bit shift per LEB128 group (draft-irtf-cfrg-cpace-21 Appendix A.1.1).
 const LEB128_PAYLOAD_BITS: u32 = 7;
-/// Elements in the RAPP wire version triple `[year, month, day]` (RAPP v26.12.25 section 2.1).
+/// Elements in the RAPP wire version triple `[year, month, day]` (RAPP v26.12.26 section 2.1).
 const WIRE_VERSION_COMPONENTS: usize = 3;
-/// Byte length of the SHA-256 offer hash (RAPP v26.12.25 section 4.2; FIPS 180-4 section 6.2).
+/// Byte length of the SHA-256 offer hash (RAPP v26.12.26 section 4.2; FIPS 180-4 section 6.2).
 const OFFER_HASH_SIZE: usize = 32;
 /// Byte length of a canonical Ristretto255 scalar (RFC 9496 / draft-irtf-cfrg-cpace-21 section 8.3).
 const CPACE_SCALAR_SIZE: usize = 32;
@@ -142,12 +142,12 @@ pub fn calculate_isk(
     hasher.finalize().into()
 }
 
-/// Encodes a deterministic CBOR pairing context array conforming to RAPP v26.12.25 §6.1.1.
+/// Encodes a deterministic CBOR pairing context array conforming to RAPP v26.12.26 §6.1.1.
 ///
 /// ```cddl
 /// pairing-context = [
 ///   "rapp-pairing-context",
-///   [26, 12, 25],                                                              ; wire version [Year, Month, Day]
+///   [26, 12, 26],                                                              ; wire version [Year, Month, Day]
 ///   "CPACE-RISTR255-SHA512-RAPP-KC2 + Noise_XXpsk3_25519_ChaChaPoly_SHA512", ; full suite literal
 ///   tstr,                                                                    ; transport profile of the connection
 ///   tstr,                                                                    ; candidate_id of its offer entry
@@ -188,7 +188,7 @@ pub fn encode_pairing_context_v2(
 
 /// Encodes the RAPP pairing context for the offer hash, the transport profile
 /// of the connection, and the candidate identifier of its offer entry
-/// (RAPP v26.12.25 §6.1.1).
+/// (RAPP v26.12.26 §6.1.1).
 ///
 /// # Errors
 /// [`CpaceError::MalformedFrame`] if CBOR serialization fails.
@@ -280,7 +280,7 @@ pub fn calculate_generator_kc2(
     Ok(point)
 }
 
-/// Computes the 64-byte CPace KC2 transcript hash $TH$ per RAPP v26.12.25 §6.1.3:
+/// Computes the 64-byte CPace KC2 transcript hash $TH$ per RAPP v26.12.26 §6.1.3:
 /// `SHA-512(lv_cat(["rapp-cpace-transcript", SID, C, Y_A, Y_B]))`.
 #[must_use]
 pub fn calculate_transcript_hash_v2(
@@ -330,7 +330,7 @@ pub fn hkdf_expand_sha512_32(
     core::array::from_fn(|i| result[i])
 }
 
-/// Computes a 32-byte mutual confirmation tag (FIRST32 of HMAC-SHA-512) per RAPP v26.12.25 §6.1.3:
+/// Computes a 32-byte mutual confirmation tag (FIRST32 of HMAC-SHA-512) per RAPP v26.12.26 §6.1.3:
 /// `FIRST32(HMAC-SHA512(key, lv_cat([tag_prefix, TH])))`.
 #[must_use]
 pub fn calculate_confirmation_tag(

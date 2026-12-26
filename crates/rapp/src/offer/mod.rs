@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The bootstrap answer a custodian in pairing mode serves on each
-//! transport (RAPP v26.12.25 §4.2): the `pairing-offer` while it can admit
+//! transport (RAPP v26.12.26 §4.2): the `pairing-offer` while it can admit
 //! an attempt, and `pairing-busy` while it cannot.
 
 mod bootstrap;

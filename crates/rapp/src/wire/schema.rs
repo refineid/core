@@ -86,6 +86,11 @@ pub(super) fn validate_body(
                 optional: false,
             },
             FieldSpec {
+                name: "signing",
+                field_type: F::Text,
+                optional: false,
+            },
+            FieldSpec {
                 name: "reader_attached",
                 field_type: F::Bool,
                 optional: false,

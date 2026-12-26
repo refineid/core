@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Replays the `pairing_hello` and `session_name` vectors (RAPP v26.12.25
+//! Replays the `pairing_hello` and `session_name` vectors (RAPP v26.12.26
 //! sections 4.3 items 3 and 4, and 7.1): every accepted envelope decodes
 //! to the name it carries and the engine encodes the same bytes, every
 //! rejected one is refused, and the pair record keeps or replaces its name
@@ -23,9 +23,9 @@ use refineid_rapp::{
 };
 use serde::Deserialize;
 
-const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-v26.12.25.json";
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-v26.12.26.json";
 const STATE_MACHINE_REL_PATH: &str =
-    "../../Documentation/protocols/rapp-state-machine-v26.12.25.yaml";
+    "../../Documentation/protocols/rapp-state-machine-v26.12.26.yaml";
 
 /// Monotonic instant the messages are read at; no operation is involved.
 const RECEIVED_AT_MS: u64 = 1;

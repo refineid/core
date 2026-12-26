@@ -16,7 +16,7 @@ use refineid_rapp::{
 };
 use serde::Deserialize;
 
-const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-v26.12.25.json";
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-v26.12.26.json";
 const EXPECTED_DETERMINISTIC_CBOR_COUNT: usize = 15;
 const EXPECTED_IDENTIFIER_DERIVATION_COUNT: usize = 2;
 const EXPECTED_GRANTS_HASH_COUNT: usize = 3;
@@ -87,7 +87,7 @@ struct RejectedCborVector {
 fn corpus_metadata_and_names_are_stable() {
     let corpus = corpus();
     assert_eq!(corpus.format, "fi.refineid.rapp.conformance");
-    assert_eq!(corpus.protocol_document_version, "26.12.25");
+    assert_eq!(corpus.protocol_document_version, "26.12.26");
     assert_eq!(
         corpus.deterministic_cbor.len(),
         EXPECTED_DETERMINISTIC_CBOR_COUNT

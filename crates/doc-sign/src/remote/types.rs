@@ -12,7 +12,7 @@ use refineid_remote::{RemoteKeyProfile, RemoteSignatureAlgorithm, SignatureReque
 use crate::document;
 use crate::service::{DocumentRequest, SignErrorKind, SignOutput, SignReport};
 
-/// The UTF-8 byte length of one name the phone shows: RAPP v26.12.25
+/// The UTF-8 byte length of one name the phone shows: RAPP v26.12.26
 /// section 9.3, `document_name` and each entry of `document_names` and
 /// of `contained_files`, `tstr .size (1..256)`.
 const DOCUMENT_NAME_BYTES: RangeInclusive<usize> = 1..=MAX_DOCUMENT_NAME_BYTES;
@@ -66,7 +66,7 @@ impl fmt::Debug for UnvalidatedPhoneSignature {
 /// Why the paired phone produced no certificate or no signatures.
 ///
 /// The requester maps its own protocol's outcomes onto this closed
-/// set: RAPP v26.12.25 section 10.3 names the `operation.result` errors,
+/// set: RAPP v26.12.26 section 10.3 names the `operation.result` errors,
 /// and a session or link that ends before the result arrives is
 /// [`Self::Unreachable`] (section 9.3: an interrupted batch delivers no
 /// signature).
@@ -147,7 +147,7 @@ impl core::error::Error for PhoneCertificateError {}
 /// The name the phone shows the holder for one document, RAPP's
 /// `document_name`: a single document's file name, or a package's own
 /// name, the file name of the container the signing writes. Its UTF-8
-/// length is within RAPP v26.12.25 section 9.3's bound.
+/// length is within RAPP v26.12.26 section 9.3's bound.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentName(String);
 
@@ -283,7 +283,7 @@ impl PhoneSigningBatch {
 /// at most once per [`sign_on_phone`](super::sign_on_phone).
 pub trait RemoteSigner {
     /// The certificate of the phone's card's qualified-signature key:
-    /// `read_certificate` with kind `signature` (RAPP v26.12.25
+    /// `read_certificate` with kind `signature` (RAPP v26.12.26
     /// section 9.3).
     ///
     /// # Errors

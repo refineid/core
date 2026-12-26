@@ -1,6 +1,6 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
-//! An established session with its liveness (RAPP v26.12.25 section 8.3).
+//! An established session with its liveness (RAPP v26.12.26 section 8.3).
 
 use super::{
     AuthenticatedViolation, BinaryFrame, CloseReason, EndpointError, EstablishedEndpoint,
@@ -46,7 +46,7 @@ impl EstablishedSessionRuntime {
     /// Seal an authenticated `session.close` carrying `reason`; the caller
     /// delivers the frame and waits for the peer's echo, which
     /// [`Self::receive`] reports as [`RuntimeReceive::CloseAcknowledged`],
-    /// within its bound, then drops the link (RAPP v26.12.25 section 7.1
+    /// within its bound, then drops the link (RAPP v26.12.26 section 7.1
     /// item 7). Liveness stops; nothing more is sent.
     ///
     /// # Errors
@@ -199,7 +199,7 @@ pub enum RuntimeReceive {
     SessionClosed(SecurityOutcome),
     /// The peer closed the session with an authenticated notice; deliver
     /// `echo`, the close that acknowledges it, when it could be sealed, then
-    /// drop the link (RAPP v26.12.25 section 7.1 item 7).
+    /// drop the link (RAPP v26.12.26 section 7.1 item 7).
     PeerClosed {
         /// The received reason.
         reason: CloseReason,

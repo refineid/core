@@ -332,7 +332,7 @@ impl RappPairingBridge {
 }
 
 /// The CPace context of `offer` for the connection whose offer entry has
-/// `candidate_id` (RAPP v26.12.25 §6.1.1).
+/// `candidate_id` (RAPP v26.12.26 §6.1.1).
 pub(super) fn pairing_context(
     offer: &PairingOffer,
     offer_hash: &[u8; 32],

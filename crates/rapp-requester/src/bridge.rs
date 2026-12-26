@@ -6,7 +6,7 @@
 //!
 //! Centralizing these conversions here prevents platform crates (`unix`,
 //! `windows`) from duplicating the same match tables and ensures raw
-//! `CKM_ECDSA` digest lengths are only mapped to RAPP v26.12.25's wire
+//! `CKM_ECDSA` digest lengths are only mapped to RAPP v26.12.26's wire
 //! algorithm names at the RAPP wire boundary, never earlier.
 
 use refineid_cms::x509::{EcCurve, OwnedCert, PublicKeyAlgorithm};
@@ -75,12 +75,12 @@ pub fn key_profile_of_certificate(cert: &OwnedCert) -> Option<RemoteKeyProfile> 
     }
 }
 
-/// Maps a [`SignatureScheme`] onto the RAPP v26.12.25 wire
+/// Maps a [`SignatureScheme`] onto the RAPP v26.12.26 wire
 /// [`SignatureAlgorithm`].
 ///
-/// Every [`SignatureScheme`] variant belongs to the closed RAPP v26.12.25
+/// Every [`SignatureScheme`] variant belongs to the closed RAPP v26.12.26
 /// registry, so this mapping is total. For `SignatureScheme::EcdsaRaw(length)`
-/// (PKCS#11 `CKM_ECDSA`, where no hash was named), RAPP v26.12.25 §9.2 uses
+/// (PKCS#11 `CKM_ECDSA`, where no hash was named), RAPP v26.12.26 §9.2 uses
 /// the curve-independent `"ecdsa_sha*"` wire labels solely to carry the
 /// digest byte length on the wire; this mapping happens once here at the wire
 /// boundary.

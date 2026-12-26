@@ -6,10 +6,10 @@
 use std::time::Duration;
 
 use refineid_rapp::{
-    CardOperation, CardOperationResult, CardReader, CertificateKind, CloseReason,
-    LIVENESS_CHALLENGE_SIZE, LIVENESS_PING_AFTER_SILENCE_MS, PairingState, PingChallenge,
-    ProfileName, RandomUnavailable, RoutingKey, RuntimePoll, RuntimeReceive, TransportProfile,
-    route_session,
+    CardOperation, CardOperationResult, CardPresence, CardReader, CertificateFingerprint,
+    CertificateKind, CloseReason, LIVENESS_CHALLENGE_SIZE, LIVENESS_PING_AFTER_SILENCE_MS,
+    PairingState, PingChallenge, ProfileName, RandomUnavailable, RappSigningAvailability,
+    ResultError, RoutingKey, RuntimePoll, RuntimeReceive, TransportProfile, route_session,
 };
 use refineid_rapp_requester::engine::{OpenedConnection, OperationOutcome, SessionError};
 use refineid_rapp_requester::persistence::encode_pairing_record;
@@ -46,6 +46,80 @@ const LONG_DELAY: Duration = Duration::from_millis(400);
 const HANDSHAKE_FAILURES: usize = 3;
 /// A wait for a card shorter than [`LONG_DELAY`].
 const SHORT_WAIT: Duration = Duration::from_millis(100);
+
+#[test]
+fn a_new_card_cannot_sign_against_the_previous_cards_leaf() {
+    let mut requester = test_requester();
+    let granted = [ProfileName::CardStatus, ProfileName::DocumentSigning];
+    let (pair_id, proxy_pairing) = paired(&mut requester, &granted);
+    let (mut session, proxy) = connected(&mut requester, pair_id, proxy_pairing, |mut c| {
+        c.report_card(present(CERTIFICATE));
+        let request = c.admit();
+        c.answer_read(
+            request.operation_id,
+            &CardOperationResult::Certificate(CERTIFICATE.to_vec()),
+        );
+        c.report_card(present(OTHER_CERTIFICATE));
+        c.report_card(present(CERTIFICATE));
+        assert_eq!(c.receive_close(), CloseReason::Normal);
+    });
+    let read = CardOperation::ReadCertificate {
+        kind: CertificateKind::Signature,
+    };
+    assert!(matches!(
+        requester.execute(&mut session, &read, LIFETIME_MS),
+        Ok(OperationOutcome::Completed(_))
+    ));
+    requester
+        .service(&mut session, SERVICE_WAIT)
+        .expect("loopback fixture");
+    assert_eq!(session.card_status(), Some(present(CERTIFICATE)));
+    assert_eq!(
+        requester
+            .execute(
+                &mut session,
+                &crate::harness::signing_operation(),
+                LIFETIME_MS
+            )
+            .expect("loopback fixture"),
+        OperationOutcome::Rejected(ResultError::CardError)
+    );
+    requester.disconnect(&mut session, CloseReason::Normal);
+    proxy.join().expect("loopback fixture");
+}
+
+#[test]
+fn signing_needs_a_positive_report_before_sending_a_request() {
+    let mut requester = test_requester();
+    let granted = [ProfileName::CardStatus, ProfileName::DocumentSigning];
+    let (pair_id, proxy_pairing) = paired(&mut requester, &granted);
+    let (requester_transport, proxy_transport) = MemoryTransport::pair(CANDIDATE, DEADLINE);
+    let proxy = std::thread::spawn(move || {
+        let mut custodian = custodian_session(&proxy_pairing, proxy_transport);
+        let mut status = present(CERTIFICATE);
+        status.card = CardPresence::Present(
+            CertificateFingerprint::of_certificate(CERTIFICATE),
+            RappSigningAvailability::Pin2ChangeRequired,
+        );
+        custodian.report_card(status);
+        assert_eq!(custodian.receive_close(), CloseReason::Normal);
+    });
+    let mut session = requester
+        .connect(pair_id, requester_transport)
+        .expect("loopback fixture");
+    let operation = CardOperation::ReadCertificate {
+        kind: CertificateKind::Signature,
+    };
+    assert_eq!(
+        requester
+            .execute(&mut session, &operation, LIFETIME_MS)
+            .expect("loopback fixture"),
+        OperationOutcome::Rejected(ResultError::CardError)
+    );
+    assert!(session.card_status().is_some());
+    requester.disconnect(&mut session, CloseReason::Normal);
+    proxy.join().expect("loopback fixture");
+}
 
 #[test]
 fn a_session_reports_which_card_the_phone_serves() {

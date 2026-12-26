@@ -144,7 +144,7 @@ fn cpace_kc2_golden_synthetic_vectors() {
     let sid_array: [u8; OFFER_ID_SIZE] = sid_bytes.as_slice().try_into().expect("sid is 32 bytes");
     let offer_id = OfferId::from_array(sid_array);
 
-    // 1. Context C, whose BLE length RAPP v26.12.25 section 6.1.1 states.
+    // 1. Context C, whose BLE length RAPP v26.12.26 section 6.1.1 states.
     const BLE_CONTEXT_LENGTH: usize = 178;
     let context = standard_pairing_context_v2(
         &offer_hash_bytes,
@@ -154,7 +154,7 @@ fn cpace_kc2_golden_synthetic_vectors() {
     .expect("context cbor");
     assert_eq!(context.len(), BLE_CONTEXT_LENGTH);
     let expected_context_hex = concat!(
-        "8874726170702d70616972696e672d636f6e7465787483181a0c1819784543504143452d5249535452",
+        "8874726170702d70616972696e672d636f6e7465787483181a0c181a784543504143452d5249535452",
         "3235352d5348413531322d524150502d4b4332202b204e6f6973655f585870736b335f3235353139",
         "5f436861436861506f6c795f5348413531327466692e726566696e6569642e726170702e626c6563",
         "626c655820303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f697265",
@@ -169,7 +169,7 @@ fn cpace_kc2_golden_synthetic_vectors() {
     let g_bytes = g.compress().to_bytes();
     assert_eq!(
         hex::encode(g_bytes),
-        "f0c06a19a7bcb065e24bc59fd0a1e7eac6366cfeee13d2de842910ebd70db71c"
+        "4eec638db36705fdd99ad10405dd02ad89d4750cfe4b2ec6615d3b72b9c15a16"
     );
 
     // 3. Option B Scalars: 64 repeated bytes
@@ -193,7 +193,7 @@ fn cpace_kc2_golden_synthetic_vectors() {
         CpaceKc2Initiator::new(&code, &context, &offer_id, &random_a).expect("alice init succeeds");
     assert_eq!(
         hex::encode(msg1),
-        "f85004414cca0e9bda171208ed62383433da863160c724d2eb0bac2c89f49544"
+        "c6e59a2ad3e7d44569d6653de58bfe7b8c1ba9e6b9a9f82db861839dd3c0e61c"
     );
 
     // 5. Step 2: Responder processes Y_A and outputs Y_B || T_B (64 bytes)
@@ -203,22 +203,22 @@ fn cpace_kc2_golden_synthetic_vectors() {
     assert_eq!(msg2.len(), CPACE_STEP2_MSG_SIZE);
     assert_eq!(
         hex::encode(&msg2[..CPACE_POINT_SIZE]),
-        "8ef3c055839321f35373dda41b9c640c9e73c5a08a1b0db66c040d538355231e"
+        "be275403d7e04b846f404128b9e67fedeb0f6bdc42c7a4403b925e34adc2a77b"
     );
     assert_eq!(
         hex::encode(&msg2[CPACE_POINT_SIZE..]),
-        "76ee4d88234867a1d62e6add863c4cdb78d70cd37038c68da1f34e43d00e93e9"
+        "b954fe6848b1151c8640dee4761910ed4446f12a341ea71fccd7518648255c98"
     );
 
     // 6. Step 3: Initiator verifies T_B and outputs T_A (32 bytes) + PSK
     let (msg3, alice_secret) = alice.process_step2(&msg2).expect("alice step2 succeeds");
     assert_eq!(
         hex::encode(msg3),
-        "74ef88c72fc336513ee9d48958a1b5b512eeefb4717e19e23eba3a7f24c7a9c0"
+        "3ad7af5788ae9ff8f414734435844d750e51183b11ba6a36d072a84562b4de80"
     );
     assert_eq!(
         hex::encode(alice_secret.expose()),
-        "c89e3245db04c86c2d6b61830637c01c0954eb61363ce3b0a14c09aac3049690"
+        "a75e03366b2c59a1e80e18db9adcb05f74a29d4ea94b1417e8431b88f05ad195"
     );
 
     // 7. Responder verifies T_A and completes with PSK
@@ -227,7 +227,7 @@ fn cpace_kc2_golden_synthetic_vectors() {
         .expect("bob step3 succeeds");
     assert_eq!(
         hex::encode(bob_secret.expose()),
-        "c89e3245db04c86c2d6b61830637c01c0954eb61363ce3b0a14c09aac3049690"
+        "a75e03366b2c59a1e80e18db9adcb05f74a29d4ea94b1417e8431b88f05ad195"
     );
     assert_eq!(alice_secret.expose(), bob_secret.expose());
 
@@ -243,7 +243,7 @@ fn cpace_kc2_golden_synthetic_vectors() {
     assert_eq!(ya_point * scalar_b, k_point);
     assert_eq!(
         hex::encode(k_point.compress().to_bytes()),
-        "6e8b2cdc0b4f07ecea4dd690451ca8d394a1131e74de4793bfa0a9ecce8e2948"
+        "6cba1e859e0e4915633e77f59eaf6cb3689fc2a69bb78c2588a06a7e23145705"
     );
 
     let isk = calculate_isk(
@@ -256,38 +256,38 @@ fn cpace_kc2_golden_synthetic_vectors() {
     );
     assert_eq!(
         hex::encode(isk),
-        "004b1fbd7eeae63a50985ba7a24173a34c8cc555d5abdc695a768ac0a8c727898024ac6b167ce96ab347fe21b7bf3dd7382bbf8e8f48bd7ceff6ab3ed59b948b"
+        "8f78fc276b88045bf9a1e80169bf4d73da4254496975ee5885908369117ea42a62b60de15743d1c32f96b95f31aaa9a6c19a6b9a892931ecf0173b4c4db87c1b"
     );
 
     let th = calculate_transcript_hash_v2(&sid_bytes, &context, &msg1, &yb_arr);
     assert_eq!(
         hex::encode(th),
-        "22d30602474d16c1c2eb2402a05fb5153f650bfa3674472c88dba69a4d4e5c360010aee8f2747e50de8ff4cdce6507708a7d07fa3c3f409e16a9f27314b5f221"
+        "c33da8287601ca2baa7f34238bf3cb53ac82336e22be25ff30ce160a5c632a4cb18b35a156f8d737b1793467fde4eda7159ff23b2392b066cdb066645a132806"
     );
 
     let keys = derive_kc2_keys(&isk, &th);
     assert_eq!(
         hex::encode(keys.prk()),
-        "bbc41e09bc6495b8ff007f91f2eb82a78b9cd76a3e5a8a889c5904327a35dad7ea486f714e8714f182c9baa9bf0a44b2e6bc6dc49a00a64ea4d358ec6a77297b"
+        "b13c01b95c118cc155ee3c1eccac23e1e8d79d33bfd3863e655a614a283f8e210f9c93a63d4b9cf63ee686e63140a540d3301da9df8e9e716fa7eaf84ec233e2"
     );
     assert_eq!(
         hex::encode(keys.psk()),
-        "c89e3245db04c86c2d6b61830637c01c0954eb61363ce3b0a14c09aac3049690"
+        "a75e03366b2c59a1e80e18db9adcb05f74a29d4ea94b1417e8431b88f05ad195"
     );
     assert_eq!(
         hex::encode(keys.k_a()),
-        "baa62d77cb8fd18dcde2e98a6ecb3146989543d11408532697953973b9f4b16f"
+        "27eb68071077e1aff20d50e9d32728d56209efd0a7f64e06d150557c468d5bca"
     );
     assert_eq!(
         hex::encode(keys.k_b()),
-        "21e259aa34295b0f3a63da69510795c2ce1ec36650bc76346f910f3dfba6e033"
+        "817de82de201e5d5f75172b8e0d3c1be14b335cbf35b8baf2cad7475bb014d5e"
     );
     assert_eq!(
         hex::encode(keys.tag_a()),
-        "74ef88c72fc336513ee9d48958a1b5b512eeefb4717e19e23eba3a7f24c7a9c0"
+        "3ad7af5788ae9ff8f414734435844d750e51183b11ba6a36d072a84562b4de80"
     );
     assert_eq!(
         hex::encode(keys.tag_b()),
-        "76ee4d88234867a1d62e6add863c4cdb78d70cd37038c68da1f34e43d00e93e9"
+        "b954fe6848b1151c8640dee4761910ed4446f12a341ea71fccd7518648255c98"
     );
 }

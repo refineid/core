@@ -28,9 +28,9 @@ from primitives import (  # noqa: E402
 )
 
 # The wire version triple: bumped whenever the wire vocabulary changes
-# (RAPP v26.12.25 section 10.1 item 4). The corpora keep the document's name.
-VERSION = [26, 12, 25]
-DOCUMENT = "26.12.25"
+# (RAPP v26.12.26 section 10.1 item 4). The corpora keep the document's name.
+VERSION = [26, 12, 26]
+DOCUMENT = "26.12.26"
 OFFER_TTL_MS = 300000
 BUSY_RETRY_AFTER_MIN_MS = 1
 BUSY_RETRY_AFTER_MAX_MS = 5000
@@ -472,8 +472,8 @@ def operation_corpus(d):
             body["operation_id"] = operation_id
         return body
 
-    def card_status(card_present, reader_attached, certificate_fingerprint):
-        return {"card_present": card_present, "reader_attached": reader_attached,
+    def card_status(card_present, reader_attached, certificate_fingerprint, signing="unavailable"):
+        return {"card_present": card_present, "reader_attached": reader_attached, "signing": signing,
                 "certificate_fingerprint": certificate_fingerprint}
 
     fingerprint = sha256(h(f["certificate_der"]))
@@ -535,7 +535,9 @@ def operation_corpus(d):
         ("progress-waiting-for-card", "OperationProgress", {"operation_id": result_id, "event": "waiting_for_card"}),
         ("progress-card-wait-ended", "OperationProgress", {"operation_id": result_id, "event": "card_wait_ended"}),
         ("card-status-present-reader-attached", "CardStatus",
-         card_status(True, True, fingerprint)),
+         card_status(True, True, fingerprint, "available")),
+        ("card-status-pin2-change-required", "CardStatus",
+         card_status(True, True, fingerprint, "pin2_change_required")),
         ("card-status-present-no-reader", "CardStatus",
          card_status(True, False, fingerprint)),
         ("card-status-absent-reader-attached", "CardStatus",
@@ -558,7 +560,15 @@ def operation_corpus(d):
         ("card-status-absent-with-fingerprint", "CardStatus",
          card_status(False, True, fingerprint)),
         ("card-status-missing-reader-attached", "CardStatus",
-         {"card_present": False, "certificate_fingerprint": bytes(len(fingerprint))}),
+         {"card_present": False, "signing": "unavailable", "certificate_fingerprint": bytes(len(fingerprint))}),
+        ("card-status-missing-signing", "CardStatus",
+         {"card_present": True, "reader_attached": True, "certificate_fingerprint": fingerprint}),
+        ("card-status-unknown-signing", "CardStatus",
+         card_status(True, True, fingerprint, "unknown")),
+        ("card-status-absent-can-sign", "CardStatus",
+         card_status(False, True, bytes(len(fingerprint)), "available")),
+        ("card-status-absent-pin2-change", "CardStatus",
+         card_status(False, False, bytes(len(fingerprint)), "pin2_change_required")),
         ("result-completed-with-error", "OperationResult",
          result("completed", "operation_failed", {"signature": h(f["signature_bytes"])})),
         ("result-rejected-busy", "OperationResult", result("rejected", "busy")),
@@ -676,12 +686,12 @@ def package_over_one_frame(e, request):
 
 
 CORPORA = {
-    "rapp-v26.12.25.json": main_corpus,
-    "rapp-routing-v26.12.25.json": routing_corpus,
-    "rapp-withdrawal-v26.12.25.json": withdrawal_corpus,
-    "rapp-ble-sar-v26.12.25.json": ble_sar_corpus,
-    "rapp-operation-v26.12.25.json": operation_corpus,
-    "rapp-lifecycle-v26.12.25.json": lifecycle_corpus,
+    "rapp-v26.12.26.json": main_corpus,
+    "rapp-routing-v26.12.26.json": routing_corpus,
+    "rapp-withdrawal-v26.12.26.json": withdrawal_corpus,
+    "rapp-ble-sar-v26.12.26.json": ble_sar_corpus,
+    "rapp-operation-v26.12.26.json": operation_corpus,
+    "rapp-lifecycle-v26.12.26.json": lifecycle_corpus,
 }
 
 

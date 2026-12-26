@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Byte-exact replay of the RAPP v26.12.25 §5.3 BLE SAR corpus, generated
+//! Byte-exact replay of the RAPP v26.12.26 §5.3 BLE SAR corpus, generated
 //! independently of this crate.
 
 #![expect(
@@ -14,7 +14,7 @@ use std::{fs, path::PathBuf};
 use refineid_rapp::ble_sar::{BleSarError, BleSarReassembler, payload_capacity, segment};
 use serde::Deserialize;
 
-const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-ble-sar-v26.12.25.json";
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-ble-sar-v26.12.26.json";
 
 #[derive(Deserialize)]
 struct Corpus {
@@ -96,7 +96,7 @@ fn error_name(error: BleSarError) -> &'static str {
 fn corpus_names_this_profile() {
     let corpus = corpus();
     assert_eq!(corpus.format, "fi.refineid.rapp.ble-sar-vectors");
-    assert_eq!(corpus.protocol_document_version, "26.12.25");
+    assert_eq!(corpus.protocol_document_version, "26.12.26");
     assert_eq!(
         corpus.header_size,
         refineid_rapp::ble_sar::BLE_SAR_HEADER_SIZE

@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 //! Established-session endpoint: failures close the session and never the
-//! pairing (RAPP v26.12.25 section 10.1).
+//! pairing (RAPP v26.12.26 section 10.1).
 
 use super::{
     BinaryFrame, CloseReason, CryptoError, EndpointRole, MessageError, MessageType, OpenError,
@@ -16,7 +16,7 @@ use core::fmt;
 /// first message, or a `pairing_revoked` close in its place; any other
 /// first message, and a `session.hello` anywhere else, closes the session
 /// as an authenticated protocol violation, so no `operation.request` is
-/// admitted before the Requester named itself (RAPP v26.12.25 section 7.1
+/// admitted before the Requester named itself (RAPP v26.12.26 section 7.1
 /// item 6).
 ///
 /// A close is acknowledged (section 7.1 item 7): a received

@@ -1,7 +1,7 @@
 {
   "format": "fi.refineid.rapp.lifecycle-vectors",
-  "protocol_document_version": "26.12.25",
-  "provenance": "Written independently from RAPP v26.12.25 sections 4.5, 4.6 and 8.3 and hierarchy specification section 5.2: each scenario walks one lifecycle machine of rapp-state-machine-v26.12.25.yaml from a start state through events, naming the state and the ordered actions after each. tools/rapp-vectors/generate.py keeps only the metadata current.",
+  "protocol_document_version": "26.12.26",
+  "provenance": "Written independently from RAPP v26.12.26 sections 4.5, 4.6 and 8.3 and hierarchy specification section 5.2: each scenario walks one lifecycle machine of rapp-state-machine-v26.12.26.yaml from a start state through events, naming the state and the ordered actions after each. tools/rapp-vectors/generate.py keeps only the metadata current.",
   "scenarios": [
     {
       "name": "withdrawal-close-stops-dialing",

@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-const MODEL_REL_PATH: &str = "../../Documentation/protocols/rapp-state-machine-v26.12.25.yaml";
-const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-lifecycle-v26.12.25.json";
+const MODEL_REL_PATH: &str = "../../Documentation/protocols/rapp-state-machine-v26.12.26.yaml";
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-lifecycle-v26.12.26.json";
 
 /// The three lifecycle machines, each with its one role.
 const LIFECYCLE_MACHINES: &[(&str, &str)] = &[

@@ -8,7 +8,7 @@
 //! frame transport contracts and length-prefixed TCP framing, monotonic and
 //! wall clocks, pairing-code canonicalization, durable pairing-store contract
 //! and record codec, custodian discovery view, card-presence sighting bounds,
-//! the synchronous RAPP v26.12.25
+//! the synchronous RAPP v26.12.26
 //! requester engine, the `refineid-remote` ↔ `refineid-rapp` signing bridge,
 //! and the `fi.refineid.stream` mDNS/DNS-SD discovery and dial tier.
 //!

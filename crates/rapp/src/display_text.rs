@@ -6,7 +6,7 @@
 use core::fmt;
 use core::ops::RangeInclusive;
 
-/// Byte-length bounds of every string a holder is shown (RAPP v26.12.25
+/// Byte-length bounds of every string a holder is shown (RAPP v26.12.26
 /// §9.2, §9.3, §11 item 1).
 pub const DISPLAY_TEXT_BYTES: RangeInclusive<usize> = 1..=256;
 

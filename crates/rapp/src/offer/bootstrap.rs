@@ -12,11 +12,11 @@ use super::wire::{
     PairingOfferError, SCHEME, decode_bootstrap_map, take_header, take_unsigned, version_value,
 };
 
-/// Least `retry_after_ms` a `pairing-busy` carries (RAPP v26.12.25 §4.2,
+/// Least `retry_after_ms` a `pairing-busy` carries (RAPP v26.12.26 §4.2,
 /// "PairingBusy Schema").
 pub const PAIRING_BUSY_RETRY_AFTER_MIN_MS: u64 = 1;
 
-/// Greatest `retry_after_ms` a `pairing-busy` carries (RAPP v26.12.25 §4.2,
+/// Greatest `retry_after_ms` a `pairing-busy` carries (RAPP v26.12.26 §4.2,
 /// "PairingBusy Schema").
 pub const PAIRING_BUSY_RETRY_AFTER_MAX_MS: u64 = 5_000;
 
@@ -29,7 +29,7 @@ pub(super) const RETRY_AFTER_FIELD: &str = "retry_after_ms";
 const BUSY_FIELDS: [&str; 3] = ["scheme", "version", RETRY_AFTER_FIELD];
 
 /// The `pairing-busy` a custodian in pairing mode answers while it cannot
-/// admit an attempt (RAPP v26.12.25 §3.3 item 6, §4.2 "PairingBusy Schema"
+/// admit an attempt (RAPP v26.12.26 §3.3 item 6, §4.2 "PairingBusy Schema"
 /// and "Busy Refusal").
 ///
 /// It carries only the time until the custodian can admit an attempt,
@@ -113,7 +113,7 @@ impl PairingBusy {
     }
 }
 
-/// What a requester reads from a custodian in pairing mode (RAPP v26.12.25
+/// What a requester reads from a custodian in pairing mode (RAPP v26.12.26
 /// §4.2, Bootstrap Read Flow item 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BootstrapAnswer {
