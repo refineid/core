@@ -20,7 +20,6 @@ use refineid_apdu::{Aid, CardTransport};
 use refineid_auth::{PinOps as _, PinReferenceScheme, check_retry_floor_with_scheme};
 use refineid_cms::x509::OwnedCert;
 use refineid_pcsc::{PcscCard, PcscError, PcscTransactionCard};
-use refineid_pkcs15::UnvalidatedCertificate;
 
 /// A card session the signing flow drives: a reset in place, which
 /// PACE starts from, and one PIN-bearing transaction ended with a card
@@ -65,9 +64,7 @@ impl SigningSession for PcscCard {
 /// certificate, the document bound to it, the PIN reference numbering
 /// and the card's serial.
 pub(super) struct Prepared {
-    /// DER of the slot cert.
-    pub(super) cert_der: UnvalidatedCertificate,
-    /// The same certificate, parsed.
+    /// The parsed slot certificate.
     pub(super) cert_owned: OwnedCert,
     /// The half-built document the signature completes, when a format
     /// was asked for.
@@ -157,7 +154,7 @@ pub(super) fn prepare_on_card<T: CardTransport>(
                 document_signer(&cert, cert.spki.algorithm(), slot, request.signing_time)?;
             let objects = load_data_objects(&options.input, request, input_bytes)?;
             ensure_visible_signature_format(request)?;
-            request.check_signer_path(cert_der.as_bytes())?;
+            request.check_signer_path(&cert_owned)?;
             Some(
                 document::plan(request.format, objects, &parameters, &request.metadata)
                     .map_err(SignErrorKind::Document)?,
@@ -206,7 +203,6 @@ pub(super) fn prepare_on_card<T: CardTransport>(
         }
     }
     Ok(Prepared {
-        cert_der,
         cert_owned,
         plan,
         scheme,

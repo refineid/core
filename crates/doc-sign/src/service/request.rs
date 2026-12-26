@@ -12,9 +12,7 @@ use crate::material::MaterialError;
 use crate::pades::SignatureMetadata;
 use crate::pin::PinRole;
 use crate::uri::{Scheme, Uri};
-use refineid_cms::x509::{
-    Certificate, DateTime, EcCurve, MessageSignatureAlgorithm, PublicKeyAlgorithm,
-};
+use refineid_cms::x509::{Certificate, DateTime, EcCurve, OwnedCert, PublicKeyAlgorithm};
 
 use super::error::{MaterialPath, SignErrorKind};
 use super::level::{BaselineLevel, SigningBuild};
@@ -252,7 +250,7 @@ impl DocumentRequest {
     ///
     /// # Errors
     /// [`SignErrorKind::Material`] on the signer path.
-    pub(crate) fn check_signer_path(&self, leaf_der: &[u8]) -> Result<(), SignErrorKind> {
+    pub(crate) fn check_signer_path(&self, leaf: &OwnedCert) -> Result<(), SignErrorKind> {
         if self.build != SigningBuild::Release || !self.requires_long_term_material() {
             return Ok(());
         }
@@ -273,23 +271,8 @@ impl DocumentRequest {
             signer_path(MaterialError::Certificate(format!("signing time: {error}")))
         })?;
         let anchors: Vec<&[u8]> = self.signer_anchors.iter().map(Vec::as_slice).collect();
-        crate::material::check_path_reachable(leaf_der, signing_time, &anchors).map_err(signer_path)
+        crate::material::check_certificate_path(leaf, signing_time, &anchors).map_err(signer_path)
     }
-}
-
-/// Verify a card's signature over `signed_octets` against the public
-/// key of the certificate that names the card's key, before anything
-/// built on the signature is finished or written. A local card's
-/// signature and a paired phone's go through this one check.
-pub(crate) fn verify_against_certificate(
-    cert: &Certificate<'_>,
-    algorithm: MessageSignatureAlgorithm,
-    signed_octets: refineid_cms::x509::SignedMessage<'_>,
-    signature: refineid_cms::x509::UnvalidatedSignature<'_>,
-) -> Result<(), String> {
-    cert.spki
-        .verify_message_signature(algorithm, signed_octets, signature)
-        .map_err(|e| format!("{e}"))
 }
 
 /// Refuse a visible mark on a format other than `PAdES`.

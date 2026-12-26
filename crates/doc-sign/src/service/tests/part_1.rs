@@ -32,7 +32,7 @@ fn this_build_signs_as_its_profile_says() -> TestResult {
 
 #[test]
 fn a_release_build_refuses_an_unreachable_signer_path_before_signing() -> TestResult {
-    let root_ecc = root_ecc_der();
+    let root_ecc = refineid_cms::x509::OwnedCert::from_der(&root_ecc_der()).expect("fixture");
     let refused = lta_request(SigningBuild::Release).check_signer_path(&root_ecc);
     check_true(
         matches!(
@@ -103,7 +103,11 @@ fn a_marked_name_carries_the_reached_level_before_the_extension() -> TestResult 
 fn a_development_build_signs_on_without_an_anchor_or_a_reachable_path() -> TestResult {
     let mut request = lta_request(SigningBuild::Development);
     check_true(
-        request.check_signer_path(&root_ecc_der()).is_ok(),
+        request
+            .check_signer_path(
+                &refineid_cms::x509::OwnedCert::from_der(&root_ecc_der()).expect("fixture"),
+            )
+            .is_ok(),
         "the path is left to the finish, which lowers the level",
     )?;
     request.signer_anchors.clear();

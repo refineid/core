@@ -45,7 +45,11 @@ fn a_revocation_does_not_end_the_walk_and_the_gravest_is_reported() -> TestResul
             answers,
             statuses: Cell::new(0),
         };
-        let result = collect_chains_with(&[chain, chain], reference_time()?, &provider);
+        let result = collect_chains_with(
+            &[chain.clone(), chain.clone()],
+            reference_time()?,
+            &provider,
+        );
         check(
             &provider.statuses.get(),
             &BOTH_PATHS_COUNT,

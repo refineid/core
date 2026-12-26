@@ -10,7 +10,7 @@
 //! [`crate::remote`]. Both plan the document around the signing
 //! certificate (`document_signer`, `load_data_objects`), verify the
 //! device's signature against that certificate
-//! (`verify_against_certificate`) and finish on one path
+//! (`VerifiedSignature`) and finish on one path
 //! (`finish_document`): the timestamps, the long-term material, the
 //! archive timestamp and the output file. A platform with its own card
 //! session builds without `pcsc` and brings its signature to that same
@@ -28,6 +28,8 @@ pub mod reader;
 mod report;
 mod request;
 mod tsa;
+mod verified;
+pub(crate) use verified::VerifiedSignature;
 
 pub use self::error::{MaterialPath, SignErrorKind};
 pub use self::level::{BaselineLevel, BelowRequestedLevel, SigningBuild};
@@ -43,7 +45,7 @@ pub(crate) use self::assembly::AssembledDocument;
 pub(crate) use self::assembly::archived_container;
 pub(crate) use self::assembly::finish_document;
 pub(crate) use self::request::{
-    document_signer, ensure_visible_signature_format, load_data_objects, verify_against_certificate,
+    document_signer, ensure_visible_signature_format, load_data_objects,
 };
 
 #[cfg(all(test, debug_assertions))]

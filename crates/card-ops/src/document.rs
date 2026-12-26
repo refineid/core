@@ -15,6 +15,7 @@ mod discovery;
 mod kind;
 mod offer;
 mod registry;
+pub use refineid_remote::{DocumentReader, ReaderOperation};
 pub use registry::{DocumentRegistry, LocalScan};
 mod remote;
 pub use offer::{PAIR_ID_SIZE, RemoteOffer, RemoteSlotId, RemoteSlotIdError, SessionCertificate};

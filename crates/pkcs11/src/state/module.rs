@@ -126,6 +126,18 @@ impl ModuleState {
         objects
     }
 
+    /// Capture the insertion that supplied this published token. A reader
+    /// name alone survives removal and reinsertion of the same card.
+    pub(crate) fn authentication_insertion(
+        &self,
+        reader: &refineid_pcsc::ReaderId,
+        token: &TokenObjects,
+    ) -> Option<&refineid_pcsc::CardInsertion> {
+        let insertion = self.registry.insertion(reader)?;
+        let document = self.registry.resolve(insertion)?;
+        (document.authentication_certificate() == token.auth_cert()).then_some(insertion)
+    }
+
     pub(crate) fn phone_source(&self) -> Option<&refineid_card_ops::document::RemoteSource> {
         self.registry.remote_source()
     }

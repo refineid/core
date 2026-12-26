@@ -321,7 +321,7 @@ pub(super) fn timestamp_validation_material(
     }
     crate::material::collect_chains_with_candidates(
         &[ChainStart {
-            leaf_der: &token.signer_certificate().to_der(),
+            leaf: token.signer_certificate().clone(),
             reference_time: token.generated_at(),
             anchor: ChainAnchor::Approved(timestamp_anchors),
             nonce_policy: NoncePolicy::AllowMissingEcho,
