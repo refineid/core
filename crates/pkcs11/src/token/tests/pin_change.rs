@@ -338,6 +338,31 @@ fn estonian_change_requires_the_accepted_directory_and_rechecks_live_parameters(
     objects.set_directory_profile(parameters(PAD));
     let profile = objects.session_profile();
     assert!(supports_pin_change(profile));
+    use super::super::card_pin_change::confirm_rediscovery;
+    let leaf = objects.auth_cert();
+    assert_eq!(confirm_rediscovery(profile, leaf, &objects), Ok(()));
+    let mut changed = objects.clone();
+    changed.set_directory_profile(super::parsed_directory_profile(
+        b"OTHER-AID",
+        CUSTOM_AOD_EF,
+        CUSTOM_KEY_REF,
+        CUSTOM_AUTH_ID,
+        &record(PAD),
+        PIN1,
+    ));
+    assert!(supports_pin_change(changed.session_profile()));
+    let mut silent = ScriptedLoginCard::new(Vec::new(), None);
+    let refused = confirm_rediscovery(profile, leaf, &changed).and_then(|()| {
+        run_card_change_pin1_with_profile(&mut silent, fixture_pin(), fixture_pin(), profile)
+    });
+    assert_eq!(refused, Err(crate::ck::CKR_DEVICE_REMOVED));
+    assert_eq!(silent.credentials_sent, 0);
+    changed.kind = DocumentKind::Unrecognized;
+    changed.set_directory_profile(parameters(PAD));
+    assert_eq!(
+        confirm_rediscovery(profile, leaf, &changed),
+        Err(crate::ck::CKR_DEVICE_REMOVED)
+    );
     let token =
         crate::api::token_info_value("TEST", super::PinStatus::Verified, KeyGate::Login, profile);
     assert_eq!(token.flags & crate::ck::CKF_WRITE_PROTECTED, 0);

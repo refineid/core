@@ -410,3 +410,32 @@ fn an_operation_that_failed_with_the_card_present_keeps_the_accepted_pin1() {
         assert!(cache.holds_pin1());
     }
 }
+
+#[test]
+fn token_info_probe_invalidates_custody_even_during_a_checkout() {
+    let scheme = PinReferenceScheme::Estonian;
+    for status in [
+        None,
+        Some(PinStatus::Locked),
+        Some(PinStatus::NoInfo),
+        Some(remaining(scheme.pin_retry_limit() - 1)),
+    ] {
+        let mut cache = cache();
+        cache
+            .store_pin1(serial(CARD_A_SERIAL), READER_EVENTS, scheme, random_pin())
+            .expect("held");
+        cache.observe_pin1(Some(remaining(scheme.pin_retry_limit())), scheme);
+        assert!(cache.holds_pin1());
+        let checkout = cache
+            .checkout_pin1(
+                &serial(CARD_A_SERIAL),
+                READER_EVENTS,
+                scheme,
+                PinStatus::Verified,
+            )
+            .expect("checked out");
+        cache.observe_pin1(status, scheme);
+        assert!(!cache.holds_pin1());
+        drop(checkout);
+    }
+}

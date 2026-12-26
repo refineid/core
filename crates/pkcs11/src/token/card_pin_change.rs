@@ -42,6 +42,44 @@ pub(crate) struct PinChange {
     pub(crate) new: Pin1,
 }
 
+impl ChangeReader {
+    fn prepare_replacement<T: CardTransport>(
+        &self,
+        card: &mut T,
+        replacement: &Pin1,
+    ) -> Result<Option<refineid_auth::pin_cache::PendingPin1Change>, CkRv> {
+        if !self
+            .cache
+            .lock()
+            .map_err(|_| CKR_DEVICE_ERROR)?
+            .rejections()
+            .has_rejected_pin1()
+        {
+            return Ok(None);
+        }
+        // Match login's full binding. The display serial may be shortened.
+        let serial = if let Some(chip) = &self.chip {
+            refineid_pkcs15::render_chip_serial(chip.clone())
+        } else {
+            let aid = match &self.profile {
+                CardSessionProfile::Directory(directory) => Some(directory.application_aid()),
+                _ => None,
+            };
+            super::card_session::live_token_serial_in_application(
+                card,
+                aid,
+                self.profile
+                    .pin_scheme()
+                    .unwrap_or(refineid_auth::PinReferenceScheme::Citizen),
+            )?
+        };
+        let mut cache = self.cache.lock().map_err(|_| CKR_DEVICE_ERROR)?;
+        Ok(Some(
+            cache.rejections().prepare_pin1_change(&serial, replacement),
+        ))
+    }
+}
+
 impl DocumentReader for ChangeReader {
     type Request = PinChange;
     type Output = ();
@@ -81,14 +119,44 @@ impl DocumentReader for ChangeReader {
                     Vec::new,
                     &mut None,
                 )?;
-                if live.auth_cert() != &self.leaf {
-                    return Err(crate::ck::CKR_DEVICE_REMOVED);
-                }
+                confirm_rediscovery(&self.profile, &self.leaf, &live)?;
             }
-            run_card_change_pin1_with_profile(&mut card, change.current, change.new, &self.profile)
+            let pending = self.prepare_replacement(&mut card, &change.new)?;
+            run_card_change_pin1_with_profile(
+                &mut card,
+                change.current,
+                change.new,
+                &self.profile,
+            )?;
+            if let Some(update) = pending {
+                let mut cache = self
+                    .cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                update.confirmed(cache.rejections());
+            }
+            Ok(())
         })
         .map_err(|_transaction_err| CKR_DEVICE_ERROR)?
     }
+}
+
+/// The same certificate can be referenced by a different application or
+/// authentication object. Compare the complete directory binding, including
+/// the hardware acceptance decision, before selecting any cached path.
+/// FINEID issuance comes from the insertion and its numbering is probed below.
+pub(super) fn confirm_rediscovery(
+    selected: &CardSessionProfile,
+    leaf: &refineid_cms::x509::OwnedCert,
+    live: &super::TokenObjects,
+) -> Result<(), CkRv> {
+    let current = live.session_profile();
+    let directory = matches!(selected, CardSessionProfile::Directory(_))
+        || matches!(current, CardSessionProfile::Directory(_));
+    if leaf != live.auth_cert() || (directory && selected != current) {
+        return Err(crate::ck::CKR_DEVICE_REMOVED);
+    }
+    Ok(())
 }
 
 pub(super) fn run_card_change_pin1_with_profile<T: CardTransport>(

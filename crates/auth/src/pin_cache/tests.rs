@@ -148,3 +148,26 @@ fn rejected_pin_cache_bounds_growth_with_oldest_first_eviction() {
     let newest = pin1_with_digits(format!("{cap:04}").into_bytes());
     assert!(cache.is_rejected_pin1(&card, &newest));
 }
+
+#[test]
+fn only_a_confirmed_change_retires_the_matching_card_and_pin1_refusal() {
+    let mut cache = cache();
+    let digits = random_digits();
+    let replacement = pin1_with_digits(digits.clone());
+    let other_role = pin2_with_digits(digits);
+    let card = serial(CARD_A_SERIAL);
+    let other = serial(CARD_B_SERIAL);
+    assert!(!cache.has_rejected_pin1());
+    cache.record_rejected_pin1(&card, &replacement);
+    cache.record_rejected_pin1(&other, &replacement);
+    cache.record_rejected_pin2(&card, &other_role);
+    drop(cache.prepare_pin1_change(&card, &replacement));
+    assert!(cache.is_rejected_pin1(&card, &replacement));
+    cache
+        .prepare_pin1_change(&card, &replacement)
+        .confirmed(&mut cache);
+    assert!(!cache.is_rejected_pin1(&card, &replacement));
+    assert!(cache.has_rejected_pin1());
+    assert!(cache.is_rejected_pin1(&other, &replacement));
+    assert!(cache.is_rejected_pin2(&card, &other_role));
+}

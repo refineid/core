@@ -14,6 +14,21 @@ use super::{
 
 #[test]
 fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_parameters() {
+    exercise_directory(DirectoryFixture::Custom);
+}
+
+#[test]
+fn discovery_enables_pin_change_for_the_accepted_estonian_directory() {
+    exercise_directory(DirectoryFixture::Estonian2025);
+}
+
+#[derive(Clone, Copy)]
+enum DirectoryFixture {
+    Custom,
+    Estonian2025,
+}
+
+fn exercise_directory(fixture: DirectoryFixture) {
     const CUSTOM_AID: &[u8] = &[0xD2, 0x33, 0x00, 0x00, 0x00, 0x45, 0x45, 0x32];
     const CUSTOM_CERT_DF: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0xDF22);
     const CUSTOM_CERT_EF: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0x4411);
@@ -42,7 +57,17 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     const ODF_CDF_PATH: &[u8] = &[0x3F, 0x00, 0x52, 0x01];
     const ODF_AOD_PATH: &[u8] = &[0x3F, 0x00, 0x52, 0x03];
     const CERT_OBJECT_ID: &[u8] = &[0x01];
-    const CERT_ABS_PATH: &[u8] = &[0x3F, 0x00, 0xDF, 0x22, 0x44, 0x11];
+    let path = match fixture {
+        DirectoryFixture::Custom => [CUSTOM_CERT_DF, CUSTOM_CERT_EF],
+        DirectoryFixture::Estonian2025 => [
+            refineid_pkcs15::DF_ESTONIAN_AWP_FID,
+            refineid_pkcs15::EF_ESTONIAN_2025_AUTH_CERT_FID,
+        ],
+    };
+    let mut cert_path = refineid_apdu::FileId::MF.as_bytes().to_vec();
+    for step in path {
+        cert_path.extend_from_slice(step.as_bytes());
+    }
     const KEY_USAGE_SIGN_TLV: &[u8] = &[0x03, 0x02, 0x05, 0x20];
     const ONE_OCTET_LEN: u8 = 0x01;
     const APDU_P2_INDEX: usize = 3;
@@ -71,7 +96,7 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     ef_odf.extend_from_slice(&odf_entry(DER_TAG_ODF_CERTIFICATES, ODF_CDF_PATH));
     ef_odf.extend_from_slice(&odf_entry(DER_TAG_ODF_AUTH_OBJECTS, ODF_AOD_PATH));
 
-    // EF.CDF: single X.509 cert entry at CUSTOM_CERT_DF / CUSTOM_CERT_EF.
+    // EF.CDF: single X.509 cert entry at the selected path.
     let mut cdf_body = Vec::new();
     cdf_body.extend_from_slice(&der_tlv(
         DER_TAG_SEQUENCE,
@@ -83,10 +108,7 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     ));
     let cert_type_attrs = der_tlv(
         DER_TAG_SEQUENCE,
-        &der_tlv(
-            DER_TAG_SEQUENCE,
-            &der_tlv(DER_TAG_OCTET_STRING, CERT_ABS_PATH),
-        ),
+        &der_tlv(DER_TAG_SEQUENCE, &der_tlv(DER_TAG_OCTET_STRING, &cert_path)),
     );
     cdf_body.extend_from_slice(&der_tlv(DER_TAG_CONTEXT_CONSTRUCTED_1, &cert_type_attrs));
     let ef_cdf = der_tlv(DER_TAG_SEQUENCE, &cdf_body);
@@ -112,14 +134,24 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     ));
     let ef_prkdf = der_tlv(DER_TAG_CONTEXT_CONSTRUCTED_0, &prkdf_body);
 
-    let ef_aod = build_aod_record(
-        CUSTOM_AUTH_ID,
-        CUSTOM_PIN1_REF,
-        CUSTOM_MIN,
-        CUSTOM_STORED,
-        CUSTOM_MAX,
-        Some(CUSTOM_PAD),
-    );
+    let ef_aod = match fixture {
+        DirectoryFixture::Estonian2025 => {
+            // GED24035_015 section 8.3, AUTH PIN.
+            const AUTH: u8 = 0x81;
+            const MIN: u8 = 4;
+            const BLOCK: u8 = 12;
+            const PAD: u8 = 0;
+            build_aod_record(CUSTOM_AUTH_ID, AUTH, MIN, BLOCK, BLOCK, Some(PAD))
+        }
+        DirectoryFixture::Custom => build_aod_record(
+            CUSTOM_AUTH_ID,
+            CUSTOM_PIN1_REF,
+            CUSTOM_MIN,
+            CUSTOM_STORED,
+            CUSTOM_MAX,
+            Some(CUSTOM_PAD),
+        ),
+    };
 
     let token_info = token_info_der_fixture();
 
@@ -201,9 +233,9 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
             select_aid_wire(CUSTOM_AID),
             Ok(apdu_response(&[], StatusWord::Success)),
         ),
-        // Read certificate at 3F00/DF22/4411 in chunked READ BINARY.
+        // Read certificate at the advertised path in chunked READ BINARY.
         (
-            select_abs_path_no_fci_wire(&[CUSTOM_CERT_DF, CUSTOM_CERT_EF]),
+            select_abs_path_no_fci_wire(&path),
             Ok(apdu_response(&[], StatusWord::Success)),
         ),
     ];
@@ -265,6 +297,15 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     )
     .expect("directory-driven discovery builds Estonian TokenObjects");
     assert!(!loaded);
+    if matches!(fixture, DirectoryFixture::Estonian2025) {
+        discovery_card.assert_drained();
+        assert_eq!(
+            objects.kind,
+            refineid_card_ops::document::DocumentKind::EstonianId2025
+        );
+        assert!(super::super::supports_pin_change(objects.session_profile()));
+        return;
+    }
     assert!(objects.pending_directory());
     assert!(objects.awaits_issuers());
     objects.resolve_offline(&[]);

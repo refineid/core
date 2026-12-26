@@ -27,6 +27,30 @@ use crate::verify::PinSlot;
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct RejectedPinFingerprint([u8; CACHE_FINGERPRINT_LEN]);
 
+/// Single-use update for a specific card and replacement PIN1. Dropping
+/// this value on an unsuccessful or ambiguous change preserves every refusal.
+#[must_use]
+pub struct PendingPin1Change {
+    replacement: RejectedPinFingerprint,
+}
+
+impl PendingPin1Change {
+    /// Retire the obsolete refusal only after the card confirms the change.
+    /// This grants no login and does not retain the replacement PIN.
+    pub fn confirmed(self, cache: &mut PinSafetyCache) {
+        let ring = &mut cache.rejected_pin1;
+        for slot in ring.entries.iter_mut() {
+            if slot
+                .as_ref()
+                .is_some_and(|known| bool::from(known.0.ct_eq(&self.replacement.0)))
+            {
+                *slot = None;
+                ring.len -= 1;
+            }
+        }
+    }
+}
+
 /// Maximum rejected-PIN fingerprints retained per PIN slot before
 /// oldest-first eviction.
 const MAX_REJECTED_FINGERPRINTS_PER_SLOT: usize = 64;
@@ -132,6 +156,23 @@ impl PinSafetyCache {
         })
     }
 
+    /// Whether a change needs to reconcile any prior wrong-PIN1 response.
+    #[must_use]
+    pub const fn has_rejected_pin1(&self) -> bool {
+        self.rejected_pin1.len() != 0
+    }
+
+    /// Prepare a card-scoped update before the card operation consumes PIN1.
+    pub fn prepare_pin1_change(
+        &self,
+        serial: &ChipSerial,
+        replacement: &Pin1,
+    ) -> PendingPin1Change {
+        PendingPin1Change {
+            replacement: self.fingerprint(serial, replacement),
+        }
+    }
+
     /// Whether `pin` has already been rejected as PIN1 by the card identified
     /// by `serial`. The comparison runs in constant time.
     #[must_use]
@@ -147,7 +188,7 @@ impl PinSafetyCache {
     }
 
     /// Remember a card-side wrong-PIN1 response for the rest of this process,
-    /// so the same value is never offered again for this card and PIN1. A value
+    /// unless a confirmed change installs that exact value as PIN1. A value
     /// already remembered is not stored twice.
     pub fn record_rejected_pin1(&mut self, serial: &ChipSerial, pin: &Pin1) {
         self.record_rejected(serial, pin);
@@ -180,8 +221,8 @@ impl PinSafetyCache {
 
     /// The keyed mark for `pin` on the card identified by `serial`. Computed
     /// inside this crate as an HMAC-SHA-256 over a domain-separated preimage,
-    /// so no two `(serial, slot, pin)` triples share a mark and no fingerprint
-    /// crosses a crate boundary.
+    /// so no two `(serial, slot, pin)` triples share a mark and only this module
+    /// can inspect or apply a fingerprint.
     fn fingerprint(&self, serial: &ChipSerial, pin: &impl CachedPin) -> RejectedPinFingerprint {
         RejectedPinFingerprint(
             pin.keyed_fingerprint(serial.as_str().as_bytes(), &self.fingerprint_key),
