@@ -25,11 +25,29 @@ criteria = "safe-to-deploy"
 delta = "0.5.1 -> 0.6.0"
 notes = "Pure safe Rust migration to polyval 0.7 and edition 2024; removes opaque-debug dependency. No unsafe code."
 
+[[audits.granit-parser]]
+who = "Petri Koistinen"
+criteria = "safe-to-run"
+delta = "2.2.0 -> 3.1.1"
+notes = "Dev-dependency only (transitive parser under serde-saphyr for RAPP YAML test vectors). Zero unsafe code, no build.rs, depends only on smallvec."
+
 [[audits.polyval]]
 who = "Petri Koistinen"
 criteria = "safe-to-deploy"
 delta = "0.6.2 -> 0.7.3"
 notes = "Refactors software and SIMD (x86 avx+pclmulqdq, aarch64 pmull) GF(2^128) backends behind cpufeatures InitToken runtime guards, removing union/ManuallyDrop/transmute from autodetect; restores Zeroize on FieldElement."
+
+[[audits.r-efi]]
+who = "Petri Koistinen"
+criteria = "safe-to-deploy"
+delta = "6.0.0 -> 7.2.0"
+notes = "Pure #![no_std] UEFI protocol struct and constant definitions (adds GPT, SMBIOS, USB, partition_info, and component_name protocol bindings); zero runtime code on non-UEFI targets and no new unsafe code."
+
+[[audits.serde-saphyr]]
+who = "Petri Koistinen"
+criteria = "safe-to-run"
+delta = "2.2.0 -> 3.2.0"
+notes = "Dev-dependency only (crates/rapp integration tests parsing normative YAML state-model fixtures with default-features = false, features = [deserialize]). Crate enforces #![forbid(unsafe_code)], has no build.rs, and removes arraydeque."
 
 [[audits.sha2]]
 who = "Petri Koistinen"
