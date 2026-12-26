@@ -1002,6 +1002,7 @@ dependencies = [
  "refineid-pcsc",
  "refineid-pkcs15",
  "refineid-remote",
+ "trybuild",
  "zeroize",
 ]
 

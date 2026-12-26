@@ -83,6 +83,13 @@ jobs:
           cargo test -p refineid-rapp --features bindings --locked
           cargo clippy -p refineid-pkcs11 --features pin-change --all-targets --locked -- -D warnings
           cargo test -p refineid-pkcs11 --features pin-change --locked
+          if cargo tree -p refineid-card-ops --no-default-features --edges normal,build --locked | grep -Eq '(^|[[:space:]])(refineid-pcsc|pcsc-sys|pcsc) v'; then
+            echo "refineid-card-ops --no-default-features must not pull PC/SC dependencies" >&2
+            exit 1
+          fi
+          cargo build -p refineid-card-ops --no-default-features --locked
+          cargo clippy -p refineid-card-ops --no-default-features --all-targets --locked -- -D warnings
+          cargo test -p refineid-card-ops --no-default-features --locked
           cargo build -p refineid-doc-sign --no-default-features --locked
           cargo clippy -p refineid-doc-sign --no-default-features --all-targets --locked -- -D warnings
           cargo test -p refineid-doc-sign --no-default-features --locked

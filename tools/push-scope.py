@@ -148,6 +148,7 @@ def full_scope(all_pkgs: set[str] | None = None, reason: str = "full") -> dict[s
         "RUN_RAPP_BINDINGS": True,
         "RUN_RAPP_VECTORS": True,
         "RUN_PKCS11_PIN_CHANGE": True,
+        "RUN_CARD_OPS_NO_DEFAULT": True,
         "RUN_DOC_SIGN_NO_DEFAULT": True,
         "RUN_DSS_GATE": True,
         "RUN_DOCS": True,
@@ -175,6 +176,7 @@ def classify_paths(
             "RUN_RAPP_BINDINGS": False,
             "RUN_RAPP_VECTORS": False,
             "RUN_PKCS11_PIN_CHANGE": False,
+            "RUN_CARD_OPS_NO_DEFAULT": False,
             "RUN_DOC_SIGN_NO_DEFAULT": False,
             "RUN_DSS_GATE": False,
             "RUN_DOCS": False,
@@ -218,6 +220,7 @@ def classify_paths(
 
     rapp_affected = "refineid-rapp" in affected or run_rapp_vectors
     pkcs11_affected = "refineid-pkcs11" in affected
+    card_ops_affected = "refineid-card-ops" in affected
     doc_sign_affected = "refineid-doc-sign" in affected or run_dss_explicit
 
     return {
@@ -229,6 +232,7 @@ def classify_paths(
         "RUN_RAPP_BINDINGS": rapp_affected,
         "RUN_RAPP_VECTORS": rapp_affected,
         "RUN_PKCS11_PIN_CHANGE": pkcs11_affected,
+        "RUN_CARD_OPS_NO_DEFAULT": card_ops_affected,
         "RUN_DOC_SIGN_NO_DEFAULT": doc_sign_affected,
         "RUN_DSS_GATE": doc_sign_affected,
         "RUN_DOCS": True,
