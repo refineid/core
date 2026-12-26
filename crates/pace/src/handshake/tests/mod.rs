@@ -48,6 +48,8 @@ mod part_1;
 
 mod part_2;
 
+mod probe;
+
 mod helpers;
 
 use helpers::{

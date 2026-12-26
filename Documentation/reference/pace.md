@@ -64,9 +64,13 @@ the CAN (FINEID S1 v4.0, organizational cards, §2.1; FINEID S4-2 v4.0
 §B.14.1). The references are the card's own security-data-object
 identifiers, the ones its VERIFY uses (FINEID S4-2 v4.0 §4.2, §4.3);
 the PUK has one only under the organization numbering. On the Idemia
-Cosmo X organization card, `MSE:Set AT` naming the PUK reference over
-GM-AES-256 and NIST P-384 answers `9000`, observed on hardware; a
-neighbouring reference with the high bit set answers `6A88`.
+Cosmo X organization card, `MSE:Set AT` naming the PUK reference (`12`)
+over GM-AES-256 and NIST P-384 answers `9000`, observed on hardware; a
+neighbouring reference with the high bit set answers `6A88`. Real Cosmo X
+hardware also answers `9000` to `MSE:Set AT` naming the CAN reference
+(`02`), so contactless card classification (`classify_contactless_card`)
+probes organizational PIN 1 (`03`) and PUK (`12`) first on any
+`EF.CardAccess` advertising NIST curves before falling back to `02`.
 
 The password never travels. Both sides derive the nonce key
 `K_pi = SHA-256(password || 00000003)` (BSI TR-03110-3 §A.2.3), and the
