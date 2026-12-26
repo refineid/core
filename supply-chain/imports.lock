@@ -23,8 +23,8 @@ user-login = "Thomasdezeeuw"
 user-name = "Thomas de Zeeuw"
 
 [[publisher.trybuild]]
-version = "1.0.127"
-when = "2026-12-09"
+version = "1.0.128"
+when = "2026-12-16"
 user-id = 3618
 user-login = "dtolnay"
 user-name = "David Tolnay"
