@@ -9,15 +9,17 @@ use std::time::SystemTime;
 
 use refineid_digest::HashAlg;
 
-use crate::backend::{SignOperation, SignRequest, SigningBackend};
+use crate::backend::SigningBackend;
 use crate::base64;
 use crate::document::ExecuteDocument;
 use crate::document::ExecuteResponseDocument;
 use crate::error::TransactionError;
 use crate::hash;
 use crate::purpose::SignPurpose;
+use crate::reader::{Operation, ScsReader};
 use crate::transaction::AgreedTransaction;
 use crate::values;
+use refineid_remote::DocumentReader;
 
 /// Run one decrypted `execute` payload to its encrypted answer.
 pub(crate) fn respond(
@@ -172,53 +174,40 @@ fn signature(
 ) -> Result<Vec<u8>, TransactionError> {
     let purpose = ctx.state.purpose;
     if ctx.payload.signature_type != "cms-pades" {
-        let (data, operation) = if purpose == SignPurpose::Authentication {
-            (
-                bound_challenge(
-                    &ctx.payload.content,
-                    &ctx.state.server_key,
-                    &ctx.state.origin,
-                )?,
-                SignOperation::AuthenticationChallenge,
-            )
+        let challenge;
+        let bytes = if purpose == SignPurpose::Authentication {
+            challenge = bound_challenge(ctx.content, &ctx.state.server_key, &ctx.state.origin)?;
+            challenge.as_bytes()
         } else {
-            (ctx.content.to_vec(), SignOperation::Document)
+            ctx.content
         };
-        let raw = backend
-            .sign(SignRequest {
-                purpose,
+        let raw = ScsReader(backend)
+            .bind(Operation::Execute {
+                agreement: ctx.state.into(),
+                message: refineid_cms::x509::SignedMessage::new(bytes),
                 hash: ctx.hash,
-                data,
-                origin: Some(ctx.state.origin.clone()),
-                operation,
-                consent_digest: None,
-                expected_leaf_cert_sha256: Some(ctx.state.leaf_cert_sha256),
             })
+            .run()
             .map_err(TransactionError::wrapping)?;
         return crate::codec::ecdsa_adjust(raw, ctx.key_algorithm);
     }
     let digest = if ctx.payload.content_type == "digest" {
-        ctx.content.to_vec()
+        crate::cms::decode_digest(ctx.hash, ctx.content)?
     } else {
-        ctx.hash.digest(ctx.content).as_bytes().to_vec()
+        ctx.hash.digest(ctx.content)
     };
-    let prepared = crate::cms::prepare(
-        &digest,
+    let prepared = crate::cms::prepare_typed(
+        digest,
         ctx.certificate_chain,
-        ctx.hash,
         ctx.key_algorithm,
         ctx.now_unix,
     )?;
-    let card_signature = backend
-        .sign(SignRequest {
-            purpose,
-            hash: ctx.hash,
-            data: prepared.signed_attributes().to_vec(),
-            origin: Some(ctx.state.origin.clone()),
-            operation: SignOperation::CmsPades,
-            consent_digest: Some(digest),
-            expected_leaf_cert_sha256: Some(ctx.state.leaf_cert_sha256),
+    let card_signature = ScsReader(backend)
+        .bind(Operation::Cms {
+            agreement: ctx.state.into(),
+            plan: &prepared,
         })
+        .run()
         .map_err(TransactionError::wrapping)?;
     prepared.signed_data(&card_signature)
 }
@@ -226,21 +215,10 @@ fn signature(
 /// The transaction form of the origin-bound challenge: the caller
 /// sends `origin;nonce`, and the SCS appends `;serverKey` from the
 /// agreement it actually made before the card signs (v1.3 sec.2.1).
-/// Answers the bytes to sign.
-fn bound_challenge(
-    content: &str,
-    server_key: &str,
-    origin: &str,
-) -> Result<Vec<u8>, TransactionError> {
-    let not_utf8 = || TransactionError::bad_request("authentication challenge must be UTF-8");
-    let raw = match base64::decode(content) {
-        Ok(raw) => raw,
-        Err(_) => return Err(not_utf8()),
-    };
-    let challenge = match core::str::from_utf8(&raw) {
-        Ok(text) => text,
-        Err(_) => return Err(not_utf8()),
-    };
+/// Use the already decoded content and retain the validated text.
+fn bound_challenge(raw: &[u8], server_key: &str, origin: &str) -> Result<String, TransactionError> {
+    let challenge = core::str::from_utf8(raw)
+        .map_err(|_| TransactionError::bad_request("authentication challenge must be UTF-8"))?;
     if raw.len() > values::CHALLENGE_MAXIMUM_LENGTH {
         return Err(TransactionError::bad_request(format!(
             "challenge longer than {} octets",
@@ -268,8 +246,6 @@ fn bound_challenge(
             values::NONCE_MINIMUM_LENGTH
         )));
     }
-    let mut bound = challenge.as_bytes().to_vec();
-    bound.push(b';');
-    bound.extend_from_slice(server_key.as_bytes());
+    let bound = format!("{challenge};{server_key}");
     Ok(bound)
 }

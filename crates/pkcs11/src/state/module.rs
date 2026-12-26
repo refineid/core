@@ -120,7 +120,12 @@ impl ModuleState {
         slot_id: CkSlotId,
         mut objects: TokenObjects,
     ) -> TokenObjects {
-        objects.set_generation(self.next_token_generation);
+        let insertion = self
+            .slot_kind(slot_id)
+            .and_then(SlotKind::local_reader)
+            .and_then(|reader| self.registry.insertion(reader))
+            .cloned();
+        objects.publish(self.next_token_generation, insertion);
         self.next_token_generation = self.next_token_generation.saturating_add(1);
         self.token_cache.insert(slot_id, objects.clone());
         objects
@@ -134,6 +139,9 @@ impl ModuleState {
         token: &TokenObjects,
     ) -> Option<&refineid_pcsc::CardInsertion> {
         let insertion = self.registry.insertion(reader)?;
+        if token.insertion() != Some(insertion) {
+            return None;
+        }
         let document = self.registry.resolve(insertion)?;
         (document.authentication_certificate() == token.auth_cert()).then_some(insertion)
     }

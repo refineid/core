@@ -277,6 +277,7 @@ fn same_leaf_in_the_same_reader_still_requires_a_new_selection() {
     state.refresh_slots_with(&prober).expect("reinserted");
     let returned = state.ensure_token(1).expect("new token");
     assert_eq!(returned.auth_cert(), token.auth_cert());
+    assert!(state.authentication_insertion(&reader, &token).is_none());
     let replacement = state
         .authentication_insertion(&reader, &returned)
         .expect("new selection");

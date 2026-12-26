@@ -1,10 +1,40 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::prepare;
+use super::{DetachedCms, decode_digest, prepare_typed};
+use crate::error::TransactionError;
 use crate::purpose::KeyAlgorithm;
 use crate::test_support::{mint_certificate, mint_certificate_serial};
 use refineid_digest::{HashAlg, SHA256_LEN};
+
+fn prepare(
+    digest: &[u8],
+    certificates: &[Vec<u8>],
+    hash: HashAlg,
+    key: KeyAlgorithm,
+    time: i64,
+) -> Result<DetachedCms, TransactionError> {
+    prepare_typed(decode_digest(hash, digest)?, certificates, key, time)
+}
+
+#[test]
+fn supplied_digest_keeps_its_algorithm_and_rejects_wrong_width() {
+    for hash in [HashAlg::Sha256, HashAlg::Sha384, HashAlg::Sha512] {
+        let expected = hash.digest(b"consent");
+        assert_eq!(
+            decode_digest(hash, expected.as_bytes()).expect("width"),
+            expected
+        );
+        assert!(decode_digest(hash, &[]).is_err());
+    }
+}
+
+#[test]
+fn refuse_a_malformed_issuer_before_requesting_a_signature() {
+    let minted = mint_certificate();
+    let digest = HashAlg::Sha256.digest(b"document");
+    assert!(prepare_typed(digest, &[minted.der, vec![0]], KeyAlgorithm::Rsa, SIGNED_AT).is_err());
+}
 
 /// Unix seconds of 2023-11-14T22:13:20Z.
 const SIGNED_AT: i64 = 1_700_000_000;

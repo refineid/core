@@ -164,6 +164,8 @@ pub struct TokenObjects {
     /// Which raised token these objects belong to; its handles are
     /// offset by this many [`TOKEN_HANDLE_SPACE`]s.
     generation: CkObjectHandle,
+    /// A phone never acquires a local insertion, even when it offers the same leaf.
+    insertion: Option<refineid_pcsc::CardInsertion>,
 }
 
 impl TokenObjects {
@@ -210,13 +212,23 @@ impl TokenObjects {
             key_gate,
             session_profile: CardSessionProfile::Fineid,
             generation: 0,
+            insertion: None,
         })
     }
 
     /// Place the objects in the handle range of the token being
     /// raised.
-    pub(crate) const fn set_generation(&mut self, generation: CkObjectHandle) {
+    pub(crate) fn publish(
+        &mut self,
+        generation: CkObjectHandle,
+        insertion: Option<refineid_pcsc::CardInsertion>,
+    ) {
         self.generation = generation;
+        self.insertion = insertion;
+    }
+
+    pub(crate) const fn insertion(&self) -> Option<&refineid_pcsc::CardInsertion> {
+        self.insertion.as_ref()
     }
 
     /// The handle of one of this token's objects.

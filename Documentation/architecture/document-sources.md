@@ -392,6 +392,12 @@ answers verify. [VerifiedSignature](../../crates/doc-sign/src/service/verified.r
 retains its certificate and algorithm-specific signature value through
 assembly. Signer and timestamp paths start with parsed certificates.
 
+The [SCS reader](../../crates/scs/src/reader.rs) binds a direct request,
+handshake, transaction signature or detached CMS plan to the platform
+backend. Transaction requests take their purpose, origin and leaf
+fingerprint from the agreement. The CMS plan supplies the same typed
+digest for the signed attributes and holder consent.
+
 ### Browser authentication in PKCS#11
 
 ```mermaid
