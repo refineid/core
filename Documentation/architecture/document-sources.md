@@ -6,7 +6,8 @@
 A holder can use the same identity card through a workstation reader or
 a paired phone. The document identifies what the holder can use. Its
 sources identify where an operation can run. The registry decides which
-sources a workflow can offer.
+sources a workflow can offer. Follow [one request](document-operations.md)
+for the project design, including what can change between operations.
 
 [Card authentication](card-authentication.svg) shows the implemented local
 authentication path. The [crate map](core-dependencies.svg) shows direct
@@ -139,7 +140,7 @@ transaction.
 
 ### Shared model
 
-This is the shared domain model for platform applications. The names
+This is the ownership view of the shared domain model. The names
 below describe responsibilities across the [Rust and Swift reference
 implementations](two-implementations.md). A platform owns its registry,
 device discovery and UI. The protocol engines define card operations
@@ -221,7 +222,8 @@ A changed event count between two empty readings also ends the phone
 selection. A publication probe uses a `LocalScan` tied to its insertion.
 A later check, mute, inventory or withdrawal retires that probe.
 
-Use `IdentityDocument::origins()` to select the effective route.
+Inside a platform adapter, `IdentityDocument::origins()` describes the
+effective route. The holder selects a document and action.
 `sources()` lists only local insertions for local OS publishers.
 A phone supplies a session-confirmed authentication leaf and a supported
 key profile. Its national document kind stays unrecognized. An RSA or
@@ -343,9 +345,9 @@ See [credential custody](../security/credential-custody.md).
 
 ## Discovery and execution have different boundaries
 
-A PIN management workflow asks the registry for eligible local sources.
-It sends the operation directly to the chosen local reader. The registry
-never handles the credential. For a remote signature the requester sends
+A PIN management workflow requests a local operation on the chosen
+document. The registry resolves eligibility. The bound local reader
+receives the credential directly. For a remote signature the requester sends
 document context and a signing request. The paired phone obtains consent
 and collects PIN2 locally. Separate local and remote APIs keep PIN1,
 PIN2, PUK and CAN out of remote requests.
