@@ -67,3 +67,10 @@ user-id = 6025 # Thomas de Zeeuw (Thomasdezeeuw)
 start = "2020-09-09"
 end = "2027-12-11"
 notes = "Aligned with mozilla and bytecode-alliance imported trust entries for rust-lang/socket2; Mozilla audits cover 0.4.4 -> 0.6.3."
+
+[[trusted.trybuild]]
+criteria = "safe-to-run"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-05-06"
+end = "2027-12-26"
+notes = "Dev-dependency only (compile-fail tests); trusted publisher (dtolnay)"
