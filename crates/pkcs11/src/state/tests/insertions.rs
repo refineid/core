@@ -94,6 +94,7 @@ impl SlotProber for TwoReaders {
 
     fn build_objects(
         &self,
+        _scan: &refineid_card_ops::document::LocalScan,
         reader: &ReaderInfo,
         _: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
     ) -> Result<(TokenObjects, ReaderIdentity), CkRv> {

@@ -211,11 +211,19 @@ where
             }
         };
         let pin = &mut *self.pin;
-        let input_bytes =
-            std::fs::read(&options.input).map_err(|source| SignErrorKind::InputRead {
+        // Retain the selected connection across file I/O. A reconnect
+        // can reset the platform event count even for the same reader.
+        let mut transport = backend
+            .open_session(reader_id, ReaderAccessCap::PinSequence)
+            .inspect_err(|_| pin.forget())?;
+        confirm().inspect_err(|_| pin.forget())?;
+
+        let input_bytes = std::fs::read(&options.input)
+            .map_err(|source| SignErrorKind::InputRead {
                 path: options.input.clone(),
                 source,
-            })?;
+            })
+            .inspect_err(|_| pin.forget())?;
         // `Vec<u8>::len()` is bounded by available RAM; `usize`-to-`u64`
         // is a widening conversion on every target we ship (32-bit
         // `usize` fits in `u64`; 64-bit `usize` IS `u64`).
@@ -223,9 +231,6 @@ where
         let input_sha256 = Sha256::of(&input_bytes);
         let slot = options.slot;
 
-        let mut transport = backend
-            .open_session(reader_id, ReaderAccessCap::PinSequence)
-            .inspect_err(|_| pin.forget())?;
         confirm().inspect_err(|_| pin.forget())?;
 
         // SELECT the FINEID PKCS#15 application first: the slot's cert
@@ -348,12 +353,14 @@ where
             }
         };
         confirm().inspect_err(|_| pin.forget())?;
-        let chain = finish_signature(&options, on_card)?;
+        let chain = finish_signature(&options, on_card).inspect_err(|_| pin.forget())?;
         // Verification and timestamp retrieval may outlive the insertion.
         confirm().inspect_err(|_| pin.forget())?;
 
         let signature_len = chain.signature.as_bytes().len();
         let output_len = chain.output_bytes.len();
+        // Once publication starts, removal cannot undo a completed
+        // signature. Report the outcome of that write without replaying it.
         let signature_path = options.output.write(
             chain.best_signature_time,
             chain.below_requested_level.as_ref(),

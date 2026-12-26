@@ -380,15 +380,22 @@ The resulting `PublishedSource` constrains future operations. Withdrawing
 a key ends its publication even if the same chip stays inserted. A directory
 token needs a new `DirectoryAuthentication` after a mute. Its constructor
 reads the directory, PIN1 parameters and authentication certificate from
-the selected application. A parsed certificate alone cannot publish a
-directory key.
+the selected application. The original scan ticket binds that proof to
+one publication attempt. A later scan cannot reuse it, even after the
+same card resumes responding.
 
-A native UI that already knows the reader captures `MaintenancePrompt`
-before copying credentials or queuing a worker. Passing that original
-prompt through selection prevents an old request from joining a newer
-session after another PIN change. A RAPP request cannot spend
+A native request starts a `MaintenanceEntry` before copying reader
+identifiers. Once the reader is known, `DisplayedMaintenance` binds its
+prompt and observed insertion before accepting credentials or queuing
+a worker. Core checks both before and after selection. A queued request
+cannot join a new prompt after a PIN change or follow a changed event
+counter when the same card returns. A RAPP request cannot spend
 a cached local PIN. The reader retains the selected route throughout the
 request and discards stale results where the platform can observe a change.
+Local signing opens the card connection before reading the input and
+checks continuity again after signature assembly. Committing the output
+ends the card operation. Removal during a file write cannot undo a
+completed signature or trigger a second signature.
 A new request can select a different eligible route.
 
 ### One reader per operation

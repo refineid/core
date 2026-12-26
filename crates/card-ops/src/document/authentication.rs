@@ -111,6 +111,7 @@ impl core::fmt::Debug for AuthenticationLeaf {
 /// associate its certificate path, PIN1 parameters and authentication key.
 #[derive(Clone, Debug)]
 pub struct DirectoryAuthentication {
+    scan: std::sync::Weak<()>,
     leaf: AuthenticationLeaf,
     pin: refineid_auth::CardPinParameters,
     kind: super::DocumentKind,
@@ -119,12 +120,15 @@ pub struct DirectoryAuthentication {
 impl DirectoryAuthentication {
     /// Read the directory-selected certificate and its PIN1 interpretation.
     /// Caller enforces its supported key types and PIN entry bounds.
+    /// Only a read performed for the current scan can publish a key.
+    /// A rediscovery for an existing PIN operation passes `None`.
     ///
     /// # Errors
     /// The application, directory, credential or leaf was missing or malformed.
     pub fn read<T: CardTransport>(
         card: &mut T,
         aid: &refineid_apdu::Aid,
+        scan: Option<&super::LocalScan>,
     ) -> Result<(Self, refineid_pkcs15::DiscoveredAuthenticationProfile), Pkcs15Error<T::Error>>
     {
         let profile = card.discover_authentication_profile(aid)?;
@@ -140,7 +144,20 @@ impl DirectoryAuthentication {
         leaf.key()
             .ok_or(Pkcs15Error::InvalidData("directory public key"))?;
         let kind = super::DocumentKind::from_estonian_directory(profile.auth_cert_path());
-        Ok((Self { leaf, pin, kind }, profile))
+        let scan = scan.map(super::LocalScan::evidence).unwrap_or_default();
+        Ok((
+            Self {
+                scan,
+                leaf,
+                pin,
+                kind,
+            },
+            profile,
+        ))
+    }
+
+    pub(super) fn belongs_to(&self, scan: &super::LocalScan) -> bool {
+        self.scan.ptr_eq(&scan.evidence())
     }
 
     /// The validated authentication credential.

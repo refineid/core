@@ -247,7 +247,18 @@ fn exercise_directory(fixture: DirectoryFixture) -> super::super::TokenObjects {
 
     let mut discovery_card = ScriptedLoginCard::new(discovery_steps, None);
     let mut loaded = false;
+    let mut registry = refineid_card_ops::document::DocumentRegistry::default();
+    let mut reader = refineid_pcsc::ReaderInfo {
+        id: refineid_pcsc::ReaderId::new("contact".into()),
+        card_present: true,
+        card_mute: false,
+        card_events: 1,
+    };
+    registry.observe(core::slice::from_ref(&reader));
+    let insertion = registry.insertion(&reader.id).expect("current").clone();
+    let scan = registry.begin_local(&insertion).expect("current scan");
     let mut objects = super::super::build_token_objects_from_card(
+        Some(&scan),
         &mut discovery_card,
         || {
             loaded = true;
@@ -257,6 +268,16 @@ fn exercise_directory(fixture: DirectoryFixture) -> super::super::TokenObjects {
     )
     .expect("directory-driven discovery builds Estonian TokenObjects");
     assert!(!loaded);
+    objects.register_local(&mut registry, scan);
+    let key = objects.auth_cert();
+    assert!(registry.publish_local_key(&insertion, key).is_some());
+    reader.card_mute = true;
+    registry.observe(core::slice::from_ref(&reader));
+    reader.card_mute = false;
+    registry.observe(&[reader]);
+    let new_scan = registry.begin_local(&insertion).expect("resumed");
+    objects.register_local(&mut registry, new_scan);
+    assert!(registry.publish_local_key(&insertion, key).is_none());
     if matches!(fixture, DirectoryFixture::Estonian2025) {
         discovery_card.assert_drained();
         assert_eq!(

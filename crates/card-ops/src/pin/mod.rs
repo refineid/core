@@ -25,7 +25,7 @@ mod manage;
 /// Preflight for callers already holding a local card transaction.
 pub mod preflight;
 mod prompt;
-pub use prompt::{MaintenanceEntry, Prompt as MaintenancePrompt};
+pub use prompt::{DisplayedMaintenance, MaintenanceEntry, Prompt as MaintenancePrompt};
 mod reader;
 mod session;
 mod types;

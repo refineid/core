@@ -143,7 +143,7 @@ impl ModuleState {
                 continue;
             }
             let mut observed = None;
-            let result = prober.build_objects(&reader, &mut observed);
+            let result = prober.build_objects(&scan, &reader, &mut observed);
             self.local_profiles.retain(|(old, _)| old != &source);
             if let Some(profile) = observed {
                 self.local_profiles.push((source, profile));

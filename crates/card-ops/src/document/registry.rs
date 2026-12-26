@@ -21,6 +21,12 @@ pub struct LocalScan {
     ticket: Arc<()>,
 }
 
+impl LocalScan {
+    pub(super) fn evidence(&self) -> Weak<()> {
+        Arc::downgrade(&self.ticket)
+    }
+}
+
 /// A single catalog of certificate-bearing documents and travel-only insertions.
 /// Re-resolve a source after each change. Observations grant no operation.
 pub struct DocumentRegistry {
@@ -285,6 +291,10 @@ impl DocumentRegistry {
         scan: LocalScan,
         admission: &super::DirectoryAuthentication,
     ) {
+        if !admission.belongs_to(&scan) {
+            self.withdraw_local(scan);
+            return;
+        }
         if self.accepts(&scan) {
             self.attach(
                 scan.insertion,

@@ -53,6 +53,7 @@ fn token_info_serial(info: Option<TokenInfo>) -> Option<String> {
 /// discovery fails or omits required EF.AOD parameters, or the
 /// certificate cannot be read or parsed.
 pub(crate) fn build_token_objects(
+    scan: &refineid_card_ops::document::LocalScan,
     reader: &ReaderInfo,
     profile: &mut Option<AuthenticationProfile>,
 ) -> Result<(TokenObjects, ReaderIdentity), CkRv> {
@@ -67,8 +68,12 @@ pub(crate) fn build_token_objects(
     });
     let mut objects = card
         .read_document(|mut tx| {
-            let mut objects =
-                build_token_objects_from_card(&mut tx, load_eu_trusted_list_cas, profile)?;
+            let mut objects = build_token_objects_from_card(
+                Some(scan),
+                &mut tx,
+                load_eu_trusted_list_cas,
+                profile,
+            )?;
             // Without a physical event count there is no evidence linking
             // this channel to a later one. Finish within this transaction.
             if reader.card_events == 0 {
@@ -84,6 +89,7 @@ pub(crate) fn build_token_objects(
 /// Transport-generic core of [`build_token_objects`], testable without
 /// PC/SC hardware.
 pub(super) fn build_token_objects_from_card<T: CardTransport>(
+    scan: Option<&refineid_card_ops::document::LocalScan>,
     card: &mut T,
     load_anchors: impl FnOnce() -> Vec<OwnedCert>,
     profile: &mut Option<AuthenticationProfile>,
@@ -108,8 +114,9 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
                     .map_err(|_empty| CKR_DEVICE_ERROR)?;
                 match card.discover_application_by_label(&label) {
                     Ok(aid) => {
-                        let (admission, discovered) = DirectoryAuthentication::read(card, &aid)
-                            .map_err(|_| CKR_DEVICE_ERROR)?;
+                        let (admission, discovered) =
+                            DirectoryAuthentication::read(card, &aid, scan)
+                                .map_err(|_| CKR_DEVICE_ERROR)?;
                         let pin1 = admission.pin();
                         if pin1.lengths().max() < crate::state::PIN1_MIN_DIGITS
                             || pin1.lengths().min() > crate::state::PIN1_MAX_DIGITS

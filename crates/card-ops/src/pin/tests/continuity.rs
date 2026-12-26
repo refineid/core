@@ -201,11 +201,18 @@ fn management_requires_the_exact_reader_and_chip_shown_by_the_platform() {
     let backend = OwnedMockBackend::new(CardState::citizen(POST_CUTOVER_YEAR, POST_CUTOVER_MONTH));
     let mut registry = crate::document::DocumentRegistry::default();
     let shown = registry.open_maintenance(&backend, None).expect("bound");
-    let capture = |reader| crate::pin::MaintenancePrompt::capture(reader).expect("prompt");
+    let submit = |reader| {
+        crate::pin::DisplayedMaintenance::capture(
+            &backend,
+            crate::pin::MaintenanceEntry::start().expect("entry"),
+            reader,
+        )
+    };
+    let capture = |reader| submit(reader).expect("prompt");
     let prefix = refineid_pcsc::ReaderId::new("Mock Reader".into());
     let other = refineid_pkcs15::ChipSerial::new("different".to_owned());
     assert!(matches!(
-        registry.open_displayed_maintenance(&backend, capture(&prefix), &shown.bound_serial),
+        submit(&prefix),
         Err(CardPinError::CardSessionRevoked { .. })
     ));
     assert!(matches!(
@@ -216,6 +223,13 @@ fn management_requires_the_exact_reader_and_chip_shown_by_the_platform() {
         .open_displayed_maintenance(&backend, capture(&shown.reader_id), &shown.bound_serial)
         .expect("same reader");
     assert_eq!(operation.insertion(), shown.insertion());
+    let removed = capture(&shown.reader_id);
+    const REMOVE_INSERT: u32 = 2;
+    backend.events.set(backend.events.get() + REMOVE_INSERT);
+    assert!(matches!(
+        registry.open_displayed_maintenance(&backend, removed, &shown.bound_serial),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
     let queued = capture(&shown.reader_id);
     operation
         .prompt
