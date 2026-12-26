@@ -268,8 +268,14 @@ fn directory_change_pin1_honors_live_aod_parameters_and_fails_closed_on_drift() 
         ),
     ];
     let mut card = ScriptedLoginCard::new(steps, Some(Ok(StatusWord::Success)));
-    let current = crate::pin::PinBytes::new(CURRENT_PIN1_DIGITS.to_vec()).expect("current PIN1");
-    let next = crate::pin::PinBytes::new(REPLACEMENT_PIN1_DIGITS.to_vec()).expect("new PIN1");
+    let current = refineid_auth::Pin1::reconstruct(
+        refineid_auth::UnvalidatedSecret::from_owned_bytes(CURRENT_PIN1_DIGITS.to_vec()),
+    )
+    .expect("current PIN1");
+    let next = refineid_auth::Pin1::reconstruct(
+        refineid_auth::UnvalidatedSecret::from_owned_bytes(REPLACEMENT_PIN1_DIGITS.to_vec()),
+    )
+    .expect("new PIN1");
     super::super::run_card_change_pin1_with_profile(&mut card, current, next, &profile)
         .expect("directory PIN1 change succeeds");
     card.assert_drained();

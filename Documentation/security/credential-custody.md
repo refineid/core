@@ -42,6 +42,21 @@ is transmitted on refusal. On a real unactivated card use read-only probes
 and compare both counters before and after discovery. Never test refusal
 by submitting a real or invented PIN to that card.
 
+## Reader selection and mutation hazards
+
+The [reader model](../architecture/document-sources.md#activation-and-pin-maintenance)
+separates the evidence used to prompt from authority to write. A pending
+prompt may outlive the card or a previous operation. Changes use only the
+local selection that opened the workflow. The table records the control
+actions and feedback for these hazards.
+
+| Unsafe control action | Loss scenario | Constraint and feedback |
+|---|---|---|
+| Use a prompt after a card event | A replacement card receives an unrelated credential and loses a retry | Refuse a changed event counter in the transaction. Recheck contact serials. Keep phone offers outside maintenance dispatch. |
+| Continue a failed activation | A second command spends another attempt or updates a different card | Check both entries and targeted floors first. Require success and confirm the card again before the second write. Surface the first refusal. |
+| Retry a PIN change after losing the reply | A successful write makes the original credential stale | Dispatch once. Drop the PKCS#11 login before the write and leave the outcome uncertain on transport failure. |
+| Publish a signature with a replacement certificate | The response attributes a signature to the wrong key | Bind consent and the selected certificate to the platform request. Verify the signed message under that certificate before assembly. |
+
 ## Retry floor (never spend the last try)
 
 The floor applies to operations admitted by the activation check.

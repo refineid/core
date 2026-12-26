@@ -3,7 +3,7 @@
 
 //! Only a signature verified with the selected leaf reaches assembly.
 
-use refineid_cms::x509::{
+use crate::x509::{
     EcCurve, MessageSignatureAlgorithm, OwnedCert, PublicKeyAlgorithm, SignedMessage,
     UnvalidatedSignature,
 };
@@ -20,13 +20,18 @@ enum Value {
     P384([[u8; SCALAR_BYTES]; COMPONENTS]),
 }
 
-pub(crate) struct VerifiedSignature {
+/// A signature checked against the selected leaf and the exact message.
+pub struct VerifiedSignature {
     certificate: OwnedCert,
     value: Value,
 }
 
 impl VerifiedSignature {
-    pub(crate) fn verify(
+    /// Verify a supported card signature and retain its typed representation.
+    ///
+    /// # Errors
+    /// Reject mismatched keys, messages, algorithms and unsupported card formats.
+    pub fn verify(
         certificate: &OwnedCert,
         algorithm: MessageSignatureAlgorithm,
         message: SignedMessage<'_>,
@@ -60,11 +65,15 @@ impl VerifiedSignature {
         })
     }
 
-    pub(crate) const fn certificate(&self) -> &OwnedCert {
+    /// The leaf that verified this response.
+    #[must_use]
+    pub const fn certificate(&self) -> &OwnedCert {
         &self.certificate
     }
 
-    pub(crate) const fn as_bytes(&self) -> &[u8] {
+    /// Card representation for a response encoder.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8] {
         match &self.value {
             Value::Rsa2048(value) => value,
             Value::Rsa3072(value) => value,

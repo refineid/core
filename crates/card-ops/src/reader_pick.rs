@@ -10,7 +10,8 @@ use refineid_cms::identity::SubjectIdentity;
 use refineid_cms::x509::{Certificate, OwnedCert};
 use refineid_pace::read_card_access;
 use refineid_pcsc::{
-    ReaderAccessCap, ReaderBackend, ReaderFilter, ReaderId, ReaderInfo, ReaderPickError,
+    CardInsertion, ReaderAccessCap, ReaderBackend, ReaderFilter, ReaderId, ReaderInfo,
+    ReaderPickError, SmartCardAdapter,
 };
 use refineid_pkcs15::{
     CertSlot as CoreCertSlot, Pkcs15Ops as _, PrintedSerial, derive_printed_serial,
@@ -128,12 +129,24 @@ pub fn pick_fineid_reader<B: ReaderBackend>(
 where
     B::Error: fmt::Display,
 {
+    pick_fineid_insertion(backend, filter).map(|(picked, _)| picked)
+}
+
+pub(crate) fn pick_fineid_insertion<B: ReaderBackend>(
+    backend: &B,
+    filter: Option<&ReaderFilter>,
+) -> Result<(FineidReaderPick, CardInsertion), ReaderPickError>
+where
+    B::Error: fmt::Display,
+{
     let readers = backend
         .enumerate()
         .map_err(|_backend_err| ReaderPickError::NoReaders)?;
     if readers.is_empty() {
         return Err(ReaderPickError::NoReaders);
     }
+    let mut adapter = SmartCardAdapter::default();
+    adapter.observe(&readers);
     let present: Vec<ReaderInfo> = readers.into_iter().filter(|r| r.card_present).collect();
     if present.is_empty() {
         return Err(ReaderPickError::NoCardPresent);
@@ -190,10 +203,17 @@ where
         }
     };
 
-    Ok(FineidReaderPick {
-        reader_id: winner.0.id.clone(),
-        identity: winner.1.clone(),
-    })
+    let insertion = adapter
+        .insertion(&winner.0.id)
+        .cloned()
+        .ok_or(ReaderPickError::NoCardPresent)?;
+    Ok((
+        FineidReaderPick {
+            reader_id: winner.0.id.clone(),
+            identity: winner.1.clone(),
+        },
+        insertion,
+    ))
 }
 
 /// Enumerates every card-present contact reader carrying a FINEID or Estonian
@@ -399,12 +419,24 @@ pub fn pick_contactless_reader<B: ReaderBackend>(
 where
     B::Error: fmt::Display,
 {
+    pick_contactless_insertion(backend, filter).map(|source| source.reader().clone())
+}
+
+pub(crate) fn pick_contactless_insertion<B: ReaderBackend>(
+    backend: &B,
+    filter: Option<&ReaderFilter>,
+) -> Result<CardInsertion, ReaderPickError>
+where
+    B::Error: fmt::Display,
+{
     let readers = backend
         .enumerate()
         .map_err(|_backend_err| ReaderPickError::NoReaders)?;
     if readers.is_empty() {
         return Err(ReaderPickError::NoReaders);
     }
+    let mut adapter = SmartCardAdapter::default();
+    adapter.observe(&readers);
     let present: Vec<ReaderInfo> = readers.into_iter().filter(|r| r.card_present).collect();
     if present.is_empty() {
         return Err(ReaderPickError::NoCardPresent);
@@ -438,7 +470,10 @@ where
     );
 
     match (filter, matched.as_slice()) {
-        (_, [single]) => Ok(single.id.clone()),
+        (_, [single]) => adapter
+            .insertion(&single.id)
+            .cloned()
+            .ok_or(ReaderPickError::NoCardPresent),
         (Some(f), []) => Err(ReaderPickError::NoMatchingReader {
             filter: f.as_str().to_owned(),
             available: candidates

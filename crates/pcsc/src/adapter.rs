@@ -14,13 +14,29 @@ use crate::{ReaderId, ReaderInfo};
 /// changed PC/SC event count ends that identity, even for the same card and
 /// reader name. References keep no card data, channel or authorization alive.
 #[derive(Clone)]
-pub struct CardInsertion(Arc<ReaderId>);
+pub struct CardInsertion(Arc<Arrival>);
+
+struct Arrival {
+    reader: ReaderId,
+    events: u32,
+}
 
 impl CardInsertion {
     /// The PC/SC slot in which this insertion was observed.
     #[must_use]
     pub fn reader(&self) -> &ReaderId {
-        &self.0
+        &self.0.reader
+    }
+
+    /// Reject a changed event counter on the selected slot while opening
+    /// a transaction. Equal counters alone cannot prove card identity.
+    ///
+    /// # Errors
+    /// Propagates an absent card or unreadable slot.
+    pub fn events_unchanged<B: crate::ReaderBackend>(&self, backend: &B) -> Result<bool, B::Error> {
+        backend
+            .card_events(self.reader())
+            .map(|events| events == self.0.events)
     }
 }
 
@@ -92,7 +108,12 @@ impl SmartCardAdapter {
                     .get_mut(&reader.id)
                     .filter(|slot| slot.events == reader.card_events)
                     .and_then(|slot| slot.insertion.take())
-                    .unwrap_or_else(|| CardInsertion(Arc::new(reader.id.clone())))
+                    .unwrap_or_else(|| {
+                        CardInsertion(Arc::new(Arrival {
+                            reader: reader.id.clone(),
+                            events: reader.card_events,
+                        }))
+                    })
             });
             next.insert(
                 reader.id.clone(),

@@ -14,7 +14,17 @@ fn prepare(
     key: KeyAlgorithm,
     time: i64,
 ) -> Result<DetachedCms, TransactionError> {
-    prepare_typed(decode_digest(hash, digest)?, certificates, key, time)
+    let chain = certificates
+        .iter()
+        .map(|der| {
+            refineid_cms::x509::OwnedCert::from_der(der)
+                .map_err(|_| TransactionError::bad_request("invalid test certificate"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (leaf, issuers) = chain
+        .split_first()
+        .ok_or_else(|| TransactionError::bad_request("missing test certificate"))?;
+    prepare_typed(decode_digest(hash, digest)?, leaf, issuers, key, time)
 }
 
 #[test]
@@ -33,7 +43,16 @@ fn supplied_digest_keeps_its_algorithm_and_rejects_wrong_width() {
 fn refuse_a_malformed_issuer_before_requesting_a_signature() {
     let minted = mint_certificate();
     let digest = HashAlg::Sha256.digest(b"document");
-    assert!(prepare_typed(digest, &[minted.der, vec![0]], KeyAlgorithm::Rsa, SIGNED_AT).is_err());
+    assert!(
+        prepare(
+            digest.as_bytes(),
+            &[minted.der, vec![0]],
+            HashAlg::Sha256,
+            KeyAlgorithm::Rsa,
+            SIGNED_AT
+        )
+        .is_err()
+    );
 }
 
 /// Unix seconds of 2023-11-14T22:13:20Z.
@@ -57,7 +76,7 @@ fn happy_path_builds_signed_data() {
         SIGNED_AT,
     )
     .expect("prepares");
-    assert!(!prepared.signed_attributes().is_empty());
+    assert!(!prepared.signed_attributes().expect("attributes").is_empty());
     let signed = prepared.signed_data(b"card-signature").expect("assembles");
     // The finished value parses as CMS SignedData.
     refineid_cms::signed_data::SignedData::parse(&signed).expect("parses as SignedData");
@@ -84,7 +103,9 @@ fn ecdsa_signs_der_rsa_signs_raw() {
         SIGNED_AT,
     )
     .expect("prepares");
-    let signature: p256::ecdsa::Signature = minted.key.sign(prepared.signed_attributes());
+    let signature: p256::ecdsa::Signature = minted
+        .key
+        .sign(&prepared.signed_attributes().expect("attributes"));
     let signed = prepared
         .signed_data(signature.to_bytes().as_slice())
         .expect("assembles");
@@ -103,7 +124,9 @@ fn ecdsa_signs_der_rsa_signs_raw() {
         SIGNED_AT,
     )
     .expect("prepares high-bit serial leaf");
-    let high_sig: p256::ecdsa::Signature = high_serial.key.sign(high_prepared.signed_attributes());
+    let high_sig: p256::ecdsa::Signature = high_serial
+        .key
+        .sign(&high_prepared.signed_attributes().expect("attributes"));
     let high_signed = high_prepared
         .signed_data(high_sig.to_bytes().as_slice())
         .expect("assembles high-bit serial SignedData");

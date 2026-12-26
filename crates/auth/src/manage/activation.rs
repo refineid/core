@@ -73,57 +73,49 @@ pub(super) fn read_activation<T: CardTransport>(
     })
 }
 
-/// Activate a card awaiting activation under the scheme `code` was
-/// validated for.
-pub(super) fn activate_card<T: CardTransport>(
-    transport: &mut T,
+/// Check every supplied entry before the first write.
+fn check_entries(
     lengths: &CardPinLengths,
-    code: ActivationCode,
-    new_pin1: Option<Pin1>,
-    new_pin2: Option<Pin2>,
-) -> Result<ActivationReport, AuthError<T::Error>> {
-    let ref_scheme = lengths.numbering();
-    if ref_scheme == PinReferenceScheme::Estonian {
-        return Err(AuthError::UnsupportedSlot {
-            scheme: ref_scheme,
-            slot: if new_pin2.is_some() {
-                PinSlot::Pin2
-            } else {
-                PinSlot::Pin1
-            },
-        });
-    }
-    let scheme = code.scheme();
-    let code_length = code.digits().len();
-    let presented_as = |slot: PinSlot| match scheme {
+    code: &ActivationCode,
+    new_pin1: Option<&Pin1>,
+    new_pin2: Option<&Pin2>,
+) -> Result<(), crate::PinLengthRefusal> {
+    let code_length = code.scheme().activation_entry_digit_count();
+    let presented_as = |slot: PinSlot| match code.scheme() {
         ActivationScheme::PresetActivationPin => Some(slot),
         ActivationScheme::ActivationCodeIsPuk => None,
     };
-    if let Some(pin) = &new_pin1 {
-        lengths
-            .check_activation_entry(presented_as(PinSlot::Pin1), code_length)
-            .map_err(AuthError::PinLength)?;
-        lengths.check_pin1(pin).map_err(AuthError::PinLength)?;
+    if let Some(pin) = new_pin1 {
+        lengths.check_activation_entry(presented_as(PinSlot::Pin1), code_length)?;
+        lengths.check_pin1(pin)?;
     }
-    if let Some(pin) = &new_pin2 {
-        lengths
-            .check_activation_entry(presented_as(PinSlot::Pin2), code_length)
-            .map_err(AuthError::PinLength)?;
-        lengths.check_pin2(pin).map_err(AuthError::PinLength)?;
+    if let Some(pin) = new_pin2 {
+        lengths.check_activation_entry(presented_as(PinSlot::Pin2), code_length)?;
+        lengths.check_pin2(pin)?;
     }
+    Ok(())
+}
+
+fn check_targets<T: CardTransport>(
+    transport: &mut T,
+    scheme: ActivationScheme,
+    ref_scheme: PinReferenceScheme,
+    first: bool,
+    second: bool,
+) -> Result<(), AuthError<T::Error>> {
     let reading = read_activation(transport, scheme, ref_scheme)?;
     let needs = reading.needs;
-    if new_pin1.is_some() && !needs.pin1 {
+    if first && !needs.pin1 {
         return Err(AuthError::PinNotAwaitingActivation(PinSlot::Pin1));
     }
-    if new_pin2.is_some() && !needs.pin2 {
+    if second && !needs.pin2 {
         return Err(AuthError::PinNotAwaitingActivation(PinSlot::Pin2));
     }
     match scheme {
         ActivationScheme::PresetActivationPin => {
             let changes = [
-                (PinSlot::Pin1, needs.pin1 && new_pin1.is_some()),
-                (PinSlot::Pin2, needs.pin2 && new_pin2.is_some()),
+                (PinSlot::Pin1, needs.pin1 && first),
+                (PinSlot::Pin2, needs.pin2 && second),
             ];
             // The activation reading already holds each PIN's
             // counter-safe status, so the one rule is applied to it
@@ -138,15 +130,46 @@ pub(super) fn activate_card<T: CardTransport>(
         }
         ActivationScheme::ActivationCodeIsPuk => {}
     }
+    Ok(())
+}
+
+pub(super) fn activate_card<T: CardTransport, E: From<AuthError<T::Error>>>(
+    transport: &mut T,
+    lengths: &CardPinLengths,
+    code: ActivationCode,
+    new_pin1: Option<Pin1>,
+    new_pin2: Option<Pin2>,
+    confirm_second: Option<impl FnOnce(&mut T) -> Result<(), E>>,
+) -> Result<ActivationReport, E> {
+    let ref_scheme = lengths.numbering();
+    if ref_scheme == PinReferenceScheme::Estonian {
+        return Err(AuthError::UnsupportedSlot {
+            scheme: ref_scheme,
+            slot: if new_pin2.is_some() {
+                PinSlot::Pin2
+            } else {
+                PinSlot::Pin1
+            },
+        }
+        .into());
+    }
+    let scheme = code.scheme();
+    check_entries(lengths, &code, new_pin1.as_ref(), new_pin2.as_ref())
+        .map_err(AuthError::PinLength)?;
+    check_targets(
+        transport,
+        scheme,
+        ref_scheme,
+        new_pin1.is_some(),
+        new_pin2.is_some(),
+    )?;
     let mut report = ActivationReport {
         scheme,
         pin1: None,
         pin2: None,
     };
 
-    if needs.pin1
-        && let Some(fresh_pin1) = new_pin1
-    {
+    if let Some(fresh_pin1) = new_pin1 {
         let outcome = match scheme {
             ActivationScheme::PresetActivationPin => change(
                 transport,
@@ -170,9 +193,13 @@ pub(super) fn activate_card<T: CardTransport>(
         }
     }
 
-    if needs.pin2
-        && let Some(fresh_pin2) = new_pin2
-    {
+    if let Some(fresh_pin2) = new_pin2 {
+        if report.pin1.is_some()
+            && let Some(confirm) = confirm_second
+        {
+            confirm(transport)?;
+            check_targets(transport, scheme, ref_scheme, false, true)?;
+        }
         let outcome = match scheme {
             ActivationScheme::PresetActivationPin => change(
                 transport,

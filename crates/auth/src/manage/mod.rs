@@ -427,7 +427,35 @@ pub trait PinManageOps: PinOps {
     where
         Self: Sized,
     {
-        activation::activate_card(self, lengths, code, new_pin1, new_pin2)
+        activation::activate_card(
+            self,
+            lengths,
+            code,
+            new_pin1,
+            new_pin2,
+            None::<fn(&mut Self) -> Result<(), AuthError<Self::Error>>>,
+        )
+    }
+
+    /// Keep a single activation entry inside this transaction. Check both
+    /// new PINs before any write and confirm the selected card before each
+    /// slot. Each slot reads fresh activation evidence and retry counters.
+    ///
+    /// # Errors
+    /// Refuse a stale selection or invalid entry. Stop on the first failure.
+    fn activate_bound<E: From<AuthError<Self::Error>>>(
+        &mut self,
+        lengths: &CardPinLengths,
+        code: crate::ActivationCode,
+        new_pin1: Option<Pin1>,
+        new_pin2: Option<Pin2>,
+        mut confirm: impl FnMut(&mut Self) -> Result<(), E>,
+    ) -> Result<crate::ActivationReport, E>
+    where
+        Self: Sized,
+    {
+        confirm(self)?;
+        activation::activate_card(self, lengths, code, new_pin1, new_pin2, Some(confirm))
     }
 
     /// Probe overall credential status and health summary for UI display.

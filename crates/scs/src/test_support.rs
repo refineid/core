@@ -9,91 +9,103 @@ use std::sync::Mutex;
 use crate::backend::{BackendFailure, SignRequest, SigningBackend};
 use crate::purpose::{KeyAlgorithm, SignPurpose};
 
-/// A canned SCS signing backend: fixed chain and signature, optional
-/// scripted refusal, and a record of what was asked.
+use refineid_cms::{
+    signed_data::HashAlgorithm,
+    testkit::{self, CertificateSpec, TestCurve, TestKey},
+    x509::OwnedCert,
+};
+use refineid_digest::HashAlg;
+
+#[derive(Clone)]
+pub(crate) struct Recorded {
+    pub(crate) purpose: SignPurpose,
+    pub(crate) hash: HashAlg,
+    pub(crate) data: Vec<u8>,
+    pub(crate) operation: crate::SignOperation,
+    pub(crate) consent_digest: Option<Vec<u8>>,
+    pub(crate) signature: Vec<u8>,
+}
+
 pub(crate) struct ScriptedBackend {
-    chain: Vec<Vec<u8>>,
-    algorithm: KeyAlgorithm,
-    signature: Vec<u8>,
+    chain: Vec<OwnedCert>,
+    key: TestKey,
     refusal: Option<BackendFailure>,
-    signed: Mutex<Vec<SignRequest>>,
+    signed: Mutex<Vec<Recorded>>,
 }
 
 impl ScriptedBackend {
-    /// A backend answering `signature` for every sign.
-    pub(crate) fn answering(
-        chain: Vec<Vec<u8>>,
-        algorithm: KeyAlgorithm,
-        signature: Vec<u8>,
-    ) -> Self {
+    pub(crate) fn serving(algorithm: KeyAlgorithm) -> Self {
+        const FIRST_DAY: u8 = 1;
+        const LAST_DAY: u8 = 20;
+        let key = match algorithm {
+            KeyAlgorithm::Rsa => TestKey::rsa_2048(),
+            KeyAlgorithm::Ecdsa => TestKey::derive(TestCurve::P384, b"scs platform reader"),
+        };
+        let spec = CertificateSpec {
+            serial: 1,
+            subject: "scs-test",
+            issuer: "scs-test",
+            not_before: testkit::day(FIRST_DAY),
+            not_after: testkit::day(LAST_DAY),
+            extensions: Vec::new(),
+        };
+        let cert = OwnedCert::from_der(&testkit::certificate(&spec, &key, &key)).expect("fixture");
         Self {
-            chain,
-            algorithm,
-            signature,
+            chain: vec![cert],
+            key,
             refusal: None,
             signed: Mutex::new(Vec::new()),
         }
     }
 
-    /// A backend refusing every sign with `refusal`.
+    pub(crate) fn empty() -> Self {
+        let mut backend = Self::serving(KeyAlgorithm::Rsa);
+        backend.chain.clear();
+        backend
+    }
+
     pub(crate) fn refusing(refusal: BackendFailure) -> Self {
         Self {
-            chain: Vec::new(),
-            algorithm: KeyAlgorithm::Rsa,
-            signature: Vec::new(),
             refusal: Some(refusal),
-            signed: Mutex::new(Vec::new()),
+            ..Self::serving(KeyAlgorithm::Rsa)
         }
     }
 
-    /// A backend serving `chain` but refusing every sign.
-    pub(crate) fn refusing_sign(chain: Vec<Vec<u8>>, refusal: BackendFailure) -> Self {
-        Self {
-            chain,
-            algorithm: KeyAlgorithm::Rsa,
-            signature: Vec::new(),
-            refusal: Some(refusal),
-            signed: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// What the backend was asked to sign, in order.
-    pub(crate) fn signed(&self) -> Vec<SignRequest> {
-        self.signed
-            .lock()
-            .map(|held| held.clone())
-            .unwrap_or_default()
+    pub(crate) fn signed(&self) -> Vec<Recorded> {
+        self.signed.lock().expect("record").clone()
     }
 }
 
 impl SigningBackend for ScriptedBackend {
-    fn certificate_chain(&self, _purpose: SignPurpose) -> Vec<Vec<u8>> {
+    fn certificate_chain(&self, _purpose: SignPurpose) -> Vec<OwnedCert> {
         self.chain.clone()
     }
 
-    fn key_algorithm(&self, _purpose: SignPurpose) -> KeyAlgorithm {
-        self.algorithm
-    }
-
-    fn sign(&self, request: SignRequest) -> Result<Vec<u8>, BackendFailure> {
+    fn sign(&self, request: SignRequest<'_>) -> Result<Vec<u8>, BackendFailure> {
         if let Some(refusal) = &self.refusal {
             return Err(refusal.clone());
         }
-        if let Some(expected) = request.expected_leaf_cert_sha256 {
-            let actual = self
-                .chain
-                .first()
-                .map(|leaf| refineid_digest::HashAlg::Sha256.digest(leaf));
-            if actual.as_ref().map(|d| d.as_bytes()) != Some(expected.as_slice()) {
-                return Err(BackendFailure::SigningUnavailable(
-                    "signing certificate mismatch".to_owned(),
-                ));
+        assert_eq!(self.chain.first(), Some(request.expected_leaf()));
+        let hash = match request.hash() {
+            HashAlg::Sha256 => HashAlgorithm::Sha256,
+            HashAlg::Sha384 => HashAlgorithm::Sha384,
+            HashAlg::Sha512 => HashAlgorithm::Sha512,
+            HashAlg::Sha1 => {
+                return Err(BackendFailure::SigningUnavailable("unexpected hash".into()));
             }
-        }
-        if let Ok(mut held) = self.signed.lock() {
-            held.push(request);
-        }
-        Ok(self.signature.clone())
+        };
+        let signature = self.key.sign_raw_with(hash, request.message().as_bytes());
+        let consent_digest = (request.operation() == crate::SignOperation::CmsPades)
+            .then(|| request.effective_digest().as_bytes().to_vec());
+        self.signed.lock().expect("record").push(Recorded {
+            purpose: request.purpose(),
+            hash: request.hash(),
+            data: request.message().as_bytes().to_vec(),
+            operation: request.operation(),
+            consent_digest,
+            signature: signature.clone(),
+        });
+        Ok(signature)
     }
 }
 

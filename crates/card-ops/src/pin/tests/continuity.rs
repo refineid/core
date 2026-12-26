@@ -1,0 +1,114 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+use super::helpers::{POST_CUTOVER_MONTH, POST_CUTOVER_YEAR, entry, pin1, puk};
+use super::{
+    ActivateOptions, ActivationMode, CardPinError, CardState, ChangePinCredentials,
+    OwnedMockBackend, PinManageSlot, UnblockPinTarget, activate, change_pin,
+    establish_card_session, probe_change_gate, probe_unblock_gate, unblock_pin,
+};
+
+/// Initial citizen PIN 1 fixture.
+const INITIAL_PIN1_DIGITS: &[u8] = b"1234";
+/// Replacement citizen PIN 1 fixture.
+const UPDATED_PIN1_DIGITS: &[u8] = b"5678";
+/// Eight-digit PUK fixture for pre-cutover activation and unblock flows.
+const PUK_CODE_DIGITS: &[u8] = b"12345678";
+/// Seven-digit preset activation PIN fixture for post-cutover citizen cards.
+const PRESET_ACTIVATION_CODE_DIGITS: &[u8] = b"1234567";
+/// Alternate chip serial injected to simulate a mid-session card swap.
+const SWAPPED_CARD_SERIAL: &[u8] = b"9999999999";
+/// Replacement FINEID PIN 2 fixture.
+const UPDATED_PIN2_DIGITS: &[u8] = b"654321";
+
+#[test]
+fn same_card_inserted_again_cannot_receive_a_pending_command() {
+    let backend = OwnedMockBackend::new(CardState::citizen(POST_CUTOVER_YEAR, POST_CUTOVER_MONTH));
+    let session = establish_card_session(&backend, None).expect("bound");
+    let gate = session.clone().into_pin_management_context();
+    let activation = session.into_activation_context();
+    const REMOVAL_AND_INSERTION: u32 = 2;
+    backend
+        .events
+        .set(backend.events.get() + REMOVAL_AND_INSERTION);
+    assert!(matches!(
+        probe_change_gate(&backend, &gate, PinManageSlot::Pin1),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    assert!(matches!(
+        probe_unblock_gate(&backend, &gate),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    let change = ChangePinCredentials::Pin1 {
+        current: pin1(INITIAL_PIN1_DIGITS),
+        new: pin1(UPDATED_PIN1_DIGITS),
+    };
+    assert!(matches!(
+        change_pin(&backend, gate.clone(), change),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    assert!(matches!(
+        unblock_pin(
+            &backend,
+            gate,
+            puk(PUK_CODE_DIGITS),
+            UnblockPinTarget::Pin1(pin1(UPDATED_PIN1_DIGITS))
+        ),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    let options = ActivateOptions {
+        activation_code: entry(PRESET_ACTIVATION_CODE_DIGITS).expect("fixture"),
+        new_pin1: Some(pin1(UPDATED_PIN1_DIGITS)),
+        new_pin2: None,
+        allow_reactivate: false,
+        mode: ActivationMode::SelectedSlots,
+    };
+    assert!(matches!(
+        activate(&backend, activation, options),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    assert!(backend.state.borrow().credential_ins_sent.is_empty());
+}
+
+#[test]
+fn second_activation_requires_the_same_card_and_a_successful_first_command() {
+    use super::helpers::pin2;
+    use super::{CHANGE_REFERENCE_DATA_INS, StatusWord, classify_card_for_activation};
+    for swap in [true, false] {
+        let mut state = CardState::citizen(POST_CUTOVER_YEAR, POST_CUTOVER_MONTH);
+        state.pin1_changed = Some(false);
+        state.pin2_changed = Some(false);
+        if swap {
+            state.swap_after_command = Some(SWAPPED_CARD_SERIAL.to_vec());
+        } else {
+            state.modify_reply = StatusWord::SecurityNotSatisfied;
+        }
+        let backend = OwnedMockBackend::new(state);
+        let ctx = classify_card_for_activation(&backend, None).expect("bound");
+        let answer = activate(
+            &backend,
+            ctx,
+            ActivateOptions {
+                activation_code: entry(PRESET_ACTIVATION_CODE_DIGITS).expect("fixture"),
+                new_pin1: Some(pin1(UPDATED_PIN1_DIGITS)),
+                new_pin2: Some(pin2(UPDATED_PIN2_DIGITS)),
+                allow_reactivate: false,
+                mode: ActivationMode::AllAwaiting,
+            },
+        );
+        if swap {
+            assert!(matches!(
+                answer,
+                Err(CardPinError::CardSessionRevoked { .. })
+            ));
+        } else {
+            let report = answer.expect("card refusal");
+            assert!(report.pin1_outcome.is_some());
+            assert!(report.pin2_outcome.is_none());
+        }
+        assert_eq!(
+            backend.state.borrow().credential_ins_sent,
+            [CHANGE_REFERENCE_DATA_INS]
+        );
+    }
+}

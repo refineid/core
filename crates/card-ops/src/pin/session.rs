@@ -17,7 +17,7 @@ use refineid_pkcs15::{
 };
 
 use crate::backend::{CardOpsBackend, CardSessionTransport as _};
-use crate::reader_pick::{CredentialIdentity, FineidReaderPick, pick_fineid_reader};
+use crate::reader_pick::{CredentialIdentity, FineidReaderPick, pick_fineid_insertion};
 
 use super::error::{CardPinError, auth_to_card_pin};
 use super::types::activation_scheme_for_card;
@@ -44,6 +44,14 @@ pub enum QualifiedApplication {
 /// [`ActivationCardContext`] (for `activate`).
 #[derive(Debug, Clone)]
 pub struct BoundCardSession {
+    insertion: refineid_pcsc::CardInsertion,
+    details: CardDetails,
+}
+
+/// Read-only display and policy information for a selected insertion.
+/// A detached copy grants no authority to operate on a card.
+#[derive(Debug, Clone)]
+pub struct CardDetails {
     /// PC/SC reader id captured at session open; subsequent operations bind
     /// to this exact reader.
     pub reader_id: ReaderId,
@@ -70,7 +78,20 @@ pub struct BoundCardSession {
     pub lengths: Option<CardPinLengths>,
 }
 
+impl core::ops::Deref for BoundCardSession {
+    type Target = CardDetails;
+    fn deref(&self) -> &CardDetails {
+        &self.details
+    }
+}
+
 impl BoundCardSession {
+    /// The physical insertion bound at reader selection.
+    #[must_use]
+    pub const fn insertion(&self) -> &refineid_pcsc::CardInsertion {
+        &self.insertion
+    }
+
     /// Promotes a bound session into [`PinManagementCardContext`].
     #[must_use]
     pub const fn into_pin_management_context(self) -> PinManagementCardContext {
@@ -79,18 +100,8 @@ impl BoundCardSession {
 
     /// Promotes a bound session into [`ActivationCardContext`].
     #[must_use]
-    pub fn into_activation_context(self) -> ActivationCardContext {
-        ActivationCardContext {
-            reader_id: self.reader_id,
-            identity: self.identity,
-            numbering: self.numbering,
-            validity_start: self.validity_start,
-            scheme: self.scheme,
-            bound_serial: self.bound_serial,
-            model: self.model,
-            qualified_application: self.qualified_application,
-            lengths: self.lengths,
-        }
+    pub const fn into_activation_context(self) -> ActivationCardContext {
+        ActivationCardContext { session: self }
     }
 }
 
@@ -102,52 +113,56 @@ pub struct PinManagementCardContext {
 }
 
 impl PinManagementCardContext {
+    pub(super) const fn insertion(&self) -> &refineid_pcsc::CardInsertion {
+        self.session.insertion()
+    }
+
     /// Borrows the reader id this context is bound to.
     #[must_use]
     pub const fn reader_id(&self) -> &ReaderId {
-        &self.session.reader_id
+        &self.session.details.reader_id
     }
 
     /// Borrows the person identity captured at session open.
     #[must_use]
     pub const fn identity(&self) -> &CredentialIdentity {
-        &self.session.identity
+        &self.session.details.identity
     }
 
     /// Borrows the PKCS#15 chip serial bound at session open.
     #[must_use]
     pub const fn bound_serial(&self) -> &ChipSerial {
-        &self.session.bound_serial
+        &self.session.details.bound_serial
     }
 
     /// ATR-classified FINEID card model captured at session open, if any.
     #[must_use]
     pub const fn model(&self) -> Option<FineidCardModel> {
-        self.session.model
+        self.session.details.model
     }
 
     /// Credential-reference numbering captured at session open.
     #[must_use]
     pub const fn numbering(&self) -> PinReferenceScheme {
-        self.session.numbering
+        self.session.details.numbering
     }
 
     /// FINEID activation scheme captured at session open, if any.
     #[must_use]
     pub const fn scheme(&self) -> Option<ActivationScheme> {
-        self.session.scheme
+        self.session.details.scheme
     }
 
     /// Discovered Estonian qualified-signature application location.
     #[must_use]
     pub const fn qualified_application(&self) -> &QualifiedApplication {
-        &self.session.qualified_application
+        &self.session.details.qualified_application
     }
 
     /// Card-advertised PIN/PUK length constraints captured at session open.
     #[must_use]
     pub const fn lengths(&self) -> Option<&CardPinLengths> {
-        self.session.lengths.as_ref()
+        self.session.details.lengths.as_ref()
     }
 }
 
@@ -155,28 +170,25 @@ impl PinManagementCardContext {
 /// [`super::probe_activation_gate`].
 #[derive(Debug, Clone)]
 pub struct ActivationCardContext {
-    /// PC/SC reader id captured at session open.
-    pub reader_id: ReaderId,
-    /// Person identity extracted from the auth cert's subject DN.
-    pub identity: CredentialIdentity,
-    /// Credential-reference numbering the card answered to.
-    pub numbering: PinReferenceScheme,
-    /// Authentication certificate validity start, when read.
-    pub validity_start: Option<DateTime>,
-    /// FINEID activation scheme; `None` for cards without FINEID factory
-    /// activation (Estonian eID).
-    pub scheme: Option<ActivationScheme>,
-    /// PKCS#15 chip serial bound at session open.
-    pub bound_serial: ChipSerial,
-    /// ATR-classified FINEID card model, when recognized.
-    pub model: Option<FineidCardModel>,
-    /// Discovered Estonian qualified-signature application location.
-    pub qualified_application: QualifiedApplication,
-    /// Card-advertised PIN/PUK length constraints captured at session open.
-    pub lengths: Option<CardPinLengths>,
+    session: BoundCardSession,
+}
+
+impl core::ops::Deref for ActivationCardContext {
+    type Target = CardDetails;
+    fn deref(&self) -> &CardDetails {
+        &self.session.details
+    }
 }
 
 impl ActivationCardContext {
+    pub(crate) fn into_details(self) -> CardDetails {
+        self.session.details
+    }
+
+    pub(super) const fn insertion(&self) -> &refineid_pcsc::CardInsertion {
+        self.session.insertion()
+    }
+
     /// Exact activation-code digit count for the card's FINEID scheme, if any.
     #[must_use]
     pub fn expected_activation_pin_length(&self) -> Option<usize> {
@@ -187,7 +199,10 @@ impl ActivationCardContext {
     /// Whether the card answers the organization reference numbering.
     #[must_use]
     pub const fn is_organization_card(&self) -> bool {
-        matches!(self.numbering, PinReferenceScheme::Organizational)
+        matches!(
+            self.session.details.numbering,
+            PinReferenceScheme::Organizational
+        )
     }
 }
 
@@ -201,10 +216,13 @@ pub fn establish_card_session<B: CardOpsBackend>(
     backend: &B,
     reader_filter: Option<&ReaderFilter>,
 ) -> Result<BoundCardSession, CardPinError> {
-    let FineidReaderPick {
-        reader_id,
-        identity,
-    } = pick_fineid_reader(backend, reader_filter)?;
+    let (
+        FineidReaderPick {
+            reader_id,
+            identity,
+        },
+        insertion,
+    ) = pick_fineid_insertion(backend, reader_filter)?;
     let mut transport = backend
         .open_exclusive(&reader_id, ReaderAccessCap::Read)
         .map_err(B::map_error)?;
@@ -270,16 +288,20 @@ pub fn establish_card_session<B: CardOpsBackend>(
     let qualified_application = discover_qualified_application(&mut transport, numbering)?;
     let lengths = transport.read_card_pin_lengths_with_scheme(numbering).ok();
 
+    super::reader::confirm(backend, &insertion)?;
     Ok(BoundCardSession {
-        reader_id,
-        identity,
-        bound_serial,
-        model,
-        numbering,
-        validity_start,
-        scheme,
-        qualified_application,
-        lengths,
+        insertion,
+        details: CardDetails {
+            reader_id,
+            identity,
+            bound_serial,
+            model,
+            numbering,
+            validity_start,
+            scheme,
+            qualified_application,
+            lengths,
+        },
     })
 }
 
@@ -333,15 +355,7 @@ pub fn re_verify_session<T: CardTransport>(
                 reason: "card no longer publishes EF.TokenInfo serial".to_owned(),
             })?;
     let current_full = render_chip_serial(now_serial);
-    if &current_full != bound_serial {
-        return Err(CardPinError::CardSessionRevoked {
-            reason: format!(
-                "card serial changed mid-flow: bound to {bound_serial:?}, \
-                 reader now reports {current_full:?}"
-            ),
-        });
-    }
-    Ok(())
+    ensure_serial(bound_serial, &current_full)
 }
 
 /// Discovers which application holds Signature PIN 2 on an Estonian eID card,

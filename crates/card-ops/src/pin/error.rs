@@ -189,3 +189,9 @@ pub(crate) fn auth_to_card_pin(e: AuthError<impl fmt::Display>) -> CardPinError 
         }
     }
 }
+
+impl<E: fmt::Display> From<AuthError<E>> for CardPinError {
+    fn from(error: AuthError<E>) -> Self {
+        auth_to_card_pin(error)
+    }
+}

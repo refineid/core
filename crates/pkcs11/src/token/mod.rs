@@ -89,7 +89,7 @@ pub(super) use card_login::card_login_with_profile;
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
-pub(super) use card_pin_change::card_change_pin1_with_profile;
+pub(super) use card_pin_change::{ChangeReader, PinChange};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"

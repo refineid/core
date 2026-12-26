@@ -5,68 +5,83 @@
 
 use refineid_apdu::CardTransport;
 use refineid_auth::{AuthError, CredentialRole, PinManageOps as _, PinOps as _};
-use refineid_pcsc::{PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId};
+use refineid_pcsc::{CardInsertion, PcscBackend, ReaderAccessCap, ReaderBackend as _};
 use refineid_pkcs15::Pkcs15Ops as _;
 
 use crate::ck::{
     CKR_DEVICE_ERROR, CKR_PIN_EXPIRED, CKR_PIN_INCORRECT, CKR_PIN_LEN_RANGE, CKR_PIN_LOCKED, CkRv,
 };
-use crate::pin::PinBytes;
+use refineid_auth::Pin1;
+use refineid_card_ops::document::DocumentReader;
 
 use super::card_session::{
     CardSessionProfile, card_lane, confirm_live_directory_pin1, retry_floor_rv,
 };
 
-/// Change PIN1 on the card at `reader` under `profile`.
-///
-/// Only compiled into the `pin-change` build; the default
-/// (login-only) beta stubs `C_SetPIN`, so this has no caller there.
-///
-/// # Errors
-/// [`CKR_PIN_INCORRECT`] when the current PIN is wrong,
-/// [`CKR_PIN_LOCKED`] when the slot is blocked or the retry floor
-/// refuses the change at one try left,
-/// [`CKR_PIN_LEN_RANGE`] when the new PIN's length is outside the
-/// card's accepted bounds,
-/// [`CKR_DEVICE_ERROR`] on any card / transport failure, an unreadable
-/// counter, or a directory EF.AOD confirmation failure.
-pub(crate) fn card_change_pin1_with_profile(
-    reader: &ReaderId,
-    current_pin1: PinBytes,
-    new_pin1: PinBytes,
-    profile: &CardSessionProfile,
-) -> Result<(), CkRv> {
-    let lane = card_lane(reader)?;
-    let _lane_guard = lane.lock().map_err(|_poisoned| CKR_DEVICE_ERROR)?;
-    let backend = PcscBackend;
-    // SELECT -> probe -> length read -> CHANGE REFERENCE DATA is one
-    // held transaction, ended with a card reset; both PINs arrived
-    // with the call.
-    let card = backend
-        .open_session(reader, ReaderAccessCap::PinSequence)
-        .map_err(|_open_err| CKR_DEVICE_ERROR)?;
-    card.pin_sequence(|mut card| {
-        run_card_change_pin1_with_profile(&mut card, current_pin1, new_pin1, profile)
-    })
-    .map_err(|_transaction_err| CKR_DEVICE_ERROR)?
+pub(crate) struct ChangeReader {
+    pub(crate) insertion: CardInsertion,
+    pub(crate) profile: CardSessionProfile,
+    pub(crate) chip: Option<refineid_pkcs15::ChipSerial>,
+    pub(crate) leaf: refineid_cms::x509::OwnedCert,
+}
+
+pub(crate) struct PinChange {
+    pub(crate) current: Pin1,
+    pub(crate) new: Pin1,
+}
+
+impl DocumentReader for ChangeReader {
+    type Request = PinChange;
+    type Output = ();
+    type Error = CkRv;
+
+    fn execute(&mut self, change: PinChange) -> Result<(), CkRv> {
+        let reader = self.insertion.reader();
+        let lane = card_lane(reader)?;
+        let _lane_guard = lane.lock().map_err(|_poisoned| CKR_DEVICE_ERROR)?;
+        let backend = PcscBackend;
+        // SELECT -> probe -> length read -> CHANGE REFERENCE DATA is one
+        // held transaction, ended with a card reset; both PINs arrived
+        // with the call.
+        let card = backend
+            .open_session(reader, ReaderAccessCap::PinSequence)
+            .map_err(|_open_err| CKR_DEVICE_ERROR)?;
+        card.pin_sequence(|mut card| {
+            // The card lane may have blocked behind a different operation.
+            // Confirm the token's original insertion inside the transaction.
+            if !self
+                .insertion
+                .events_unchanged(&backend)
+                .map_err(|_| CKR_DEVICE_ERROR)?
+            {
+                return Err(crate::ck::CKR_DEVICE_REMOVED);
+            }
+            // A reconnected reader can reuse its event count. Check chip
+            // identity, or rediscover the selected leaf on serial-less cards.
+            if let Some(chip) = &self.chip {
+                super::card_build::check_chip(&mut card, chip)?;
+            } else {
+                let live = super::card_build::build_token_objects_from_card(
+                    &mut card,
+                    Vec::new,
+                    &mut None,
+                )?;
+                if live.auth_cert() != &self.leaf {
+                    return Err(crate::ck::CKR_DEVICE_REMOVED);
+                }
+            }
+            run_card_change_pin1_with_profile(&mut card, change.current, change.new, &self.profile)
+        })
+        .map_err(|_transaction_err| CKR_DEVICE_ERROR)?
+    }
 }
 
 pub(super) fn run_card_change_pin1_with_profile<T: CardTransport>(
     card: &mut T,
-    current_pin1: PinBytes,
-    new_pin1: PinBytes,
+    curr_pin: Pin1,
+    new_pin: Pin1,
     profile: &CardSessionProfile,
 ) -> Result<(), CkRv> {
-    let curr_secret =
-        refineid_auth::UnvalidatedSecret::from_owned_bytes(current_pin1.as_bytes().to_vec());
-    let Ok(curr_pin) = refineid_auth::Pin1::reconstruct(curr_secret) else {
-        return Err(CKR_PIN_INCORRECT);
-    };
-    let new_secret =
-        refineid_auth::UnvalidatedSecret::from_owned_bytes(new_pin1.as_bytes().to_vec());
-    let Ok(new_pin) = refineid_auth::Pin1::reconstruct(new_secret) else {
-        return Err(CKR_PIN_LEN_RANGE);
-    };
     let outcome = match profile {
         CardSessionProfile::Fineid => {
             card.select_pkcs15_application()

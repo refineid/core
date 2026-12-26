@@ -6,13 +6,14 @@
 
 use core::fmt;
 
+use super::reader::{Gate, Maintenance, perform};
 use refineid_apdu::{CardTransport, StatusWord};
 use refineid_auth::{
     FlooredCredential, ManageOutcome, Pin1, Pin2, PinManageOps as _, PinOps as _, PinStatus, Puk,
     check_retry_floor_with_scheme,
 };
-use refineid_pcsc::ReaderAccessCap;
 use refineid_pkcs15::Pkcs15Ops as _;
+use refineid_remote::DocumentReader;
 
 use crate::backend::CardOpsBackend;
 
@@ -220,13 +221,13 @@ pub fn probe_change_gate<B: CardOpsBackend>(
     ctx: &PinManagementCardContext,
     slot: PinManageSlot,
 ) -> Result<PinStatus, CardPinError> {
-    let mut transport = backend
-        .open_exclusive(ctx.reader_id(), ReaderAccessCap::Read)
-        .map_err(B::map_error)?;
-    transport
-        .select_pkcs15_application()
-        .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
-    re_verify_session(&mut transport, ctx.bound_serial())?;
+    let mut transport = Gate {
+        backend,
+        source: ctx.insertion(),
+        serial: ctx.bound_serial(),
+    }
+    .bind(())
+    .run()?;
     select_pin2_application_if_needed(&mut transport, ctx, slot.as_pin_slot())?;
     let status = require_activated(&mut transport, ctx, slot)?;
     check_retry_floor_with_scheme(slot.as_pin_slot().into(), status, ctx.numbering())
@@ -245,13 +246,13 @@ pub fn probe_unblock_gate<B: CardOpsBackend>(
     backend: &B,
     ctx: &PinManagementCardContext,
 ) -> Result<PinStatus, CardPinError> {
-    let mut transport = backend
-        .open_exclusive(ctx.reader_id(), ReaderAccessCap::Read)
-        .map_err(B::map_error)?;
-    transport
-        .select_pkcs15_application()
-        .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
-    re_verify_session(&mut transport, ctx.bound_serial())?;
+    let mut transport = Gate {
+        backend,
+        source: ctx.insertion(),
+        serial: ctx.bound_serial(),
+    }
+    .bind(())
+    .run()?;
     refineid_auth::activation::require_recovery(&mut transport, ctx.numbering())
         .map_err(auth_to_card_pin)?;
     let status = transport
@@ -273,13 +274,13 @@ pub fn probe_unblock_gate_for_slot<B: CardOpsBackend>(
     ctx: &PinManagementCardContext,
     slot: PinManageSlot,
 ) -> Result<UnblockGateReport, CardPinError> {
-    let mut transport = backend
-        .open_exclusive(ctx.reader_id(), ReaderAccessCap::Read)
-        .map_err(B::map_error)?;
-    transport
-        .select_pkcs15_application()
-        .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
-    re_verify_session(&mut transport, ctx.bound_serial())?;
+    let mut transport = Gate {
+        backend,
+        source: ctx.insertion(),
+        serial: ctx.bound_serial(),
+    }
+    .bind(())
+    .run()?;
     refineid_auth::activation::require_recovery_for_slot(
         &mut transport,
         ctx.numbering(),
@@ -319,40 +320,7 @@ pub fn change_pin<B: CardOpsBackend>(
     let card_serial = ctx.identity().best_serial().unwrap_or("").to_owned();
     let reader_name = ctx.reader_id().as_str().to_owned();
     let manage_slot = credentials.slot();
-    let slot = manage_slot.as_pin_slot();
-    let numbering = ctx.numbering();
-
-    let outcome = backend
-        .run_pin_sequence(
-            ctx.reader_id(),
-            |tx| -> Result<ManageOutcome, CardPinError> {
-                tx.select_pkcs15_application()
-                    .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
-                re_verify_session(tx, ctx.bound_serial())?;
-                let lengths = tx
-                    .read_card_pin_lengths_with_scheme(numbering)
-                    .map_err(auth_to_card_pin)?;
-
-                select_pin2_application_if_needed(tx, &ctx, slot)?;
-                let status = require_activated(tx, &ctx, manage_slot)?;
-                check_retry_floor_with_scheme(slot.into(), status, numbering)
-                    .map_err(CardPinError::RetryFloor)?;
-
-                restore_pkcs15_if_pin2_selected(tx, &ctx, slot)?;
-                re_verify_session(tx, ctx.bound_serial())?;
-                select_pin2_application_if_needed(tx, &ctx, slot)?;
-
-                match credentials {
-                    ChangePinCredentials::Pin1 { current, new } => tx
-                        .change_pin1(&lengths, current, new)
-                        .map_err(auth_to_card_pin),
-                    ChangePinCredentials::Pin2 { current, new } => tx
-                        .change_pin2(&lengths, current, new)
-                        .map_err(auth_to_card_pin),
-                }
-            },
-        )
-        .map_err(B::map_error)??;
+    let outcome = perform(backend, &ctx, credentials)?;
 
     Ok(ChangePinReport {
         reader: reader_name,
@@ -383,39 +351,14 @@ pub fn unblock_pin<B: CardOpsBackend>(
     let card_serial = ctx.identity().best_serial().unwrap_or("").to_owned();
     let reader_name = ctx.reader_id().as_str().to_owned();
     let manage_slot = new_pin.slot();
-    let numbering = ctx.numbering();
-
-    let outcome = backend
-        .run_pin_sequence(
-            ctx.reader_id(),
-            |tx| -> Result<ManageOutcome, CardPinError> {
-                tx.select_pkcs15_application()
-                    .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
-                re_verify_session(tx, ctx.bound_serial())?;
-                let lengths = tx
-                    .read_card_pin_lengths_with_scheme(numbering)
-                    .map_err(auth_to_card_pin)?;
-
-                let puk_status = tx
-                    .probe_puk_status_with_scheme(numbering)
-                    .unwrap_or(PinStatus::NoInfo);
-                check_retry_floor_with_scheme(FlooredCredential::Puk, puk_status, numbering)
-                    .map_err(CardPinError::RetryFloor)?;
-
-                re_verify_session(tx, ctx.bound_serial())?;
-                select_pin2_application_if_needed(tx, &ctx, manage_slot.as_pin_slot())?;
-
-                match new_pin {
-                    UnblockPinTarget::Pin1(new) => tx
-                        .unblock_pin1(&lengths, puk, new)
-                        .map_err(auth_to_card_pin),
-                    UnblockPinTarget::Pin2(new) => tx
-                        .unblock_pin2(&lengths, puk, new)
-                        .map_err(auth_to_card_pin),
-                }
-            },
-        )
-        .map_err(B::map_error)??;
+    let outcome = perform(
+        backend,
+        &ctx,
+        Recovery {
+            puk,
+            target: new_pin,
+        },
+    )?;
 
     Ok(UnblockPinReport {
         reader: reader_name,
@@ -424,4 +367,89 @@ pub fn unblock_pin<B: CardOpsBackend>(
         slot: manage_slot,
         outcome,
     })
+}
+
+struct Recovery {
+    puk: Puk,
+    target: UnblockPinTarget,
+}
+
+impl Maintenance for ChangePinCredentials {
+    type Selection = PinManagementCardContext;
+    type Output = ManageOutcome;
+    fn apply<E: core::fmt::Debug + core::fmt::Display + refineid_apdu::TransportErrorExt>(
+        self,
+        ctx: &Self::Selection,
+        tx: &mut crate::backend::PinSequenceTransport<'_, E>,
+    ) -> Result<Self::Output, CardPinError> {
+        let credentials = self;
+        let manage_slot = credentials.slot();
+        let slot = manage_slot.as_pin_slot();
+        let numbering = ctx.numbering();
+        tx.select_pkcs15_application()
+            .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
+        re_verify_session(tx, ctx.bound_serial())?;
+        let lengths = tx
+            .read_card_pin_lengths_with_scheme(numbering)
+            .map_err(auth_to_card_pin)?;
+
+        select_pin2_application_if_needed(tx, ctx, slot)?;
+        let status = require_activated(tx, ctx, manage_slot)?;
+        check_retry_floor_with_scheme(slot.into(), status, numbering)
+            .map_err(CardPinError::RetryFloor)?;
+
+        restore_pkcs15_if_pin2_selected(tx, ctx, slot)?;
+        re_verify_session(tx, ctx.bound_serial())?;
+        select_pin2_application_if_needed(tx, ctx, slot)?;
+
+        match credentials {
+            ChangePinCredentials::Pin1 { current, new } => tx
+                .change_pin1(&lengths, current, new)
+                .map_err(auth_to_card_pin),
+            ChangePinCredentials::Pin2 { current, new } => tx
+                .change_pin2(&lengths, current, new)
+                .map_err(auth_to_card_pin),
+        }
+    }
+}
+
+impl Maintenance for Recovery {
+    type Selection = PinManagementCardContext;
+    type Output = ManageOutcome;
+    fn apply<E: core::fmt::Debug + core::fmt::Display + refineid_apdu::TransportErrorExt>(
+        self,
+        ctx: &Self::Selection,
+        tx: &mut crate::backend::PinSequenceTransport<'_, E>,
+    ) -> Result<Self::Output, CardPinError> {
+        let Recovery {
+            puk,
+            target: new_pin,
+        } = self;
+        let manage_slot = new_pin.slot();
+        let numbering = ctx.numbering();
+        tx.select_pkcs15_application()
+            .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
+        re_verify_session(tx, ctx.bound_serial())?;
+        let lengths = tx
+            .read_card_pin_lengths_with_scheme(numbering)
+            .map_err(auth_to_card_pin)?;
+
+        let puk_status = tx
+            .probe_puk_status_with_scheme(numbering)
+            .unwrap_or(PinStatus::NoInfo);
+        check_retry_floor_with_scheme(FlooredCredential::Puk, puk_status, numbering)
+            .map_err(CardPinError::RetryFloor)?;
+
+        re_verify_session(tx, ctx.bound_serial())?;
+        select_pin2_application_if_needed(tx, ctx, manage_slot.as_pin_slot())?;
+
+        match new_pin {
+            UnblockPinTarget::Pin1(new) => tx
+                .unblock_pin1(&lengths, puk, new)
+                .map_err(auth_to_card_pin),
+            UnblockPinTarget::Pin2(new) => tx
+                .unblock_pin2(&lengths, puk, new)
+                .map_err(auth_to_card_pin),
+        }
+    }
 }

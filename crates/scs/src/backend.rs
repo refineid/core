@@ -9,14 +9,15 @@
 //! drives a card session; tests supply canned material so the whole
 //! protocol surface is exercised without hardware.
 
-use refineid_digest::{HashAlg, SHA256_LEN};
+use refineid_cms::x509::{OwnedCert, SignedMessage};
+use refineid_digest::{Digest, HashAlg};
 
-use crate::purpose::{KeyAlgorithm, SignPurpose};
+use crate::purpose::SignPurpose;
 use crate::values;
 
 /// The kind of signing operation being performed.
 ///
-/// Backends use this together with [`SignRequest::consent_digest`] to
+/// Backends use this together with [`SignRequest::effective_digest`] to
 /// present meaningful consent information to the user before prompting
 /// for a PIN (DVV SCS specification v1.3 sec.2.1, 2.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,37 +41,61 @@ pub enum SignOperation {
 /// about to sign (DVV SCS specification v1.3 sec.2.1). Carrying the
 /// origin here rather than passing it alongside keeps the two from
 /// being confused at a call site that signs a derived payload.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignRequest {
-    /// The key the sign uses.
-    pub purpose: SignPurpose,
-    /// The hash applied to `data` before the card signs the digest.
-    pub hash: HashAlg,
-    /// The bytes to be signed.
-    pub data: Vec<u8>,
-    /// The Origin header of the request that asked, or `None` when
-    /// the request carried none.
-    pub origin: Option<String>,
-    /// The kind of signing operation being performed.
-    pub operation: SignOperation,
-    /// The document or payload digest for user consent when signing CMS/PAdES,
-    /// or `None` when the card signs raw data or challenges directly.
-    pub consent_digest: Option<Vec<u8>>,
-    /// SHA-256 fingerprint of the leaf certificate agreed during `begin`,
-    /// when this sign belongs to a transaction. Backends must verify this
-    /// identity atomically with the signing operation so a swapped card
-    /// cannot sign under a different key.
-    pub expected_leaf_cert_sha256: Option<[u8; SHA256_LEN]>,
+pub struct SignRequest<'a> {
+    pub(crate) purpose: SignPurpose,
+    pub(crate) message: SignedMessage<'a>,
+    pub(crate) origin: Option<&'a str>,
+    pub(crate) operation: SignOperation,
+    pub(crate) digest: Consent,
+    pub(crate) leaf: &'a OwnedCert,
 }
 
-impl SignRequest {
-    /// The document or payload digest for user consent, falling back to
-    /// computing the digest of `data` using `self.hash`.
+pub(crate) enum Consent {
+    Message(HashAlg),
+    Document(Digest),
+}
+
+impl<'a> SignRequest<'a> {
+    /// Key role selected by the protocol.
     #[must_use]
-    pub fn effective_digest(&self) -> Vec<u8> {
-        self.consent_digest
-            .clone()
-            .unwrap_or_else(|| self.hash.digest(&self.data).as_bytes().to_vec())
+    pub const fn purpose(&self) -> SignPurpose {
+        self.purpose
+    }
+    /// The selected certificate. Check it against the live key in the transaction.
+    #[must_use]
+    pub const fn expected_leaf(&self) -> &'a OwnedCert {
+        self.leaf
+    }
+    /// The site to show to the cardholder.
+    #[must_use]
+    pub const fn origin(&self) -> Option<&'a str> {
+        self.origin
+    }
+    /// Operation shown in the consent dialog.
+    #[must_use]
+    pub const fn operation(&self) -> SignOperation {
+        self.operation
+    }
+    /// Exact input sent to the signer, including CMS attributes when applicable.
+    #[must_use]
+    pub const fn message(&self) -> SignedMessage<'a> {
+        self.message
+    }
+    /// Hash to apply to the signing input.
+    #[must_use]
+    pub const fn hash(&self) -> HashAlg {
+        match self.digest {
+            Consent::Message(hash) => hash,
+            Consent::Document(digest) => digest.alg(),
+        }
+    }
+    /// Document digest shown for consent. CMS attributes are signed separately.
+    #[must_use]
+    pub fn effective_digest(&self) -> Digest {
+        match self.digest {
+            Consent::Document(digest) => digest,
+            Consent::Message(hash) => hash.digest(self.message.as_bytes()),
+        }
     }
 }
 
@@ -116,12 +141,9 @@ impl core::error::Error for BackendFailure {}
 
 /// The signing seam behind the SCS protocol surface.
 pub trait SigningBackend: Send + Sync {
-    /// The DER certificate chain for `purpose`, leaf first.
-    fn certificate_chain(&self, purpose: SignPurpose) -> Vec<Vec<u8>>;
-
-    /// The key algorithm behind `purpose`, for the response's
-    /// `signatureAlgorithm` field.
-    fn key_algorithm(&self, purpose: SignPurpose) -> KeyAlgorithm;
+    /// Return the parsed certificate chain for the selected role, leaf first.
+    /// An empty chain means no certificate is available.
+    fn certificate_chain(&self, purpose: SignPurpose) -> Vec<OwnedCert>;
 
     /// Sign `request` with the `purpose` key after hashing its data.
     ///
@@ -129,7 +151,9 @@ pub trait SigningBackend: Send + Sync {
     /// card emits it, ECDSA as raw `r || s`. The SCS converts ECDSA
     /// to X9.62 DER at the response edges (`signature`, CMS), where
     /// the specification requires it (v1.3 sec.2.6.1).
-    fn sign(&self, request: SignRequest) -> Result<Vec<u8>, BackendFailure>;
+    /// Confirm the selected leaf inside the card transaction before
+    /// presenting a credential. The reader verifies the raw reply immediately.
+    fn sign(&self, request: SignRequest<'_>) -> Result<Vec<u8>, BackendFailure>;
 }
 
 #[cfg(test)]

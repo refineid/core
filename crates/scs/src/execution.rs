@@ -28,7 +28,8 @@ pub(crate) fn respond(
     backend: &dyn SigningBackend,
     now: SystemTime,
 ) -> Result<String, TransactionError> {
-    let key_algorithm = backend.key_algorithm(state.purpose);
+    let reader = ScsReader::resume(backend, &state)?;
+    let key_algorithm = reader.algorithm();
     if let Some(refused) = refusal(payload, state.purpose, key_algorithm) {
         return Err(refused);
     }
@@ -41,37 +42,18 @@ pub(crate) fn respond(
         .map_err(|_| TransactionError::bad_request("execute content is not base64"))?;
     let now_unix = crate::time::system_unix(now)
         .map_err(|_| TransactionError::internal_error("read the system clock"))?;
-    let current_chain = backend.certificate_chain(state.purpose);
-    let Some(leaf_der) = current_chain.first().filter(|der| !der.is_empty()) else {
-        return Err(TransactionError::internal_error(
-            "signing backend returned no end-user certificate",
-        ));
-    };
-    let current_leaf_sha256: [u8; refineid_digest::SHA256_LEN] = refineid_digest::HashAlg::Sha256
-        .digest(leaf_der)
-        .as_bytes()
-        .try_into()
-        .map_err(|_| TransactionError::internal_error("unexpected digest length"))?;
-    if current_leaf_sha256 != state.leaf_cert_sha256 {
-        return Err(TransactionError::forbidden(
-            "signing certificate changed during transaction",
-        ));
-    }
     let sign_ctx = ExecuteSignContext {
         content: &content,
         payload,
         hash,
         key_algorithm,
         state: &state,
-        certificate_chain: &current_chain,
+        reader: &reader,
         now_unix,
     };
-    let produced = signature(&sign_ctx, backend)?;
+    let produced = signature(&sign_ctx)?;
     let response = ExecuteResponseDocument {
-        chain: current_chain
-            .iter()
-            .map(|certificate| base64::encode(certificate))
-            .collect(),
+        chain: reader.encoded_chain(),
         reason_code: values::REASON_OK,
         reason_text: "Signature generated".to_owned(),
         signature: base64::encode(&produced),
@@ -163,15 +145,12 @@ struct ExecuteSignContext<'a> {
     hash: HashAlg,
     key_algorithm: crate::purpose::KeyAlgorithm,
     state: &'a AgreedTransaction,
-    certificate_chain: &'a [Vec<u8>],
+    reader: &'a ScsReader<'a>,
     now_unix: i64,
 }
 
 /// Produce the signature bytes for one validated `execute`.
-fn signature(
-    ctx: &ExecuteSignContext<'_>,
-    backend: &dyn SigningBackend,
-) -> Result<Vec<u8>, TransactionError> {
+fn signature(ctx: &ExecuteSignContext<'_>) -> Result<Vec<u8>, TransactionError> {
     let purpose = ctx.state.purpose;
     if ctx.payload.signature_type != "cms-pades" {
         let challenge;
@@ -181,9 +160,9 @@ fn signature(
         } else {
             ctx.content
         };
-        let raw = ScsReader(backend)
+        let raw = ctx
+            .reader
             .bind(Operation::Execute {
-                agreement: ctx.state.into(),
                 message: refineid_cms::x509::SignedMessage::new(bytes),
                 hash: ctx.hash,
             })
@@ -198,18 +177,17 @@ fn signature(
     };
     let prepared = crate::cms::prepare_typed(
         digest,
-        ctx.certificate_chain,
+        ctx.reader.leaf(),
+        ctx.reader.issuers(),
         ctx.key_algorithm,
         ctx.now_unix,
     )?;
-    let card_signature = ScsReader(backend)
-        .bind(Operation::Cms {
-            agreement: ctx.state.into(),
-            plan: &prepared,
-        })
+    let card_signature = ctx
+        .reader
+        .bind(Operation::Cms { plan: &prepared })
         .run()
         .map_err(TransactionError::wrapping)?;
-    prepared.signed_data(&card_signature)
+    prepared.signed_data(card_signature.as_bytes())
 }
 
 /// The transaction form of the origin-bound challenge: the caller

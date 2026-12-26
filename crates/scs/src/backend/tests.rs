@@ -1,40 +1,52 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{SignOperation, SignRequest};
-use crate::purpose::SignPurpose;
+use super::{BackendFailure, SignRequest, SigningBackend};
+use crate::reader::{Operation, ScsReader};
+use crate::test_support::ScriptedBackend;
+use crate::{KeyAlgorithm, SignOperation, SignPurpose};
+use refineid_cms::x509::{OwnedCert, SignedMessage};
 use refineid_digest::HashAlg;
+use refineid_remote::DocumentReader;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-const EXPLICIT_FILL: u8 = 0x42;
+struct WrongMessage {
+    selected: ScriptedBackend,
+    reads: AtomicUsize,
+    calls: AtomicUsize,
+}
 
-#[test]
-fn sign_request_effective_digest_prefers_consent_digest() {
-    let explicit = vec![EXPLICIT_FILL; refineid_digest::SHA256_LEN];
-    let request = SignRequest {
-        purpose: SignPurpose::Qualified,
-        hash: HashAlg::Sha256,
-        data: b"signed-attributes-der".to_vec(),
-        origin: Some("https://example.com".to_owned()),
-        operation: SignOperation::CmsPades,
-        consent_digest: Some(explicit.clone()),
-        expected_leaf_cert_sha256: None,
-    };
-    assert_eq!(request.effective_digest(), explicit);
+impl SigningBackend for WrongMessage {
+    fn certificate_chain(&self, purpose: SignPurpose) -> Vec<OwnedCert> {
+        assert_eq!(self.reads.fetch_add(1, Ordering::Relaxed), 0);
+        self.selected.certificate_chain(purpose)
+    }
+    fn sign(&self, mut request: SignRequest<'_>) -> Result<Vec<u8>, BackendFailure> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(request.operation(), SignOperation::Document);
+        assert_eq!(
+            request.effective_digest(),
+            HashAlg::Sha256.digest(b"selected")
+        );
+        request.message = SignedMessage::new(b"another document");
+        self.selected.sign(request)
+    }
 }
 
 #[test]
-fn sign_request_effective_digest_falls_back_to_data_digest() {
-    let request = SignRequest {
-        purpose: SignPurpose::Authentication,
-        hash: HashAlg::Sha256,
-        data: b"challenge-data".to_vec(),
-        origin: Some("https://example.com".to_owned()),
-        operation: SignOperation::AuthenticationChallenge,
-        consent_digest: None,
-        expected_leaf_cert_sha256: None,
+fn wrong_message_is_rejected_without_retry_or_reselection() {
+    let backend = WrongMessage {
+        selected: ScriptedBackend::serving(KeyAlgorithm::Rsa),
+        reads: AtomicUsize::new(0),
+        calls: AtomicUsize::new(0),
     };
-    assert_eq!(
-        request.effective_digest(),
-        HashAlg::Sha256.digest(b"challenge-data").as_bytes()
-    );
+    let reader = ScsReader::select(&backend, SignPurpose::Qualified, None).expect("selection");
+    let result = (&reader)
+        .bind(Operation::Direct {
+            message: SignedMessage::new(b"selected"),
+            hash: HashAlg::Sha256,
+        })
+        .run();
+    assert!(matches!(result, Err(BackendFailure::SigningUnavailable(_))));
+    assert_eq!(backend.calls.load(Ordering::Relaxed), 1);
 }

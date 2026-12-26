@@ -185,6 +185,7 @@ pub fn inspect<B: CardOpsBackend>(
         PinActivation::judge(activation_scheme, pin2_record, pin2)
     });
     let activation = judge_activation(pin1_activation, pin2_activation);
+    let context = context.into_details();
     let printed_serial = context
         .identity
         .printed_serial
