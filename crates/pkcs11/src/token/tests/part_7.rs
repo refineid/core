@@ -401,7 +401,7 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
         request,
     )
     .expect("directory sign checks out bound PIN1 and uses EF.PrKDF key ref");
-    assert_eq!(signed, signature);
+    assert_eq!(signed.as_bytes(), signature);
     sign_card.assert_drained();
     assert_eq!(sign_card.credentials_sent, 1);
     assert!(

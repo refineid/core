@@ -79,7 +79,7 @@ fn run_card_sign_settles_accepted_wrong_locked_and_floor_outcomes() {
             &sign_cache,
             request,
         );
-        assert_eq!(res, Ok(signature.clone()));
+        assert_eq!(res.expect("signature").as_bytes(), signature);
         card.assert_drained();
         assert_eq!(card.credentials_sent, 1);
         assert!(

@@ -68,9 +68,11 @@ pub struct ModuleState {
 }
 
 impl ModuleState {
-    pub(super) fn exhaust_searches(&mut self, slot: CkSlotId) {
+    pub(super) fn retire_remote_operations(&mut self, slot: CkSlotId) {
         for session in self.sessions.values_mut().filter(|s| s.slot_id() == slot) {
             session.exhaust_find();
+            session.clear_sign();
+            session.clear_verify();
         }
     }
 
@@ -197,14 +199,14 @@ impl ModuleState {
         &mut self,
         slot_id: CkSlotId,
     ) -> Result<Arc<Mutex<PinSafetyCache>>, CkRv> {
+        let reader = self
+            .slot_kind(slot_id)
+            .and_then(SlotKind::local_reader)
+            .ok_or(CKR_DEVICE_ERROR)?;
         if let Some(cache) = self.pin_caches.get(&slot_id) {
             return Ok(Arc::clone(cache));
         }
-        let cache_key = self
-            .slot_kind(slot_id)
-            .map(SlotKind::cache_key)
-            .ok_or(CKR_DEVICE_ERROR)?;
-        let cache = get_or_create_process_pin_cache(cache_key)?;
+        let cache = get_or_create_process_pin_cache(reader.clone())?;
         self.pin_caches.insert(slot_id, Arc::clone(&cache));
         Ok(cache)
     }

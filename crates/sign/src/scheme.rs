@@ -6,7 +6,7 @@
 use refineid_apdu::{CommandDataError, StatusWord, TransportOutcome};
 use refineid_auth::PinReferenceScheme;
 
-use crate::container::SignatureLengthError;
+use crate::container::SignatureError;
 
 /// PKCS#15 key reference for the authentication key (PIN1-gated).
 pub const KEY_REF_AUTH: u8 = 0x01;
@@ -178,11 +178,13 @@ impl<E: core::fmt::Display> core::fmt::Display for SignError<E> {
 
 impl<E: core::fmt::Debug + core::fmt::Display + 'static> core::error::Error for SignError<E> {}
 
-impl<E> From<SignatureLengthError> for SignError<E> {
-    fn from(error: SignatureLengthError) -> Self {
-        Self::UnexpectedSignatureLength {
-            got: error.got,
-            expected: error.expected,
+impl<E> From<SignatureError> for SignError<E> {
+    fn from(error: SignatureError) -> Self {
+        match error {
+            SignatureError::Width { got, expected } => {
+                Self::UnexpectedSignatureLength { got, expected }
+            }
+            SignatureError::Degenerate => Self::MalformedSignature,
         }
     }
 }

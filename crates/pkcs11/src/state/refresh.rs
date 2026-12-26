@@ -377,7 +377,7 @@ impl ModuleState {
         }
         self.token_cache.remove(&slot_id);
         if self.slot_kind(slot_id).is_some_and(SlotKind::is_remote) {
-            self.exhaust_searches(slot_id);
+            self.retire_remote_operations(slot_id);
             self.logout(slot_id);
         } else {
             // A stable slot ID must never let a session on the old

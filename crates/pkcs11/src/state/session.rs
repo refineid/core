@@ -13,7 +13,7 @@ use crate::ck::{
 };
 use crate::sign::Mechanism;
 use crate::slot_kind::SlotKind;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// One PKCS#11 slot, bound to a device.
 #[derive(Debug, Clone)]
@@ -103,42 +103,52 @@ pub struct FindState {
     pending: Option<Arc<CkObjectHandle>>,
 }
 
-/// An in-progress `C_Sign` operation on a session.
+/// A validated key selection for one sign or verify operation.
 #[derive(Debug, Clone, Copy)]
-pub struct SignState {
-    /// The mechanism selected at `C_SignInit`.
+pub struct KeySelection {
     mechanism: Mechanism,
+    key: CkObjectHandle,
 }
 
-impl SignState {
-    /// The mechanism selected at `C_SignInit`.
+impl KeySelection {
+    pub(crate) const fn key(self) -> CkObjectHandle {
+        self.key
+    }
+
     pub(crate) const fn mechanism(self) -> Mechanism {
         self.mechanism
     }
 }
 
+/// Session handles may repeat across module initialization. The allocation
+/// identity stays distinct while a reader has an outstanding operation.
+#[derive(Debug, Default)]
+pub(crate) struct SessionOrigin {
+    slot: CkSlotId,
+}
+
 /// One open session on a slot.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Session {
     /// The slot this session belongs to.
-    slot_id: CkSlotId,
+    origin: Arc<SessionOrigin>,
     /// Session flags as passed to `C_OpenSession`.
     flags: CkFlags,
     /// Active find operation, if `C_FindObjectsInit` has run.
     find: Option<FindState>,
     /// Active sign operation, if `C_SignInit` has run.
-    sign: Option<SignState>,
+    sign: Option<KeySelection>,
     /// Active software verify operation, if `C_VerifyInit` has
     /// run. Independent of `sign` per v2.40 (one active
     /// operation per category).
-    verify: Option<SignState>,
+    verify: Option<KeySelection>,
 }
 
 impl Session {
     /// Construct a fresh session on `slot_id` with `flags`.
-    pub(super) const fn new(slot_id: CkSlotId, flags: CkFlags) -> Self {
+    pub(super) fn new(slot_id: CkSlotId, flags: CkFlags) -> Self {
         Self {
-            slot_id,
+            origin: Arc::new(SessionOrigin { slot: slot_id }),
             flags,
             find: None,
             sign: None,
@@ -147,8 +157,16 @@ impl Session {
     }
 
     /// The slot this session belongs to.
-    pub(crate) const fn slot_id(&self) -> CkSlotId {
-        self.slot_id
+    pub(crate) fn slot_id(&self) -> CkSlotId {
+        self.origin.slot
+    }
+
+    pub(crate) fn origin(&self) -> Weak<SessionOrigin> {
+        Arc::downgrade(&self.origin)
+    }
+
+    pub(crate) fn has_origin(&self, origin: &Weak<SessionOrigin>) -> bool {
+        Weak::ptr_eq(&self.origin(), origin)
     }
 
     /// The session flags passed to `C_OpenSession`.
@@ -157,7 +175,7 @@ impl Session {
     }
 
     /// The active sign operation, if any.
-    pub(crate) const fn sign_state(&self) -> Option<SignState> {
+    pub(crate) const fn sign_state(&self) -> Option<KeySelection> {
         self.sign
     }
 
@@ -233,8 +251,8 @@ impl Session {
     }
 
     /// Begin a sign operation with the given mechanism.
-    pub(crate) fn begin_sign(&mut self, mechanism: Mechanism) {
-        self.sign = Some(SignState { mechanism });
+    pub(crate) fn begin_sign(&mut self, mechanism: Mechanism, key: CkObjectHandle) {
+        self.sign = Some(KeySelection { mechanism, key });
     }
 
     /// Clear any active sign operation.
@@ -243,7 +261,7 @@ impl Session {
     }
 
     /// The active verify operation, if any.
-    pub(crate) const fn verify_state(&self) -> Option<SignState> {
+    pub(crate) const fn verify_state(&self) -> Option<KeySelection> {
         self.verify
     }
 
@@ -253,8 +271,8 @@ impl Session {
     }
 
     /// Begin a verify operation with the given mechanism.
-    pub(crate) fn begin_verify(&mut self, mechanism: Mechanism) {
-        self.verify = Some(SignState { mechanism });
+    pub(crate) fn begin_verify(&mut self, mechanism: Mechanism, key: CkObjectHandle) {
+        self.verify = Some(KeySelection { mechanism, key });
     }
 
     /// Clear any active verify operation.

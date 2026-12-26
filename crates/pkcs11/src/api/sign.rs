@@ -12,23 +12,23 @@ use super::abi::{
 #[cfg(not(feature = "pin-change"))]
 use crate::ck::CKR_FUNCTION_NOT_SUPPORTED;
 use crate::ck::{
-    CKR_ARGUMENTS_BAD, CKR_BUFFER_TOO_SMALL, CKR_CRYPTOKI_NOT_INITIALIZED, CKR_DEVICE_ERROR,
-    CKR_DEVICE_REMOVED, CKR_KEY_HANDLE_INVALID, CKR_MECHANISM_INVALID, CKR_MECHANISM_PARAM_INVALID,
-    CKR_OK, CKR_OPERATION_ACTIVE, CKR_OPERATION_NOT_INITIALIZED, CKR_SESSION_CLOSED,
-    CKR_SESSION_HANDLE_INVALID, CkBytePtr, CkMechanismPtr, CkObjectHandle, CkRv, CkSessionHandle,
-    CkUlong, CkUlongPtr, CkUtf8CharPtr,
+    CKR_ARGUMENTS_BAD, CKR_BUFFER_TOO_SMALL, CKR_CRYPTOKI_NOT_INITIALIZED, CKR_KEY_HANDLE_INVALID,
+    CKR_MECHANISM_INVALID, CKR_MECHANISM_PARAM_INVALID, CKR_OK, CKR_OPERATION_ACTIVE,
+    CKR_OPERATION_NOT_INITIALIZED, CKR_SESSION_HANDLE_INVALID, CkBytePtr, CkMechanismPtr,
+    CkObjectHandle, CkRv, CkSessionHandle, CkUlong, CkUlongPtr, CkUtf8CharPtr,
 };
 #[cfg(feature = "pin-change")]
-use crate::ck::{CKR_FUNCTION_NOT_SUPPORTED, CKR_PIN_LEN_RANGE};
+use crate::ck::{CKR_DEVICE_ERROR, CKR_FUNCTION_NOT_SUPPORTED, CKR_PIN_LEN_RANGE};
 use crate::diag::diag;
 #[cfg(feature = "pin-change")]
 use crate::pin::PinBytes;
 use crate::sign::{Mechanism, UnvalidatedPkcs11Input};
-use crate::slot_kind::SlotKind;
+mod reader;
 use crate::state::{ModuleState, Session};
 #[cfg(feature = "pin-change")]
 use crate::state::{PIN1_MAX_DIGITS, PIN1_MIN_DIGITS};
-use crate::token::{CardSessionProfile, ObjectKind};
+use crate::token::ObjectKind;
+use reader::Authentication;
 
 /// `C_SignInit`: select the sign mechanism for a session (v2.40
 /// s5.9.1).
@@ -83,7 +83,7 @@ pub(super) unsafe extern "C" fn c_sign_init(
         let Some(session_mut) = module.session_mut(session) else {
             return CKR_SESSION_HANDLE_INVALID;
         };
-        session_mut.begin_sign(requested_mechanism);
+        session_mut.begin_sign(requested_mechanism, key);
         drop(guard);
         CKR_OK
     })
@@ -123,7 +123,6 @@ pub(super) unsafe extern "C" fn c_sign(
         let Some(session_ref) = module.session(session) else {
             return CKR_SESSION_HANDLE_INVALID;
         };
-        let slot_id = session_ref.slot_id();
         let Some(sign_state) = session_ref.sign_state() else {
             return CKR_OPERATION_NOT_INITIALIZED;
         };
@@ -144,49 +143,9 @@ pub(super) unsafe extern "C" fn c_sign(
             }
             return CKR_BUFFER_TOO_SMALL;
         }
-        let Some(kind) = module.slot_kind(slot_id).cloned() else {
-            clear_sign(module, session);
-            return CKR_DEVICE_ERROR;
-        };
-        let pin_cache = match module.pin_cache(slot_id) {
-            Ok(cache) => cache,
-            Err(error) => {
-                clear_sign(module, session);
-                return error;
-            }
-        };
-        let session_profile = if kind.is_remote() {
-            CardSessionProfile::Fineid
-        } else {
-            match module.ensure_token(slot_id) {
-                Ok(objects) => objects.session_profile().clone(),
-                Err(error) => {
-                    clear_sign(module, session);
-                    return error;
-                }
-            }
-        };
-        // A phone-served token signs with the key its certificate names;
-        // the key is decided here, under the lock, from the cached objects.
-        let remote_key = if kind.is_remote() {
-            match module
-                .ensure_token(slot_id)
-                .and_then(|token| token.remote_key())
-            {
-                Ok(key) => Some(key),
-                Err(error) => {
-                    clear_sign(module, session);
-                    return error;
-                }
-            }
-        } else {
-            None
-        };
-        // The sign operation is single-shot: terminate it now, before the
-        // card round trip, so the module lock is not held across card IO
-        // (an unrelated PKCS#11 call must not block on the card).
+        // Consume the operation before releasing the lock. A size probe
+        // above neither selects a reader nor consumes the operation.
         clear_sign(module, session);
-        drop(guard);
         let input_len = usize_from_ulong(data_len);
         let input: &[u8] = if data.is_null() || input_len == 0 {
             &[]
@@ -197,53 +156,21 @@ pub(super) unsafe extern "C" fn c_sign(
         };
         diag!("C_Sign session={session} data_len={input_len}");
         let pkcs11_input = UnvalidatedPkcs11Input::for_mechanism(mechanism, input);
-        let outcome = match (&kind, remote_key) {
-            (
-                SlotKind::Remote {
-                    pair_id, context, ..
-                },
-                Some(key),
-            ) => match crate::remote::installed() {
-                Some(source) => {
-                    crate::token::remote_card_sign(source, pair_id, key, context, pkcs11_input)
-                }
-                None => Err(CKR_DEVICE_REMOVED),
-            },
-            (SlotKind::Remote { .. }, None) => Err(CKR_DEVICE_ERROR),
-            (SlotKind::Local { .. }, _) => crate::token::card_sign_with_profile(
-                &kind,
-                &pin_cache,
-                pkcs11_input,
-                &session_profile,
-            ),
+        let selected = match Authentication::select(module, session, sign_state.key(), pkcs11_input)
+        {
+            Ok(selected) => selected,
+            Err(error) => return error,
         };
-        let rv = match outcome {
-            Ok(bytes) => {
-                // The module lock was dropped across the card round trip,
-                // so another thread may have closed this session (or torn
-                // the module down) while the card signed. Re-validate the
-                // handle before writing into the caller's buffer: a
-                // signature must not be delivered into a context the
-                // caller already tore down (v2.40 [`CKR_SESSION_CLOSED`]:
-                // "the session was closed during the execution").
-                let guard = match lock_module() {
-                    Ok(guard) => guard,
-                    Err(err) => return err,
-                };
-                let Some(module) = guard.as_ref() else {
-                    return CKR_CRYPTOKI_NOT_INITIALIZED;
-                };
-                if module.session(session).is_none() {
-                    return CKR_SESSION_CLOSED;
-                }
+        drop(guard);
+        let rv = match selected.authenticate() {
+            Ok((answer, guard)) => {
+                // Hold the checked session until the last output write.
+                // SAFETY: the mechanism fixes the output width and the
+                // caller supplied at least that much writable space.
+                let rv = unsafe { deliver_bytes(signature, signature_len, answer.as_bytes()) };
                 drop(guard);
-                // SAFETY: signature has capacity >= mechanism length >=
-                // bytes.len(), and signature_len is writable.
-                unsafe { deliver_bytes(signature, signature_len, &bytes) }
+                rv
             }
-            // `card_sign` destructively checks the held PIN1 out before its
-            // VERIFY; it comes back only when the card accepted it and
-            // stayed in the reader, or left the VERIFY unanswered.
             Err(err) => err,
         };
         diag!("C_Sign rv={rv:#06x}");

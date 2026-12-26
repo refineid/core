@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    Arc, CKF_RW_SESSION, CKF_SERIAL_SESSION, CKS_RO_PUBLIC_SESSION, CKS_RO_USER_FUNCTIONS,
+    CKF_RW_SESSION, CKF_SERIAL_SESSION, CKS_RO_PUBLIC_SESSION, CKS_RO_USER_FUNCTIONS,
     CKS_RW_USER_FUNCTIONS, CkSlotId, CountingProber, EmptyProber, FineidCardObservation,
     ModuleState, PAIR_ID_SIZE, PinBytes, ScriptedProber, ScriptedSource, SlotKind, SlotRecord,
     offer, offered_cert, remote_slot, replacement_cert, session_state, state_with_slots,
 };
+use crate::ck::CKR_DEVICE_ERROR;
 
 const SECOND_SLOT_ID: CkSlotId = 2;
 
@@ -228,18 +229,17 @@ fn attribute_reads_never_call_the_source() {
     assert_eq!(source.sign_calls(), 0);
 }
 
-/// A local reader and a paired phone must never share
-/// process-lifetime PIN-rejection memory, or a rejected PIN on one
-/// device would throttle the other.
+/// A USB reader can choose a pairing-shaped name. Only its local slot
+/// owns PIN state, regardless of the order in which the slots appear.
 #[test]
-fn local_and_remote_slots_get_separate_pin_caches() {
+fn a_pairing_cannot_obtain_a_host_pin_cache() {
     const PAIR_ID_HEX: &str = "0123456789abcdef0123456789abcdef";
     let mut local = state_with_slots(&[PAIR_ID_HEX]);
-    let local_cache = local.pin_cache(1).expect("local cache");
+    assert!(local.pin_cache(1).is_ok());
     let mut remote =
         ModuleState::from_parts_for_test(vec![remote_slot(PAIR_ID_HEX)], SECOND_SLOT_ID);
-    let remote_cache = remote.pin_cache(1).expect("remote cache");
-    assert!(!Arc::ptr_eq(&local_cache, &remote_cache));
+    assert!(matches!(remote.pin_cache(1), Err(CKR_DEVICE_ERROR)));
+    assert!(remote.pin_caches.is_empty());
 }
 
 #[test]
@@ -380,7 +380,7 @@ fn proven_swap_reuses_the_slot_but_never_sessions_or_object_handles() {
 fn losing_the_inventory_ends_local_sessions_without_reusing_their_selection() {
     let mut state = state_with_slots(&["Lost Reader"]);
     let session = state.open_session(1, CKF_SERIAL_SESSION);
-    let failure = EmptyProber(Err(crate::ck::CKR_DEVICE_ERROR));
+    let failure = EmptyProber(Err(CKR_DEVICE_ERROR));
     assert!(state.refresh_slots_with(&failure).is_err());
     assert!(state.session(session).is_none());
     assert!(!state.slot(1).is_some_and(SlotRecord::card_present));
