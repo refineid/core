@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! The `fi.refineid.stream` transport tier (RAPP v26.12.25 section 2.2.2;
+//! The `fi.refineid.stream` transport tier (RAPP v26.12.26 section 2.2.2;
 //! RAPP transport and discovery hierarchy, sections 3.2 and 4).
 //!
 //! The custodian (the phone) listens on an ephemeral TCP port and advertises

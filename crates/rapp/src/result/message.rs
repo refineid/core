@@ -48,7 +48,7 @@ impl ResultResponse {
     }
 }
 
-/// One `operation.result` (RAPP v26.12.25 section 7.1).
+/// One `operation.result` (RAPP v26.12.26 section 7.1).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperationResultMessage {
     /// The operation this result ends.

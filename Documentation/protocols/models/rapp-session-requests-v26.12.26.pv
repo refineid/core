@@ -3,11 +3,11 @@
  *)
 
 
-(* Symbolic model of RAPP v26.12.25 operational sessions and operations
- * (Documentation/protocols/rapp-v26.12.25.md, "the spec": §2.2.1, §4.3 item 5,
+(* Symbolic model of RAPP v26.12.26 operational sessions and operations
+ * (Documentation/protocols/rapp-v26.12.26.md, "the spec": §2.2.1, §4.3 item 5,
  * §6.3, §7, §8, §9, §11) for ProVerif, one of three session files that
  * each check one group of properties. A stored pairing is taken as given:
- * rapp-pairing-secrecy-v26.12.25.pv and rapp-pairing-agreement-v26.12.25.pv
+ * rapp-pairing-secrecy-v26.12.26.pv and rapp-pairing-agreement-v26.12.26.pv
  * check that a pairing made with the code establishes secret
  * pair-specific static keys on which both ends agree.
  * README.md in this directory states the abstraction, the attacker model

@@ -183,7 +183,7 @@ classDiagram
 The diagram describes the target relationships. Each registered document
 has at least one source across the two collections. A requester can offer
 only operations supported by its selected source and, for remote access,
-the [RAPP operation set](../protocols/rapp-v26.12.25.md).
+the [RAPP operation set](../protocols/rapp-v26.12.26.md).
 
 ## Registry for local and RAPP sources in Rust
 

@@ -1,6 +1,6 @@
 protocol: RAPP
-document_version: "26.12.25"
-wire_version: "26.12.25"
+document_version: "26.12.26"
+wire_version: "26.12.26"
 
 semantics:
   instances: >
@@ -170,7 +170,7 @@ actions:
   send_session_ready: "send session.ready with the session-parameter echo and the custodian's current display name"
   send_session_hello: "send session.hello with the requester's current display name as the session's first message"
   record_peer_display_name: "check the peer's display name as at pairing and, where it differs from the pair record's, replace the record's name atomically; a failed store keeps the old name and the session goes on"
-  send_card_status: "send card.status with presence, reader attachment and the certificate fingerprint"
+  send_card_status: "send card.status with presence, reader attachment, signing availability and the authentication certificate fingerprint"
   start_liveness: "start the 5-second silence ping and the 30-second silence limit"
   send_liveness_ping: "send liveness.ping with a fresh challenge"
   record_peer_close_reason: "keep the received close reason for the user"

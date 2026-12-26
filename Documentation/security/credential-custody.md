@@ -73,7 +73,7 @@ probes the card's tries left without spending one:
   count above the card profile's retry limit — 5 on FINEID, 3 on
   Estonian eID — or PUK reported verified with no remaining count). Send
   nothing; report credential and tries left only (RAPP returns
-  `retry_floor`, RAPP v26.12.25 §10.2).
+  `retry_floor`, RAPP v26.12.26 §10.2).
 - **Sent:** 2 or more tries left (within the profile's limit); PIN1/PIN2
   verified in current security context; or 0 tries left / blocked (the
   card answers without spending a try, preserving card-allowed
@@ -88,14 +88,14 @@ probes the card's tries left without spending one:
 
 Per FINEID S4-1 v4.2 §§4.1, 8.1.7, PIN2 is entered manually for each
 qualified signature or once for a batch the holder sees whole (RAPP
-v26.12.25 §9.3), carried only through that batch, and destroyed at its
+v26.12.26 §9.3), carried only through that batch, and destroyed at its
 end. Never held between operations. Reconstructed as `Pin2`, consumed at
 most once, and zeroized on every path (on org cards, PACE with PIN2
 unlocks one qualified signature without a separate `VERIFY`).
 
 ## Web eID authentication
 
-RAPP v26.12.25 §9.2 requires fresh PIN1 for each Web eID operation.
+RAPP v26.12.26 §9.2 requires fresh PIN1 for each Web eID operation.
 The custodian neither checks out a held PIN1 nor saves the entry.
 Activation, retry checks and invalidation on rejection still apply.
 
@@ -106,7 +106,7 @@ Authentication PIN1 is held in memory while the card stays present
 
 - Held in process memory only, from first card-confirmed `VERIFY`
   success until an invalidation event (no idle timer, never persisted;
-  RAPP v26.12.25 §11 item 2).
+  RAPP v26.12.26 §11 item 2).
 - Re-presented per operation unless a fresh card probe reports PIN1
   already verified in session (FINEID S1 v4.2 §3.5). Never assume
   verification state.
@@ -127,7 +127,7 @@ Authentication PIN1 is held in memory while the card stays present
 A locked RAPP phone performs no credential operations (no held PIN1, no
 prompts, no signing). Locking does not invalidate held PIN1 or pairing;
 the lock screen shows the requesting computer/action and sends
-`waiting_for_unlock` (RAPP v26.12.25 §8.2 item 3). Unlocking resumes the
+`waiting_for_unlock` (RAPP v26.12.26 §8.2 item 3). Unlocking resumes the
 request. Commands already on the wire finish normally. A phone with no
 lock screen configured is not policed.
 

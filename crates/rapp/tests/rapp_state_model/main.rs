@@ -24,7 +24,7 @@ use tables::{
     pairing_state, session_event, session_state,
 };
 
-const MODEL_REL_PATH: &str = "../../Documentation/protocols/rapp-state-machine-v26.12.25.yaml";
+const MODEL_REL_PATH: &str = "../../Documentation/protocols/rapp-state-machine-v26.12.26.yaml";
 
 #[derive(Deserialize)]
 pub(crate) struct Model {
@@ -127,7 +127,7 @@ fn guard_is_registered(guard: &str) -> bool {
 
 #[test]
 fn formal_document_version_is_the_reviewed_revision() {
-    assert_eq!(model().document_version, "26.12.25");
+    assert_eq!(model().document_version, "26.12.26");
 }
 
 #[test]

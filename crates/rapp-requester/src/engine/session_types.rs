@@ -136,6 +136,8 @@ pub struct Session<Transport: FrameTransport> {
     /// What the custodian last said about its card (section 8.4), once it
     /// has said anything on this session.
     pub(super) card: Option<CardStatusMessage>,
+    /// A qualified leaf read under the current uninterrupted signing offer.
+    pub(super) signing_leaf: Option<refineid_rapp::CertificateFingerprint>,
 }
 
 impl<Transport: FrameTransport> Session<Transport> {
@@ -152,7 +154,7 @@ impl<Transport: FrameTransport> Session<Transport> {
     #[must_use]
     pub fn card_present(&self) -> Option<bool> {
         self.card
-            .map(|status| matches!(status.card, CardPresence::Present(_)))
+            .map(|status| matches!(status.card, CardPresence::Present(..)))
     }
 
     /// The pairing this session serves.

@@ -13,12 +13,44 @@ use crate::{
     SESSION_READY_NONCE_SIZE, WireValue,
 };
 
+/// Qualified document signing evidence on the current session (RAPP section 8.4).
+/// This does not grant consent or establish authentication readiness.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+pub enum RappSigningAvailability {
+    /// The custodian can offer signing with this card.
+    Available,
+    /// The card requires its initial PIN 2 to be changed.
+    Pin2ChangeRequired,
+    /// No usable signing credential has been established.
+    Unavailable,
+}
+
+impl RappSigningAvailability {
+    const fn wire(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Pin2ChangeRequired => "pin2_change_required",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, MessageError> {
+        match value {
+            "available" => Ok(Self::Available),
+            "pin2_change_required" => Ok(Self::Pin2ChangeRequired),
+            "unavailable" => Ok(Self::Unavailable),
+            _ => Err(MessageError::InvalidField("signing")),
+        }
+    }
+}
+
 /// The card the custodian holds (section 8.4 items 1 and 2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CardPresence {
     /// The custodian holds a card; the fingerprint of its authentication
     /// certificate.
-    Present(CertificateFingerprint),
+    Present(CertificateFingerprint, RappSigningAvailability),
     /// The custodian holds no card.
     Absent,
 }
@@ -86,7 +118,7 @@ pub struct LivenessMessage {
     pub challenge: PingChallenge,
 }
 
-/// An `error` message (RAPP v26.12.25 sections 7.1 and 10.3): a registered
+/// An `error` message (RAPP v26.12.26 sections 7.1 and 10.3): a registered
 /// name and, when it concerns one, the operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProtocolErrorMessage {
@@ -140,9 +172,13 @@ impl ProtocolErrorMessage {
 /// A present card names its certificate; an absent one carries 32 zero
 /// bytes (section 8.4 item 2).
 pub(super) fn card_status_to_body(value: CardStatusMessage) -> BTreeMap<String, WireValue> {
-    let (present, fingerprint) = match value.card {
-        CardPresence::Present(fingerprint) => (true, *fingerprint.as_bytes()),
-        CardPresence::Absent => (false, [0; CERTIFICATE_FINGERPRINT_SIZE]),
+    let (present, fingerprint, signing) = match value.card {
+        CardPresence::Present(fingerprint, signing) => (true, *fingerprint.as_bytes(), signing),
+        CardPresence::Absent => (
+            false,
+            [0; CERTIFICATE_FINGERPRINT_SIZE],
+            RappSigningAvailability::Unavailable,
+        ),
     };
     let reader_attached = match value.reader {
         CardReader::Attached => true,
@@ -150,6 +186,7 @@ pub(super) fn card_status_to_body(value: CardStatusMessage) -> BTreeMap<String, 
     };
     BTreeMap::from([
         ("card_present".into(), WireValue::Bool(present)),
+        ("signing".into(), WireValue::Text(signing.wire().into())),
         ("reader_attached".into(), WireValue::Bool(reader_attached)),
         (
             "certificate_fingerprint".into(),
@@ -161,6 +198,7 @@ pub(super) fn card_status_to_body(value: CardStatusMessage) -> BTreeMap<String, 
 pub(super) fn card_status_from_body(
     mut body: BTreeMap<String, WireValue>,
 ) -> Result<CardStatusMessage, MessageError> {
+    let signing = RappSigningAvailability::parse(&take_text(&mut body, "signing")?)?;
     let card_present = take_bool(&mut body, "card_present")?;
     let reader_attached = take_bool(&mut body, "reader_attached")?;
     let fingerprint =
@@ -168,7 +206,12 @@ pub(super) fn card_status_from_body(
     require_empty(&body)?;
     let zero = fingerprint == [0; CERTIFICATE_FINGERPRINT_SIZE];
     let card = match (card_present, zero) {
-        (true, false) => CardPresence::Present(CertificateFingerprint::from_array(fingerprint)),
+        (true, false) => {
+            CardPresence::Present(CertificateFingerprint::from_array(fingerprint), signing)
+        }
+        (false, true) if signing != RappSigningAvailability::Unavailable => {
+            return Err(MessageError::InvalidField("signing"));
+        }
         (false, true) => CardPresence::Absent,
         _ => return Err(MessageError::InvalidField("certificate_fingerprint")),
     };

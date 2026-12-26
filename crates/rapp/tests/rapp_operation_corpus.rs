@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Byte-exact replay of the RAPP v26.12.25 operation-message corpus.
+//! Byte-exact replay of the RAPP v26.12.26 operation-message corpus.
 //!
 //! Every body decodes into its typed message and re-encodes to the identical
 //! bytes, so an independently written peer and this crate put the same bytes
@@ -24,7 +24,7 @@ use refineid_rapp::{
 };
 use serde::Deserialize;
 
-const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-operation-v26.12.25.json";
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-operation-v26.12.26.json";
 const SESSION_ID: SessionId = SessionId::from_array([0xbb; SESSION_ID_SIZE]);
 
 #[derive(Deserialize)]
@@ -182,7 +182,7 @@ fn expect_pairing_hello(message: TypedMessage) -> refineid_rapp::PairingHelloMes
 fn corpus_names_this_protocol_version() {
     let corpus = corpus();
     assert_eq!(corpus.format, "fi.refineid.rapp.operation-vectors");
-    assert_eq!(corpus.protocol_document_version, "26.12.25");
+    assert_eq!(corpus.protocol_document_version, "26.12.26");
 }
 
 #[test]
@@ -306,14 +306,25 @@ fn results_and_errors_decode_to_their_meaning() {
 fn card_status_carries_the_certificate_fingerprint_and_the_reader() {
     let corpus = corpus();
     let certificate = hex::decode(&corpus.fixed_inputs.certificate_der).expect("valid hex");
-    let present = CardPresence::Present(CertificateFingerprint::of_certificate(&certificate));
+    use refineid_rapp::RappSigningAvailability as Signing;
+    let fingerprint = CertificateFingerprint::of_certificate(&certificate);
+    let present = |status| CardPresence::Present(fingerprint, status);
     for (name, card, reader) in [
         (
             "card-status-present-reader-attached",
-            present,
+            present(Signing::Available),
             CardReader::Attached,
         ),
-        ("card-status-present-no-reader", present, CardReader::Absent),
+        (
+            "card-status-present-no-reader",
+            present(Signing::Unavailable),
+            CardReader::Absent,
+        ),
+        (
+            "card-status-pin2-change-required",
+            present(Signing::Pin2ChangeRequired),
+            CardReader::Attached,
+        ),
         (
             "card-status-absent-reader-attached",
             CardPresence::Absent,

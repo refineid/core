@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Replay of the RAPP v26.12.25 transport-bound corpus sections: pairing
+//! Replay of the RAPP v26.12.26 transport-bound corpus sections: pairing
 //! offers, busy answers, CPace KC2 transcripts per transport, both Noise transcripts per
 //! transport (cross-checked against snow).
 
@@ -23,7 +23,7 @@ use refineid_rapp::{
 use serde::Deserialize;
 use sha2::{Sha512, digest::common::BlockSizeUser};
 
-const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-v26.12.25.json";
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-v26.12.26.json";
 const EXPECTED_KC2_VECTOR_COUNT: usize = 2;
 const EXPECTED_NOISE_HANDSHAKE_COUNT: usize = 4;
 const PSK_SIZE: usize = 32;
@@ -244,7 +244,7 @@ const CPACE_DSI: &[u8] = b"CPaceRistretto255";
 
 /// The generator string is lv(DSI) || lv(PRS) || lv(zero padding) || lv(C) ||
 /// lv(SID), and its first three fields fill exactly one SHA-512 input block
-/// (RAPP v26.12.25 section 6.1.2).
+/// (RAPP v26.12.26 section 6.1.2).
 #[test]
 fn generator_strings_fill_one_hash_block_before_the_context() {
     let block = <Sha512 as BlockSizeUser>::block_size();
