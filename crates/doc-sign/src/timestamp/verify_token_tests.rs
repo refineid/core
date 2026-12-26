@@ -59,7 +59,7 @@ fn a_token_verifies_under_its_own_imprint_algorithm() {
         .expect("kit token verifies");
         assert_eq!(asked, Some(algorithm));
         assert_eq!(verified.generated_at, testkit::day(GENERATED));
-        assert_eq!(verified.signer_certificate.as_der(), certificate.as_slice());
+        assert_eq!(verified.signer_certificate.to_der(), certificate.as_slice());
         assert_eq!(verified.embedded_certificates.len(), 1);
         assert_eq!(verified.token, token);
     }

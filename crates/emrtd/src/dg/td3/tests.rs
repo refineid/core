@@ -19,8 +19,8 @@ fn icao_td3_example() -> String {
 fn parses_valid_icao_td3_passport_mrz() {
     let example = icao_td3_example();
     let parsed = ParsedMrz::parse_dg1_mrz(&example).expect("valid TD3 MRZ parses");
-    assert_eq!(parsed.format, MrzFormat::Td3);
-    assert_eq!(parsed.document_type, "P");
+    assert_eq!(parsed.format(), MrzFormat::Td3);
+    assert_eq!(parsed.document_type(), "P");
     assert_eq!(parsed.issuing_country.as_str(), "UTO");
     assert_eq!(parsed.document_number, "L898902C3");
     assert_eq!(parsed.nationality.as_str(), "UTO");
@@ -56,4 +56,19 @@ fn accepts_td3_with_empty_optional_data_and_filler_check_digit() {
     let parsed = ParsedMrz::parse_td3(&mrz).expect("valid TD3 with empty optional parses");
     assert_eq!(parsed.optional_data, None);
     assert_eq!(parsed.document_number, "AB123456");
+}
+
+#[test]
+fn rejects_malformed_document_codes_even_with_matching_check_digits() {
+    for invalid in ["P!", "P1", "<P", "p<"] {
+        let example = icao_td3_example().replacen("P<", invalid, 1);
+        assert!(ParsedMrz::parse_td3(&example).is_err());
+    }
+    let subtype = icao_td3_example().replacen("P<", "PP", 1);
+    assert_eq!(
+        ParsedMrz::parse_td3(&subtype)
+            .expect("subtype")
+            .document_type(),
+        "PP"
+    );
 }

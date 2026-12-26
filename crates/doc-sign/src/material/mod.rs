@@ -26,6 +26,7 @@ mod provider;
 mod revocation;
 mod types;
 
+pub(crate) use self::collect::check_certificate_path;
 pub use self::collect::{
     check_path_reachable, collect_chains, collect_chains_with_candidates, verify_chain_to_anchor,
 };

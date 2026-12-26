@@ -23,6 +23,10 @@
 //! own object before a reset that carries only the new PIN (FINEID S4-2
 //! v4.0 section 4.3.2).
 //!
+//! For ordinary FINEID changes both PINs must have been configured.
+//! A factory flag requires explicit activation, including for a PUK reset.
+//! On older cards with no flag PUK recovery and initial setup coincide.
+//!
 //! Every flow here that presents a credential -- the current PIN of a
 //! change, the PUK of an unblock, the activation code -- reads that
 //! credential's counter without spending a try and applies the one
@@ -40,11 +44,12 @@ mod commands;
 #[cfg(test)]
 mod tests;
 
+use commands::unblock;
 pub use commands::{
     CHANGE_P1_CURRENT_THEN_NEW, CHANGE_REFERENCE_DATA_INS, ManageOutcome, RESET_P1_CODE_THEN_NEW,
     RESET_P1_NEW_ONLY, RESET_RETRY_COUNTER_INS, classify_manage_sw,
 };
-pub(crate) use commands::{change, reset_new_only, unblock, verify_puk};
+pub(crate) use commands::{change, reset_new_only, verify_puk};
 
 use refineid_apdu::CardTransport;
 
@@ -253,6 +258,7 @@ pub trait PinManageOps: PinOps {
         lengths.check_puk(&puk).map_err(AuthError::PinLength)?;
         lengths.check_pin1(&new).map_err(AuthError::PinLength)?;
         unblock(
+            commands::ResetPurpose::Maintenance,
             self,
             lengths.numbering(),
             PinSlot::Pin1,
@@ -281,6 +287,7 @@ pub trait PinManageOps: PinOps {
         lengths.check_puk(&puk).map_err(AuthError::PinLength)?;
         lengths.check_pin2(&new).map_err(AuthError::PinLength)?;
         unblock(
+            commands::ResetPurpose::Maintenance,
             self,
             lengths.numbering(),
             PinSlot::Pin2,
@@ -377,6 +384,11 @@ pub trait PinManageOps: PinOps {
         self.probe_puk_status_with_scheme(scheme)
     }
 
+    /// Low-level transport primitive for trusted reader implementations only.
+    /// Applications must use the card-ops activation reader. The transaction
+    /// owner must confirm the same insertion and chip, with no reconnect,
+    /// transport replacement or retry, before either credential is sent.
+    ///
     /// Activate a card awaiting activation under the scheme `code` was
     /// validated for (see
     /// [`crate::activation::ActivationScheme::from_numbering_and_validity_start`]),
@@ -396,9 +408,10 @@ pub trait PinManageOps: PinOps {
     /// PIN's changed flag and counter-safe status are read first, under
     /// the numbering of `lengths`, PIN 1 then PIN 2; the retry floor is
     /// applied to the status of every PIN about to be changed before the
-    /// first CHANGE REFERENCE DATA. A refusal for either PIN sends no
-    /// CHANGE REFERENCE DATA at all, so the card is left as it was; a
-    /// caller that wants PIN 1 activated alone passes no new PIN 2.
+    /// first CHANGE REFERENCE DATA. The caller must bind the transaction
+    /// before entering and confirm insertion continuity again after a
+    /// successful PIN 1 write. PIN 2 is checked afresh before its write.
+    /// A failure after the callback starts leaves PIN 1 changed.
     ///
     /// # Errors
     ///
@@ -410,17 +423,18 @@ pub trait PinManageOps: PinOps {
     /// cannot be read; nothing carrying the activation PIN is sent to
     /// that credential. [`AuthError`] on a transport failure or state
     /// transition.
-    fn activate_card(
+    fn activate_bound<E: From<AuthError<Self::Error>>>(
         &mut self,
         lengths: &CardPinLengths,
-        code: crate::activation::ActivationCode,
+        code: crate::ActivationCode,
         new_pin1: Option<Pin1>,
         new_pin2: Option<Pin2>,
-    ) -> Result<crate::activation::ActivationReport, AuthError<Self::Error>>
+        confirm: impl FnOnce(&mut Self) -> Result<(), E>,
+    ) -> Result<crate::ActivationReport, E>
     where
         Self: Sized,
     {
-        activation::activate_card(self, lengths, code, new_pin1, new_pin2)
+        activation::activate_card(self, lengths, code, new_pin1, new_pin2, confirm)
     }
 
     /// Probe overall credential status and health summary for UI display.

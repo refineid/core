@@ -73,13 +73,27 @@ pub enum MrzFormat {
     Td3,
 }
 
+/// ICAO Doc 9303 Parts 4 and 5, positions 1 and 2. A letter followed by
+/// a subtype letter or a filler. This checks syntax, not the issuer's policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MrzDocumentCode(Box<str>);
+
+impl MrzDocumentCode {
+    pub(super) fn parse(field: &str) -> Result<Self, TypedMrzError> {
+        match field.as_bytes() {
+            [b'A'..=b'Z', b'A'..=b'Z' | b'<'] => Ok(Self(field.trim_end_matches('<').into())),
+            _ => Err(TypedMrzError::Shape("document_type")),
+        }
+    }
+}
+
 /// Typed TD1 or TD3 MRZ parsed from `EF.DG1` (ICAO 9303 Parts 4 and 5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedMrz {
     /// Physical MRZ layout (`Td1` ID card or `Td3` passport).
-    pub format: MrzFormat,
+    pub(super) format: MrzFormat,
     /// Document type code (for example `"ID"` or `"P"`).
-    pub document_type: String,
+    pub(super) document_type: MrzDocumentCode,
     /// ICAO issuing-state country code.
     pub issuing_country: IcaoCountry,
     /// Document number.
@@ -251,6 +265,18 @@ pub(crate) fn verify_td1_check_digits(line1: &[u8], line2: &[u8]) -> Result<(), 
 }
 
 impl ParsedMrz {
+    /// Layout admitted by the parser.
+    #[must_use]
+    pub const fn format(&self) -> MrzFormat {
+        self.format
+    }
+
+    /// The checked document code without trailing filler.
+    #[must_use]
+    pub fn document_type(&self) -> &str {
+        &self.document_type.0
+    }
+
     /// Parse a TD1 MRZ string (90 ASCII characters, whitespace stripped).
     ///
     /// # Errors
@@ -276,11 +302,11 @@ impl ParsedMrz {
             .get(TD1_LINE2_END..TD1_TOTAL_LEN)
             .ok_or(TypedMrzError::Shape("line3"))?;
 
-        let document_type = line1
-            .get(0..DOC_TYPE_END)
-            .ok_or(TypedMrzError::Shape("document_type"))?
-            .trim_end_matches('<')
-            .to_owned();
+        let document_type = MrzDocumentCode::parse(
+            line1
+                .get(0..DOC_TYPE_END)
+                .ok_or(TypedMrzError::Shape("document_type"))?,
+        )?;
         let issuing_raw = line1
             .get(DOC_TYPE_END..ISSUING_END)
             .ok_or(TypedMrzError::Shape("issuing_country"))?

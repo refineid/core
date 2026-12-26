@@ -87,7 +87,7 @@ impl MaterialPool {
     /// the budget cannot pay for is no issuer.
     fn issuers_of(
         &self,
-        child: Certificate<'_>,
+        child: &OwnedCert,
         step: &Step<'_>,
         budget: &mut SearchBudget,
     ) -> Vec<&OwnedCert> {
@@ -95,13 +95,14 @@ impl MaterialPool {
             .iter()
             .filter(|candidate| {
                 let view = candidate.view();
-                view.raw_der != child.raw_der
-                    && view.subject == child.issuer
+                let child_view = child.view();
+                *candidate != child
+                    && view.subject == child_view.issuer
                     && (step.anchors.is_anchor(view, step.role, step.at)
                         || (valid_at(view, step.at)
                             && may_issue(view, step.role, step.intermediates_below)))
                     && budget.spend()
-                    && child.verify_signed_by(view).is_ok()
+                    && child_view.verify_signed_by(view).is_ok()
             })
             .collect()
     }
@@ -121,12 +122,9 @@ impl MaterialPool {
                 ..*step
             };
             let Some(issuer) = self
-                .issuers_of(top.view(), &below, &mut budget)
+                .issuers_of(&top, &below, &mut budget)
                 .into_iter()
-                .find(|issuer| {
-                    issuer.as_der() != certificate.as_der()
-                        && !path.iter().any(|seen| seen.as_der() == issuer.as_der())
-                })
+                .find(|issuer| *issuer != certificate && !path.contains(issuer))
             else {
                 break;
             };
@@ -173,8 +171,8 @@ impl MaterialPool {
             at,
             intermediates_below: path.len().saturating_sub(1),
         };
-        for issuer in self.issuers_of(top.view(), &step, budget) {
-            if path.iter().any(|seen| seen.as_der() == issuer.as_der()) {
+        for issuer in self.issuers_of(&top, &step, budget) {
+            if path.contains(issuer) {
                 continue;
             }
             path.push(issuer.clone());
@@ -190,17 +188,20 @@ impl MaterialPool {
 /// signing when present (RFC 5280 §4.2.1.12), and only critical extensions
 /// this verifier processes.
 pub(super) fn fit_to_sign(certificate: Certificate<'_>) -> bool {
-    certificate.extensions.is_some_and(|extensions| {
-        path_extension_profile(extensions).is_ok_and(|profile| {
-            !profile.basic_constraints.ca
-                && profile.key_usage.is_some_and(|usage| {
-                    usage.key_usage.digital_signature || usage.key_usage.non_repudiation
-                })
-                && profile
-                    .extended_key_usage
-                    .is_none_or(|eku| eku.fit_for_document_signing())
+    certificate
+        .extensions_der()
+        .as_deref()
+        .is_some_and(|extensions| {
+            path_extension_profile(extensions).is_ok_and(|profile| {
+                !profile.basic_constraints.ca
+                    && profile.key_usage.is_some_and(|usage| {
+                        usage.key_usage.digital_signature || usage.key_usage.non_repudiation
+                    })
+                    && profile
+                        .extended_key_usage
+                        .is_none_or(|eku| eku.fit_for_document_signing())
+            })
         })
-    })
 }
 
 /// Whether `at` lies inside the certificate's validity window (RFC 5280
@@ -213,7 +214,8 @@ pub(super) fn valid_at(certificate: Certificate<'_>, at: DateTime) -> bool {
 /// `intermediates_below` CA certificates between it and the end entity
 /// (RFC 5280 sec.6.1.4 (k), (l), (n)).
 fn may_issue(certificate: Certificate<'_>, role: AnchorRole, intermediates_below: usize) -> bool {
-    let Some(extensions) = certificate.extensions else {
+    let encoded = certificate.extensions_der();
+    let Some(extensions) = encoded.as_deref() else {
         return false;
     };
     let Ok(profile) = path_extension_profile(extensions) else {

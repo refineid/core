@@ -122,9 +122,11 @@ fn key_locality_and_unused_usages_are_answered() {
     use crate::ck::{CK_FALSE, CK_TRUE, CKA_DECRYPT, CKA_LOCAL, CKA_VERIFY_RECOVER};
 
     let test_cert_der = read_test_cert(INTERMEDIATE_G4E_CERT);
-    let objects =
-        super::super::TokenObjects::from_cert_der(test_cert_der, super::super::KeyGate::Login)
-            .expect("token objects from cert der");
+    let objects = super::super::TokenObjects::from_cert(
+        OwnedCert::from_der(&test_cert_der).expect("fixture"),
+        super::super::KeyGate::Login,
+    )
+    .expect("token objects from cert der");
     let value = |kind, attr| {
         objects
             .attribute(kind, attr)
@@ -153,14 +155,15 @@ fn the_profile_object_claims_public_certificates_only() {
     };
 
     let test_ca_1_der = read_test_cert(INTERMEDIATE_G4E_CERT);
-    let mut objects = super::super::TokenObjects::from_cert_der(
-        test_ca_1_der.clone(),
+    let mut objects = super::super::TokenObjects::from_cert(
+        OwnedCert::from_der(&test_ca_1_der).expect("fixture"),
         super::super::KeyGate::Login,
     )
     .expect("token objects from cert der");
 
     let ulong = |value: crate::ck::CkUlong| value.to_ne_bytes().to_vec();
-    let profile_class = [(CKA_CLASS, ulong(CKO_PROFILE))];
+    use crate::api::FindAttribute;
+    let profile_class = [FindAttribute::fixture(CKA_CLASS, &ulong(CKO_PROFILE))];
     let profiles = |objects: &super::super::TokenObjects| {
         objects
             .all_object_kinds()
@@ -189,25 +192,20 @@ fn the_profile_object_claims_public_certificates_only() {
 
     // NSS's own search template, then the one profile this token
     // must never claim.
-    let nss_template = [(CKA_TOKEN, vec![CK_TRUE]), (CKA_CLASS, ulong(CKO_PROFILE))];
+    let nss_template = [
+        FindAttribute::fixture(CKA_TOKEN, &[CK_TRUE]),
+        FindAttribute::fixture(CKA_CLASS, &ulong(CKO_PROFILE)),
+    ];
     assert!(objects.matches(ObjectKind::Profile, &nss_template));
-    let authentication_token = [(CKA_PROFILE_ID, ulong(CKP_AUTHENTICATION_TOKEN))];
+    let authentication_token = [FindAttribute::fixture(
+        CKA_PROFILE_ID,
+        &ulong(CKP_AUTHENTICATION_TOKEN),
+    )];
     assert!(
         objects
             .all_object_kinds()
             .into_iter()
             .all(|kind| !objects.matches(kind, &authentication_token))
-    );
-}
-
-#[test]
-fn empty_der_span_is_an_absent_attribute() {
-    const EMPTY_SPAN: &[u8] = &[];
-    const NON_EMPTY_SPAN: &[u8] = b"non-empty";
-    assert_eq!(super::super::non_empty(EMPTY_SPAN), None);
-    assert_eq!(
-        super::super::non_empty(NON_EMPTY_SPAN),
-        Some(NON_EMPTY_SPAN)
     );
 }
 
@@ -298,9 +296,11 @@ fn ca_object_and_trust_object_kinds_are_paired() {
     let test_ca_1_der = read_test_cert(INTERMEDIATE_G4E_CERT);
 
     let cert1 = OwnedCert::from_der(&test_ca_1_der).expect("valid cert1");
-    let mut objects =
-        super::super::TokenObjects::from_cert_der(test_ca_1_der, super::super::KeyGate::Login)
-            .expect("token objects from cert der");
+    let mut objects = super::super::TokenObjects::from_cert(
+        OwnedCert::from_der(&test_ca_1_der).expect("fixture"),
+        super::super::KeyGate::Login,
+    )
+    .expect("token objects from cert der");
     assert!(!objects.object_exists(ObjectKind::Ca(0)));
 
     objects.push_ca_cert(cert1);
@@ -338,7 +338,7 @@ fn leaf_and_expired_certs_fail_ca_and_validity_checks() {
         .expect("BasicConstraints found");
     leaf_der[pos..pos + BASIC_CONSTRAINTS_OID_DER.len()].copy_from_slice(NON_CA_EXTENSION_OID_DER);
     let leaf = OwnedCert::from_der(&leaf_der).expect("valid leaf cert DER");
-    assert!(!super::super::is_ca_cert(&leaf));
+    assert!(!leaf.declares_ca());
 
     let parsed_fixture = OwnedCert::from_der(&ca_der).expect("valid fixture DER");
     let original_not_after_tlv = UtcTime::from_date_time(parsed_fixture.view().not_after)
@@ -360,7 +360,7 @@ fn leaf_and_expired_certs_fail_ca_and_validity_checks() {
         .expect("notAfter TLV found in CA");
     expired_der[pos..pos + tlv_len].copy_from_slice(&expired_not_after_tlv);
     let expired_cert = OwnedCert::from_der(&expired_der).expect("valid DER structure");
-    assert!(super::super::is_ca_cert(&expired_cert));
+    assert!(expired_cert.declares_ca());
     assert!(!super::super::is_cert_valid(&expired_cert));
 }
 
@@ -380,8 +380,8 @@ fn empty_or_corrupt_trusted_lists_dir_yields_no_eu_cas() {
         refineid_cms::x509::DateTime::new(TEST_YEAR, TEST_MONTH, TEST_DAY, TEST_NOON_HOUR, 0, 0)
             .expect("valid date");
     let loaded = super::super::load_eu_trusted_list_cas_from(
-        &temp_dir,
-        &refineid_doc_sign::verification::trusted_list::lotl_signers(),
+        &mut Default::default(),
+        &refineid_doc_sign::verification::trusted_list::cache::ListCache::at(temp_dir.clone()),
         now,
     );
     assert!(loaded.is_empty());
@@ -404,19 +404,21 @@ fn remote_token_attaches_only_eu_trusted_ca_and_grants_delegator_trust() {
         crate::remote::SessionCertificate::new(&leaf_der).expect("valid test certificate");
     let root = OwnedCert::from_der(&root_der).expect("valid root");
 
-    // Without any verified EU TL anchors, remote token exposes zero CAs.
-    let unverified = super::super::remote_token_objects_with_eu_cas(&pair_id, &session_cert, &[])
-        .expect("remote token without EU TL");
+    let mut verified = super::phone_token(&pair_id, &session_cert).expect("phone leaf");
+    let handle = verified.handle(ObjectKind::Certificate);
+    assert!(verified.pending_phone());
+    assert!(!verified.object_exists(ObjectKind::Ca(0)));
+    let mut unverified = verified.clone();
+    unverified.resolve_offline(&[]);
+    assert!(unverified.pending_phone());
     assert!(!unverified.object_exists(ObjectKind::Ca(0)));
 
-    // With the verified EU TL CA present, remote token attaches it with
-    // client_auth + email_protection delegator trust only.
-    let verified = super::super::remote_token_objects_with_eu_cas(
-        &pair_id,
-        &session_cert,
-        core::slice::from_ref(&root),
-    )
-    .expect("remote token with EU TL");
+    unverified.resolve_offline(core::slice::from_ref(&root));
+    assert!(unverified.object_exists(ObjectKind::Ca(0)));
+    verified.resolve_offline(core::slice::from_ref(&root));
+    assert!(!verified.pending_phone());
+    assert_eq!(verified.handle(ObjectKind::Certificate), handle);
+    verified.resolve_offline(&[]);
     assert!(verified.object_exists(ObjectKind::Ca(0)));
     assert_eq!(
         verified.attribute(ObjectKind::Trust(0), CKA_NSS_TRUST_CLIENT_AUTH),
@@ -434,6 +436,12 @@ fn remote_token_attaches_only_eu_trusted_ca_and_grants_delegator_trust() {
         verified.attribute(ObjectKind::Trust(0), CKA_NSS_TRUST_CODE_SIGNING),
         Some(super::super::ulong_attr(CKT_NSS_MUST_VERIFY_TRUST))
     );
+    let ca = verified.handle(ObjectKind::Ca(0));
+    verified.refresh_grants(&[]);
+    assert!(!verified.delegates_trust(0));
+    assert_eq!(verified.handle(ObjectKind::Ca(0)), ca);
+    verified.refresh_grants(&[root]);
+    assert!(verified.delegates_trust(0));
 }
 
 #[test]
@@ -447,5 +455,40 @@ fn only_the_leafs_issuing_chain_is_selected() {
 
     let chain = super::super::ca_chain_for_leaf(&leaf, &[unrelated, root.clone()]);
     assert_eq!(chain.len(), 1);
-    assert_eq!(chain[0].as_der(), root.as_der());
+    assert_eq!(chain[0].to_der(), root.to_der());
+}
+
+#[test]
+fn serial_with_sign_padding_is_identical_on_leaf_ca_and_trust_handles() {
+    use crate::ck::CKA_SERIAL_NUMBER;
+    use refineid_cms::testkit::{CertificateSpec, TestCurve, TestKey, certificate, day};
+    const HIGH_BIT: u8 = 0x80;
+    const LAST_DAY: u8 = 28;
+    const POSITIVE_INTEGER: &[u8] = &[0x02, 0x02, 0x00, HIGH_BIT];
+    let key = TestKey::derive(TestCurve::P384, b"serial-fixture");
+    let der = certificate(
+        &CertificateSpec {
+            serial: HIGH_BIT,
+            subject: "Test",
+            issuer: "Test",
+            not_before: day(1),
+            not_after: day(LAST_DAY),
+            extensions: Vec::new(),
+        },
+        &key,
+        &key,
+    );
+    let leaf = OwnedCert::from_der(&der).expect("fixture");
+    let mut objects =
+        super::super::TokenObjects::from_cert(leaf.clone(), super::super::KeyGate::Login)
+            .expect("token");
+    objects.push_ca_cert(leaf);
+    for kind in [
+        ObjectKind::Certificate,
+        ObjectKind::Ca(0),
+        ObjectKind::Trust(0),
+    ] {
+        let serial = objects.attribute(kind, CKA_SERIAL_NUMBER).expect("serial");
+        assert_eq!(serial.as_bytes(), Some(POSITIVE_INTEGER));
+    }
 }

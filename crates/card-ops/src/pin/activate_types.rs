@@ -6,105 +6,10 @@
 use core::fmt;
 
 use refineid_apdu::StatusWord;
-use refineid_auth::credentials::{CredentialRole, PIN_MAX_LENGTH, PIN_MIN_LENGTH};
-use refineid_auth::{
-    ActivationCode, ActivationScheme, CredentialInputError, ManageOutcome, Pin1, Pin2, Puk,
-    UnvalidatedSecret,
-};
-use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
+pub use refineid_auth::ActivationInput;
+use refineid_auth::{ManageOutcome, Pin1, Pin2};
 
-use super::error::CardPinError;
 use super::types::{PinActivation, PinManageSlot, fmt_line};
-
-/// Syntactically validated activation code entered before the card's
-/// [`ActivationScheme`] has been read.
-///
-/// Enforces ASCII-digit shape (`4..=12` digits) at the input boundary and
-/// zeroizes on drop; exact scheme length (7 or 8 digits) is verified through
-/// [`ActivationCode::reconstruct`] once the card session decides the scheme.
-#[derive(ZeroizeOnDrop)]
-pub struct ActivationInput(Zeroizing<Vec<u8>>);
-
-impl ActivationInput {
-    /// Validates and takes ownership of `bytes` as an activation code
-    /// candidate.
-    ///
-    /// # Errors
-    /// Returns [`CredentialInputError`] unless `bytes` contains
-    /// `PIN_MIN_LENGTH..=PIN_MAX_LENGTH` ASCII digits.
-    pub fn new(mut bytes: Vec<u8>) -> Result<Self, CredentialInputError> {
-        let role = CredentialRole::ActivationCode;
-        if bytes.is_empty() {
-            bytes.zeroize();
-            return Err(CredentialInputError::Empty { role });
-        }
-        if bytes.len() < PIN_MIN_LENGTH || bytes.len() > PIN_MAX_LENGTH {
-            bytes.zeroize();
-            return Err(CredentialInputError::WrongLength {
-                role,
-                expected_min: PIN_MIN_LENGTH,
-                expected_max: PIN_MAX_LENGTH,
-            });
-        }
-        if bytes.iter().any(|byte| !byte.is_ascii_digit()) {
-            bytes.zeroize();
-            return Err(CredentialInputError::NonDigit { role });
-        }
-        Ok(Self(Zeroizing::new(bytes)))
-    }
-}
-
-impl fmt::Debug for ActivationInput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ActivationInput([redacted])")
-    }
-}
-
-/// Activation code validated against the card's [`ActivationScheme`] via
-/// [`ActivationCode::reconstruct`] and retained only for the duration of a
-/// single activation transaction.
-pub(super) struct ValidatedActivationCode {
-    digits: Zeroizing<Vec<u8>>,
-    pub(super) scheme: ActivationScheme,
-}
-
-impl ValidatedActivationCode {
-    pub(super) fn for_scheme(
-        scheme: ActivationScheme,
-        input: ActivationInput,
-    ) -> Result<Self, CardPinError> {
-        let _verified: ActivationCode = ActivationCode::reconstruct(
-            UnvalidatedSecret::from_owned_bytes(input.0.to_vec()),
-            scheme,
-        )
-        .map_err(|error| match error {
-            CredentialInputError::NonDigit { .. } => CardPinError::PinInput(error),
-            CredentialInputError::Empty { .. } | CredentialInputError::WrongLength { .. } => {
-                CardPinError::ActivationLengthMismatch {
-                    scheme,
-                    expected: scheme.activation_entry_digit_count(),
-                }
-            }
-        })?;
-        let digits = Zeroizing::new(input.0.to_vec());
-        Ok(Self { digits, scheme })
-    }
-
-    pub(super) fn as_pin1(&self) -> Result<Pin1, CardPinError> {
-        Pin1::reconstruct(UnvalidatedSecret::from_owned_bytes(self.digits.to_vec()))
-            .map_err(CardPinError::PinInput)
-    }
-
-    pub(super) fn as_pin2(&self) -> Result<Pin2, CardPinError> {
-        Pin2::reconstruct(UnvalidatedSecret::from_owned_bytes(self.digits.to_vec()))
-            .map_err(CardPinError::PinInput)
-    }
-
-    pub(super) fn as_puk(&self) -> Result<Puk, CardPinError> {
-        Puk::reconstruct(UnvalidatedSecret::from_owned_bytes(self.digits.to_vec()))
-            .map_err(CardPinError::PinInput)
-    }
-}
 
 /// Which PIN slots an activation run targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +29,7 @@ pub enum ActivationMode {
     /// UI forms that display both awaiting slots together.
     AllAwaiting,
     /// Activate only the supplied slot(s), checking preflight on the targeted
-    /// slot(s) alone (unless `allow_reactivate` is set). Suitable for CLI
+    /// slot(s) alone. Suitable for CLI
     /// commands such as `pin activate 1` or `pin activate 2`.
     SelectedSlots,
 }
@@ -138,8 +43,8 @@ pub struct ActivateOptions {
     pub new_pin1: Option<Pin1>,
     /// New Signature PIN 2 value, if PIN 2 is being activated.
     pub new_pin2: Option<Pin2>,
-    /// Override the pre-flight refusal when targeted PINs already look
-    /// activated.
+    /// Permit a subset of awaiting PINs in all-awaiting mode. A configured
+    /// or unknown PIN can never be targeted.
     pub allow_reactivate: bool,
     /// Slot-matching policy against the card's awaiting flags.
     pub mode: ActivationMode,
@@ -157,8 +62,7 @@ pub enum ActivatePreflightOutcome {
         pin2: PinActivation,
     },
     /// No targeted PIN awaits factory activation (or a targeted PIN in
-    /// [`ActivationMode::SelectedSlots`] already looks activated). Refused
-    /// unless `allow_reactivate` is set.
+    /// [`ActivationMode::SelectedSlots`] already looks activated). Refused.
     NothingAwaits {
         /// PIN 1 verdict.
         pin1: PinActivation,

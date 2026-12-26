@@ -21,6 +21,7 @@ pub const BUILD_VERSION: &str = concat!(
 );
 
 pub mod command;
+pub mod continuation;
 pub mod iso7816;
 pub mod primitives;
 pub mod status_word;

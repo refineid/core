@@ -3,7 +3,7 @@
 
 use super::helpers::{
     EIGHT_DIGITS, ONE_RETRY, POST_CUTOVER_MONTH, POST_CUTOVER_YEAR, PRE_CUTOVER_MONTH,
-    PRE_CUTOVER_YEAR, SEVEN_DIGITS, THREE_RETRIES, ZERO_RETRIES, pin1, pin2, puk,
+    PRE_CUTOVER_YEAR, SEVEN_DIGITS, THREE_RETRIES, ZERO_RETRIES, entry, pin1, pin2, puk,
     require_zeroize_on_drop,
 };
 use super::{
@@ -39,10 +39,10 @@ const SWAPPED_CARD_SERIAL: &[u8] = b"9999999999";
 #[test]
 fn activation_input_enforces_zeroize_on_drop_and_redacts_debug() {
     require_zeroize_on_drop::<ActivationInput>();
-    let input = ActivationInput::new(PRESET_ACTIVATION_CODE_DIGITS.to_vec()).expect("valid digits");
+    let input = entry(PRESET_ACTIVATION_CODE_DIGITS).expect("valid digits");
     assert_eq!(format!("{input:?}"), "ActivationInput([redacted])");
-    assert!(ActivationInput::new(Vec::new()).is_err());
-    assert!(ActivationInput::new(b"12a4".to_vec()).is_err());
+    assert!(entry(b"").is_err());
+    assert!(entry(b"12a4").is_err());
 }
 
 #[test]
@@ -125,6 +125,29 @@ fn change_pin_refuses_unactivated_slot_and_retry_floor() {
 }
 
 #[test]
+fn recovery_cannot_overwrite_a_configured_pin_during_partial_setup() {
+    let mut state = CardState::organizational();
+    state.pin1_status = StatusWord::PinIncorrect {
+        retries: PinRetries::from_nibble(THREE_RETRIES).expect("fixture"),
+    };
+    let backend = OwnedMockBackend::new(state);
+    let ctx = establish_card_session(&backend, None)
+        .expect("org session")
+        .into_pin_management_context();
+    let result = unblock_pin(
+        &backend,
+        ctx,
+        puk(PUK_CODE_DIGITS),
+        UnblockPinTarget::Pin1(pin1(ORG_UNBLOCK_PIN1_DIGITS)),
+    );
+    assert!(matches!(
+        result,
+        Err(CardPinError::CardLooksUnactivated { .. })
+    ));
+    assert!(backend.state.borrow().credential_ins_sent.is_empty());
+}
+
+#[test]
 fn organizational_unblock_succeeds_on_locked_pin_without_pin_changed_flag() {
     let backend = OwnedMockBackend::new(CardState::organizational());
     let ctx = establish_card_session(&backend, None)
@@ -149,6 +172,33 @@ fn organizational_unblock_succeeds_on_locked_pin_without_pin_changed_flag() {
 }
 
 #[test]
+fn override_never_starts_a_pair_with_a_configured_second_pin() {
+    for mode in [ActivationMode::AllAwaiting, ActivationMode::SelectedSlots] {
+        let mut state = CardState::citizen(POST_CUTOVER_YEAR, POST_CUTOVER_MONTH);
+        state.pin1_changed = Some(false);
+        state.pin2_changed = Some(true);
+        let backend = OwnedMockBackend::new(state);
+        let ctx = classify_card_for_activation(&backend, None).expect("activation context");
+        let result = activate(
+            &backend,
+            ctx,
+            ActivateOptions {
+                activation_code: entry(PRESET_ACTIVATION_CODE_DIGITS).expect("fixture"),
+                new_pin1: Some(pin1(INITIAL_PIN1_DIGITS)),
+                new_pin2: Some(pin2(INITIAL_PIN2_DIGITS)),
+                allow_reactivate: true,
+                mode,
+            },
+        );
+        assert!(
+            matches!(result, Err(CardPinError::ActivationEntriesMismatch { .. }))
+                || result.is_ok_and(|report| report.preflight.looks_activated())
+        );
+        assert!(backend.state.borrow().credential_ins_sent.is_empty());
+    }
+}
+
+#[test]
 fn preset_activation_refuses_atomically_when_pin2_is_at_retry_floor() {
     let mut st = CardState::citizen(POST_CUTOVER_YEAR, POST_CUTOVER_MONTH);
     st.pin1_changed = Some(false);
@@ -164,8 +214,7 @@ fn preset_activation_refuses_atomically_when_pin2_is_at_retry_floor() {
         &backend,
         ctx,
         ActivateOptions {
-            activation_code: ActivationInput::new(PRESET_ACTIVATION_CODE_DIGITS.to_vec())
-                .expect("7 digits"),
+            activation_code: entry(PRESET_ACTIVATION_CODE_DIGITS).expect("7 digits"),
             new_pin1: Some(pin1(INITIAL_PIN1_DIGITS)),
             new_pin2: Some(pin2(INITIAL_PIN2_DIGITS)),
             allow_reactivate: false,
@@ -199,8 +248,7 @@ fn preset_activation_single_slot_and_full_activation_work_cleanly() {
         &backend,
         ctx,
         ActivateOptions {
-            activation_code: ActivationInput::new(PRESET_ACTIVATION_CODE_DIGITS.to_vec())
-                .expect("7 digits"),
+            activation_code: entry(PRESET_ACTIVATION_CODE_DIGITS).expect("7 digits"),
             new_pin1: Some(pin1(INITIAL_PIN1_DIGITS)),
             new_pin2: None,
             allow_reactivate: false,
@@ -238,8 +286,7 @@ fn pre_cutover_citizen_uses_puk_activation_and_rejects_seven_digit_code() {
         &backend,
         ctx.clone(),
         ActivateOptions {
-            activation_code: ActivationInput::new(PRESET_ACTIVATION_CODE_DIGITS.to_vec())
-                .expect("7 digits"),
+            activation_code: entry(PRESET_ACTIVATION_CODE_DIGITS).expect("7 digits"),
             new_pin1: Some(pin1(INITIAL_PIN1_DIGITS)),
             new_pin2: Some(pin2(INITIAL_PIN2_DIGITS)),
             allow_reactivate: false,
@@ -260,7 +307,7 @@ fn pre_cutover_citizen_uses_puk_activation_and_rejects_seven_digit_code() {
         &backend,
         ctx,
         ActivateOptions {
-            activation_code: ActivationInput::new(PUK_CODE_DIGITS.to_vec()).expect("8 digits"),
+            activation_code: entry(PUK_CODE_DIGITS).expect("8 digits"),
             new_pin1: Some(pin1(INITIAL_PIN1_DIGITS)),
             new_pin2: Some(pin2(INITIAL_PIN2_DIGITS)),
             allow_reactivate: false,
@@ -339,7 +386,7 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
     let backend = OwnedMockBackend::new(st);
 
     let snapshot = crate::inspect::inspect(&backend, None).expect("contact inspect ok");
-    assert_eq!(snapshot.reader, "Mock Reader 0");
+    assert_eq!(snapshot.reader, backend.reader);
     assert_eq!(snapshot.numbering, PinReferenceScheme::Citizen);
     assert_eq!(snapshot.scheme, Some(ActivationScheme::PresetActivationPin));
     assert_eq!(snapshot.activation_code_length, Some(SEVEN_DIGITS));
@@ -352,11 +399,11 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
     assert!(!snapshot.model_label().is_empty());
 
     // Displayed-serial mismatch is refused before any PIN-sequence runs.
-    let wrong_serial = ChipSerial::new("wrong-serial".to_owned());
+    let mut wrong = snapshot.clone();
+    wrong.serial = ChipSerial::new("wrong-serial".to_owned());
     let err = crate::inspect::change_pin_displayed(
         &backend,
-        &wrong_serial,
-        None,
+        &wrong,
         ChangePinCredentials::Pin2 {
             current: pin2(INITIAL_PIN2_DIGITS),
             new: pin2(UPDATED_PIN2_DIGITS),
@@ -366,11 +413,27 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
     assert!(matches!(err, CardPinError::CardSessionRevoked { .. }));
     assert_eq!(backend.state.borrow().pin_sequences_run, 0);
 
-    // Matching displayed serial succeeds for activated PIN 2.
+    // Matching serial and configured PIN 2 are insufficient while PIN 1 is at issuance.
+    let result = crate::inspect::change_pin_displayed(
+        &backend,
+        &snapshot,
+        ChangePinCredentials::Pin2 {
+            current: pin2(INITIAL_PIN2_DIGITS),
+            new: pin2(UPDATED_PIN2_DIGITS),
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(CardPinError::CardLooksUnactivated { .. })
+    ));
+    assert!(backend.state.borrow().credential_ins_sent.is_empty());
+
+    backend.state.borrow_mut().pin1_changed = Some(true);
+    let snapshot = crate::inspect::inspect(&backend, None).expect("refresh prompt");
+    let previous_sequences = backend.state.borrow().pin_sequences_run;
     let report = crate::inspect::change_pin_displayed(
         &backend,
-        &snapshot.serial,
-        None,
+        &snapshot,
         ChangePinCredentials::Pin2 {
             current: pin2(INITIAL_PIN2_DIGITS),
             new: pin2(UPDATED_PIN2_DIGITS),
@@ -378,7 +441,10 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
     )
     .expect("matching displayed serial succeeds");
     assert_eq!(report.outcome, ManageOutcome::Ok);
-    assert_eq!(backend.state.borrow().pin_sequences_run, 1);
+    assert_eq!(
+        backend.state.borrow().pin_sequences_run,
+        previous_sequences + 1
+    );
 }
 
 #[test]
@@ -415,7 +481,7 @@ fn estonian_card_refuses_factory_activation_fail_closed() {
         &backend,
         ctx,
         ActivateOptions {
-            activation_code: ActivationInput::new(PUK_CODE_DIGITS.to_vec()).expect("8 digits"),
+            activation_code: entry(PUK_CODE_DIGITS).expect("8 digits"),
             new_pin1: Some(pin1(INITIAL_PIN1_DIGITS)),
             new_pin2: Some(pin2(ESTONIAN_PIN2_DIGITS)),
             allow_reactivate: true,

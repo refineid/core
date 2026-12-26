@@ -14,6 +14,9 @@ use refineid_atr::{Atr, AtrError};
 use crate::reader::ReaderAccessCap;
 use crate::transport::PcscTransactionCard;
 
+#[cfg(windows)]
+mod startup;
+
 /// Buffer capacity for `SCardListReaders` multi-string output.
 const READER_LIST_BUFFER_BYTES: usize = 4096;
 /// Buffer capacity for `SCardStatus` reader-names output.
@@ -157,6 +160,8 @@ pub(crate) fn connect(
         .protocol2()
         .ok_or_else(|| PcscError::Transport("connected card has no active protocol".into()))?;
     Ok(Some(PcscCard {
+        #[cfg(windows)]
+        startup: startup::PublicRead::qualify(access, protocol, Atr::new(&atr).ok().as_ref()),
         card,
         atr,
         protocol,
@@ -196,13 +201,15 @@ pub(super) fn pin_sequence_permitted(access: ReaderAccessCap) -> Result<(), Pcsc
 /// Connected card wrapped around a `pcsc::Card`, opened with one
 /// [`ReaderAccessCap`].
 ///
-/// Replay-safe commands run one PC/SC transaction each. A
+/// Standalone replay-safe commands run one PC/SC transaction each. A
 /// credential command is refused on this type; it travels only
 /// inside [`PcscCard::pin_sequence`], which a `PinSequence`
 /// session alone can enter. Dropping the card releases the
 /// handle through the `pcsc` crate's `Card` drop, which is
 /// `SCardDisconnect(SCARD_RESET_CARD)`.
 pub struct PcscCard {
+    #[cfg(windows)]
+    startup: Option<startup::PublicRead>,
     /// Owned `pcsc::Card` handle.
     pub(super) card: Card,
     /// Card's Answer-To-Reset bytes, captured at connect time
@@ -264,6 +271,8 @@ impl PcscCard {
     /// # Errors
     /// `SCardReconnect` or the follow-up `SCardStatus` failing.
     pub fn reset(&mut self) -> Result<(), PcscError> {
+        #[cfg(windows)]
+        let _ = self.startup.take();
         // Reconnect on the protocol the card already negotiated
         // rather than re-offering the ANY mask: the card's
         // protocol has not changed across a power cycle, and the
@@ -318,5 +327,39 @@ impl core::fmt::Debug for PcscCard {
             .field("atr_len", &self.atr.len())
             .field("protocol", &self.protocol)
             .finish()
+    }
+}
+
+impl crate::DocumentSession for PcscCard {
+    type Channel<'a> = crate::PcscReadCard<'a>;
+
+    fn read_document<R>(
+        mut self,
+        body: impl FnOnce(Self::Channel<'_>) -> R,
+    ) -> Result<R, PcscError> {
+        if self.access != ReaderAccessCap::Read {
+            return Err(PcscError::Transport(
+                "public read requires a read session".into(),
+            ));
+        }
+        // Only a cold Cosmo contact card may need its first public SELECT
+        // repeated after a warm reset. Do that before locking the sequence.
+        #[cfg(windows)]
+        if self
+            .startup
+            .as_ref()
+            .is_some_and(startup::PublicRead::needs_contact_select)
+        {
+            use refineid_pkcs15::fs::Pkcs15Ops as _;
+            self.select_pkcs15_application()
+                .map_err(|_| PcscError::Transport("contact application unavailable".into()))?;
+        }
+        let tx = self.card.transaction()?;
+        let result = body(crate::PcscReadCard::new(&tx, self.protocol));
+        tx.end(Disposition::LeaveCard).map_err(|(_, error)| error)?;
+        self.card
+            .disconnect(Disposition::LeaveCard)
+            .map_err(|(_, error)| error)?;
+        Ok(result)
     }
 }

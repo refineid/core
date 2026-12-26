@@ -159,6 +159,9 @@ impl CardTransport for OrganizationalCard {
     type Error = String;
 
     fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+        if self.exchanges == EXCHANGE_MSE && self.handshake.is_partner_probe(command)? {
+            return Ok(TransportOutcome::Response(channel::success(Vec::new())));
+        }
         let index = self.exchanges;
         self.exchanges = self.exchanges.saturating_add(1);
         match index {

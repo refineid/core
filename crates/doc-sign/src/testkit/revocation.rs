@@ -235,7 +235,7 @@ pub fn ocsp_response(spec: &OcspSpec<'_>) -> Vec<u8> {
             let mut cert_id = DigestAlgorithm::Sha256.algorithm_identifier();
             cert_id.extend_from_slice(&tlv(
                 OCTET_STRING,
-                &DigestAlgorithm::Sha256.digest(issuer.subject.as_der()),
+                &DigestAlgorithm::Sha256.digest(&issuer.subject.to_der()),
             ));
             cert_id.extend_from_slice(&tlv(
                 OCTET_STRING,

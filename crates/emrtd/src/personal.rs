@@ -246,7 +246,7 @@ where
     let aa_result = dg15_der.as_deref().and_then(|dg15| {
         let parsed = Dg15Bytes::try_from(dg15).ok()?;
         let spki = parse_dg15_spki(parsed).ok()?;
-        let pubkey = extract_rsa_public_key(spki.as_der())?;
+        let pubkey = extract_rsa_public_key(&spki.to_der())?;
         run_active_authentication(&mut sm, &pubkey).ok()
     });
 

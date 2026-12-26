@@ -91,7 +91,7 @@ pub const SIGNATURE_BIT_STRING_UNUSED_BITS: u8 = 0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignatureOctets<'a> {
     /// The octets after the unused-bits octet.
-    octets: &'a [u8],
+    pub(super) octets: &'a [u8],
 }
 
 impl<'a> SignatureOctets<'a> {
@@ -199,7 +199,7 @@ impl<'a> UnvalidatedSignature<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SerialNumber<'a> {
     /// The INTEGER value octets.
-    octets: &'a [u8],
+    pub(super) octets: &'a [u8],
 }
 
 impl<'a> SerialNumber<'a> {

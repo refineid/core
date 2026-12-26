@@ -5,23 +5,106 @@
 //! (OASIS PKCS#11 v2.40 s5.7).
 
 use core::ptr;
+mod issuers;
+#[cfg(test)]
+pub(super) use issuers::for_attributes;
 
 use super::abi::{
     catch_ffi_panic, lock_module, read_phone_for_session, ulong_from_usize, usize_from_ulong,
 };
 use crate::ck::{
-    CK_UNAVAILABLE_INFORMATION, CKR_ARGUMENTS_BAD, CKR_ATTRIBUTE_SENSITIVE,
-    CKR_ATTRIBUTE_TYPE_INVALID, CKR_BUFFER_TOO_SMALL, CKR_CRYPTOKI_NOT_INITIALIZED,
-    CKR_OBJECT_HANDLE_INVALID, CKR_OK, CKR_OPERATION_NOT_INITIALIZED, CKR_SESSION_HANDLE_INVALID,
-    CkAttributePtr, CkAttributeType, CkObjectHandle, CkObjectHandlePtr, CkRv, CkSessionHandle,
-    CkUlong, CkUlongPtr,
+    CK_UNAVAILABLE_INFORMATION, CKA_CLASS, CKO_CERTIFICATE, CKO_NSS_TRUST, CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID, CKR_BUFFER_TOO_SMALL,
+    CKR_CRYPTOKI_NOT_INITIALIZED, CKR_OBJECT_HANDLE_INVALID, CKR_OK, CKR_OPERATION_NOT_INITIALIZED,
+    CKR_SESSION_HANDLE_INVALID, CkAttributePtr, CkAttributeType, CkObjectHandle, CkObjectHandlePtr,
+    CkRv, CkSessionHandle, CkUlong, CkUlongPtr,
 };
 use crate::diag::diag;
-use crate::state::{Session, SlotRecord};
+use crate::state::Session;
 use crate::token::{AttrValue, ObjectKind, TokenObjects};
 
-/// Read one `C_FindObjects` / `C_GetAttributeValue` template into a
-/// vector of `(type, value-bytes)` pairs.
+/// A query lives only during C_FindObjectsInit. Classes drive discovery.
+/// Other predicates require exact ABI equality (PKCS#11 v2.40 section 5.7).
+pub(crate) struct FindAttribute {
+    kind: CkAttributeType,
+    predicate: Predicate,
+}
+
+enum Predicate {
+    Class(CkUlong),
+    MalformedClass(usize),
+    Exact(AttrValue<'static>),
+}
+
+impl FindAttribute {
+    #[cfg(test)]
+    pub(crate) fn fixture(kind: CkAttributeType, value: &[u8]) -> Self {
+        Self::decode(kind, value)
+    }
+
+    fn decode(kind: CkAttributeType, value: &[u8]) -> Self {
+        let predicate = if kind == CKA_CLASS {
+            match value.try_into() {
+                Ok(word) => Predicate::Class(CkUlong::from_ne_bytes(word)),
+                Err(_) => Predicate::MalformedClass(value.len()),
+            }
+        } else {
+            Predicate::Exact(AttrValue::Encoded(value.to_vec().into()))
+        };
+        Self { kind, predicate }
+    }
+
+    /// Test the class constraint independently of the object's other fields.
+    const fn permits_class(&self, candidate: CkUlong) -> bool {
+        match self.predicate {
+            Predicate::Class(class) => class == candidate,
+            Predicate::MalformedClass(_) => false,
+            Predicate::Exact(_) => true,
+        }
+    }
+
+    fn description(&self) -> (CkAttributeType, usize) {
+        let length = match &self.predicate {
+            Predicate::Class(_) => core::mem::size_of::<CkUlong>(),
+            Predicate::MalformedClass(length) => *length,
+            Predicate::Exact(value) => value.as_bytes().map_or(0, <[u8]>::len),
+        };
+        (self.kind, length)
+    }
+
+    fn matches(&self, token: &TokenObjects, object: ObjectKind) -> bool {
+        let Some(value) = token.attribute(object, self.kind) else {
+            return false;
+        };
+        match &self.predicate {
+            Predicate::Class(class) => {
+                matches!(value, AttrValue::Ulong(word) if CkUlong::from_ne_bytes(word) == *class)
+            }
+            Predicate::MalformedClass(_) => false,
+            Predicate::Exact(wanted) => value
+                .as_bytes()
+                .is_some_and(|bytes| Some(bytes) == wanted.as_bytes()),
+        }
+    }
+}
+
+impl TokenObjects {
+    /// Test whether an object matches every `(type, value)` pair in a
+    /// `C_FindObjects` template. A template entry matches only when
+    /// the attribute is present, concrete, and byte-equal; a
+    /// sensitive or absent attribute never matches.
+    #[must_use]
+    pub(crate) fn matches(&self, kind: ObjectKind, template: &[FindAttribute]) -> bool {
+        if !self.object_exists(kind) {
+            return false;
+        }
+        template
+            .iter()
+            .all(|predicate| predicate.matches(self, kind))
+    }
+}
+
+/// Decode the search predicates before any callbacks or card operations.
 ///
 /// # Safety
 /// `template` must point to `count` valid [`CkAttribute`] entries;
@@ -30,7 +113,7 @@ use crate::token::{AttrValue, ObjectKind, TokenObjects};
 unsafe fn read_template(
     template: CkAttributePtr,
     count: CkUlong,
-) -> Vec<(CkAttributeType, Vec<u8>)> {
+) -> Result<Vec<FindAttribute>, CkRv> {
     let entries = usize_from_ulong(count);
     let mut out = Vec::with_capacity(entries);
     for index in 0..entries {
@@ -41,20 +124,42 @@ unsafe fn read_template(
         // contract.
         let entry = unsafe { cell.read() };
         let length = usize_from_ulong(entry.ul_value_len);
-        let value = if entry.p_value.is_null() || length == 0 {
-            Vec::new()
+        let value = if length == 0 {
+            &[]
+        } else if entry.p_value.is_null() {
+            return Err(CKR_ARGUMENTS_BAD);
         } else {
             // SAFETY: p_value points to `length` readable bytes per
             // the caller contract.
-            unsafe { core::slice::from_raw_parts(entry.p_value.cast::<u8>(), length) }.to_vec()
+            unsafe { core::slice::from_raw_parts(entry.p_value.cast::<u8>(), length) }
         };
-        out.push((entry.attr_type, value));
+        out.push(FindAttribute::decode(entry.attr_type, value));
     }
-    out
+    Ok(out)
 }
 
-/// `C_FindObjectsInit`: begin a search, computing the matching object
-/// handles up front (v2.40 s5.7.1).
+/// NSS reads profiles during slot initialization. Only searches that can
+/// match a certificate or trust object require a complete issuer path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SearchScope {
+    TokenOnly,
+    IncludeIssuers,
+}
+
+impl SearchScope {
+    pub(super) fn for_template(template: &[FindAttribute]) -> Self {
+        if [CKO_CERTIFICATE, CKO_NSS_TRUST]
+            .into_iter()
+            .any(|class| template.iter().all(|attr| attr.permits_class(class)))
+        {
+            Self::IncludeIssuers
+        } else {
+            Self::TokenOnly
+        }
+    }
+}
+
+/// Begin an object search (v2.40 s5.7.1).
 pub(super) unsafe extern "C" fn c_find_objects_init(
     session: CkSessionHandle,
     template: CkAttributePtr,
@@ -70,7 +175,10 @@ pub(super) unsafe extern "C" fn c_find_objects_init(
         // SAFETY: caller guarantees `template`/`count` describe a valid
         // attribute array; the NULL/nonzero-count combination was
         // rejected above.
-        let parsed = unsafe { read_template(template, count) };
+        let parsed = match unsafe { read_template(template, count) } {
+            Ok(attributes) => attributes,
+            Err(error) => return error,
+        };
         // Attribute types and value lengths only -- template values (an
         // object class, a CKA_ID) stay out of the log.
         diag!(
@@ -80,46 +188,24 @@ pub(super) unsafe extern "C" fn c_find_objects_init(
         if let Err(err) = read_phone_for_session(session) {
             return err;
         }
-        let mut guard = match lock_module() {
-            Ok(guard) => guard,
-            Err(err) => return err,
-        };
-        let Some(module) = guard.as_mut() else {
-            return CKR_CRYPTOKI_NOT_INITIALIZED;
-        };
-        let Some(slot_id) = module.session(session).map(Session::slot_id) else {
-            return CKR_SESSION_HANDLE_INVALID;
-        };
-        let token = match module.ensure_token(slot_id) {
-            Ok(token) => token,
-            Err(err) => return err,
-        };
-        let matches = matching_handles(&token, &parsed);
-        let Some(session_mut) = module.session_mut(session) else {
-            return CKR_SESSION_HANDLE_INVALID;
-        };
-        session_mut.begin_find(matches);
-        drop(guard);
-        CKR_OK
+        issuers::begin(session, &parsed).map_or_else(|err| err, |()| CKR_OK)
     })
 }
 
 /// Describe a find template for diagnostics: attribute types and value
 /// lengths only. Values never reach the sink (`crate::diag` contract).
-pub(super) fn describe_template(template: &[(CkAttributeType, Vec<u8>)]) -> String {
+pub(super) fn describe_template(template: &[FindAttribute]) -> String {
     template
         .iter()
-        .map(|(attr, value)| format!("{attr:#06x}:len={}", value.len()))
+        .map(FindAttribute::description)
+        .map(|(attr, length)| format!("{attr:#06x}:len={length}"))
         .collect::<Vec<_>>()
         .join(",")
 }
 
 /// Compute the object handles whose attributes satisfy a find
 /// template.
-fn matching_handles(
-    token: &TokenObjects,
-    template: &[(CkAttributeType, Vec<u8>)],
-) -> Vec<CkObjectHandle> {
+fn matching_handles(token: &TokenObjects, template: &[FindAttribute]) -> Vec<CkObjectHandle> {
     token
         .all_object_kinds()
         .into_iter()
@@ -143,29 +229,10 @@ pub(super) unsafe extern "C" fn c_find_objects(
         if let Err(err) = read_phone_for_session(session) {
             return err;
         }
-        let mut guard = match lock_module() {
-            Ok(guard) => guard,
+        let batch = match issuers::next_batch(session, usize_from_ulong(max_count)) {
+            Ok(batch) => batch,
             Err(err) => return err,
         };
-        let Some(module) = guard.as_mut() else {
-            return CKR_CRYPTOKI_NOT_INITIALIZED;
-        };
-        let Some(slot_id) = module.session(session).map(Session::slot_id) else {
-            return CKR_SESSION_HANDLE_INVALID;
-        };
-        // A token withdrawn since the search began has nothing more to
-        // find: its handles name nothing.
-        let withdrawn = !module.slot(slot_id).is_some_and(SlotRecord::card_present);
-        let Some(session_mut) = module.session_mut(session) else {
-            return CKR_SESSION_HANDLE_INVALID;
-        };
-        if withdrawn {
-            session_mut.exhaust_find();
-        }
-        let Some(batch) = session_mut.next_find_batch(usize_from_ulong(max_count)) else {
-            return CKR_OPERATION_NOT_INITIALIZED;
-        };
-        drop(guard);
         diag!("C_FindObjects session={session} returned={}", batch.len());
         for (index, handle) in batch.iter().enumerate() {
             // SAFETY: index < wanted <= max_count, so object.add(index)
@@ -224,10 +291,11 @@ pub(super) unsafe extern "C" fn c_get_attribute_value(
         if let Err(err) = read_phone_for_session(session) {
             return err;
         }
-        let mut guard = match lock_module() {
-            Ok(guard) => guard,
-            Err(err) => return err,
-        };
+        let mut guard =
+            match issuers::for_attributes(session, object, crate::token::registered_issuers) {
+                Ok(guard) => guard,
+                Err(err) => return err,
+            };
         let Some(module) = guard.as_mut() else {
             return CKR_CRYPTOKI_NOT_INITIALIZED;
         };

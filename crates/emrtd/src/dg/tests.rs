@@ -206,7 +206,7 @@ fn dg14_and_dg15_validate_oids_and_spki() {
     let good_dg15_bytes = refineid_ber::tlv(DG15_TAG, &ecdh_spki).expect("dg15 tlv");
     let good_dg15 = Dg15Bytes::try_from(good_dg15_bytes.as_slice()).expect("dg15 envelope parses");
     let parsed_spki = parse_dg15_spki(good_dg15).expect("valid dg15 spki");
-    assert_eq!(parsed_spki.as_der(), ecdh_spki.as_slice());
+    assert_eq!(parsed_spki.to_der(), ecdh_spki.as_slice());
 }
 
 #[test]

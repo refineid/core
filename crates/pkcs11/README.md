@@ -8,6 +8,18 @@ it exposes the card's authentication certificate and its private key, takes PIN1
 and signs the TLS `CertificateVerify` digest on the card.
 The same module also drives OpenSSL through the `pkcs11-provider` bridge once registered with p11-kit.
 
+## Reader discovery
+
+`C_Initialize` sets up module state. Slot enumeration proves the application,
+reads the authentication leaf and checks activation. On a FINEID insertion
+with a PC/SC event count and full chip serial, profile and key searches
+need no issuer files or EU list verification. The first certificate, trust or unrestricted search
+resolves the issuer path once for that insertion. It matches the chip
+serial, rechecks readiness and brackets the read with adapter observations.
+A failed preflight closes sessions and hides the token until a fresh proof
+of readiness. A swap discards the offer. Readers without a count or cards
+without a usable serial resolve issuers in the initial transaction.
+
 ## Scope
 
 Deliberately small.
@@ -109,7 +121,7 @@ cache paths and reads no cache.
 
 The module exposes CA certificates in the leaf certificate's verified
 issuer chain — sourced from active, unexpired EU Trusted List `CA/QC`
-entries plus optional in-memory on-card CA slots (`EF.4336` / `EF.4334`)
+entries and on-card CA directories with fixed-slot fallback
 for chain building. Next to each CA certificate object, it presents one
 object of NSS's vendor class `CKO_NSS_TRUST` (NSS `lib/util/pkcs11n.h`;
 the standard `CKO_TRUST` class of PKCS#11 v3.2 applies only to modules

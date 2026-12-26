@@ -110,7 +110,7 @@ pub(super) fn verify_enveloped_signature(
             .ok_or(TrustedListError::Malformed(
                 "SigningCertificate names no KeyInfo certificate",
             ))?;
-    if !signers.iter().any(|signer| signer.as_der() == signer_der) {
+    if !signers.iter().any(|signer| signer.to_der() == *signer_der) {
         return Err(TrustedListError::SignerNotEntitled);
     }
     let signer = OwnedCert::from_der(signer_der)

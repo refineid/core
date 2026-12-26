@@ -15,11 +15,17 @@ const CARD_A: u8 = 3;
 const CARD_B: u8 = 7;
 
 fn auth(serial: u8) -> OwnedCert {
+    auth_for_key(
+        serial,
+        &TestKey::derive(TestCurve::P384, b"document-test-key"),
+    )
+}
+
+fn auth_for_key(serial: u8, key: &TestKey) -> OwnedCert {
     const ISSUE: u16 = 2026;
     const EXPIRY: u16 = 2030;
     const JANUARY: u8 = 1;
     const FIRST_DAY: u8 = 1;
-    let key = TestKey::derive(TestCurve::P384, b"document-test-key");
     let issuer = TestKey::derive(TestCurve::P384, b"document-test-issuer");
     let spec = CertificateSpec {
         serial,
@@ -29,12 +35,26 @@ fn auth(serial: u8) -> OwnedCert {
         not_after: DateTime::new(EXPIRY, JANUARY, FIRST_DAY, 0, 0, 0).expect("end"),
         extensions: Vec::new(),
     };
-    OwnedCert::from_der(&certificate(&spec, &key, &issuer)).expect("fixture")
+    OwnedCert::from_der(&certificate(&spec, key, &issuer)).expect("fixture")
+}
+
+#[test]
+fn offer_reuses_checked_key_and_debug_omits_identity() {
+    let observation = ready(CARD_A);
+    let status = observation.profile();
+    let offer = observation.into_offer().expect("ready observation");
+    let leaf = offer.leaf().clone();
+    assert_eq!(format!("{leaf:?}"), "AuthenticationLeaf");
+    assert_eq!(leaf.profile(), status);
+    let key = leaf.key().expect("supported fixture key");
+    assert!(std::ptr::eq(key, offer.leaf().key().expect("offer key")));
+    assert_eq!(&offer.into_certificate(), leaf.certificate());
 }
 
 fn ready(serial: u8) -> LocalAuthentication {
     LocalAuthentication {
-        certificate: auth(serial),
+        certificate: super::AuthenticationLeaf::from_certificate(auth(serial)),
+        file: super::AuthenticationFile::Primary,
         readiness: AuthenticationReadiness::Ready,
     }
 }
@@ -67,6 +87,10 @@ impl ReaderBackend for Inventory {
         Err("busy")
     }
 }
+
+mod profiles;
+mod readiness;
+mod remote;
 
 #[test]
 fn each_source_ends_independently_and_names_do_not_merge_cards() {
@@ -194,6 +218,33 @@ fn busy_replacement_and_inventory_failure_cannot_restore_an_old_selection() {
         .expect("restored");
     assert!(recovered.resolve(&busy).is_none());
     assert!(recovered.resolve(&original).is_none());
+}
+
+/// Run explicitly with a setup card. Report no holder or device data.
+#[test]
+#[ignore = "requires one unactivated FINEID contact card in a PC/SC reader"]
+fn live_setup_document_is_discoverable_but_never_eligible() {
+    let mut reader = LocalDocumentReader::new(PcscBackend);
+    let first = reader.refresh().expect("initial inventory");
+    assert_eq!(first.documents().len(), 1);
+    let document = first.documents().first().expect("one setup document");
+    assert_eq!(document.sources().len(), 1);
+    let source = document.sources().first().expect("one contact insertion");
+    let insertion = source.insertion().clone();
+    assert_eq!(
+        source.authentication(),
+        AuthenticationReadiness::AwaitingActivation
+    );
+    assert!(first.eligible_authentication(&insertion).is_none());
+    let second = reader.refresh().expect("second inventory");
+    let document = second.resolve(&insertion).expect("same insertion");
+    assert_eq!(document.sources().len(), 1);
+    let source = document.sources().first().expect("one contact insertion");
+    assert_eq!(
+        source.authentication(),
+        AuthenticationReadiness::AwaitingActivation
+    );
+    assert!(second.eligible_authentication(&insertion).is_none());
 }
 
 /// Run explicitly with an activated contact card. Report no holder or device data.
@@ -342,4 +393,39 @@ fn live_unactivated_document_is_discoverable_but_not_offered() {
             .eligible_authentication(source.insertion())
             .is_none()
     );
+}
+
+#[test]
+#[ignore = "requires an activated FINEID organizational card with an issuing CA and root"]
+fn active_organization_path() {
+    use refineid_atr::fineid::FineidCardModel;
+    let mut reader = LocalDocumentReader::new(PcscBackend);
+    let registry = reader
+        .refresh_bundles(
+            |_| true,
+            |_, card| {
+                card.atr()
+                    .is_ok_and(|atr| FineidCardModel::from_exact_atr(&atr).is_some())
+            },
+        )
+        .expect("PC/SC inventory");
+    assert_eq!(registry.documents().len(), 1);
+    let document = registry.documents().first().expect("one document");
+    assert_eq!(document.sources().len(), 1);
+    assert_eq!(document.kind(), super::DocumentKind::FinnishOrganizationV50);
+    assert!(document.capabilities().authentication_key().is_some());
+    let source = document.sources().first().expect("one insertion");
+    let bundle = registry
+        .eligible_bundle(source.insertion())
+        .expect("ready authentication");
+    let (_, intermediates) = bundle
+        .path()
+        .complete()
+        .expect("verified path to self-signed CA");
+    assert_eq!(intermediates.len(), 1);
+    assert_eq!(bundle.certificate(), document.authentication_certificate());
+    assert!(std::ptr::eq(
+        bundle.leaf().key().expect("bundle key"),
+        document.authentication_leaf().key().expect("document key"),
+    ));
 }

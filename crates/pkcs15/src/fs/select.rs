@@ -8,7 +8,7 @@ use refineid_apdu::iso7816::{
     SelectFileTarget,
 };
 use refineid_apdu::{
-    Aid, ApduClass, CardTransport, CommandApdu, CommandHeader, FileId, StatusWord,
+    Aid, ApduClass, CardTransport, CommandApdu, CommandDataError, CommandHeader, FileId, StatusWord,
 };
 
 use crate::directory::Pkcs15Path;
@@ -90,21 +90,6 @@ fn select_path_no_fci_variant(path: &AbsolutePath) -> CommandApdu {
     .into_apdu()
 }
 
-/// Build the by-name SELECT variant carrying a file identifier as the
-/// name.
-fn select_by_name_variant<E>(fid: FileId) -> Result<CommandApdu, Pkcs15Error<E>> {
-    CommandApdu::case_3(
-        CommandHeader {
-            class: ApduClass::Plain,
-            instruction: SelectFile::INS,
-            p1: P1_SELECT_BY_NAME,
-            p2: P2_NO_RESPONSE_DATA,
-        },
-        fid.as_bytes(),
-    )
-    .map_err(Pkcs15Error::Command)
-}
-
 /// Build the child-DF SELECT variant.
 fn select_child_df_variant<E>(fid: FileId) -> Result<CommandApdu, Pkcs15Error<E>> {
     CommandApdu::case_3(
@@ -176,16 +161,36 @@ pub(super) fn select_ef<T: CardTransport + ?Sized>(
     select_with_variants(transport, variants)
 }
 
+/// One MF command by identifier and one by name.
+const MF_SELECT_COUNT: usize = 2;
+
+/// The two public MF selections in discovery order. Windows also uses
+/// these exact commands to distinguish a cold start from a later refusal.
+///
+/// # Errors
+/// Returns the APDU builder error if the MF identifier cannot be encoded.
+pub fn master_file_selects() -> Result<[CommandApdu; MF_SELECT_COUNT], CommandDataError> {
+    let by_name = CommandApdu::case_3(
+        CommandHeader {
+            class: ApduClass::Plain,
+            instruction: SelectFile::INS,
+            p1: P1_SELECT_BY_NAME,
+            p2: P2_NO_RESPONSE_DATA,
+        },
+        FileId::MF.as_bytes(),
+    )?;
+    Ok([select_any_by_fid_variant(FileId::MF), by_name])
+}
+
 /// SELECT the MF, trying the by-identifier shape then the by-name
 /// shape some variants require after a deep DF selection.
 pub(super) fn select_mf<T: CardTransport + ?Sized>(
     transport: &mut T,
 ) -> Result<(), Pkcs15Error<T::Error>> {
-    let variants = [
-        select_any_by_fid_variant(FileId::MF),
-        select_by_name_variant(FileId::MF)?,
-    ];
-    select_with_variants(transport, variants)
+    select_with_variants(
+        transport,
+        master_file_selects().map_err(Pkcs15Error::Command)?,
+    )
 }
 
 /// SELECT a child DF under the current DF.

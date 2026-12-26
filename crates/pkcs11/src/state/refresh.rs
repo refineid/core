@@ -3,12 +3,12 @@
 
 //! Slot discovery, PC/SC refresh, remote offer admission, and token caching.
 
+use refineid_card_ops::document::{RemoteScan, RemoteSource};
 use refineid_pcsc::{ReaderId, ReaderIdentity, ReaderInfo};
 
-use crate::ck::{CkRv, CkSlotId};
+use crate::ck::{CKR_DEVICE_REMOVED, CkRv, CkSlotId};
 use crate::remote::{RemoteOffer, RemoteReading};
 use crate::slot_kind::SlotKind;
-use crate::token::remote_token_objects;
 
 use super::REMOTE_READER_VENDOR;
 use super::module::ModuleState;
@@ -30,44 +30,57 @@ impl ModuleState {
     /// become eligible without a physical removal. Withdrawing eligibility
     /// ends token sessions even if the insertion itself remains current.
     ///
-    /// The paired phone is admitted as `remote`, read before the
-    /// module lock was taken, found it.
-    pub(crate) fn refresh_slots(&mut self, remote: RemoteReading) {
+    /// Local inventory precedes any phone read, including the first one.
+    pub(crate) fn refresh_slots(&mut self) {
         let _ = self.refresh_slots_with(&PcscProber);
-        self.admit_remote(remote);
     }
 
     /// An independent arrival or removal ends the current token even
     /// when this platform cannot report event counts.
     pub(crate) fn retire_local_slot(&mut self, reader: &ReaderId) {
-        self.adapter.retire_slot(reader);
+        self.registry.retire_slot(reader);
+        self.withdraw_phones();
         self.local_profiles
-            .retain(|(source, _)| self.adapter.is_current(source));
-        if let Some(slot) = self
-            .slots
-            .iter()
-            .find(|slot| slot.kind.local_reader() == Some(reader))
-        {
-            self.withdraw_token(slot.id);
-        }
+            .retain(|(source, _)| self.registry.is_current(source));
+        self.withdraw_token_for_reader(reader);
     }
 
     fn inventory(&mut self, prober: &impl SlotProber) -> Result<Vec<ReaderInfo>, CkRv> {
-        let readers = match prober.enumerate() {
+        self.observe_inventory(prober.enumerate())
+    }
+
+    fn observe_inventory(
+        &mut self,
+        result: Result<Vec<ReaderInfo>, CkRv>,
+    ) -> Result<Vec<ReaderInfo>, CkRv> {
+        let readers = match result {
             Ok(readers) => readers,
             Err(error) => {
                 // A failed inventory cannot establish continuity. Stop
                 // offering local tokens until they can be proved again.
-                self.adapter = refineid_pcsc::SmartCardAdapter::default();
+                self.registry = refineid_card_ops::document::DocumentRegistry::default();
                 self.withdraw_ended_insertions(&[]);
+                self.withdraw_phones();
                 self.clear_all_positive_pins();
                 return Err(error);
             }
         };
         // Apply physical departures first. The replacement can be busy or
         // unsupported and still ends the old card's login and object lifetime.
-        let ended = self.adapter.observe(&readers);
+        let ended = self.registry.observe(&readers);
         self.withdraw_ended_insertions(&ended);
+        for reader in readers.iter().filter(|reader| reader.card_mute) {
+            if let Some(slot) = self
+                .slots
+                .iter()
+                .find(|slot| slot.card_present && slot.kind.local_reader() == Some(&reader.id))
+            {
+                self.suspend_local_token(slot.id);
+            }
+        }
+        if self.registry.remote_source().is_none() {
+            self.withdraw_phones();
+        }
         Ok(readers)
     }
 
@@ -77,7 +90,10 @@ impl ModuleState {
     pub(super) fn refresh_slots_with(&mut self, prober: &impl SlotProber) -> Result<(), CkRv> {
         let mut probed = false;
         for reader in self.inventory(prober)? {
-            let Some(source) = self.adapter.insertion(&reader.id).cloned() else {
+            let Some(source) = self.registry.insertion(&reader.id).cloned() else {
+                continue;
+            };
+            let Some(scan) = self.registry.begin_local(&source) else {
                 continue;
             };
             probed = true;
@@ -91,10 +107,13 @@ impl ModuleState {
                 .iter()
                 .find(|(insertion, _)| insertion == &source)
                 .map(|(_, profile)| *profile);
-            let observation = prober.probe(&reader.id, profile);
+            let chip = existing
+                .and_then(|(id, _)| self.token_cache.get(&id))
+                .and_then(crate::token::TokenObjects::chip);
+            let observation = prober.probe(&reader.id, profile, chip);
             if observation == FineidCardObservation::Ineligible {
                 if let Some((id, true)) = existing {
-                    self.withdraw_token(id);
+                    self.suspend_local_token(id);
                 }
                 continue;
             }
@@ -108,18 +127,32 @@ impl ModuleState {
             if matches!(existing, Some((_, true))) {
                 continue;
             }
+            // Only a new proof of readiness and the same full chip serial
+            // can re-admit a suspended offer. Never reuse session handles.
+            if let Some((id, false)) = existing
+                && let Some(objects) = self.token_cache.remove(&id)
+            {
+                objects.register_local(&mut self.registry, scan);
+                self.cache_token(id, objects);
+                if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
+                    slot.card_present = true;
+                }
+                self.event_reported.remove(&id);
+                continue;
+            }
             let mut observed = None;
             let result = prober.build_objects(&reader, &mut observed);
             self.local_profiles.retain(|(old, _)| old != &source);
             if let Some(profile) = observed {
                 self.local_profiles.push((source, profile));
             }
-            let Ok(objects) = result else {
+            let Ok((objects, reader_identity)) = result else {
                 continue;
             };
             let id = if let Some((id, _)) = existing {
                 if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
                     slot.card_present = true;
+                    slot.reader_identity = reader_identity;
                 }
                 // A swap between two polls must raise one event even if the
                 // previous presence notification was already consumed.
@@ -134,10 +167,11 @@ impl ModuleState {
                         reader: reader.id.clone(),
                     },
                     card_present: true,
-                    reader_identity: prober.reader_identity(&reader.id),
+                    reader_identity,
                 });
                 id
             };
+            objects.register_local(&mut self.registry, scan);
             self.cache_token(id, objects);
         }
         // Probing one reader may take long enough for an already admitted
@@ -149,16 +183,93 @@ impl ModuleState {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) fn on_current_insertion(
+        &mut self,
+        prober: &impl SlotProber,
+        source: &refineid_pcsc::CardInsertion,
+        read: impl FnOnce() -> Result<(), CkRv>,
+    ) -> Result<(), CkRv> {
+        self.check_insertion(prober, source)?;
+        self.finish_read(prober, source, read())
+    }
+
+    pub(super) fn check_insertion(
+        &mut self,
+        prober: &impl SlotProber,
+        source: &refineid_pcsc::CardInsertion,
+    ) -> Result<(), CkRv> {
+        self.inventory(prober)?;
+        if self.registry.is_current(source) {
+            Ok(())
+        } else {
+            Err(CKR_DEVICE_REMOVED)
+        }
+    }
+
+    pub(super) fn finish_read(
+        &mut self,
+        prober: &impl SlotProber,
+        source: &refineid_pcsc::CardInsertion,
+        result: Result<(), CkRv>,
+    ) -> Result<(), CkRv> {
+        self.inventory(prober)?;
+        if !self.registry.is_current(source) {
+            return Err(CKR_DEVICE_REMOVED);
+        }
+        if result == Err(CKR_DEVICE_REMOVED) {
+            self.retire_local_slot(source.reader());
+        } else if result.is_err()
+            && let Some(slot) = self
+                .slots
+                .iter()
+                .find(|slot| slot.kind.local_reader() == Some(source.reader()))
+        {
+            self.suspend_local_token(slot.id);
+        }
+        result
+    }
+
+    /// Keep a chip-bound offer private while readiness is unknown. A
+    /// failed inventory or an ended insertion drops even suspended offers.
+    fn suspend_local_token(&mut self, id: CkSlotId) {
+        let Some(token) = self
+            .token_cache
+            .get_mut(&id)
+            .filter(|token| token.chip().is_some())
+        else {
+            self.withdraw_token(id);
+            return;
+        };
+        token.suspend_issuers();
+        self.remove_local_publication(id);
+        if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
+            slot.card_present = false;
+        }
+        self.close_all_sessions(id);
+    }
+
+    fn withdraw_token_for_reader(&mut self, reader: &ReaderId) {
+        if let Some(slot) = self
+            .slots
+            .iter()
+            .find(|slot| slot.kind.local_reader() == Some(reader))
+        {
+            self.withdraw_token(slot.id);
+        }
+    }
+
     fn withdraw_ended_insertions(&mut self, ended: &[refineid_pcsc::CardInsertion]) {
+        self.local_profiles
+            .retain(|(source, _)| self.registry.is_current(source));
         let departures: Vec<_> = self
             .slots
             .iter()
             .filter(|slot| {
-                slot.card_present
-                    && slot.kind.local_reader().is_some_and(|reader| {
-                        self.adapter.insertion(reader).is_none()
-                            || ended.iter().any(|source| source.reader() == reader)
-                    })
+                slot.kind.local_reader().is_some_and(|reader| {
+                    self.registry.insertion(reader).is_none()
+                        || ended.iter().any(|source| source.reader() == reader)
+                })
             })
             .map(|slot| slot.id)
             .collect();
@@ -167,84 +278,113 @@ impl ModuleState {
         }
     }
 
-    /// Admit the paired phone as one reading of the host's installed
-    /// source found it.
-    ///
-    /// The source is the only trust origin that may admit a
-    /// [`SlotKind::Remote`]: an offer read from it is proof the host
-    /// admitted the pairing, where a reader name reported by a USB
-    /// device would only be a claim. With no source installed, no
-    /// remote slot exists and no remote credential path is reachable.
-    pub(crate) fn admit_remote(&mut self, remote: RemoteReading) {
-        if let RemoteReading::Offer(offer) = remote {
-            self.admit_remote_offer(offer);
+    fn withdraw_phones(&mut self) {
+        let ids: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|slot| slot.kind.is_remote() && slot.card_present)
+            .map(|slot| slot.id)
+            .collect();
+        for id in ids {
+            self.withdraw_token(id);
         }
     }
 
-    /// [`Self::admit_remote_offer`] over an injected source read at
-    /// once, so the admission logic is testable without a host.
-    #[cfg(test)]
-    pub(super) fn refresh_remote_slots_with(
-        &mut self,
-        source: &dyn crate::remote::RemoteTokenSource,
-    ) {
-        self.admit_remote_offer(source.offered(core::time::Duration::ZERO));
+    /// Check PC/SC presence without probing, opening or selecting a card.
+    pub(crate) fn check_presence(&mut self) -> Result<(), CkRv> {
+        self.observe_inventory((self.presence)()).map(|_| ())
     }
 
-    /// Admit the one offer a source made.
-    ///
-    /// At most one remote slot carries a token at a time, the one the
-    /// offer names. A remote slot the offer no longer names keeps its
-    /// id and loses its token. The token exists exactly while the
-    /// offer carries a certificate that parses; a certificate that
-    /// differs from the cached one withdraws the token and raises a
-    /// new one, with new object handles, under the same slot id.
-    fn admit_remote_offer(&mut self, offer: Option<RemoteOffer>) {
-        let unnamed: Vec<CkSlotId> = self
-            .slots
-            .iter()
-            .filter(|slot| {
-                slot.card_present
-                    && slot.kind.is_remote()
-                    && offer
-                        .as_ref()
-                        .is_none_or(|offer| slot.kind.remote_pair_id() != Some(offer.pair_id()))
-            })
-            .map(|slot| slot.id)
-            .collect();
-        for id in unnamed {
-            self.withdraw_token(id);
+    pub(crate) fn begin_remote(&mut self) -> Option<RemoteScan> {
+        self.registry.begin_remote()
+    }
+
+    /// Apply a sign-time observation independently of the caller's session.
+    pub(crate) fn confirm_remote(
+        &mut self,
+        scan: RemoteScan,
+        source: &RemoteSource,
+        reading: RemoteReading,
+    ) -> bool {
+        let offer = match &reading {
+            RemoteReading::Offer(offer) => offer.as_ref(),
+            RemoteReading::NoSource => None,
+        };
+        let current = self.registry.confirm_remote(scan, source, offer);
+        if self.registry.remote_source().is_none() {
+            self.withdraw_phones();
+        }
+        current
+    }
+
+    /// Reconcile the slot projection only for the winning registry reading.
+    pub(crate) fn finish_remote(
+        &mut self,
+        scan: RemoteScan,
+        reading: RemoteReading,
+    ) -> Result<(), CkRv> {
+        let offer = match reading {
+            RemoteReading::Offer(offer) => offer,
+            RemoteReading::NoSource => None,
+        };
+        let previous = self.registry.remote_source().cloned();
+        if !self.registry.finish_remote(scan, offer.as_ref()) {
+            // The caller must not consume the previous token while a
+            // superseding observation is still pending.
+            return Err(CKR_DEVICE_REMOVED);
+        }
+        self.project_phone(previous.as_ref(), offer);
+        Ok(())
+    }
+
+    fn project_phone(&mut self, previous: Option<&RemoteSource>, offer: Option<RemoteOffer>) {
+        let unchanged =
+            previous.is_some_and(|source| self.registry.resolve_remote(source).is_some());
+        if !unchanged {
+            self.withdraw_phones();
         }
         let Some(offer) = offer else {
             return;
         };
         let id = self.remote_slot_for(&offer);
-        let Some(certificate) = offer.certificate() else {
+        let Some(source) = self.registry.remote_source() else {
             self.withdraw_token(id);
             return;
         };
-        let cached_same_certificate = self
-            .token_cache
-            .get(&id)
-            .is_some_and(|cached| cached.auth_cert_der() == certificate.as_der());
-        if cached_same_certificate {
+        if unchanged && self.token_cache.contains_key(&id) {
             return;
         }
-        let Ok(objects) = remote_token_objects(offer.pair_id(), certificate) else {
+        let Some(doc) = self.registry.resolve_remote(source) else {
+            return;
+        };
+        let Ok(objects) = crate::token::phone_objects(doc) else {
             self.withdraw_token(id);
             return;
         };
-        self.withdraw_token(id);
         self.cache_token(id, objects);
         if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
             slot.card_present = true;
         }
-        // A token the caller was last told was present was withdrawn
-        // and raised again within this refresh; the caller is told of
-        // the new token once.
-        self.event_reported
-            .entry(id)
-            .and_modify(|reported| *reported = false);
+        self.event_reported.insert(id, false);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admit_remote(&mut self, reading: RemoteReading) {
+        if let Some(scan) = self.begin_remote() {
+            self.finish_remote(scan, reading).expect("current");
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn refresh_remote_slots_with(
+        &mut self,
+        source: &dyn crate::remote::RemoteTokenSource,
+    ) {
+        if let Some(scan) = self.begin_remote() {
+            let offer = source.offered(core::time::Duration::ZERO);
+            self.finish_remote(scan, RemoteReading::Offer(offer))
+                .expect("current");
+        }
     }
 
     /// The slot of the offered pairing, appended on first sight and
@@ -290,7 +430,9 @@ impl ModuleState {
             slot.card_present = false;
         }
         self.token_cache.remove(&slot_id);
+        self.remove_local_publication(slot_id);
         if self.slot_kind(slot_id).is_some_and(SlotKind::is_remote) {
+            self.retire_remote_operations(slot_id);
             self.logout(slot_id);
         } else {
             // A stable slot ID must never let a session on the old

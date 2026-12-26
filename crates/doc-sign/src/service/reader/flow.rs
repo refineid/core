@@ -11,6 +11,7 @@ use super::session::{SigningSession, prepare_on_card, present_pin};
 use crate::digest::Sha256;
 use crate::identity::{ChipSerial, CommonName};
 use crate::pin::PinSource;
+use crate::service::VerifiedSignature;
 use crate::service::{
     AssembledDocument, BelowRequestedLevel, DocumentRequest, LocalVerifyOutcome, SignErrorKind,
     SignOutput, SignReport, SignSlot, SigningDevice, finish_document,
@@ -22,7 +23,8 @@ use refineid_pace::{Can, SmTransport, read_card_access, run_pace};
 use refineid_pcsc::{
     PcscError, ReaderAccessCap, ReaderBackend, ReaderBackendOps as _, ReaderFilter,
 };
-use refineid_pkcs15::{CertSlot, Pkcs15Error, Pkcs15Ops as _, UnvalidatedCertificate};
+use refineid_pkcs15::{CertSlot, Pkcs15Error, Pkcs15Ops as _};
+use refineid_remote::DocumentReader;
 use refineid_sign::KeyRef;
 
 impl SignSlot {
@@ -104,15 +106,13 @@ pub struct SignOptions {
 /// Output of [`finish_signature`]: what [`sign`] still needs once the
 /// document is assembled.
 struct SignChainOutput {
-    /// DER of the slot cert that produced the signature.
-    cert_der: UnvalidatedCertificate,
+    /// Certificate and signature retained through optional export.
+    signature: VerifiedSignature,
     /// Subject CN for the report.
     cert_subject_cn: Option<CommonName>,
     /// Retry count surfaced by a non-Ok VERIFY status word; see
     /// [`SignReport::pin_retries_after`].
     pin_retries_after: Option<u8>,
-    /// Raw signature bytes off the card.
-    signature_bytes: Vec<u8>,
     /// Timestamp tokens actually obtained.
     timestamps: usize,
     /// The earliest validated signature timestamp's `genTime`.
@@ -120,8 +120,6 @@ struct SignChainOutput {
     /// What gets written to the output: the raw signature for a bare
     /// sign, or the finished document when a format was asked for.
     output_bytes: Vec<u8>,
-    /// Rule E7 local-verify outcome.
-    local_verify: LocalVerifyOutcome,
     /// Set when a development build saved the document below the
     /// requested level.
     below_requested_level: Option<BelowRequestedLevel>,
@@ -162,7 +160,7 @@ struct SignChainOutput {
 /// output -- as [`ReaderSignError::Document`].
 pub fn sign<B>(
     backend: &B,
-    mut options: SignOptions,
+    options: SignOptions,
     pin: &mut dyn PinSource,
 ) -> Result<SignReport, ReaderSignError>
 where
@@ -175,170 +173,204 @@ where
     let reader_id =
         backend.pick_single_reader(options.reader_filter.as_deref().map(ReaderFilter::new))?;
 
-    let input_bytes = std::fs::read(&options.input).map_err(|source| SignErrorKind::InputRead {
-        path: options.input.clone(),
-        source,
-    })?;
-    // `Vec<u8>::len()` is bounded by available RAM; `usize`-to-`u64`
-    // is a widening conversion on every target we ship (32-bit
-    // `usize` fits in `u64`; 64-bit `usize` IS `u64`).
-    let input_len: u64 = u64::try_from(input_bytes.len()).unwrap_or(u64::MAX);
-    let input_sha256 = Sha256::of(&input_bytes);
-    let slot = options.slot;
+    LocalSigningReader {
+        backend,
+        reader_id,
+        pin,
+    }
+    .bind(options)
+    .run()
+}
 
-    let mut transport = backend.open_session(&reader_id, ReaderAccessCap::PinSequence)?;
+// A filter is resolved once. This operation cannot select a different
+// reader after the prompt or fall back to a phone on failure.
+struct LocalSigningReader<'a, B> {
+    backend: &'a B,
+    reader_id: refineid_pcsc::ReaderId,
+    pin: &'a mut dyn PinSource,
+}
 
-    // SELECT the FINEID PKCS#15 application first: the slot's cert
-    // lives under it, and the card needs it active before the cert can
-    // be selected from the post-ATR state.
-    //
-    // Over the contactless interface the card refuses every
-    // pre-PACE command with SW 6982 -- PKCS#15 only opens inside
-    // a PACE secure channel keyed from the CAN. On that answer,
-    // establish PACE and run the identical chain through the SM
-    // wrapper: the ops traits are generic over `CardTransport`
-    // and `SmTransport` is one, so the chain code is shared. The
-    // sign key's access condition is plain CHV with no interface
-    // restriction (FINEID S4-1 v4.2 s8.1.7-9), which is what
-    // licenses contactless signing at all.
-    let on_card = match transport.select_pkcs15_application() {
-        Ok(()) => {
-            let prepared =
-                prepare_on_card(&mut transport, &options, &input_bytes).inspect_err(|_| {
-                    pin.forget();
-                })?;
-            let presented = present_pin(
-                pin,
-                slot,
-                prepared.scheme,
-                prepared.pin_status,
-                |pin_bytes| {
-                    transport.pin_sequence(|mut card| {
-                        commit_in_transaction(
-                            &mut card,
-                            slot,
-                            &prepared,
-                            pin_bytes,
-                            &input_bytes,
-                            input_sha256,
-                        )
-                    })?
-                },
-            );
-            finish_on_card(prepared, presented?)
-        }
-        Err(Pkcs15Error::Status(StatusWord::SecurityNotSatisfied)) => {
-            let Some(can) = options.can.take() else {
-                return Err(ReaderSignError::NeedCan);
-            };
-            // Start PACE from a clean card. The reset clears two
-            // states that otherwise make PACE fail for reasons
-            // that have nothing to do with the CAN the operator
-            // typed: the probe SELECT above (which left the card
-            // outside MF, so MSE:Set AT answers SW=6999), and a
-            // CAN suspended by an earlier failed PACE, which the
-            // card reports exactly like a wrong CAN until it is
-            // reset (BSI TR-03110-3 §2.4).
-            transport
-                .reset_card()
-                .map_err(|e| ReaderSignError::Pace(format!("reset before PACE: {e}")))?;
-            // EF.CardAccess is read from the MF and PACE's MSE:Set AT
-            // is only accepted in MF context: the reset lands the card
-            // there already; selecting MF makes the requirement
-            // explicit and survives a backend whose reset leaves
-            // selection elsewhere.
-            transport
-                .select_mf()
-                .map_err(|e| ReaderSignError::Pace(format!("SELECT MF before PACE: {e}")))?;
-            // EF.CardAccess names the domain parameter PACE runs over.
-            let card_access = read_card_access(&mut transport).map_err(|e| pace_err_to_kind(&e))?;
-            let session =
-                run_pace(&mut transport, &card_access, &can).map_err(|e| pace_err_to_kind(&e))?;
-            drop(can);
-            let mut sm = SmTransport::new(transport, session);
-            sm.select_pkcs15_application()
-                .map_err(|e| ReaderSignError::CertUnavailable {
-                    slot,
-                    detail: format!("select pkcs15 app under SM: {e}"),
-                })?;
-            let prepared = prepare_on_card(&mut sm, &options, &input_bytes).inspect_err(|_| {
-                pin.forget();
+impl<B> DocumentReader for LocalSigningReader<'_, B>
+where
+    B: ReaderBackend<Error = PcscError>,
+    B::Transport: SigningSession,
+{
+    type Request = SignOptions;
+    type Output = SignReport;
+    type Error = ReaderSignError;
+
+    fn execute(&mut self, mut options: SignOptions) -> Result<SignReport, ReaderSignError> {
+        let backend = self.backend;
+        let reader_id = &self.reader_id;
+        let pin = &mut *self.pin;
+        let input_bytes =
+            std::fs::read(&options.input).map_err(|source| SignErrorKind::InputRead {
+                path: options.input.clone(),
+                source,
             })?;
-            // The secure channel's keys and counter carry into the
-            // transaction: the card is not reset between the two.
-            let (transport, Some(session)) = sm.into_parts() else {
+        // `Vec<u8>::len()` is bounded by available RAM; `usize`-to-`u64`
+        // is a widening conversion on every target we ship (32-bit
+        // `usize` fits in `u64`; 64-bit `usize` IS `u64`).
+        let input_len: u64 = u64::try_from(input_bytes.len()).unwrap_or(u64::MAX);
+        let input_sha256 = Sha256::of(&input_bytes);
+        let slot = options.slot;
+
+        let mut transport = backend.open_session(reader_id, ReaderAccessCap::PinSequence)?;
+
+        // SELECT the FINEID PKCS#15 application first: the slot's cert
+        // lives under it, and the card needs it active before the cert can
+        // be selected from the post-ATR state.
+        //
+        // Over the contactless interface the card refuses every
+        // pre-PACE command with SW 6982 -- PKCS#15 only opens inside
+        // a PACE secure channel keyed from the CAN. On that answer,
+        // establish PACE and run the identical chain through the SM
+        // wrapper: the ops traits are generic over `CardTransport`
+        // and `SmTransport` is one, so the chain code is shared. The
+        // sign key's access condition is plain CHV with no interface
+        // restriction (FINEID S4-1 v4.2 s8.1.7-9), which is what
+        // licenses contactless signing at all.
+        let on_card = match transport.select_pkcs15_application() {
+            Ok(()) => {
+                let prepared = prepare_on_card(&mut transport, &options, &input_bytes)
+                    .inspect_err(|_| {
+                        pin.forget();
+                    })?;
+                let presented = present_pin(
+                    pin,
+                    slot,
+                    prepared.scheme,
+                    prepared.pin_status,
+                    |pin_bytes| {
+                        transport.pin_sequence(|mut card| {
+                            commit_in_transaction(
+                                &mut card,
+                                slot,
+                                &prepared,
+                                pin_bytes,
+                                &input_bytes,
+                                input_sha256,
+                            )
+                        })?
+                    },
+                );
+                finish_on_card(prepared, presented?)
+            }
+            Err(Pkcs15Error::Status(StatusWord::SecurityNotSatisfied)) => {
+                let Some(can) = options.can.take() else {
+                    return Err(ReaderSignError::NeedCan);
+                };
+                // Start PACE from a clean card. The reset clears two
+                // states that otherwise make PACE fail for reasons
+                // that have nothing to do with the CAN the operator
+                // typed: the probe SELECT above (which left the card
+                // outside MF, so MSE:Set AT answers SW=6999), and a
+                // CAN suspended by an earlier failed PACE, which the
+                // card reports exactly like a wrong CAN until it is
+                // reset (BSI TR-03110-3 §2.4).
+                transport
+                    .reset_card()
+                    .map_err(|e| ReaderSignError::Pace(format!("reset before PACE: {e}")))?;
+                // EF.CardAccess is read from the MF and PACE's MSE:Set AT
+                // is only accepted in MF context: the reset lands the card
+                // there already; selecting MF makes the requirement
+                // explicit and survives a backend whose reset leaves
+                // selection elsewhere.
+                transport
+                    .select_mf()
+                    .map_err(|e| ReaderSignError::Pace(format!("SELECT MF before PACE: {e}")))?;
+                // EF.CardAccess names the domain parameter PACE runs over.
+                let card_access =
+                    read_card_access(&mut transport).map_err(|e| pace_err_to_kind(&e))?;
+                let session = run_pace(&mut transport, &card_access, &can)
+                    .map_err(|e| pace_err_to_kind(&e))?;
+                drop(can);
+                let mut sm = SmTransport::new(transport, session);
+                sm.select_pkcs15_application()
+                    .map_err(|e| ReaderSignError::CertUnavailable {
+                        slot,
+                        detail: format!("select pkcs15 app under SM: {e}"),
+                    })?;
+                let prepared =
+                    prepare_on_card(&mut sm, &options, &input_bytes).inspect_err(|_| {
+                        pin.forget();
+                    })?;
+                // The secure channel's keys and counter carry into the
+                // transaction: the card is not reset between the two.
+                let (transport, Some(session)) = sm.into_parts() else {
+                    return Err(ReaderSignError::CertUnavailable {
+                        slot,
+                        detail: "PACE secure channel poisoned before PIN presentation".to_owned(),
+                    });
+                };
+                let presented = present_pin(
+                    pin,
+                    slot,
+                    prepared.scheme,
+                    prepared.pin_status,
+                    |pin_bytes| {
+                        transport.pin_sequence(|card| {
+                            let mut sm = SmTransport::new(card, session);
+                            commit_in_transaction(
+                                &mut sm,
+                                slot,
+                                &prepared,
+                                pin_bytes,
+                                &input_bytes,
+                                input_sha256,
+                            )
+                        })?
+                    },
+                );
+                finish_on_card(prepared, presented?)
+            }
+            Err(e) => {
                 return Err(ReaderSignError::CertUnavailable {
                     slot,
-                    detail: "PACE secure channel poisoned before PIN presentation".to_owned(),
+                    detail: format!("select pkcs15 app: {e}"),
                 });
-            };
-            let presented = present_pin(
-                pin,
-                slot,
-                prepared.scheme,
-                prepared.pin_status,
-                |pin_bytes| {
-                    transport.pin_sequence(|card| {
-                        let mut sm = SmTransport::new(card, session);
-                        commit_in_transaction(
-                            &mut sm,
-                            slot,
-                            &prepared,
-                            pin_bytes,
-                            &input_bytes,
-                            input_sha256,
-                        )
-                    })?
-                },
-            );
-            finish_on_card(prepared, presented?)
-        }
-        Err(e) => {
-            return Err(ReaderSignError::CertUnavailable {
-                slot,
-                detail: format!("select pkcs15 app: {e}"),
-            });
-        }
-    };
-    let chain = finish_signature(&options, on_card)?;
-
-    let signature_len = chain.signature_bytes.len();
-    let output_len = chain.output_bytes.len();
-    let signature_path = options.output.write(
-        chain.best_signature_time,
-        chain.below_requested_level.as_ref(),
-        &chain.output_bytes,
-    )?;
-
-    let cert_path = if let Some(path) = &options.save_cert {
-        std::fs::write(path, chain.cert_der.as_bytes()).map_err(|source| {
-            SignErrorKind::SignatureWrite {
-                path: path.clone(),
-                source,
             }
-        })?;
-        Some(path.clone())
-    } else {
-        None
-    };
+        };
+        let chain = finish_signature(&options, on_card)?;
 
-    Ok(SignReport {
-        device: SigningDevice::Reader(reader_id.as_str().to_owned()),
-        slot,
-        input_len,
-        input_sha256,
-        signature_path,
-        cert_path,
-        signature_len,
-        timestamps: chain.timestamps,
-        best_signature_time: chain.best_signature_time,
-        output_len,
-        cert_subject_cn: chain.cert_subject_cn,
-        pin_retries_after: chain.pin_retries_after,
-        local_verify: chain.local_verify,
-        below_requested_level: chain.below_requested_level,
-        timestamp_warnings: chain.timestamp_warnings,
-    })
+        let signature_len = chain.signature.as_bytes().len();
+        let output_len = chain.output_bytes.len();
+        let signature_path = options.output.write(
+            chain.best_signature_time,
+            chain.below_requested_level.as_ref(),
+            &chain.output_bytes,
+        )?;
+
+        let cert_path = if let Some(path) = &options.save_cert {
+            std::fs::write(path, chain.signature.certificate().to_der()).map_err(|source| {
+                SignErrorKind::SignatureWrite {
+                    path: path.clone(),
+                    source,
+                }
+            })?;
+            Some(path.clone())
+        } else {
+            None
+        };
+
+        Ok(SignReport {
+            device: SigningDevice::Reader(reader_id.as_str().to_owned()),
+            slot,
+            input_len,
+            input_sha256,
+            signature_path,
+            cert_path,
+            signature_len,
+            timestamps: chain.timestamps,
+            best_signature_time: chain.best_signature_time,
+            output_len,
+            cert_subject_cn: chain.cert_subject_cn,
+            pin_retries_after: chain.pin_retries_after,
+            local_verify: LocalVerifyOutcome::Ok,
+            below_requested_level: chain.below_requested_level,
+            timestamp_warnings: chain.timestamp_warnings,
+        })
+    }
 }
 
 /// Complete the signature once the card session is closed.
@@ -353,20 +385,15 @@ fn finish_signature(
     on_card: CardSignOutput,
 ) -> Result<SignChainOutput, ReaderSignError> {
     let CardSignOutput {
-        cert_der,
-        cert_owned,
         pin_retries_after,
-        signature_bytes,
-        local_verify,
+        signature,
         plan,
     } = on_card;
-    let cert_subject_cn = cert_owned.view().subject.common_name();
+    let cert_subject_cn = signature.certificate().view().subject.common_name();
     let assembled = match (options.document.as_ref(), plan) {
-        (Some(request), Some(plan)) => {
-            finish_document(request, plan, &cert_owned, options.slot, &signature_bytes)?
-        }
+        (Some(request), Some(plan)) => finish_document(request, plan, &signature, options.slot)?,
         (None, _) | (Some(_), None) => AssembledDocument {
-            bytes: signature_bytes.clone(),
+            bytes: signature.as_bytes().to_vec(),
             timestamps: 0,
             best_signature_time: None,
             below_requested: None,
@@ -375,14 +402,12 @@ fn finish_signature(
     };
 
     Ok(SignChainOutput {
-        cert_der,
+        signature,
         cert_subject_cn,
         pin_retries_after,
-        signature_bytes,
         timestamps: assembled.timestamps,
         best_signature_time: assembled.best_signature_time,
         output_bytes: assembled.bytes,
-        local_verify,
         below_requested_level: assembled.below_requested,
         timestamp_warnings: assembled.timestamp_warnings,
     })

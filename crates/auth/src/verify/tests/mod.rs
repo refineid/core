@@ -104,8 +104,11 @@ impl CardTransport for WireRecorder {
     type Error = String;
 
     fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+        self.plain_all.push(command.as_bytes().to_vec());
+        if let Some(response) = crate::activation::configured_response(command) {
+            return Ok(response);
+        }
         let wire = command.as_bytes().to_vec();
-        self.plain_all.push(wire.clone());
         self.plain = Some(wire);
         Ok(TransportOutcome::Response(scripted_response(self.probe_sw)))
     }

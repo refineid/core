@@ -3,17 +3,31 @@
 
 use super::helpers::{
     LOGIN_READER_EVENTS, TOKEN_INFO_READ_CHUNK, apdu_response, der_tlv, login_cache,
-    read_test_cert, read_token_info_wire, retries, select_pkcs15_wire, select_token_info_wire,
-    token_info_der_fixture,
+    read_test_cert, retries, select_pkcs15_wire,
 };
 use super::{
     DER_TAG_INTEGER, DER_TAG_OCTET_STRING, ScriptedLoginCard, StatusWord, build_aod_record,
-    probe_ref_wire, read_binary_wire, select_abs_path_no_fci_wire, select_aid_wire,
-    select_any_fid_wire, select_ef_wire, select_mf_wire,
+    probe_ref_wire, read_binary_wire, select_abs_path_no_fci_wire, select_aid_wire, select_ef_wire,
+    select_mf_wire,
 };
 
 #[test]
 fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_parameters() {
+    exercise_directory(DirectoryFixture::Custom);
+}
+
+#[test]
+fn discovery_enables_pin_change_for_the_accepted_estonian_directory() {
+    exercise_directory(DirectoryFixture::Estonian2025);
+}
+
+#[derive(Clone, Copy)]
+enum DirectoryFixture {
+    Custom,
+    Estonian2025,
+}
+
+fn exercise_directory(fixture: DirectoryFixture) {
     const CUSTOM_AID: &[u8] = &[0xD2, 0x33, 0x00, 0x00, 0x00, 0x45, 0x45, 0x32];
     const CUSTOM_CERT_DF: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0xDF22);
     const CUSTOM_CERT_EF: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0x4411);
@@ -42,7 +56,17 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     const ODF_CDF_PATH: &[u8] = &[0x3F, 0x00, 0x52, 0x01];
     const ODF_AOD_PATH: &[u8] = &[0x3F, 0x00, 0x52, 0x03];
     const CERT_OBJECT_ID: &[u8] = &[0x01];
-    const CERT_ABS_PATH: &[u8] = &[0x3F, 0x00, 0xDF, 0x22, 0x44, 0x11];
+    let path = match fixture {
+        DirectoryFixture::Custom => [CUSTOM_CERT_DF, CUSTOM_CERT_EF],
+        DirectoryFixture::Estonian2025 => [
+            refineid_pkcs15::DF_ESTONIAN_AWP_FID,
+            refineid_pkcs15::EF_ESTONIAN_2025_AUTH_CERT_FID,
+        ],
+    };
+    let mut cert_path = refineid_apdu::FileId::MF.as_bytes().to_vec();
+    for step in path {
+        cert_path.extend_from_slice(step.as_bytes());
+    }
     const KEY_USAGE_SIGN_TLV: &[u8] = &[0x03, 0x02, 0x05, 0x20];
     const ONE_OCTET_LEN: u8 = 0x01;
     const APDU_P2_INDEX: usize = 3;
@@ -71,7 +95,7 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     ef_odf.extend_from_slice(&odf_entry(DER_TAG_ODF_CERTIFICATES, ODF_CDF_PATH));
     ef_odf.extend_from_slice(&odf_entry(DER_TAG_ODF_AUTH_OBJECTS, ODF_AOD_PATH));
 
-    // EF.CDF: single X.509 cert entry at CUSTOM_CERT_DF / CUSTOM_CERT_EF.
+    // EF.CDF: single X.509 cert entry at the selected path.
     let mut cdf_body = Vec::new();
     cdf_body.extend_from_slice(&der_tlv(
         DER_TAG_SEQUENCE,
@@ -83,10 +107,7 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     ));
     let cert_type_attrs = der_tlv(
         DER_TAG_SEQUENCE,
-        &der_tlv(
-            DER_TAG_SEQUENCE,
-            &der_tlv(DER_TAG_OCTET_STRING, CERT_ABS_PATH),
-        ),
+        &der_tlv(DER_TAG_SEQUENCE, &der_tlv(DER_TAG_OCTET_STRING, &cert_path)),
     );
     cdf_body.extend_from_slice(&der_tlv(DER_TAG_CONTEXT_CONSTRUCTED_1, &cert_type_attrs));
     let ef_cdf = der_tlv(DER_TAG_SEQUENCE, &cdf_body);
@@ -112,31 +133,26 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     ));
     let ef_prkdf = der_tlv(DER_TAG_CONTEXT_CONSTRUCTED_0, &prkdf_body);
 
-    let ef_aod = build_aod_record(
-        CUSTOM_AUTH_ID,
-        CUSTOM_PIN1_REF,
-        CUSTOM_MIN,
-        CUSTOM_STORED,
-        CUSTOM_MAX,
-        Some(CUSTOM_PAD),
-    );
+    let ef_aod = match fixture {
+        DirectoryFixture::Estonian2025 => {
+            // GED24035_015 section 8.3, AUTH PIN.
+            const AUTH: u8 = 0x81;
+            const MIN: u8 = 4;
+            const BLOCK: u8 = 12;
+            const PAD: u8 = 0;
+            build_aod_record(CUSTOM_AUTH_ID, AUTH, MIN, BLOCK, BLOCK, Some(PAD))
+        }
+        DirectoryFixture::Custom => build_aod_record(
+            CUSTOM_AUTH_ID,
+            CUSTOM_PIN1_REF,
+            CUSTOM_MIN,
+            CUSTOM_STORED,
+            CUSTOM_MAX,
+            Some(CUSTOM_PAD),
+        ),
+    };
 
-    let token_info = token_info_der_fixture();
-
-    // 1. Token discovery via `build_token_objects_from_card`.
-    let doc_path = refineid_apdu::iso7816::AbsolutePath::new(vec![
-        refineid_pkcs15::DF_ESTONIAN_PERSONAL_DATA_FID,
-        refineid_pkcs15::EF_ESTONIAN_DOCUMENT_NUMBER_FID,
-    ])
-    .expect("DF.DD / EF.5007 absolute path is valid");
-    let select_doc_wire = refineid_apdu::iso7816::SelectFile {
-        class: refineid_apdu::ApduClass::Plain,
-        target: refineid_apdu::iso7816::SelectFileTarget::AbsolutePath(doc_path),
-        response_mode: refineid_apdu::iso7816::SelectFileResponseMode::Fcp,
-    }
-    .into_apdu()
-    .as_bytes()
-    .to_vec();
+    // 1. Discover the directory and the document identity.
     let mut discovery_steps: Vec<(Vec<u8>, Result<refineid_apdu::ResponseApdu, String>)> = vec![
         // FINEID probe fails (card does not publish standard PKCS15_AID).
         (
@@ -201,9 +217,9 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
             select_aid_wire(CUSTOM_AID),
             Ok(apdu_response(&[], StatusWord::Success)),
         ),
-        // Read certificate at 3F00/DF22/4411 in chunked READ BINARY.
+        // Read certificate at the advertised path in chunked READ BINARY.
         (
-            select_abs_path_no_fci_wire(&[CUSTOM_CERT_DF, CUSTOM_CERT_EF]),
+            select_abs_path_no_fci_wire(&path),
             Ok(apdu_response(&[], StatusWord::Success)),
         ),
     ];
@@ -223,47 +239,51 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
         ));
         cert_offset = chunk_end;
     }
-    // Document number absent (DF.DD/5007 + legacy MF/D003) -> fallback to EF.TokenInfo under custom AID.
-    discovery_steps.push((
-        select_doc_wire,
-        Ok(apdu_response(&[], StatusWord::FileNotFound)),
-    ));
-    discovery_steps.push((
-        select_mf_wire(),
-        Ok(apdu_response(&[], StatusWord::Success)),
-    ));
-    discovery_steps.push((
-        select_ef_wire(refineid_pkcs15::EF_ESTONIAN_DOCUMENT_NUMBER_LEGACY_FID),
-        Ok(apdu_response(&[], StatusWord::FileNotFound)),
-    ));
-    discovery_steps.push((
-        select_any_fid_wire(refineid_pkcs15::EF_ESTONIAN_DOCUMENT_NUMBER_LEGACY_FID),
-        Ok(apdu_response(&[], StatusWord::FileNotFound)),
-    ));
-    discovery_steps.push((
-        select_aid_wire(CUSTOM_AID),
-        Ok(apdu_response(&[], StatusWord::Success)),
-    ));
-    discovery_steps.push((
-        select_token_info_wire(),
-        Ok(apdu_response(&[], StatusWord::Success)),
-    ));
-    discovery_steps.push((
-        read_token_info_wire(),
-        Ok(apdu_response(&token_info, StatusWord::Success)),
-    ));
+    discovery_steps.extend(super::part_8::document_steps());
 
     let mut discovery_card = ScriptedLoginCard::new(discovery_steps, None);
-    let objects =
-        super::super::build_token_objects_from_card(&mut discovery_card, Vec::new, &mut None)
-            .expect("directory-driven discovery builds Estonian TokenObjects");
+    let mut loaded = false;
+    let mut objects = super::super::build_token_objects_from_card(
+        &mut discovery_card,
+        || {
+            loaded = true;
+            Vec::new()
+        },
+        &mut None,
+    )
+    .expect("directory-driven discovery builds Estonian TokenObjects");
+    assert!(!loaded);
+    if matches!(fixture, DirectoryFixture::Estonian2025) {
+        discovery_card.assert_drained();
+        assert_eq!(
+            objects.kind,
+            refineid_card_ops::document::DocumentKind::EstonianId2025
+        );
+        assert!(super::super::supports_pin_change(objects.session_profile()));
+        return;
+    }
+    assert!(objects.pending_directory());
+    assert!(objects.awaits_issuers());
+    objects.resolve_offline(&[]);
+    assert!(objects.pending_directory());
+    let root = super::OwnedCert::from_der(&read_test_cert("dvv-gov-root-ca-g3-ecc.der"))
+        .expect("test root");
+    let handle = objects.handle(super::ObjectKind::Certificate);
+    objects.resolve_offline(core::slice::from_ref(&root));
+    assert!(!objects.awaits_issuers());
+    assert_eq!(objects.handle(super::ObjectKind::Certificate), handle);
+    assert!(objects.object_exists(super::ObjectKind::Ca(0)));
+    #[cfg(not(feature = "pin-change"))]
+    assert!(!super::super::supports_pin_change(
+        objects.session_profile()
+    ));
     discovery_card.assert_drained();
     assert_eq!(
-        objects.pin_scheme(),
+        objects.session_profile().pin_scheme(),
         Some(refineid_auth::PinReferenceScheme::Estonian)
     );
     assert_eq!(
-        objects.pin1_length_range(),
+        objects.session_profile().pin1_length_range(),
         Some(refineid_auth::PasswordLengthRange::new(CUSTOM_MIN, CUSTOM_MAX).expect("range"))
     );
     let profile = objects.session_profile().clone();
@@ -276,7 +296,7 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
             retries: retries(pristine),
         },
     ));
-    let login_steps = vec![
+    let mut login_steps = vec![
         (
             select_abs_path_no_fci_wire(&[CUSTOM_AOD_EF]),
             Ok(apdu_response(&[], StatusWord::Success)),
@@ -290,20 +310,15 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
             Ok(apdu_response(&[], StatusWord::Success)),
         ),
         (probe_ref_wire(CUSTOM_PIN1_REF), probe_ok.clone()),
+    ];
+    login_steps.extend(super::part_8::document_steps());
+    login_steps.extend([
         (
             select_aid_wire(CUSTOM_AID),
             Ok(apdu_response(&[], StatusWord::Success)),
         ),
-        (
-            select_token_info_wire(),
-            Ok(apdu_response(&[], StatusWord::Success)),
-        ),
-        (
-            read_token_info_wire(),
-            Ok(apdu_response(&token_info, StatusWord::Success)),
-        ),
         (probe_ref_wire(CUSTOM_PIN1_REF), probe_ok.clone()),
-    ];
+    ]);
     let mut login_card = ScriptedLoginCard::new(login_steps, Some(Ok(StatusWord::Success)));
     let pin_cache = std::sync::Arc::new(std::sync::Mutex::new(login_cache()));
     let pin =
@@ -355,7 +370,7 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
         .into_apdu(cds_le)
         .as_bytes()
         .to_vec();
-    let sign_steps = vec![
+    let mut sign_steps = vec![
         (
             select_abs_path_no_fci_wire(&[CUSTOM_AOD_EF]),
             Ok(apdu_response(&[], StatusWord::Success)),
@@ -369,23 +384,18 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
             Ok(apdu_response(&[], StatusWord::Success)),
         ),
         (probe_ref_wire(CUSTOM_PIN1_REF), probe_ok.clone()),
+    ];
+    sign_steps.extend(super::part_8::document_steps());
+    sign_steps.extend([
         (
             select_aid_wire(CUSTOM_AID),
             Ok(apdu_response(&[], StatusWord::Success)),
-        ),
-        (
-            select_token_info_wire(),
-            Ok(apdu_response(&[], StatusWord::Success)),
-        ),
-        (
-            read_token_info_wire(),
-            Ok(apdu_response(&token_info, StatusWord::Success)),
         ),
         (probe_ref_wire(CUSTOM_PIN1_REF), probe_ok),
         (mse_wire, Ok(apdu_response(&[], StatusWord::Success))),
         (hash_wire, Ok(apdu_response(&[], StatusWord::Success))),
         (cds_wire, Ok(apdu_response(&signature, StatusWord::Success))),
-    ];
+    ]);
     let mut sign_card = ScriptedLoginCard::new(sign_steps, Some(Ok(StatusWord::Success)));
     let request =
         crate::sign::CardSignInput::parse(crate::sign::UnvalidatedPkcs11Input::for_mechanism(
@@ -401,7 +411,7 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
         request,
     )
     .expect("directory sign checks out bound PIN1 and uses EF.PrKDF key ref");
-    assert_eq!(signed, signature);
+    assert_eq!(signed.as_bytes(), signature);
     sign_card.assert_drained();
     assert_eq!(sign_card.credentials_sent, 1);
     assert!(

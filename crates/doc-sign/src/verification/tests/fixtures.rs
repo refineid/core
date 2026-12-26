@@ -198,8 +198,8 @@ pub(super) fn kinds(reports: &[TimestampReport]) -> Vec<Kind> {
 }
 
 /// The DER of each certificate of `path`.
-pub(super) fn ders(path: &CertificationPath) -> Vec<&[u8]> {
-    path.certificates().iter().map(OwnedCert::as_der).collect()
+pub(super) fn ders(path: &CertificationPath) -> Vec<Vec<u8>> {
+    path.certificates().iter().map(OwnedCert::to_der).collect()
 }
 
 /// Change one byte inside the first signed span.

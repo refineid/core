@@ -8,6 +8,137 @@ a paired phone. The document identifies what the holder can use. Its
 sources identify where an operation can run. The registry decides which
 sources a workflow can offer.
 
+[Card authentication](card-authentication.svg) shows the implemented local
+authentication path. The [crate map](core-dependencies.svg) shows direct
+dependencies from Cargo manifests. Regenerate it with
+`python Documentation/architecture/core_dependencies.py` using Python 3.11
+or newer.
+
+### Local authentication and issuer discovery
+
+A `LocalSource` belongs to one insertion. Its `AuthenticationReadiness` can
+change while the document remains present. Only a ready observation can
+produce an `AuthenticationCertificate`. A `CertBundle` links that leaf to
+its `IssuerPath`. The Windows watcher requests a fresh registry snapshot
+with `refresh_bundles`. PKCS#11 builds its bundle directly in its own card
+session. Neither client borrows readiness from another insertion.
+
+`DocumentSession::read_document` keeps file selection and public reads
+inside one PC/SC transaction. Its channel rejects credentials and leaves
+the card powered on release. A separate PIN sequence ends with a reset.
+The transport assembles fragmented replies on T=0 and T=1. For example,
+after the first 256 bytes of an RSA-3072 signature, status `61 80` asks
+for 128 more bytes. Only `GET RESPONSE` is sent for that continuation.
+
+`OwnedCert` decodes the certificate at admission, checks the profile and
+requires lossless reconstruction of the signed encoding. Consumers borrow
+the fields. DER is generated for signature verification and wire formats.
+The public CA directories advertised by the PKCS#15 object directory
+supply candidate paths. A file identifier alone cannot identify the
+issuer. For example, an organizational card advertises `3F00/4333`, while
+a legacy profile can use `3F00/4336`. A different directory may reuse the
+same identifier for a different object.
+
+Issuer selection checks names, signing constraints, key identifiers when
+available and signatures. A complete path ends at a self-signed CA. Trust,
+revocation and permission to perform an operation remain separate decisions.
+
+### Document profiles in Rust
+
+```mermaid
+flowchart TD
+    slot[CardInsertion] --> atr{Connected ATR}
+    atr -->|Finnish passport| nfc[PassportSource]
+    nfc --> can[Travel only / NFC with CAN]
+    atr -->|FINEID| leaf[AuthenticationLeaf]
+    atr -->|Other token| dir[Estonian eID directory lookup]
+    dir -->|Directory certificate| leaf
+    leaf --> doc[IdentityDocument]
+    doc --> caps[DocumentKind and DocumentCapabilities]
+    doc --> src[LocalSource per insertion]
+    src -->|Ready FINEID only| pub[Eligible authentication]
+    mrz[Parsed DG1] -->|TD3 passport code| generic[ICAO passport / NFC with MRZ]
+```
+
+`DocumentKind` describes a profile. Its capabilities describe the available
+applications and the credential for contactless access. Finnish citizen
+cards combine eID with CAN travel access. Organizational cards use a PIN
+or PUK for PACE. The Estonian directory lookup recognizes the 2025
+authentication path in [GED24035_015 section 8.5](https://www.id.ee/wp-content/uploads/2025/11/ged24035_015_tdc_est_eid_developer_guide.pdf#page=90).
+Other paths do not prove the 2018 profile. Unknown profiles offer no operations.
+
+A Finnish passport recognized by ATR appears in `passports()` until its
+insertion ends. Discovery sends no application commands to it. This
+observation contains no holder data and has no authentication certificate.
+The Windows publication path skips it.
+
+A caller with parsed DG1 data can classify a TD3 passport independently
+of its issuing country. A travel application alone also occurs on ID
+cards. [ICAO Doc 9303 Part 11](https://www.icao.int/publications/documents/9303_p11_cons_en.pdf#page=16)
+specifies MRZ access for PACE and makes CAN optional. The generic profile
+describes the MRZ route. Reading still requires a supported PACE suite.
+Classification neither starts a session nor establishes issuer trust.
+
+### Authentication keys and readiness in Rust
+
+`AuthenticationLeaf` binds one parsed certificate to its issuance profile
+and optional checked key. The registry and PKCS#11 share these facts
+within the observation. `DocumentCapabilities` retains only the checked
+key, even when the holder still needs to activate the card.
+The RSA profile retains a checked
+modulus and exponent. The EC profile couples a named curve to an uncompressed
+point of the corresponding width. These properties describe the public key
+format. They confer no trust and grant no permission to sign.
+
+```mermaid
+flowchart LR
+    cert[OwnedCert] --> leaf[AuthenticationLeaf]
+    leaf --> key[AuthenticationKey]
+    leaf --> profile[AuthenticationProfile]
+    key --> caps[DocumentCapabilities]
+    profile --> check{Current insertion ready?}
+    check -->|Yes| offer[AuthenticationCertificate]
+    offer -->|Immediate issuer resolution| bundle[CertBundle]
+    offer -->|Deferred issuer resolution| token[PKCS#11]
+    bundle --> token
+    check -->|No| stop[No browser offer]
+```
+
+A `CertBundle` carries the same leaf and its own issuer path. Deferred
+issuer lookup keeps the original offer. Both paths use the existing key
+when creating token objects. PKCS#11 accepts RSA and P-384 and rejects
+unsupported keys. Each insertion still has to prove its own readiness.
+
+### Offline issuer discovery
+
+A phone offer supplies the authentication leaf immediately. A PKCS#11
+search for the certificate class alone can return that leaf on the first
+page. Asking for a larger page or continuing the search resolves the
+issuer path. Searches with other predicates that can match issuers,
+including NSS trust records, resolve the path before matching. Withdrawal
+discards pending search results, even if a replacement uses the same slot.
+
+One `IssuerRegistry` per initialized module shares authenticated EU lists
+across phone offers and deferred local card searches. It holds public list
+data only. Each lookup checks every committed record against the manifest,
+then evaluates list freshness, grant periods and CA validity at lookup time.
+A new manifest requires signature and rollback checks. Missing or damaged
+files invalidate the snapshot. CA discovery uses the parsed declaration
+on `OwnedCert`. Path selection separately enforces issuer constraints and
+checks the child signature.
+
+Deferred verification, issuer reads and path construction run outside
+the module lock. The module observes grant sets in registry lookup order.
+A change reclassifies existing trust objects in place and invalidates
+outstanding reads. A retained trust handle rechecks the grants on each read, so delegation
+can return after cache recovery. An empty phone path remains retryable on the next
+issuer search. Before publishing issuers, the search checks the module,
+session, token generation and grant set.
+Local readers without insertion evidence must still finish in one card
+transaction.
+
+### Shared model
+
 This is the shared domain model for platform applications. The names
 below describe responsibilities across the [Rust and Swift reference
 implementations](two-implementations.md). A platform owns its registry,
@@ -54,12 +185,62 @@ has at least one source across the two collections. A requester can offer
 only operations supported by its selected source and, for remote access,
 the [RAPP operation set](../protocols/rapp-v26.11.8.md).
 
+## Registry for local and RAPP sources in Rust
+
+```mermaid
+flowchart TD
+    Inventory["Complete PC/SC inventory"] --> Gate{"Local presence"}
+    Gate -->|Occupied| Local["Withdraw phone and retire its selection"]
+    Gate -->|Unknown or ambiguous| Stop["Suspend phone discovery"]
+    Gate -->|Clear| Scan["Begin RemoteScan"]
+    Scan --> Host["Read the paired phone outside the module lock"]
+    Host --> Check{"Still clear and scan current?"}
+    Check -->|No| Drop["Discard this result"]
+    Check -->|Yes| Offer{"Confirmed supported authentication key?"}
+    Offer -->|No| Withdraw["Withdraw the phone source"]
+    Offer -->|Yes| Remote["RemoteSource · one continuous offer"]
+    Local --> Probe["Classify each insertion independently"]
+    Probe --> Sources["LocalSource · one per insertion"]
+    Sources --> Catalog["DocumentRegistry"]
+    Remote --> Catalog
+    Catalog --> Identity["IdentityDocument · parsed leaf and capabilities"]
+```
+
+On Windows the PC/SC boundary excludes the Windows Hello software
+credential only when the numbered system reader and its complete ATR
+both match. An unfamiliar device, a missing ATR or a muted card never
+qualifies for this exception.
+
+[DocumentRegistry](../../crates/card-ops/src/document/registry.rs) owns
+insertion lifetimes and [phone selection](../../crates/card-ops/src/document/remote.rs).
+After `refresh()`, `LocalDocumentReader::begin_remote()` grants one scan
+only if the inventory established absence. Read the host outside the
+registry lock. `finish_remote()` checks the inventory again. A new scan,
+local arrival or failed inventory invalidates any outstanding result.
+A changed event count between two empty readings also ends the phone
+selection. A publication probe uses a `LocalScan` tied to its insertion.
+A later check, mute, inventory or withdrawal retires that probe.
+
+Use `IdentityDocument::origins()` to select the effective route.
+`sources()` lists only local insertions for local OS publishers.
+A phone supplies a session-confirmed authentication leaf and a supported
+key profile. Its national document kind stays unrecognized. An RSA or
+EC key alone proves no card generation, local PIN rights, travel access,
+or document signing capability.
+
+Keep a `RemoteSource` for the duration of a selection and recheck it with
+`resolve_remote()`. Pairing, displayed consent context and parsed leaf must
+remain unchanged. The same offer after a withdrawal starts a new lifetime.
+PKCS#11 gives the replacement new object handles even when its slot ID
+survives. The host owns RAPP transport suspension, session closure and the
+revocation backlog under [section 5.2](../protocols/rapp-transport-and-discovery-hierarchy.md).
+
 ## Rust contact card discovery
 
 The platform owns a [`LocalDocumentReader`](../../crates/card-ops/src/document.rs)
 over its PC/SC backend. Call `refresh()` on startup, after reader changes
 and to retry busy slots. Its borrowed `DocumentRegistry` groups contact
-sources by exact authentication certificate. A name match cannot merge
+sources by document kind and exact authentication certificate. A name match cannot merge
 two cards. Keep the chosen `CardInsertion` and resolve it again after a
 refresh. A replacement in the same slot needs a new selection.
 
@@ -80,18 +261,16 @@ They recheck occupied slots after probing, including cached tokens.
 An unrecognized, busy or newly arrived card can leave an unresolved
 source. Duplicate reader names set `has_ambiguous_slots()` and an inventory
 error invalidates selections. None of these establishes physical absence
-for an OS certificate cleanup decision. The registry exposes each insertion's authentication readiness. Use
-`eligible_authentication` for publication and retain the discovery leaf for
-setup. Refresh after an in-place PIN1 change. A refresh checks readiness
-again on each live FINEID insertion without rereading its leaf. Retirement still ends a selection.
+for an OS certificate cleanup decision. Each local source retains its own
+readiness evidence. A failed readiness check withdraws the issuer bundle.
+After recovery, `refresh_bundles` reads the issuers again before publishing
+a bundle. A status check alone can restore leaf eligibility.
 
-For FINEID the reader and local PKCS#11 use the same `LocalAuthentication`
-observation as the Windows Card Module. The leaf and PIN1 status come
-from one channel. Under the preset scheme a full counter is also possible
-at the factory, so publication requires a positive PIN-changed flag.
-Legacy cards can lack the flag. They use the existing scheme-specific
-activation and retry checks. The directory-discovered Estonian profile
-keeps its own AOD path. Discovery never authorizes a key operation.
+FINEID checks both PINs on the same insertion. The preset scheme requires
+both PIN-changed flags. A retry count alone cannot establish activation.
+Legacy cards can lack the flags and use scheme-specific activation and retry
+checks. The directory-discovered Estonian profile keeps its own AOD path.
+See [credential custody](../security/credential-custody.md) for the rules.
 
 Run the read-only hardware checks with one supported contact card.
 The second check requires removing it, waiting for the empty inventory
@@ -178,6 +357,127 @@ that session to [CardTransport](../../crates/apdu/src/transport.rs).
 The protocol engine sees typed commands regardless of the physical
 interface. A RAPP request describes an operation rather than forwarding
 card commands.
+
+### One reader per operation
+
+[DocumentReader](../../crates/remote/src/reader.rs) binds a reader to its
+request type. Consuming a `ReaderOperation` dispatches once. The shared
+contract has no PC/SC dependency, so a phone-only build uses the same
+document verification and assembly path.
+
+```mermaid
+flowchart TD
+    Bind["Bind request to selected reader"] --> Auth["Browser authentication"]
+    Bind --> Doc["Document signing"]
+    Bind --> Maintenance["Local maintenance"]
+    Maintenance --> Select["Check selected insertion inside transaction"]
+    Select --> Contact["Contact · match chip serial"]
+    Select --> NFC["NFC · establish selected PACE channel"]
+    Contact --> Change["Check activation state, card lengths and retry floors"]
+    NFC --> Change
+    Change --> End["Apply selected changes and reset"]
+    Bind --> SCS["SCS · select certificate and role once"]
+    SCS --> Verify
+    Auth --> Guard["Check source, session and key"]
+    Guard --> IO["Release lock and dispatch once"]
+    IO --> Recheck{"Same selection?"}
+    Recheck -->|Yes| Reply["Return signature under session lock"]
+    Recheck -->|No| Drop["Discard response"]
+    Doc --> Local["Local signing reader · selected slot and PIN source"]
+    Doc --> Phone["Phone signing reader · approved nonempty batch"]
+    Local --> Verify["Verify signature against signed data and parsed leaf"]
+    Phone --> Verify
+    Verify --> Finish["Assemble only verified documents"]
+```
+
+Local authentication requires the exact insertion that published the
+token. The phone uses a continuous offer and its consent context. A
+failed source check ends the operation without retrying on another reader.
+
+For document signing the local reader rechecks the card in the PIN
+transaction. The phone reader accepts a nonempty batch and keeps each
+answer with the document it verified. No output is written before all
+answers verify. [VerifiedSignature](../../crates/cms/src/verified.rs)
+retains its certificate and algorithm-specific signature value through
+assembly. Signer and timestamp paths start with parsed certificates.
+
+The [SCS reader](../../crates/scs/src/reader.rs) binds a direct request,
+handshake, transaction signature or detached CMS plan to the platform
+backend. Transaction requests take their purpose, origin and leaf
+fingerprint from the agreement. The CMS plan supplies the same typed
+digest for the signed attributes and holder consent. The selected leaf
+determines the key algorithm. The backend receives a borrowed signing
+message, role, origin and parsed leaf. It must confirm that leaf in the
+transaction before spending a credential. The reader verifies each raw
+response against that key and message before encoding a response.
+
+### Activation and PIN maintenance
+
+The [maintenance reader](../../crates/card-ops/src/pin/reader.rs)
+takes only local selections. Contact discovery retains an immutable
+snapshot and the original insertion. A read-only gate checks the
+insertion and chip serial before prompting. A mutation checks the event
+count again inside one exclusive transaction. The contact path checks
+the full chip serial before changes. NFC selection retains its original
+insertion and uses the selected CAN or organizational PACE path.
+Call `select_contactless` before collecting credentials. The selection holds
+a shared connection across entry and consumes it for the transaction.
+A reader reconnect cannot substitute a new handle with a recycled count. Displayed contact
+operations use the original snapshot. They never rediscover a card by serial.
+Within a card-ops process, dispatch retires all pending maintenance prompts
+for the reader, even if the outcome is uncertain. Start a new selection
+before collecting another entry. This does not coordinate other processes.
+
+An activation entry moves from `UnvalidatedSecret` to `ActivationInput`
+and then to the card's `ActivationCode`. One transaction owns the code
+through both requested slots. Both entries must fit before the first
+write. A failed first write stops the batch. The second slot requires
+fresh insertion, chip and activation evidence. `PartialActivation` reports
+a confirmed PIN 1 change when the second check or command fails.
+If the final reset fails, `ActivationCleanup` preserves only the slots
+the card confirmed. No reader retries an uncertain write.
+
+The optional PKCS#11 PIN change reader requires the insertion that
+published the token. An entry captured before reading either PIN becomes
+stale if another change finishes before session lookup resolves the reader.
+It joins the same prompt generation, drops held login
+state before dispatch, clears any intervening login inside the reader lane and
+checks the event count and chip or certificate inside the card transaction.
+The default build keeps PIN change disabled.
+
+
+### Browser authentication in PKCS#11
+
+```mermaid
+flowchart LR
+    Init["C_SignInit · key and mechanism"] --> Sign["C_Sign · select reader"]
+    Sign --> Local["PC/SC · CardSignInput"]
+    Sign --> Phone["RAPP · SignatureRequest"]
+    Cache["PIN1 cache per ReaderId"] --> Local
+    Local --> Answer["AuthenticationSignature"]
+    Phone --> Answer
+    Answer --> Guard{"Same session and key generation?"}
+    Guard -->|yes| Output["Copy to caller"]
+    Guard -->|no| Discard["Discard"]
+```
+
+[Reader selection](../../crates/pkcs11/src/api/sign/reader.rs) binds a
+single operation to the selected source. Size queries and short buffers
+leave it pending. Only the local reader can use the PIN cache.
+It checks the selected session and login generation after obtaining
+the reader lane and under the PIN checkout lock. The phone
+reader checks the pairing, display context and key before sending a request
+and again before returning the answer. These checks compare the live
+offer with the selected source and the latest discovery state. A sign
+can withdraw its own source on a mismatch. It cannot publish a replacement
+or undo a newer observation. The host confirms the certificate
+and verifies the RAPP response.
+
+Both paths return a signature for the requested scheme. Construction
+checks the width and rejects zero RSA values and zero ECDSA components.
+The module releases its lock during reader I/O, then holds it from the
+final session and key check through delivery. Reusing the same numeric
+handles after reinitialization cannot revive an earlier operation.
 
 ## Scan results belong to the workflow
 

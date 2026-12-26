@@ -10,7 +10,8 @@
 //! authentication certificate, and a way to hand that phone a
 //! [`SignatureRequest`] and get the signature bytes back. A host
 //! installs one [`RemoteTokenSource`] before the function list is
-//! handed out; the module reads the offer from it at every call that
+//! handed out. Only a clear local inventory permits reading the offer
+//! from it. The module checks the offer at every permitted call that
 //! can tell a caller whether the phone's token is there or what it
 //! holds, and dispatches `C_Sign` to it for a remote slot.
 //!
@@ -37,7 +38,8 @@
 //!
 //! A token is offered on a certificate whose fingerprint the phone
 //! confirmed on a session, and the module follows the offer: the token
-//! exists while the offer carries a certificate. The host keeps
+//! exists for the uninterrupted eligible offer. Local presence or an
+//! inconclusive inventory suspends publication. The host keeps
 //! offering it between sessions as RAPP v26.11.8 section 8.4 item 3
 //! says, until the phone has been out of reach or has reported no card
 //! for the grace that section fixes (`IDENTITY_OFFER_GRACE_MS` in
@@ -55,13 +57,11 @@
 //! `C_Login` reads nothing.
 
 use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use refineid_cms::x509::{OwnedCert, X509Error};
 use refineid_remote::{DisplayText, SignatureRequest};
 
 use crate::ck::{
@@ -96,93 +96,7 @@ pub const REMOTE_WAKE_MEMO: Duration = Duration::from_secs(5);
 /// card.
 pub const REMOTE_WAKE_QUIET: Duration = Duration::from_secs(30);
 
-/// The authentication certificate of the card the phone serves: DER-validated
-/// here, and confirmed by fingerprint on a session by the host source
-/// (RAPP v26.11.8 section 8.4 item 2).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionCertificate(OwnedCert);
-
-impl SessionCertificate {
-    /// Validate `der` as an X.509 certificate confirmed by fingerprint on a
-    /// session.
-    ///
-    /// # Errors
-    /// [`X509Error`] when `der` does not decode as an X.509 certificate.
-    pub fn new(der: &[u8]) -> Result<Self, X509Error> {
-        OwnedCert::from_der(der).map(Self)
-    }
-
-    /// The validated certificate.
-    #[must_use]
-    pub const fn certificate(&self) -> &OwnedCert {
-        &self.0
-    }
-
-    /// The certificate's DER.
-    #[must_use]
-    pub fn as_der(&self) -> &[u8] {
-        self.0.as_der()
-    }
-}
-
-/// What one paired phone offers at the moment it is read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteOffer {
-    pair_id: RemoteSlotId,
-    label: String,
-    context: DisplayText,
-    certificate: Option<SessionCertificate>,
-}
-
-impl RemoteOffer {
-    /// Describes the offered pairing.
-    ///
-    /// `context` names this computer to the holder on the phone's
-    /// consent view; it travels with every signature request.
-    /// `certificate` is present while the source offers the card: a
-    /// certificate whose fingerprint the phone confirmed on a session,
-    /// kept between sessions until the offer is withdrawn as RAPP
-    /// v26.11.8 section 8.4 item 3 says. The token exists exactly then.
-    #[must_use]
-    pub const fn new(
-        pair_id: RemoteSlotId,
-        label: String,
-        context: DisplayText,
-        certificate: Option<SessionCertificate>,
-    ) -> Self {
-        Self {
-            pair_id,
-            label,
-            context,
-            certificate,
-        }
-    }
-
-    /// The pairing the offer belongs to.
-    #[must_use]
-    pub const fn pair_id(&self) -> &RemoteSlotId {
-        &self.pair_id
-    }
-
-    /// The name the phone is shown under.
-    #[must_use]
-    pub fn label(&self) -> &str {
-        &self.label
-    }
-
-    /// The text naming this computer to the holder.
-    #[must_use]
-    pub const fn context(&self) -> &DisplayText {
-        &self.context
-    }
-
-    /// The certificate the phone confirmed on a session, while the
-    /// source offers it.
-    #[must_use]
-    pub const fn certificate(&self) -> Option<&SessionCertificate> {
-        self.certificate.as_ref()
-    }
-}
+pub use refineid_card_ops::document::{RemoteOffer, SessionCertificate};
 
 /// Why a remote signature did not come back.
 ///
@@ -458,9 +372,14 @@ impl WakeGate {
 
     /// Forgets the last granted wait.
     pub(crate) fn reset(&self) {
-        if let Ok(mut last) = self.last.lock() {
-            *last = None;
-        }
+        // The host can panic while holding the grant. Reset replaces
+        // the entire state, so no poisoned observation survives a reset.
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *last = None;
+        self.last.clear_poison();
     }
 }
 

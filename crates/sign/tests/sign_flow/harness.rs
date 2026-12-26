@@ -259,6 +259,10 @@ pub(crate) fn verify_pin2_wire(scheme: PinReferenceScheme) -> Vec<u8> {
 }
 
 pub(crate) fn get_data_pin2_wire(scheme: PinReferenceScheme) -> Vec<u8> {
+    get_data_pin_wire(scheme, PinSlot::Pin2)
+}
+
+fn get_data_pin_wire(scheme: PinReferenceScheme, slot: PinSlot) -> Vec<u8> {
     vec![
         ApduClass::Plain.as_byte(),
         GET_DATA_INS,
@@ -269,9 +273,30 @@ pub(crate) fn get_data_pin2_wire(scheme: PinReferenceScheme) -> Vec<u8> {
         PIN_CONTAINER_TEMPLATE_LEN,
         PIN_CONTAINER_REF_TAG,
         PIN_CONTAINER_REF_LEN,
-        scheme.reference(PinSlot::Pin2),
+        scheme.reference(slot),
         GET_DATA_LE,
     ]
+}
+
+pub(crate) fn configured_pin(slot: PinSlot) -> (Path, Vec<u8>, ResponseApdu) {
+    (
+        Path::Plain,
+        get_data_pin_wire(PinReferenceScheme::Citizen, slot),
+        success(df2f_body(true)),
+    )
+}
+
+pub(crate) fn organizational_pin1() -> (Path, Vec<u8>, ResponseApdu) {
+    (
+        Path::Plain,
+        vec![
+            ApduClass::Plain.as_byte(),
+            VERIFY_INS,
+            VERIFY_P1,
+            PinReferenceScheme::Organizational.reference(PinSlot::Pin1),
+        ],
+        success(Vec::new()),
+    )
 }
 
 pub(crate) fn df2f_body(changed: bool) -> Vec<u8> {

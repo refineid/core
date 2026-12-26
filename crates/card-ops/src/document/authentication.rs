@@ -3,24 +3,32 @@
 
 //! Authentication readiness of a single local document source.
 
-use refineid_apdu::{CardTransport, StatusWord};
+use refineid_apdu::CardTransport;
 use refineid_auth::{
-    ActivationScheme, FlooredCredential, PinChangeProbe, PinChangeRecord, PinOps as _,
-    PinReferenceScheme, PinSlot, PinStatus, check_retry_floor_with_scheme, pin_awaits_activation,
-    probe_pin_change_record_with_scheme,
+    AuthError, FlooredCredential, PinOps as _, PinSlot, PinStatus, check_retry_floor_with_scheme,
 };
 use refineid_cms::x509::OwnedCert;
 use refineid_pkcs15::{CertSlot, Pkcs15Error, Pkcs15Ops as _};
 
+use super::AuthenticationKey;
 use crate::pin::activation_scheme_for_card;
 
 /// Only authentication files can supply a local browser identity.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum AuthenticationFile {
     /// Standard FINEID authentication file.
     Primary,
     /// Alternate FINEID authentication file.
     Alternate,
+}
+
+impl AuthenticationFile {
+    pub(super) const fn slot(self) -> CertSlot {
+        match self {
+            Self::Primary => CertSlot::Authentication,
+            Self::Alternate => CertSlot::AuthenticationAlt,
+        }
+    }
 }
 
 /// Public result of a counter-safe PIN1 check. No counter or secret escapes.
@@ -45,15 +53,70 @@ pub enum AuthenticationReadError<E> {
     Interrupted,
 }
 
+/// Immutable facts derived from one parsed authentication leaf. Possession
+/// conveys no insertion readiness, issuer trust or permission to sign.
+#[derive(Clone)]
+pub struct AuthenticationLeaf {
+    certificate: OwnedCert,
+    profile: AuthenticationProfile,
+    key: Option<std::sync::Arc<AuthenticationKey>>,
+}
+
+impl AuthenticationLeaf {
+    /// Derive the status-probe profile and optional public key together.
+    /// Unsupported keys still identify a document during setup.
+    #[must_use]
+    pub fn from_certificate(certificate: OwnedCert) -> Self {
+        Self {
+            profile: AuthenticationProfile::from_leaf(&certificate),
+            key: AuthenticationKey::from_certificate(&certificate).map(std::sync::Arc::new),
+            certificate,
+        }
+    }
+
+    /// The original parsed public certificate.
+    #[must_use]
+    pub const fn certificate(&self) -> &OwnedCert {
+        &self.certificate
+    }
+
+    /// Observed public key when the encoding is supported.
+    #[must_use]
+    pub fn key(&self) -> Option<&AuthenticationKey> {
+        self.key.as_deref()
+    }
+
+    /// Evidence for activation probes, independent of the current status.
+    #[must_use]
+    pub const fn profile(&self) -> AuthenticationProfile {
+        self.profile
+    }
+}
+
+impl PartialEq for AuthenticationLeaf {
+    fn eq(&self, other: &Self) -> bool {
+        self.certificate() == other.certificate()
+    }
+}
+
+impl Eq for AuthenticationLeaf {}
+
+impl core::fmt::Debug for AuthenticationLeaf {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        out.write_str("AuthenticationLeaf")
+    }
+}
+
 /// A certificate and its readiness from the same live card channel.
 /// Its fields cannot be assembled from independent sources.
 pub struct LocalAuthentication {
-    pub(super) certificate: OwnedCert,
+    pub(super) certificate: AuthenticationLeaf,
+    pub(super) file: AuthenticationFile,
     pub(super) readiness: AuthenticationReadiness,
 }
 
 impl LocalAuthentication {
-    /// Read the leaf and check PIN1 on the caller's current insertion.
+    /// Read the leaf and check activation and PIN1 on the caller's current insertion.
     /// A failed probe never turns into a file miss or triggers file fallback.
     ///
     /// # Errors
@@ -62,34 +125,34 @@ impl LocalAuthentication {
         card: &mut T,
         file: AuthenticationFile,
     ) -> Result<Self, AuthenticationReadError<T::Error>> {
-        let slot = match file {
-            AuthenticationFile::Primary => CertSlot::Authentication,
-            AuthenticationFile::Alternate => CertSlot::AuthenticationAlt,
-        };
+        let slot = file.slot();
         let raw = card
             .read_certificate(slot)
             .map_err(AuthenticationReadError::File)?;
         let certificate = OwnedCert::from_der(raw.as_bytes())
             .map_err(|_| AuthenticationReadError::Interrupted)?;
-        let readiness = AuthenticationProfile::from_leaf(&certificate)
+        let certificate = AuthenticationLeaf::from_certificate(certificate);
+        let readiness = certificate
+            .profile()
             .recheck(card)
             .ok_or(AuthenticationReadError::Interrupted)?;
         Ok(Self {
             certificate,
+            file,
             readiness,
         })
     }
 
     /// Non-secret profile used to repeat the status probes on this insertion.
     #[must_use]
-    pub fn profile(&self) -> AuthenticationProfile {
-        AuthenticationProfile::from_leaf(&self.certificate)
+    pub const fn profile(&self) -> AuthenticationProfile {
+        self.certificate.profile()
     }
 
     /// The discovery leaf for document identification, including setup.
     #[must_use]
     pub const fn certificate(&self) -> &OwnedCert {
-        &self.certificate
+        self.certificate.certificate()
     }
 
     /// Authentication readiness of this observation.
@@ -101,20 +164,38 @@ impl LocalAuthentication {
     /// Only a usable observation can become a browser certificate.
     #[must_use]
     pub fn into_offer(self) -> Option<AuthenticationCertificate> {
-        (self.readiness == AuthenticationReadiness::Ready)
-            .then_some(AuthenticationCertificate(self.certificate))
+        (self.readiness == AuthenticationReadiness::Ready).then_some(AuthenticationCertificate {
+            certificate: self.certificate,
+            file: self.file,
+        })
     }
 }
 
 /// A local authentication certificate admitted for publication on this insertion.
 /// It grants no private-key operation.
-pub struct AuthenticationCertificate(OwnedCert);
+#[derive(Clone, Debug)]
+pub struct AuthenticationCertificate {
+    pub(super) certificate: AuthenticationLeaf,
+    pub(super) file: AuthenticationFile,
+}
 
 impl AuthenticationCertificate {
-    /// Consume this offer at the platform publication boundary.
+    /// Borrow the validated leaf for token metadata before resolving issuers.
+    #[must_use]
+    pub const fn certificate(&self) -> &OwnedCert {
+        self.certificate.certificate()
+    }
+
+    /// Consume the offer at a platform boundary that owns its parsed certificate.
     #[must_use]
     pub fn into_certificate(self) -> OwnedCert {
-        self.0
+        self.certificate.certificate
+    }
+
+    /// Share the key and issuance facts with the token while retaining the offer.
+    #[must_use]
+    pub const fn leaf(&self) -> &AuthenticationLeaf {
+        &self.certificate
     }
 }
 
@@ -130,63 +211,49 @@ impl core::fmt::Debug for AuthenticationProfile {
 }
 
 impl AuthenticationProfile {
-    pub(super) fn from_leaf(certificate: &OwnedCert) -> Self {
+    fn from_leaf(certificate: &OwnedCert) -> Self {
         Self(certificate.view().not_before)
+    }
+
+    /// Resolve issuance policy from the validated authentication certificate
+    /// and PIN numbering. Current activation state still requires a live check.
+    #[must_use]
+    pub fn activation_scheme(
+        &self,
+        numbering: refineid_auth::PinReferenceScheme,
+    ) -> Option<refineid_auth::ActivationScheme> {
+        activation_scheme_for_card(numbering, Some(self.0))
     }
 
     /// Check mutable state on the original insertion. A broken or refused
     /// channel returns `None` and must not be used for further commands.
     pub fn recheck<T: CardTransport>(&self, card: &mut T) -> Option<AuthenticationReadiness> {
+        use AuthenticationReadiness::{AwaitingActivation, Ready, Unavailable};
         card.select_pkcs15_application().ok()?;
         let (numbering, status) = card.pin1_status_and_scheme().ok()?;
         if matches!(status, PinStatus::Other(_)) {
             return None;
         }
-        let scheme = activation_scheme_for_card(numbering, Some(self.0));
-        let record = if numbering == PinReferenceScheme::Citizen {
-            match probe_pin_change_record_with_scheme(card, numbering, PinSlot::Pin1).ok()? {
-                PinChangeProbe::Record(record) => record,
-                // Older profiles can reject the optional PIN container.
-                PinChangeProbe::Refused(
-                    StatusWord::SecurityNotSatisfied | StatusWord::SmDataObjectsIncorrect,
-                ) => return None,
-                PinChangeProbe::Refused(_) => PinChangeRecord::Unreadable,
-            }
-        } else {
-            PinChangeRecord::Unreadable
-        };
-        Some(classify(numbering, scheme, record, status))
-    }
-}
-
-fn classify(
-    numbering: PinReferenceScheme,
-    scheme: Option<ActivationScheme>,
-    record: PinChangeRecord,
-    status: PinStatus,
-) -> AuthenticationReadiness {
-    use AuthenticationReadiness::{AwaitingActivation, Ready, Unavailable};
-    if let Some(scheme) = scheme {
-        // FINEID S4-1 §4.6.2: even an untouched preset PIN has retries.
-        // The management preflight avoids *attempting* an ambiguous activation.
-        // Publication needs positive evidence that setup finished instead.
-        if scheme == ActivationScheme::PresetActivationPin && record == PinChangeRecord::Unreadable
+        let scheme = self.activation_scheme(numbering);
+        match refineid_auth::activation::require_activated(
+            card,
+            numbering,
+            scheme,
+            Some((PinSlot::Pin1, status)),
+        ) {
+            Ok(()) => {}
+            Err(AuthError::ActivationRequired(_)) => return Some(AwaitingActivation),
+            Err(AuthError::ActivationUnconfirmed) => return Some(Unavailable),
+            Err(_) => return None,
+        }
+        if matches!(status, PinStatus::Locked)
+            || matches!(status, PinStatus::Remaining(count) if count.is_exhausted())
+            || check_retry_floor_with_scheme(FlooredCredential::Pin1, status, numbering).is_err()
         {
-            return Unavailable;
+            return Some(Unavailable);
         }
-        if pin_awaits_activation(scheme, record, status) {
-            return AwaitingActivation;
-        }
-    } else if numbering != PinReferenceScheme::Estonian {
-        return Unavailable;
+        Some(Ready)
     }
-    if matches!(status, PinStatus::Locked)
-        || matches!(status, PinStatus::Remaining(count) if count.is_exhausted())
-        || check_retry_floor_with_scheme(FlooredCredential::Pin1, status, numbering).is_err()
-    {
-        return Unavailable;
-    }
-    Ready
 }
 
 #[cfg(test)]

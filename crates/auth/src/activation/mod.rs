@@ -13,8 +13,12 @@
 //! cards whose authentication certificate is valid from that date.
 
 mod container;
+mod gate;
 mod policy;
 mod scheme;
+
+pub(crate) use gate::checked_record;
+pub use gate::{require_activated, require_recovery, require_recovery_for_slot};
 
 #[cfg(test)]
 pub(crate) use container::{
@@ -46,9 +50,36 @@ pub(crate) use policy::{
 #[cfg(test)]
 use scheme::DVV_PRESET_PIN_CUTOVER_EPOCH_SECONDS;
 pub use scheme::{
-    ActivationCode, ActivationReport, ActivationScheme, CardActivationNeeds,
+    ActivationCode, ActivationInput, ActivationReport, ActivationScheme, CardActivationNeeds,
     CredentialHealthReport, PinChangeRecord, pin_awaits_activation,
 };
 
 #[cfg(test)]
 mod tests;
+
+/// Answer only the two citizen PIN container requests on a configured test card.
+#[cfg(any(test, feature = "testkit"))]
+#[must_use]
+pub fn configured_response(
+    command: &refineid_apdu::CommandApdu,
+) -> Option<refineid_apdu::TransportOutcome> {
+    use crate::verify::{PinReferenceScheme, PinSlot};
+    use refineid_apdu::{ResponseApdu, StatusWord, TransportOutcome};
+    if ![PinSlot::Pin1, PinSlot::Pin2].into_iter().any(|slot| {
+        container::pin_container_query(PinReferenceScheme::Citizen.reference(slot))
+            .is_some_and(|query| query.as_bytes() == command.as_bytes())
+    }) {
+        return None;
+    }
+    let [sw1, sw2] = StatusWord::Success.as_u16().to_be_bytes();
+    Some(TransportOutcome::Response(ResponseApdu {
+        body: vec![
+            container::PIN_CHANGED_TAG_HIGH,
+            container::PIN_CHANGED_TAG_LOW,
+            container::PIN_CHANGED_LEN,
+            container::PIN_CHANGED_FLAG_CHANGED,
+        ],
+        sw1,
+        sw2,
+    }))
+}

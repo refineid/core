@@ -37,7 +37,8 @@ pub(super) fn extract_dn_attribute(name: &Name<'_>, wanted_oid: &[u8]) -> Option
     use spki::der::asn1::AnyRef;
     use spki::der::{Decode as _, Reader as _, SliceReader, Tag, Tagged as _};
 
-    let name = AnyRef::from_der(name.as_der()).ok()?;
+    let der = name.to_der();
+    let name = AnyRef::from_der(&der).ok()?;
     if name.tag() != Tag::Sequence {
         return None;
     }

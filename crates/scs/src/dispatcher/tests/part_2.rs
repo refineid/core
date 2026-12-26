@@ -3,18 +3,13 @@
 
 use super::{
     DER_SEQUENCE_TAG, Duration, KeyAlgorithm, ORIGIN, ScriptedBackend, TEST_NOW_SECONDS,
-    TransactionManager, UNIX_EPOCH, base64, body_json, dispatch, mint_certificate, request, values,
+    TransactionManager, UNIX_EPOCH, base64, body_json, dispatch, request, values,
 };
 
 /// ECDSA answers carry DER; RSA answers carry the raw bytes.
 #[test]
 fn json_ecdsa_answers_der() {
-    let minted = mint_certificate();
-    let backend = ScriptedBackend::answering(
-        [minted.der].into(),
-        KeyAlgorithm::Ecdsa,
-        b"card-signature".to_vec(),
-    );
+    let backend = ScriptedBackend::serving(KeyAlgorithm::Ecdsa);
     let manager = TransactionManager::new();
     let now = UNIX_EPOCH + Duration::from_secs(TEST_NOW_SECONDS);
     let nonce = "n".repeat(values::NONCE_MINIMUM_LENGTH);
@@ -44,6 +39,13 @@ fn json_ecdsa_answers_der() {
     let s = refineid_ber::BerTlvAny::parse_exact(rest).expect("exact DER INTEGER s");
     assert_eq!(r.tag(), DER_INTEGER_TAG);
     assert_eq!(s.tag(), DER_INTEGER_TAG);
-    assert_eq!(r.value(), b"card-si");
-    assert_eq!(s.value(), b"gnature");
+    let raw = backend.signed().remove(0).signature;
+    /// ECDSA fixed-width r and s (RFC 7518 section 3.4).
+    const COMPONENTS: usize = 2;
+    let (expected_r, expected_s) = raw.split_at(raw.len() / COMPONENTS);
+    for (actual, expected) in [(r.value(), expected_r), (s.value(), expected_s)] {
+        let scalar = spki::der::asn1::UintRef::new(expected).expect("scalar");
+        let integer = spki::der::asn1::UintRef::new(actual).expect("DER scalar");
+        assert_eq!(integer, scalar);
+    }
 }

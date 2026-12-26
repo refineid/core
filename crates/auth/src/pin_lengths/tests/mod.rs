@@ -279,6 +279,11 @@ impl CardTransport for SimulatedCard {
             GET_DATA_INS => {
                 let reference = wire[GET_DATA_REFERENCE_INDEX];
                 self.get_data_references.push(reference);
+                if self.policies.is_empty()
+                    && let Some(configured) = crate::activation::configured_response(command)
+                {
+                    return Ok(configured);
+                }
                 let policy = self
                     .policies
                     .iter()

@@ -37,6 +37,7 @@ pub(super) const ORGANIZATIONAL_TAIL: &[u8] = &[
     SelectByAidNoFci::INS,
     VERIFY_INS,
     VERIFY_INS,
+    VERIFY_INS,
     MSE_INS,
     PSO_INS,
 ];
@@ -44,7 +45,15 @@ pub(super) const ORGANIZATIONAL_TAIL: &[u8] = &[
 /// The instructions a citizen card sees last when it signs with
 /// the qualified key: the VERIFY's own counter probe, VERIFY
 /// PIN 2, MSE:Set, PSO:HASH and the empty PSO:CDS.
-pub(super) const CITIZEN_TAIL: &[u8] = &[VERIFY_INS, VERIFY_INS, MSE_INS, PSO_INS, PSO_INS];
+pub(super) const CITIZEN_TAIL: &[u8] = &[
+    VERIFY_INS,
+    GET_DATA_INS,
+    GET_DATA_INS,
+    VERIFY_INS,
+    MSE_INS,
+    PSO_INS,
+    PSO_INS,
+];
 
 /// A PIN counter the retry floor serves (five, four, three or two).
 pub(super) const TRIES_SERVED: u8 = 5;

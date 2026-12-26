@@ -383,19 +383,21 @@ fn activation_refuses_an_entry_outside_the_card_range_before_any_command() {
     let mut card = SimulatedCard::new(PinReferenceScheme::Organizational, None);
     // The 8-digit activation PIN stands in for a PUK the card lists
     // from twelve digits.
-    let refused = card.activate_card(
+    let refused = card.activate_bound(
         &lengths,
         code(ActivationScheme::ActivationCodeIsPuk),
         Some(pin1(PIN_MIN_LENGTH)),
         None,
+        |_| Ok::<(), AuthError<String>>(()),
     );
     assert!(is_length_refusal(refused, CredentialRole::ActivationCode));
     let not_listed = CardPinLengths::not_listed(PinReferenceScheme::Organizational);
-    let refused = card.activate_card(
+    let refused = card.activate_bound(
         &lengths,
         code(ActivationScheme::PresetActivationPin),
         None,
         Some(pin2(PIN_MAX_LENGTH)),
+        |_| Ok::<(), AuthError<String>>(()),
     );
     assert!(is_length_refusal(refused, CredentialRole::Pin2));
     assert_eq!(card.plain_commands + card.credential_commands, 0);
@@ -407,20 +409,22 @@ fn activation_refuses_an_entry_outside_the_card_range_before_any_command() {
         Some(CITIZEN_PIN2_MIN),
     )]);
     let preset_refused = from_directory(PinReferenceScheme::Organizational, &narrow_pin2);
-    let refused = card.activate_card(
+    let refused = card.activate_bound(
         &preset_refused,
         code(ActivationScheme::PresetActivationPin),
         None,
         Some(pin2(FINEID_PIN2_MIN_LENGTH)),
+        |_| Ok::<(), AuthError<String>>(()),
     );
     assert!(is_length_refusal(refused, CredentialRole::ActivationCode));
     assert_eq!(card.plain_commands + card.credential_commands, 0);
 
-    let result = card.activate_card(
+    let result = card.activate_bound(
         &not_listed,
         code(ActivationScheme::ActivationCodeIsPuk),
         Some(pin1(PIN_MIN_LENGTH)),
         Some(pin2(FINEID_PIN2_MIN_LENGTH)),
+        |_| Ok::<(), AuthError<String>>(()),
     );
     // Passed the length gate and probed the card, then refused because
     // SimulatedCard's PIN 1 is already active rather than silently skipping it.

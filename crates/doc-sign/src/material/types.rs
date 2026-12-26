@@ -157,10 +157,10 @@ impl<'a> ChainAnchor<'a> {
 /// can carry the policy anchors that authorize that exact role. In
 /// particular, a public `WebPKI` root is not evidence that a timestamp
 /// service is qualified.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ChainStart<'a> {
     /// Certificate at which path construction begins.
-    pub leaf_der: &'a [u8],
+    pub leaf: refineid_cms::x509::OwnedCert,
     /// Authenticated instant at which the path must be valid: signing
     /// time for the card signer, timestamp `genTime` for a TSA.
     pub reference_time: DateTime,

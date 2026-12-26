@@ -15,7 +15,10 @@ pub(super) use crate::ck::{
     CkInfo, CkRv, CkSessionHandle, CkUlong, CkUlongPtr, CkUtf8Char, CkVersion,
 };
 
+mod authentication;
+mod issuers;
 mod part_1;
+mod pin_change;
 
 mod part_2;
 
@@ -77,6 +80,8 @@ struct PhoneScript {
     fork_resets: usize,
     /// Whether `offered` should trigger a panic to test FFI panic catching.
     panic_on_read: bool,
+    /// Simulate a change between receiving a request and returning its answer.
+    on_sign: Option<fn()>,
 }
 
 /// The test phone's script, shared by every module test in turn.
@@ -147,6 +152,14 @@ impl crate::remote::RemoteTokenSource for TestPhone {
         _deadline: core::time::Duration,
     ) -> Result<Vec<u8>, crate::remote::RemoteSignError> {
         PHONE_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let change = PHONE_SCRIPT
+            .lock()
+            .expect("script")
+            .as_mut()
+            .and_then(|script| script.on_sign.take());
+        if let Some(change) = change {
+            change();
+        }
         Ok(vec![
             PHONE_SIGNATURE_BYTE;
             crate::sign::ECDSA_P384_SIGNATURE_BYTES

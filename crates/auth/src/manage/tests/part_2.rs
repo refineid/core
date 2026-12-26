@@ -39,7 +39,7 @@ fn a_change_at_an_unreadable_counter_sends_only_the_probe() {
 }
 
 #[test]
-fn a_change_at_no_tries_left_or_blocked_goes_to_the_card() {
+fn a_blocked_change_requires_evidence_of_prior_activation() {
     for &scheme in SCHEMES {
         for slot in [PinSlot::Pin1, PinSlot::Pin2] {
             for probe in [
@@ -48,6 +48,11 @@ fn a_change_at_no_tries_left_or_blocked_goes_to_the_card() {
             ] {
                 let (outcome, transport) =
                     change_against(scheme, slot, probe, StatusWord::AuthenticationBlocked);
+                if scheme == PinReferenceScheme::Organizational {
+                    assert!(matches!(outcome, Err(AuthError::ActivationRequired(_))));
+                    assert_eq!(transport.commands.len(), PROBE_ONLY_COMMAND_COUNT);
+                    continue;
+                }
                 assert_eq!(
                     outcome.expect("the card answers for itself"),
                     ManageOutcome::Locked
@@ -201,8 +206,8 @@ fn preset_activation_changes_each_pin_at_or_above_the_floor() {
             .expect("both counters are served");
         assert_eq!(report.pin1, Some(ManageOutcome::Ok));
         assert_eq!(report.pin2, Some(ManageOutcome::Ok));
-        let instructions: Vec<u8> = card.commands.iter().map(|wire| wire[INS_INDEX]).collect();
-        assert_eq!(instructions, PRESET_ACTIVATION_INSTRUCTIONS);
+        let instructions = card.commands.iter().map(|wire| wire[INS_INDEX]);
+        assert!(instructions.eq(PRESET_ACTIVATION_INSTRUCTIONS.iter().copied()));
         for (index, slot) in [
             (PRESET_PIN1_CHANGE_INDEX, PinSlot::Pin1),
             (PRESET_PIN2_CHANGE_INDEX, PinSlot::Pin2),
@@ -286,16 +291,12 @@ fn preset_activation_of_pin1_alone_is_not_gated_by_pin2() {
         .expect("PIN 1's counter is served");
     assert_eq!(report.pin1, Some(ManageOutcome::Ok));
     assert_eq!(report.pin2, None);
-    let changes: Vec<u8> = card
+    let changes = card
         .commands
         .iter()
         .filter(|wire| wire[INS_INDEX] == CHANGE_REFERENCE_DATA_INS)
-        .map(|wire| wire[P2_INDEX])
-        .collect();
-    assert_eq!(
-        changes,
-        [PinReferenceScheme::Citizen.reference(PinSlot::Pin1)]
-    );
+        .map(|wire| wire[P2_INDEX]);
+    assert!(changes.eq([PinReferenceScheme::Citizen.reference(PinSlot::Pin1)]));
 }
 
 #[test]
@@ -338,4 +339,54 @@ fn read_card_pin_lengths_falls_back_to_defaults_when_ef_aod_is_absent() {
         lengths,
         CardPinLengths::not_listed(PinReferenceScheme::Estonian)
     );
+}
+
+#[test]
+fn refused_activation_status_never_reaches_a_credential_command() {
+    use crate::{ActivationCode, ActivationScheme};
+    for slot in [PinSlot::Pin1, PinSlot::Pin2] {
+        for refusal in [
+            StatusWord::SecurityNotSatisfied,
+            StatusWord::SmDataObjectsIncorrect,
+        ] {
+            for (scheme, digits) in [
+                (ActivationScheme::PresetActivationPin, ACTIVATION_PIN_DIGITS),
+                (ActivationScheme::ActivationCodeIsPuk, PUK_DIGITS),
+            ] {
+                for request_both in [false, true] {
+                    let mut card = preset_card_with(slot, refusal);
+                    let code = ActivationCode::reconstruct(
+                        UnvalidatedSecret::from_owned_bytes(digits.to_vec()),
+                        scheme,
+                    )
+                    .expect("fixture");
+                    let result = card.activate_bound(
+                        &CardPinLengths::not_listed(PinReferenceScheme::Citizen),
+                        code,
+                        Some(pin1(NEW_DIGITS)),
+                        request_both.then(|| pin2(NEW_PIN2_DIGITS)),
+                        |_| Ok::<(), AuthError<String>>(()),
+                    );
+                    assert!(matches!(result, Err(AuthError::ActivationChannelRefused)));
+                    let slots: &[PinSlot] = match slot {
+                        PinSlot::Pin1 => &[PinSlot::Pin1],
+                        PinSlot::Pin2 => &[PinSlot::Pin1, PinSlot::Pin2],
+                    };
+                    let mut commands = card.commands.iter();
+                    for read in slots {
+                        let record = commands.next().expect("change record");
+                        assert_eq!(record[INS_INDEX], super::GET_DATA_INS);
+                        let status = commands.next().expect("status");
+                        assert_eq!(status[INS_INDEX], VERIFY_INS);
+                        assert_eq!(
+                            status[P2_INDEX],
+                            PinReferenceScheme::Citizen.reference(*read)
+                        );
+                        assert!(status.len() < DATA_OFFSET);
+                    }
+                    assert!(commands.next().is_none());
+                }
+            }
+        }
+    }
 }

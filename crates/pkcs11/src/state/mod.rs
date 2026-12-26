@@ -17,6 +17,7 @@
 //! session, card removal, and `C_Finalize`.
 
 mod fork;
+mod issuers;
 mod module;
 mod probe;
 mod refresh;
@@ -61,7 +62,10 @@ pub static MODULE: Mutex<Option<ModuleState>> = Mutex::new(None);
 
 pub(crate) use fork::{clear_all_process_pin_caches, register_fork_handlers};
 pub use module::ModuleState;
+pub(crate) use session::SessionOrigin;
 pub use session::{Session, SlotRecord, session_state};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::check_suspended_offer;

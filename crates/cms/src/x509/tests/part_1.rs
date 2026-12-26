@@ -191,7 +191,7 @@ fn parses_minimal_v3_cert_without_extensions() {
         parsed.not_after,
         DateTime::new(NOT_AFTER_YEAR, 1, 1, 0, 0, 0).expect("valid notAfter")
     );
-    assert!(parsed.extensions.is_none());
+    assert!(parsed.extensions_der().as_deref().is_none());
 }
 
 #[test]

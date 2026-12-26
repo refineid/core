@@ -15,6 +15,10 @@ crates stay transport-agnostic and country-profile-neutral.
 See [Identity documents and their sources](Documentation/architecture/document-sources.md)
 for the shared model of document discovery, readiness and reader selection.
 
+Open the [Core dependency map](Documentation/architecture/core-dependencies.svg)
+to see direct links between crates, or follow [card authentication](Documentation/architecture/card-authentication.svg)
+from one insertion to the Windows and PKCS#11 clients.
+
 ## Crates
 
 - `crates/apdu` (`refineid-apdu`) -- typed ISO 7816-4 commands, status

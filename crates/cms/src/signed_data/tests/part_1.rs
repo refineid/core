@@ -226,7 +226,7 @@ fn signer_identifier_is_retained_for_certificate_selection() {
     assert_eq!(
         sd.signer.signer_identifier,
         SignerIdentifier::IssuerAndSerialNumber {
-            issuer_der: cert.issuer.as_der(),
+            issuer_der: &cert.issuer.to_der(),
             serial_number: cert.serial_der.as_bytes(),
         }
     );

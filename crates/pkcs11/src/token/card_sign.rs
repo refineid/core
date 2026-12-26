@@ -3,7 +3,7 @@
 
 //! Local card signature execution with per-signature PIN1 presentation.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use refineid_apdu::CardTransport;
 use refineid_auth::{
@@ -15,8 +15,48 @@ use refineid_pkcs15::Pkcs15Ops as _;
 use crate::ck::{
     CKR_DEVICE_ERROR, CKR_PIN_INCORRECT, CKR_PIN_LOCKED, CKR_USER_NOT_LOGGED_IN, CkRv,
 };
-use crate::pin_cache::PinSafetyCache;
-use crate::sign::{CardSignInput, UnvalidatedPkcs11Input, sign_with_card};
+use crate::pin_cache::{LoginGeneration, PinSafetyCache};
+use crate::state::SessionOrigin;
+
+/// One reader login selected while the caller still owns the module lock.
+/// Nothing here keeps the session alive or copies a credential.
+pub(crate) struct SelectedLogin {
+    cache: Arc<Mutex<PinSafetyCache>>,
+    generation: LoginGeneration,
+    session: Weak<SessionOrigin>,
+}
+
+impl SelectedLogin {
+    pub(crate) fn capture(
+        cache: Arc<Mutex<PinSafetyCache>>,
+        session: Weak<SessionOrigin>,
+    ) -> Result<Self, CkRv> {
+        let generation = cache
+            .lock()
+            .map_err(|_| CKR_DEVICE_ERROR)?
+            .login_generation();
+        Ok(Self {
+            cache,
+            generation,
+            session,
+        })
+    }
+
+    /// Check the generation under the same lock used for checkout.
+    /// No path takes the module lock from inside a reader transaction.
+    fn current(&self) -> Result<MutexGuard<'_, PinSafetyCache>, CkRv> {
+        let cache = self.cache.lock().map_err(|_| CKR_DEVICE_ERROR)?;
+        if self.session.strong_count() == 0 {
+            return Err(crate::ck::CKR_SESSION_CLOSED);
+        }
+        if self.generation != cache.login_generation() {
+            return Err(CKR_USER_NOT_LOGGED_IN);
+        }
+        Ok(cache)
+    }
+}
+use crate::sign::{AuthenticationSignature, CardSignInput, sign_with_card};
+#[cfg(test)]
 use crate::slot_kind::SlotKind;
 
 use super::card_session::{
@@ -56,26 +96,27 @@ use super::card_session::{
 pub(super) fn card_sign(
     kind: &SlotKind,
     pin_cache: &Arc<Mutex<PinSafetyCache>>,
-    input: UnvalidatedPkcs11Input<'_>,
-) -> Result<Vec<u8>, CkRv> {
-    card_sign_with_profile(kind, pin_cache, input, &CardSessionProfile::Fineid)
-}
-
-/// Run a signature under `profile`.
-pub(crate) fn card_sign_with_profile(
-    kind: &SlotKind,
-    pin_cache: &Arc<Mutex<PinSafetyCache>>,
-    input: UnvalidatedPkcs11Input<'_>,
-    profile: &CardSessionProfile,
-) -> Result<Vec<u8>, CkRv> {
+    input: crate::sign::UnvalidatedPkcs11Input<'_>,
+) -> Result<AuthenticationSignature, CkRv> {
     let request = CardSignInput::parse(input)?;
-    let backend = PcscBackend;
-    // A remote slot has no local reader; its signatures go through
-    // `remote_card_sign`.
     let Some(reader) = kind.local_reader() else {
         clear_positive(pin_cache);
         return Err(CKR_DEVICE_ERROR);
     };
+    let session = crate::state::Session::default();
+    let login = SelectedLogin::capture(Arc::clone(pin_cache), session.origin())?;
+    card_sign_with_profile(reader, &login, request, &CardSessionProfile::Fineid)
+}
+
+/// Run a signature under `profile`.
+pub(crate) fn card_sign_with_profile(
+    reader: &refineid_pcsc::ReaderId,
+    login: &SelectedLogin,
+    request: CardSignInput,
+    profile: &CardSessionProfile,
+) -> Result<AuthenticationSignature, CkRv> {
+    let pin_cache = &login.cache;
+    let backend = PcscBackend;
     // The lane keeps this process's other PIN-bearing operations on
     // this reader waiting until the held PIN1 is settled. The PIN is
     // already in the cache -- no prompt or non-card wait happens while
@@ -85,19 +126,21 @@ pub(crate) fn card_sign_with_profile(
         .lock()
         .inspect_err(|_poisoned| clear_positive(pin_cache))
         .map_err(|_poisoned| CKR_DEVICE_ERROR)?;
+    // A login may have changed while we waited for the reader lane.
+    drop(login.current()?);
     let Ok(card) = backend.open_session(reader, ReaderAccessCap::PinSequence) else {
         clear_positive(pin_cache);
         return Err(CKR_DEVICE_ERROR);
     };
     card.pin_sequence(|mut card| {
-        run_card_sign_with_profile(
+        sign_for_login(
             &mut card,
             || {
                 backend
                     .card_events(reader)
                     .map_err(|_status_err| CKR_DEVICE_ERROR)
             },
-            pin_cache,
+            login,
             profile,
             request,
         )
@@ -112,7 +155,7 @@ pub(super) fn run_card_sign<T, F>(
     read_card_events: F,
     pin_cache: &Arc<Mutex<PinSafetyCache>>,
     request: CardSignInput,
-) -> Result<Vec<u8>, CkRv>
+) -> Result<AuthenticationSignature, CkRv>
 where
     T: CardTransport,
     T::Error: refineid_apdu::TransportErrorExt,
@@ -127,20 +170,41 @@ where
     )
 }
 
+#[cfg(test)]
 pub(super) fn run_card_sign_with_profile<T, F>(
     card: &mut T,
     read_card_events: F,
     pin_cache: &Arc<Mutex<PinSafetyCache>>,
     profile: &CardSessionProfile,
     request: CardSignInput,
-) -> Result<Vec<u8>, CkRv>
+) -> Result<AuthenticationSignature, CkRv>
 where
     T: CardTransport,
     T::Error: refineid_apdu::TransportErrorExt,
     F: FnOnce() -> Result<u32, CkRv>,
 {
+    let session = crate::state::Session::default();
+    let login = SelectedLogin::capture(Arc::clone(pin_cache), session.origin())?;
+    sign_for_login(card, read_card_events, &login, profile, request)
+}
+
+fn sign_for_login<T, F>(
+    card: &mut T,
+    read_card_events: F,
+    login: &SelectedLogin,
+    profile: &CardSessionProfile,
+    request: CardSignInput,
+) -> Result<AuthenticationSignature, CkRv>
+where
+    T: CardTransport,
+    T::Error: refineid_apdu::TransportErrorExt,
+    F: FnOnce() -> Result<u32, CkRv>,
+{
+    let pin_cache = &login.cache;
     let (live_directory, resolved_scheme, pin1_status) = match profile {
-        CardSessionProfile::Fineid => {
+        CardSessionProfile::Fineid
+        | CardSessionProfile::FineidCitizen
+        | CardSessionProfile::Accepted(_) => {
             if card.select_pkcs15_application().is_err() {
                 clear_positive(pin_cache);
                 return Err(CKR_DEVICE_ERROR);
@@ -172,7 +236,8 @@ where
             (Some((directory, live)), live.scheme(), status)
         }
     };
-    if !pin1_status_permits_reusable_cache(pin1_status, resolved_scheme) {
+    let reusable = pin1_status_permits_reusable_cache(pin1_status, resolved_scheme);
+    if !reusable {
         clear_positive(pin_cache);
     }
     if let Err(error) = pin1_verify_guard(pin1_status, resolved_scheme) {
@@ -181,7 +246,7 @@ where
     }
     let serial = match live_token_serial_in_application(
         card,
-        live_directory.map(|(dir, _)| dir.application_aid()),
+        live_directory.map(|(dir, _)| dir),
         resolved_scheme,
     ) {
         Ok(serial) => serial,
@@ -206,8 +271,13 @@ where
             CKR_USER_NOT_LOGGED_IN
         }
     };
+    // A disqualifying status already retired this login. Preserve the
+    // card's lock indication without attempting a checkout from it.
+    if !reusable {
+        return Err(no_pin_to_present);
+    }
     let checkout = {
-        let mut cache = pin_cache.lock().map_err(|_poisoned| CKR_DEVICE_ERROR)?;
+        let mut cache = login.current()?;
         match live_directory {
             Some((_, live)) => {
                 cache.checkout_pin1_with_parameters(&serial, card_events, live, pin1_status)
