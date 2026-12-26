@@ -1,13 +1,14 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Public authentication material for one ready FINEID insertion.
-//! A directory entry locates a candidate. It never grants trust.
+//! Public authentication material and on-card issuer discovery for one FINEID
+//! insertion. A directory entry locates a candidate. It never grants trust.
 
-use super::{AuthenticationCertificate, AuthenticationLeaf};
-use refineid_apdu::{Aid, CardTransport};
+#[cfg(feature = "pcsc")]
+use super::{AuthenticationCertificate, AuthenticationFile, AuthenticationLeaf};
+use refineid_apdu::{Aid, CardTransport, FileId};
 use refineid_cms::x509::{Certificate, OwnedCert};
-use refineid_pkcs15::{CertSlot, ObjectClass, PKCS15_AID, Pkcs15Ops as _};
+use refineid_pkcs15::{CertSlot, ObjectClass, PKCS15_AID, Pkcs15Error, Pkcs15Ops as _};
 
 /// Maximum number of CA certificates in a presentation path.
 pub const MAX_CA_CERTS: usize = 16;
@@ -18,13 +19,49 @@ const DIRECTORY_LIMIT: usize = 4;
 /// Limit certificate reads across both CA classes.
 const CERTIFICATE_LIMIT: usize = 12;
 
+/// FINEID certificate slot that holds an end-entity leaf certificate.
+///
+/// Distinguishes leaf slots from on-card CA files (`CertSlot::RootCa`,
+/// `CertSlot::IssuingCaEcc`) so [`IssuerPath::discover`] skips only the leaf
+/// EF when scanning untrusted PKCS#15 certificate directories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeafSlot {
+    /// Primary authentication certificate (`EF.4331`).
+    Authentication,
+    /// Alternate authentication certificate (`EF.4333`).
+    AuthenticationAlt,
+    /// Primary qualified-signature certificate (`EF.4332`).
+    Signature,
+    /// Alternate qualified-signature certificate (`EF.4335`).
+    SignatureAlt,
+}
+
+impl LeafSlot {
+    /// Underlying PKCS#15 certificate slot for this leaf file.
+    #[must_use]
+    pub const fn cert_slot(self) -> CertSlot {
+        match self {
+            Self::Authentication => CertSlot::Authentication,
+            Self::AuthenticationAlt => CertSlot::AuthenticationAlt,
+            Self::Signature => CertSlot::Signature,
+            Self::SignatureAlt => CertSlot::SignatureAlt,
+        }
+    }
+
+    const fn fid(self) -> FileId {
+        self.cert_slot().fid()
+    }
+}
+
 /// The offered leaf and the path selected for it, never a trust decision.
+#[cfg(feature = "pcsc")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CertBundle {
     leaf: AuthenticationLeaf,
     path: IssuerPath,
 }
 
+#[cfg(feature = "pcsc")]
 impl CertBundle {
     /// Public authentication identity.
     #[must_use]
@@ -45,92 +82,33 @@ impl CertBundle {
     }
 }
 
+#[cfg(feature = "pcsc")]
 impl AuthenticationCertificate {
     /// Resolve public FINEID issuers in the same read session as this offer.
     /// Additional candidates remain the caller's responsibility for trust.
+    ///
+    /// # Errors
+    /// Returns `Err` when on-card discovery encounters a fatal transport or
+    /// outcome error (`Pkcs15Error::Outcome` or `Pkcs15Error::Transport`).
     pub fn into_bundle<T: CardTransport>(
         self,
         card: &mut T,
         additional: &[OwnedCert],
-    ) -> CertBundle {
-        // The issuer directory is untrusted. A relative, absolute or
-        // sliced reference back to the admitted leaf is never an issuer.
-        let leaf_file = self.file.slot().fid();
-        let leaf = self.certificate();
-        let mut candidates = additional.to_vec();
-        let mut files = Vec::new();
-        if let Ok(aid) = Aid::from_slice(PKCS15_AID)
-            && let Ok(odf) = card.read_object_directory(&aid)
-        {
-            let paths = [
-                ObjectClass::TrustedCertificates,
-                ObjectClass::UsefulCertificates,
-            ]
-            .into_iter()
-            .flat_map(|class| odf.plain_file_paths(class).unwrap_or_default())
-            .filter(|path| path.file() != leaf_file)
-            .take(DIRECTORY_LIMIT);
-            for path in paths {
-                if card.select_pkcs15_application().is_err() {
-                    break;
-                }
-                let Ok(directory) = card.read_certificate_directory_at(path) else {
-                    continue;
-                };
-                for file in directory
-                    .entries()
-                    .iter()
-                    .filter(|entry| entry.is_x509())
-                    .filter_map(|entry| entry.path())
-                    .filter(|file| file.file() != leaf_file)
-                {
-                    if files.len() == CERTIFICATE_LIMIT {
-                        break;
-                    }
-                    if !files.contains(file) {
-                        files.push(file.clone());
-                    }
-                }
-            }
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok();
-        for file in files {
-            if card.select_pkcs15_application().is_err() {
-                break;
-            }
-            if let Ok(raw) = card.read_certificate_at(&file) {
-                admit(&mut candidates, raw.as_bytes(), now);
-            }
-        }
-        let mut path = IssuerPath::prefer(leaf, &candidates, additional);
-        if !path.reaches_root
-            || (!additional.is_empty()
-                && !path.certificates.iter().any(|ca| additional.contains(ca)))
-        {
-            // Some older cards lack a readable ODF or omit one of the CAs.
-            let mut fixed = Vec::new();
-            for slot in [CertSlot::IssuingCaEcc, CertSlot::RootCa] {
-                if let Ok(raw) = card.read_certificate(slot) {
-                    admit(&mut fixed, raw.as_bytes(), now);
-                }
-            }
-            if !fixed.is_empty() {
-                // Reserve a fresh search for the fallback branch. A dense
-                // directory graph may have consumed the entire first budget.
-                let mut reordered = additional.to_vec();
-                reordered.extend(fixed);
-                reordered.extend(candidates);
-                let fallback = IssuerPath::prefer(leaf, &reordered, additional);
-                path = path.better_of(fallback, additional);
-            }
-        }
-        CertBundle {
+    ) -> Result<CertBundle, Pkcs15Error<T::Error>> {
+        let leaf_slot = match self.file {
+            AuthenticationFile::Primary => LeafSlot::Authentication,
+            AuthenticationFile::Alternate => LeafSlot::AuthenticationAlt,
+        };
+        let path = IssuerPath::discover(card, self.certificate(), leaf_slot, additional)?;
+        Ok(CertBundle {
             leaf: self.certificate,
             path,
-        }
+        })
     }
+}
+
+const fn is_fatal_transport_error<E>(error: &Pkcs15Error<E>) -> bool {
+    matches!(error, Pkcs15Error::Outcome(_) | Pkcs15Error::Transport(_))
 }
 
 fn admit(candidates: &mut Vec<OwnedCert>, der: &[u8], now: Option<std::time::Duration>) {
@@ -154,10 +132,147 @@ pub struct IssuerPath {
 }
 
 impl IssuerPath {
+    /// Discover public FINEID issuers on `card` for `leaf` (read from
+    /// `leaf_slot`) via `EF.ODF` / `EF.CDF` discovery, falling back to the
+    /// fixed on-card CA files (`CertSlot::IssuingCaEcc`, `CertSlot::RootCa`)
+    /// when directory discovery does not yield a complete preferred chain.
+    ///
+    /// Additional candidates (such as cached EU Trusted List CAs) remain the
+    /// caller's responsibility for trust. Card-level status refusals and
+    /// malformed optional files are skipped; fatal transport or outcome errors
+    /// stop discovery immediately so callers never transmit further APDUs on a
+    /// removed, timed-out, or desynchronized channel.
+    ///
+    /// Note: reading the fallback CA files selects the MF. Callers that keep
+    /// sending PKCS#15 commands on `card` must re-select the PKCS#15
+    /// application afterward.
+    ///
+    /// # Errors
+    /// Returns `Err` on a fatal transport or outcome error from `card`.
+    pub fn discover<T: CardTransport>(
+        card: &mut T,
+        leaf: &OwnedCert,
+        leaf_slot: LeafSlot,
+        additional: &[OwnedCert],
+    ) -> Result<Self, Pkcs15Error<T::Error>> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok();
+        Self::discover_at(card, leaf, leaf_slot, additional, now)
+    }
+
+    pub(super) fn discover_at<T: CardTransport>(
+        card: &mut T,
+        leaf: &OwnedCert,
+        leaf_slot: LeafSlot,
+        additional: &[OwnedCert],
+        now: Option<std::time::Duration>,
+    ) -> Result<Self, Pkcs15Error<T::Error>> {
+        // The issuer directory is untrusted. A relative, absolute or
+        // sliced reference back to the admitted leaf is never an issuer.
+        let leaf_file = leaf_slot.fid();
+        let mut candidates = additional.to_vec();
+        let mut files = Vec::new();
+        if let Ok(aid) = Aid::from_slice(PKCS15_AID) {
+            match card.read_object_directory(&aid) {
+                Ok(odf) => {
+                    let paths = [
+                        ObjectClass::TrustedCertificates,
+                        ObjectClass::UsefulCertificates,
+                    ]
+                    .into_iter()
+                    .flat_map(|class| odf.plain_file_paths(class).unwrap_or_default())
+                    .filter(|path| path.file() != leaf_file)
+                    .take(DIRECTORY_LIMIT);
+                    for path in paths {
+                        if let Err(err) = card.select_pkcs15_application() {
+                            if is_fatal_transport_error(&err) {
+                                return Err(err);
+                            }
+                            break;
+                        }
+                        let directory = match card.read_certificate_directory_at(path) {
+                            Ok(directory) => directory,
+                            Err(err) if is_fatal_transport_error(&err) => return Err(err),
+                            Err(_) => continue,
+                        };
+                        for file in directory
+                            .entries()
+                            .iter()
+                            .filter(|entry| entry.is_x509())
+                            .filter_map(|entry| entry.path())
+                            .filter(|file| file.file() != leaf_file)
+                        {
+                            if files.len() == CERTIFICATE_LIMIT {
+                                break;
+                            }
+                            if !files.contains(file) {
+                                files.push(file.clone());
+                            }
+                        }
+                    }
+                }
+                Err(err) if is_fatal_transport_error(&err) => return Err(err),
+                Err(_) => {}
+            }
+        }
+        for file in files {
+            if let Err(err) = card.select_pkcs15_application() {
+                if is_fatal_transport_error(&err) {
+                    return Err(err);
+                }
+                break;
+            }
+            match card.read_certificate_at(&file) {
+                Ok(raw) => admit(&mut candidates, raw.as_bytes(), now),
+                Err(err) if is_fatal_transport_error(&err) => return Err(err),
+                Err(_) => {}
+            }
+        }
+        let mut path = Self::prefer(leaf, &candidates, additional);
+        if !path.reaches_root
+            || (!additional.is_empty()
+                && !path.certificates.iter().any(|ca| additional.contains(ca)))
+        {
+            // Some older cards lack a readable ODF or omit one of the CAs.
+            let mut fixed = Vec::new();
+            for slot in [CertSlot::IssuingCaEcc, CertSlot::RootCa] {
+                match card.read_certificate(slot) {
+                    Ok(raw) => admit(&mut fixed, raw.as_bytes(), now),
+                    Err(err) if is_fatal_transport_error(&err) => return Err(err),
+                    Err(_) => {}
+                }
+            }
+            if !fixed.is_empty() {
+                // Reserve a fresh search for the fallback branch. A dense
+                // directory graph may have consumed the entire first budget.
+                let mut reordered = additional.to_vec();
+                reordered.extend(fixed);
+                reordered.extend(candidates);
+                let fallback = Self::prefer(leaf, &reordered, additional);
+                path = path.better_of(fallback, additional);
+            }
+        }
+        Ok(path)
+    }
+
     /// Borrow the linked certificates in leaf-to-root order, excluding the leaf.
     #[must_use]
     pub fn certificates(&self) -> &[OwnedCert] {
         &self.certificates
+    }
+
+    /// Non-root intermediate CA certificates in leaf-to-root order.
+    ///
+    /// Excludes both the leaf and any terminating self-signed root so TLS
+    /// presenters can send intermediates without sending a root anchor
+    /// (RFC 8446 section 4.4.2; RFC 5246 section 7.4.2).
+    #[must_use]
+    pub fn intermediates(&self) -> &[OwnedCert] {
+        match self.complete() {
+            Some((_, intermediates)) => intermediates,
+            None => &self.certificates,
+        }
     }
 
     /// Separate the last self-signed CA from its intermediates.

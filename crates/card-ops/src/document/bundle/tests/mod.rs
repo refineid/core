@@ -7,11 +7,13 @@ use refineid_cms::testkit::{
 };
 use refineid_cms::x509::OwnedCert;
 
-fn key(seed: &[u8]) -> TestKey {
+mod discover;
+
+pub(super) fn key(seed: &[u8]) -> TestKey {
     TestKey::derive(TestCurve::P256, seed)
 }
 
-fn issued(
+pub(super) fn issued(
     subject: &str,
     issuer: &str,
     subject_key: &TestKey,
