@@ -22,6 +22,7 @@ mod contactless;
 mod error;
 mod manage;
 mod prompt;
+pub use prompt::Prompt as MaintenancePrompt;
 mod reader;
 mod session;
 mod types;

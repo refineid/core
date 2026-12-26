@@ -176,6 +176,7 @@ pub fn probe_activation_gate<B: CardOpsBackend>(
     let mut transport = Gate {
         backend,
         source: ctx.insertion(),
+        prompt: &ctx.session.prompt,
         serial: &ctx.bound_serial,
     }
     .bind(())

@@ -270,6 +270,14 @@ pub(super) unsafe extern "C" fn c_set_pin(
         // (rather than replacing it with the new value) forces a fresh
         // C_Login with the new PIN, so the module never *assumes* a PIN
         // it has not seen the card accept via a real VERIFY.
+        let prompt = match refineid_card_ops::pin::MaintenancePrompt::capture(&reader) {
+            Ok(prompt) => prompt,
+            Err(_) => return crate::ck::CKR_DEVICE_REMOVED,
+        };
+        let cache = match module.pin_cache(slot_id) {
+            Ok(cache) => cache,
+            Err(error) => return error,
+        };
         module.logout(slot_id);
         let token = match module.token_ref(slot_id) {
             Ok(token) => token,
@@ -285,6 +293,7 @@ pub(super) unsafe extern "C" fn c_set_pin(
             return CKR_PIN_LEN_RANGE;
         }
         let operation = crate::token::ChangeReader {
+            cache,
             insertion,
             profile,
             chip: token.chip().cloned(),
@@ -292,10 +301,11 @@ pub(super) unsafe extern "C" fn c_set_pin(
         }
         .bind(crate::token::PinChange { current, new });
         drop(guard);
-        if let Err(err) = operation.run() {
-            return err;
+        match prompt.run(|| operation.run()) {
+            Ok(Ok(())) => CKR_OK,
+            Ok(Err(err)) => err,
+            Err(_) => crate::ck::CKR_DEVICE_REMOVED,
         }
-        CKR_OK
     })
 }
 

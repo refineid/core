@@ -107,14 +107,8 @@ fn same_curve_wrong_key_cannot_sign_a_handshake_transaction_or_cms() {
             .run(),
         Err(BackendFailure::SigningUnavailable(_))
     ));
-    let plan = crate::cms::prepare_typed(
-        HASH.digest(CONTENT),
-        reader.leaf(),
-        reader.issuers(),
-        reader.algorithm(),
-        SIGNED_AT,
-    )
-    .expect("CMS plan");
+    let plan =
+        crate::cms::prepare_typed(HASH.digest(CONTENT), &reader, SIGNED_AT).expect("CMS plan");
     assert!(plan.signed_data(&reader).is_err());
     let operations = backend
         .signed()

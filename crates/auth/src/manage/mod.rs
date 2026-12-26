@@ -384,6 +384,11 @@ pub trait PinManageOps: PinOps {
         self.probe_puk_status_with_scheme(scheme)
     }
 
+    /// Low-level transport primitive for trusted reader implementations only.
+    /// Applications must use the card-ops activation reader. The transaction
+    /// owner must confirm the same insertion and chip, with no reconnect,
+    /// transport replacement or retry, before either credential is sent.
+    ///
     /// Activate a card awaiting activation under the scheme `code` was
     /// validated for (see
     /// [`crate::activation::ActivationScheme::from_numbering_and_validity_start`]),

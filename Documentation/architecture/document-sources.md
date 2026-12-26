@@ -420,7 +420,9 @@ insertion and chip serial before prompting. A mutation checks the event
 count again inside one exclusive transaction. The contact path checks
 the full chip serial before changes. NFC selection retains its original
 insertion and uses the selected CAN or organizational PACE path.
-Call `select_contactless` before collecting credentials. Displayed contact
+Call `select_contactless` before collecting credentials. The selection holds
+a shared connection across entry and consumes it for the transaction.
+A reader reconnect cannot substitute a new handle with a recycled count. Displayed contact
 operations use the original snapshot. They never rediscover a card by serial.
 Within a card-ops process, dispatch retires all pending maintenance prompts
 for the reader, even if the outcome is uncertain. Start a new selection
@@ -435,7 +437,8 @@ a confirmed PIN 1 change when the second check or command fails.
 No reader retries an uncertain write.
 
 The optional PKCS#11 PIN change reader requires the insertion that
-published the token. It drops held login state before dispatch, then
+published the token. It joins the same prompt generation, drops held login
+state before dispatch, clears any intervening login inside the reader lane and
 checks the event count and chip or certificate inside the card transaction.
 The default build keeps PIN change disabled.
 

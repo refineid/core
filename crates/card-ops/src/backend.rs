@@ -8,7 +8,7 @@ use refineid_apdu::{
     CardTransport, CommandApdu, CredentialCommand, TransportErrorExt, TransportOutcome,
 };
 use refineid_atr::{Atr, AtrError};
-use refineid_pcsc::{PcscBackend, PcscCard, PcscError, ReaderAccessCap, ReaderBackend, ReaderId};
+use refineid_pcsc::{PcscBackend, PcscCard, PcscError, ReaderBackend};
 
 use crate::pin::CardPinError;
 
@@ -85,18 +85,18 @@ impl<E: core::fmt::Debug + core::fmt::Display + TransportErrorExt> CardTransport
 pub trait CardOpsBackend:
     ReaderBackend<Transport: CardSessionTransport, Error: TransportErrorExt>
 {
-    /// Runs `body` inside one exclusive card transaction on `reader` that
+    /// Runs `body` inside one exclusive card transaction on the supplied connection that
     /// resets the card on every path out of `body`.
     ///
     /// Credential commands travel exclusively through the transport passed to
     /// `body`.
     ///
     /// # Errors
-    /// Returns [`ReaderBackend::Error`] if connecting, beginning the transaction, or
+    /// Returns [`ReaderBackend::Error`] if beginning the transaction, or
     /// ending it with a card reset fails.
     fn run_pin_sequence<R>(
         &self,
-        reader: &ReaderId,
+        card: Self::Transport,
         body: impl FnOnce(&mut PinSequenceTransport<'_, Self::Error>) -> R,
     ) -> Result<R, Self::Error>;
 
@@ -111,10 +111,9 @@ pub trait CardOpsBackend:
 impl CardOpsBackend for PcscBackend {
     fn run_pin_sequence<R>(
         &self,
-        reader: &ReaderId,
+        card: Self::Transport,
         body: impl FnOnce(&mut PinSequenceTransport<'_, Self::Error>) -> R,
     ) -> Result<R, Self::Error> {
-        let card = self.open_exclusive(reader, ReaderAccessCap::PinSequence)?;
         card.pin_sequence(|mut tx| {
             let mut wrapped = PinSequenceTransport::new(&mut tx);
             body(&mut wrapped)

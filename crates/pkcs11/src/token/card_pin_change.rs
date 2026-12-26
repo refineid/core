@@ -19,6 +19,7 @@ use super::card_session::{
 };
 
 pub(crate) struct ChangeReader {
+    pub(crate) cache: std::sync::Arc<std::sync::Mutex<crate::pin_cache::PinSafetyCache>>,
     pub(crate) insertion: CardInsertion,
     pub(crate) profile: CardSessionProfile,
     pub(crate) chip: Option<refineid_pkcs15::ChipSerial>,
@@ -39,6 +40,9 @@ impl DocumentReader for ChangeReader {
         let reader = self.insertion.reader();
         let lane = card_lane(reader)?;
         let _lane_guard = lane.lock().map_err(|_poisoned| CKR_DEVICE_ERROR)?;
+        // A login queued ahead of this lane may have cached the previous
+        // PIN after the initial logout. No login can race this second clear.
+        super::card_session::clear_positive(&self.cache);
         let backend = PcscBackend;
         // SELECT -> probe -> length read -> CHANGE REFERENCE DATA is one
         // held transaction, ended with a card reset; both PINs arrived

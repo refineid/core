@@ -54,10 +54,25 @@ impl<'a> ScsReader<'a> {
         purpose: SignPurpose,
         origin: Option<&'a str>,
     ) -> Result<Self, TransactionError> {
+        Self::open(backend, purpose, Session::Direct(origin))
+    }
+
+    fn open(
+        backend: &'a dyn SigningBackend,
+        purpose: SignPurpose,
+        session: Session<'a>,
+    ) -> Result<Self, TransactionError> {
         let mut chain = backend.certificate_chain(purpose).into_iter();
         let leaf = chain.next().ok_or_else(|| {
             TransactionError::internal_error("signing backend returned no end-user certificate")
         })?;
+        if let Session::Resumed(state) = &session
+            && Sha256::of(&leaf.to_der()) != state.leaf_cert_sha256
+        {
+            return Err(TransactionError::forbidden(
+                "signing certificate changed during transaction",
+            ));
+        }
         let key = leaf.view().spki.algorithm();
         if !VerifiedSignature::supports_key(key) {
             return Err(TransactionError::not_implemented("unsupported signing key"));
@@ -73,7 +88,7 @@ impl<'a> ScsReader<'a> {
             leaf,
             issuers: chain.collect(),
             algorithm,
-            session: Session::Direct(origin),
+            session,
         })
     }
 
@@ -82,23 +97,14 @@ impl<'a> ScsReader<'a> {
         purpose: SignPurpose,
         origin: &'a str,
     ) -> Result<Self, TransactionError> {
-        let mut selected = Self::select(backend, purpose, Some(origin))?;
-        selected.session = Session::Begin(origin);
-        Ok(selected)
+        Self::open(backend, purpose, Session::Begin(origin))
     }
 
     pub(crate) fn resume(
         backend: &'a dyn SigningBackend,
         state: &'a AgreedTransaction,
     ) -> Result<Self, TransactionError> {
-        let mut selected = Self::select(backend, state.purpose, Some(&state.origin))?;
-        if selected.fingerprint() != state.leaf_cert_sha256 {
-            return Err(TransactionError::forbidden(
-                "signing certificate changed during transaction",
-            ));
-        }
-        selected.session = Session::Resumed(state);
-        Ok(selected)
+        Self::open(backend, state.purpose, Session::Resumed(state))
     }
 
     pub(crate) const fn algorithm(&self) -> KeyAlgorithm {

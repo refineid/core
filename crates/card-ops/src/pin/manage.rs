@@ -224,6 +224,7 @@ pub fn probe_change_gate<B: CardOpsBackend>(
     let mut transport = Gate {
         backend,
         source: ctx.insertion(),
+        prompt: &ctx.session.prompt,
         serial: ctx.bound_serial(),
     }
     .bind(())
@@ -249,6 +250,7 @@ pub fn probe_unblock_gate<B: CardOpsBackend>(
     let mut transport = Gate {
         backend,
         source: ctx.insertion(),
+        prompt: &ctx.session.prompt,
         serial: ctx.bound_serial(),
     }
     .bind(())
@@ -277,6 +279,7 @@ pub fn probe_unblock_gate_for_slot<B: CardOpsBackend>(
     let mut transport = Gate {
         backend,
         source: ctx.insertion(),
+        prompt: &ctx.session.prompt,
         serial: ctx.bound_serial(),
     }
     .bind(())

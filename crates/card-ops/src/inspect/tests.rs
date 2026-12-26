@@ -125,6 +125,7 @@ fn test_auth_cert() -> Vec<u8> {
 }
 
 struct ContactlessCard {
+    connection: usize,
     pace_card: OrganizationalCard,
     card_access_bytes: Vec<u8>,
     selected_card_access: bool,
@@ -196,7 +197,8 @@ impl CardTransport for ContactlessCard {
 }
 
 struct ContactlessBackend {
-    events: u32,
+    connection: std::cell::Cell<usize>,
+    events: std::cell::Cell<u32>,
     reader: String,
     answers: Vec<ResponseApdu>,
     resets: Rc<RefCell<usize>>,
@@ -216,7 +218,7 @@ impl ReaderBackend for ContactlessBackend {
     }
 
     fn card_events(&self, _reader: &ReaderId) -> Result<u32, Self::Error> {
-        Ok(self.events)
+        Ok(self.events.get())
     }
 
     fn open_exclusive(
@@ -225,6 +227,7 @@ impl ReaderBackend for ContactlessBackend {
         _access: ReaderAccessCap,
     ) -> Result<Self::Transport, Self::Error> {
         Ok(ContactlessCard {
+            connection: self.connection.get(),
             pace_card: OrganizationalCard::new(
                 PASSWORD_REF_CAN,
                 TEST_CAN_STR.as_bytes(),
@@ -240,10 +243,12 @@ impl ReaderBackend for ContactlessBackend {
 impl CardOpsBackend for ContactlessBackend {
     fn run_pin_sequence<R>(
         &self,
-        reader: &ReaderId,
+        mut card: Self::Transport,
         body: impl FnOnce(&mut PinSequenceTransport<'_, Self::Error>) -> R,
     ) -> Result<R, Self::Error> {
-        let mut card = self.open_exclusive(reader, ReaderAccessCap::PinSequence)?;
+        if card.connection != self.connection.get() {
+            return Err("disconnected".to_owned());
+        }
         let mut wrapped = PinSequenceTransport::new(&mut card);
         let out = body(&mut wrapped);
         card.reset()?;
@@ -313,7 +318,8 @@ fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
     ];
     let resets = Rc::new(RefCell::new(0_usize));
     let backend = ContactlessBackend {
-        events: INITIAL_EVENTS,
+        connection: std::cell::Cell::new(0),
+        events: std::cell::Cell::new(INITIAL_EVENTS),
         reader: "NFC Reader 0".to_owned(),
         answers,
         resets: Rc::clone(&resets),
@@ -412,7 +418,8 @@ fn contactless_unblock_with_can_runs_inside_pin_sequence_and_resets_card() {
     ];
     let resets = Rc::new(RefCell::new(0_usize));
     let backend = ContactlessBackend {
-        events: INITIAL_EVENTS,
+        connection: std::cell::Cell::new(0),
+        events: std::cell::Cell::new(INITIAL_EVENTS),
         reader: "NFC Reader 0".to_owned(),
         answers,
         resets: Rc::clone(&resets),
@@ -434,14 +441,9 @@ fn contactless_unblock_with_can_runs_inside_pin_sequence_and_resets_card() {
     ))
     .expect("valid pin1");
 
-    let report = unblock_pin_contactless_with_can(
-        &backend,
-        selected,
-        &can,
-        puk,
-        UnblockPinTarget::Pin1(new_pin1),
-    )
-    .expect("contactless PUK unblock succeeds");
+    let report =
+        unblock_pin_contactless_with_can(selected, &can, puk, UnblockPinTarget::Pin1(new_pin1))
+            .expect("contactless PUK unblock succeeds");
     assert_eq!(report.outcome, ManageOutcome::Ok);
     assert_eq!(report.reader, "NFC Reader 0");
     assert_eq!(*resets.borrow(), 1);
@@ -453,28 +455,37 @@ fn contactless_replacement_after_selection_stops_before_pace() {
         CardPinError, ChangePinCredentials, change_org_pin_contactless, select_contactless,
     };
     use refineid_auth::{Pin1, UnvalidatedSecret};
-    let mut backend = ContactlessBackend {
-        events: INITIAL_EVENTS,
+    let backend = ContactlessBackend {
+        connection: std::cell::Cell::new(0),
+        events: std::cell::Cell::new(INITIAL_EVENTS),
         reader: "NFC replacement reader".to_owned(),
         answers: Vec::new(),
         resets: Rc::new(RefCell::new(0)),
     };
+    let submit = |selected| {
+        const OLD: &[u8] = b"123456";
+        const NEW: &[u8] = b"654321";
+        let pin = |digits: &[u8]| {
+            Pin1::reconstruct(UnvalidatedSecret::from_owned_bytes(digits.to_vec()))
+                .expect("fixture")
+        };
+        change_org_pin_contactless(
+            selected,
+            ChangePinCredentials::Pin1 {
+                current: pin(OLD),
+                new: pin(NEW),
+            },
+        )
+    };
+    let selected = select_contactless(&backend, None).expect("select");
+    backend.connection.set(backend.connection.get() + 1);
+    assert!(
+        matches!(submit(selected), Err(CardPinError::Transport(reason)) if reason == "disconnected")
+    );
     let selected = select_contactless(&backend, None).expect("select");
     const REMOVE_INSERT: u32 = 2;
-    backend.events += REMOVE_INSERT;
-    const OLD: &[u8] = b"123456";
-    const NEW: &[u8] = b"654321";
-    let pin = |digits: &[u8]| {
-        Pin1::reconstruct(UnvalidatedSecret::from_owned_bytes(digits.to_vec())).expect("fixture")
-    };
-    let result = change_org_pin_contactless(
-        &backend,
-        selected,
-        ChangePinCredentials::Pin1 {
-            current: pin(OLD),
-            new: pin(NEW),
-        },
-    );
+    backend.events.set(INITIAL_EVENTS + REMOVE_INSERT);
+    let result = submit(selected);
     assert!(matches!(
         result,
         Err(CardPinError::CardSessionRevoked { .. })

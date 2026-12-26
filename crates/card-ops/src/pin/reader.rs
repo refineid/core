@@ -5,7 +5,7 @@
 //! offer is never a maintenance source, even for the same certificate.
 
 use super::{
-    ActivationCardContext, CardPinError, ContactlessSelection, PinManagementCardContext,
+    ActivationCardContext, CardPinError, PinManagementCardContext, contactless::ContactlessSource,
     prompt::Prompt, re_verify_session,
 };
 use crate::backend::{CardOpsBackend, PinSequenceTransport};
@@ -51,7 +51,7 @@ impl Selected for ActivationCardContext {
     }
 }
 
-impl Selected for ContactlessSelection {
+impl Selected for ContactlessSource {
     fn prompt(&self) -> &Prompt {
         &self.prompt
     }
@@ -71,7 +71,8 @@ pub(super) trait Maintenance: Sized {
     ) -> Result<Self::Output, CardPinError>;
 }
 
-struct MaintenanceReader<'a, B, M: Maintenance> {
+struct MaintenanceReader<'a, B: CardOpsBackend, M: Maintenance> {
+    channel: Option<B::Transport>,
     backend: &'a B,
     selected: &'a M::Selection,
 }
@@ -84,8 +85,14 @@ impl<B: CardOpsBackend, M: Maintenance> DocumentReader for MaintenanceReader<'_,
     fn execute(&mut self, command: M) -> Result<Self::Output, Self::Error> {
         let insertion = self.selected.source();
         let _dispatch = self.selected.prompt().dispatch()?;
+        let channel = self
+            .channel
+            .take()
+            .ok_or_else(|| CardPinError::CardSessionRevoked {
+                reason: "connection already consumed".to_owned(),
+            })?;
         self.backend
-            .run_pin_sequence(insertion.reader(), |tx| {
+            .run_pin_sequence(channel, |tx| {
                 // Check after acquiring the exclusive transaction. Never retry
                 // or turn a completed mutation into a stale-selection error.
                 confirm(self.backend, insertion)?;
@@ -100,14 +107,32 @@ pub(super) fn perform<B: CardOpsBackend, M: Maintenance>(
     selected: &M::Selection,
     command: M,
 ) -> Result<M::Output, CardPinError> {
-    MaintenanceReader::<B, M> { backend, selected }
-        .bind(command)
-        .run()
+    selected.prompt().check()?;
+    let channel = backend
+        .open_exclusive(selected.source().reader(), ReaderAccessCap::PinSequence)
+        .map_err(B::map_error)?;
+    perform_on(backend, channel, selected, command)
+}
+
+pub(super) fn perform_on<B: CardOpsBackend, M: Maintenance>(
+    backend: &B,
+    channel: B::Transport,
+    selected: &M::Selection,
+    command: M,
+) -> Result<M::Output, CardPinError> {
+    MaintenanceReader::<B, M> {
+        backend,
+        selected,
+        channel: Some(channel),
+    }
+    .bind(command)
+    .run()
 }
 
 // A read-only probe returns evidence for prompting. It cannot grant a write.
 pub(super) struct Gate<'a, B> {
     pub(super) backend: &'a B,
+    pub(super) prompt: &'a Prompt,
     pub(super) source: &'a CardInsertion,
     pub(super) serial: &'a ChipSerial,
 }
@@ -118,6 +143,7 @@ impl<B: CardOpsBackend> DocumentReader for Gate<'_, B> {
     type Error = CardPinError;
 
     fn execute(&mut self, _: Self::Request) -> Result<Self::Output, Self::Error> {
+        self.prompt.check()?;
         let mut transport = self
             .backend
             .open_exclusive(self.source.reader(), ReaderAccessCap::Read)
@@ -127,6 +153,7 @@ impl<B: CardOpsBackend> DocumentReader for Gate<'_, B> {
             .select_pkcs15_application()
             .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
         re_verify_session(&mut transport, self.serial)?;
+        self.prompt.check()?;
         Ok(transport)
     }
 }

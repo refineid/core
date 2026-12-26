@@ -21,7 +21,8 @@ struct Generation {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Prompt(Arc<Generation>);
+/// Single generation of pending credential changes for a local reader.
+pub struct Prompt(Arc<Generation>);
 
 fn revoked() -> CardPinError {
     CardPinError::CardSessionRevoked {
@@ -30,7 +31,11 @@ fn revoked() -> CardPinError {
 }
 
 impl Prompt {
-    pub(super) fn capture(reader: &ReaderId) -> Result<Self, CardPinError> {
+    /// Join the current generation before accepting a maintenance entry.
+    ///
+    /// # Errors
+    /// A mutation is in flight or the registry is unavailable.
+    pub fn capture(reader: &ReaderId) -> Result<Self, CardPinError> {
         let mut prompts = PROMPTS.lock().map_err(|_| revoked())?;
         prompts.retain(|entry| entry.strong_count() != 0);
         if let Some(group) = prompts
@@ -50,6 +55,23 @@ impl Prompt {
         });
         prompts.push(Arc::downgrade(&group));
         Ok(Self(group))
+    }
+
+    pub(super) fn check(&self) -> Result<(), CardPinError> {
+        if self.0.dispatched.load(Ordering::Acquire) {
+            Err(revoked())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Retire sibling prompts, including on failure, before invoking the platform.
+    ///
+    /// # Errors
+    /// Returns an error without executing if another prompt already dispatched.
+    pub fn run<R>(&self, action: impl FnOnce() -> R) -> Result<R, CardPinError> {
+        let _dispatch = self.dispatch()?;
+        Ok(action())
     }
 
     pub(super) fn dispatch(&self) -> Result<Dispatch<'_>, CardPinError> {

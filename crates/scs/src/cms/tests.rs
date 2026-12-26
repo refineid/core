@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{DetachedCms, decode_digest, prepare_typed};
+use super::{DetachedCms, decode_digest, prepare_parts};
 use crate::error::TransactionError;
 use crate::purpose::KeyAlgorithm;
 use crate::test_support::{mint_certificate, mint_certificate_serial};
@@ -24,7 +24,7 @@ fn prepare(
     let (leaf, issuers) = chain
         .split_first()
         .ok_or_else(|| TransactionError::bad_request("missing test certificate"))?;
-    prepare_typed(decode_digest(hash, digest)?, leaf, issuers, key, time)
+    prepare_parts(decode_digest(hash, digest)?, leaf, issuers, key, time)
 }
 
 #[test]

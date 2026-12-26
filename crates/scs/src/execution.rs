@@ -46,7 +46,6 @@ pub(crate) fn respond(
         content: &content,
         payload,
         hash,
-        key_algorithm,
         state: &state,
         reader: &reader,
         now_unix,
@@ -143,7 +142,6 @@ struct ExecuteSignContext<'a> {
     content: &'a [u8],
     payload: &'a ExecuteDocument,
     hash: HashAlg,
-    key_algorithm: crate::purpose::KeyAlgorithm,
     state: &'a AgreedTransaction,
     reader: &'a ScsReader<'a>,
     now_unix: i64,
@@ -168,20 +166,14 @@ fn signature(ctx: &ExecuteSignContext<'_>) -> Result<Vec<u8>, TransactionError> 
             })
             .run()
             .map_err(TransactionError::wrapping)?;
-        return crate::codec::ecdsa_adjust(raw, ctx.key_algorithm);
+        return crate::codec::ecdsa_adjust(raw, ctx.reader.algorithm());
     }
     let digest = if ctx.payload.content_type == "digest" {
         crate::cms::decode_digest(ctx.hash, ctx.content)?
     } else {
         ctx.hash.digest(ctx.content)
     };
-    let prepared = crate::cms::prepare_typed(
-        digest,
-        ctx.reader.leaf(),
-        ctx.reader.issuers(),
-        ctx.key_algorithm,
-        ctx.now_unix,
-    )?;
+    let prepared = crate::cms::prepare_typed(digest, ctx.reader, ctx.now_unix)?;
     prepared.signed_data(ctx.reader)
 }
 

@@ -393,12 +393,9 @@ impl ReaderBackend for OwnedMockBackend {
 impl CardOpsBackend for OwnedMockBackend {
     fn run_pin_sequence<R>(
         &self,
-        reader: &ReaderId,
+        mut card: Self::Transport,
         body: impl FnOnce(&mut PinSequenceTransport<'_, Self::Error>) -> R,
     ) -> Result<R, Self::Error> {
-        if reader.as_str() != self.reader {
-            return Err("unknown reader".to_owned());
-        }
         {
             let mut st = self.state.borrow_mut();
             st.pin_sequences_run += 1;
@@ -406,11 +403,7 @@ impl CardOpsBackend for OwnedMockBackend {
                 st.serial = swapped;
             }
         }
-        let mut card = OwnedMockCard {
-            state: std::rc::Rc::clone(&self.state),
-            allow_credentials: true,
-            selected: SelectedFile::None,
-        };
+        card.allow_credentials = true;
         let mut wrapped = PinSequenceTransport::new(&mut card);
         let out = body(&mut wrapped);
         card.reset()?;

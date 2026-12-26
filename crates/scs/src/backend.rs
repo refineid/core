@@ -61,6 +61,11 @@ pub(crate) enum Consent {
 
 /// A verified response borrowed from the exact outstanding request.
 /// A backend cannot return a reply from another operation.
+///
+/// ```compile_fail
+/// use refineid_scs::VerifiedReply;
+/// fn save(reply: VerifiedReply<'_>) -> VerifiedReply<'static> { reply }
+/// ```
 pub struct VerifiedReply<'a> {
     request: &'a SignRequest<'a>,
     signature: VerifiedSignature,

@@ -174,6 +174,20 @@ pub(crate) fn decode_digest(hash: HashAlg, input: &[u8]) -> Result<Digest, Trans
 /// Prepare a detached signature from one checked or locally computed digest.
 pub(crate) fn prepare_typed(
     digest: Digest,
+    reader: &crate::reader::ScsReader<'_>,
+    signed_at_unix: i64,
+) -> Result<DetachedCms, TransactionError> {
+    prepare_parts(
+        digest,
+        reader.leaf(),
+        reader.issuers(),
+        reader.algorithm(),
+        signed_at_unix,
+    )
+}
+
+fn prepare_parts(
+    digest: Digest,
     leaf: &OwnedCert,
     issuers: &[OwnedCert],
     key_algorithm: KeyAlgorithm,

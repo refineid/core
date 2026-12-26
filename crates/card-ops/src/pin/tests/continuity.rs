@@ -25,8 +25,8 @@ const UPDATED_PIN2_DIGITS: &[u8] = b"654321";
 fn same_card_inserted_again_cannot_receive_a_pending_command() {
     let backend = OwnedMockBackend::new(CardState::citizen(POST_CUTOVER_YEAR, POST_CUTOVER_MONTH));
     let session = establish_card_session(&backend, None).expect("bound");
-    let gate = session.clone().into_pin_management_context();
-    let activation = session.into_activation_context();
+    let gate = session.into_pin_management_context();
+
     const REMOVAL_AND_INSERTION: u32 = 2;
     backend
         .events
@@ -44,9 +44,15 @@ fn same_card_inserted_again_cannot_receive_a_pending_command() {
         new: pin1(UPDATED_PIN1_DIGITS),
     };
     assert!(matches!(
-        change_pin(&backend, gate.clone(), change),
+        change_pin(&backend, gate, change),
         Err(CardPinError::CardSessionRevoked { .. })
     ));
+    let gate = establish_card_session(&backend, None)
+        .expect("bound")
+        .into_pin_management_context();
+    backend
+        .events
+        .set(backend.events.get() + REMOVAL_AND_INSERTION);
     assert!(matches!(
         unblock_pin(
             &backend,
@@ -56,6 +62,12 @@ fn same_card_inserted_again_cannot_receive_a_pending_command() {
         ),
         Err(CardPinError::CardSessionRevoked { .. })
     ));
+    let activation = establish_card_session(&backend, None)
+        .expect("bound")
+        .into_activation_context();
+    backend
+        .events
+        .set(backend.events.get() + REMOVAL_AND_INSERTION);
     let options = ActivateOptions {
         activation_code: entry(PRESET_ACTIVATION_CODE_DIGITS).expect("fixture"),
         new_pin1: Some(pin1(UPDATED_PIN1_DIGITS)),
@@ -141,6 +153,10 @@ fn dispatch_invalidates_independently_opened_prompts_for_the_same_reader() {
     let report = submit(first).expect("first change");
     assert_eq!(report.outcome, refineid_auth::ManageOutcome::Ok);
     assert!(matches!(
+        probe_change_gate(&backend, &competing, PinManageSlot::Pin1),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    assert!(matches!(
         submit(competing),
         Err(CardPinError::CardSessionRevoked { .. })
     ));
@@ -148,4 +164,22 @@ fn dispatch_invalidates_independently_opened_prompts_for_the_same_reader() {
         backend.state.borrow().credential_ins_sent,
         [super::CHANGE_REFERENCE_DATA_INS]
     );
+}
+
+#[test]
+fn failed_platform_dispatch_retires_competitors_and_excludes_late_entries() {
+    use crate::pin::MaintenancePrompt;
+    let reader = refineid_pcsc::ReaderId::new("Platform fixture".to_owned());
+    let first = MaintenancePrompt::capture(&reader).expect("first");
+    let other = MaintenancePrompt::capture(&reader).expect("second");
+    let outcome = first
+        .run(|| {
+            assert!(MaintenancePrompt::capture(&reader).is_err());
+            Err::<(), _>("uncertain outcome")
+        })
+        .expect("dispatched");
+    assert!(outcome.is_err());
+    let fresh = MaintenancePrompt::capture(&reader).expect("new generation");
+    assert!(other.run(|| ()).is_err());
+    assert!(fresh.run(|| ()).is_ok());
 }
