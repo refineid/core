@@ -49,6 +49,13 @@ const ARC_CONTINUATION_BIT: u8 = 0x80;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Oid<'der>(&'der [u8]);
 
+impl<'der> Oid<'der> {
+    /// Borrow an identifier already decoded by the DER library.
+    pub(crate) fn from_decoded(oid: &'der ::spki::der::asn1::ObjectIdentifier) -> Self {
+        Self(oid.as_bytes())
+    }
+}
+
 /// Error returned by [`Oid::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OidError {

@@ -168,6 +168,9 @@ impl CheckedOutPin1 {
                 | AuthError::PinLength(_)
                 | AuthError::Pin2ChangeRequired
                 | AuthError::UnsupportedSlot { .. }
+                | AuthError::ActivationRequired(_)
+                | AuthError::ActivationChannelRefused
+                | AuthError::ActivationUnconfirmed
                 | AuthError::PinNotAwaitingActivation(_),
             ) => {
                 return None;
@@ -260,7 +263,15 @@ pub struct PinSafetyCache {
     negative: refineid_auth::PinSafetyCache,
 }
 
+/// One lifetime of a login on a specific reader cache.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LoginGeneration(u64);
+
 impl PinSafetyCache {
+    pub(crate) const fn login_generation(&self) -> LoginGeneration {
+        LoginGeneration(self.generation)
+    }
+
     /// Construct a fresh cache.
     ///
     /// # Errors
@@ -434,6 +445,18 @@ impl PinSafetyCache {
     #[must_use]
     pub fn holds_pin1(&self) -> bool {
         self.outstanding.strong_count() > 0 || self.positive_pin1.is_some()
+    }
+
+    /// Only accessed under the reader lane, outside card I/O.
+    pub(crate) fn rejections(&mut self) -> &mut refineid_auth::PinSafetyCache {
+        &mut self.negative
+    }
+
+    /// Any failed probe or reduced counter also retires outstanding loans.
+    pub(crate) fn observe_pin1(&mut self, status: Option<PinStatus>, scheme: PinReferenceScheme) {
+        if !status.is_some_and(|live| pin1_status_permits_reusable_cache(live, scheme)) {
+            self.clear_positive();
+        }
     }
 
     /// Whether `pin` was previously rejected by the card identified by `serial`.

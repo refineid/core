@@ -1,0 +1,5 @@
+error[E0599]: no method named `clone` found for struct `ActivationInput` in the current scope
+ --> tests/ui/no_duplicate_activation.rs:5:23
+  |
+5 |     let _copy = input.clone();
+  |                       ^^^^^ method not found in `ActivationInput`

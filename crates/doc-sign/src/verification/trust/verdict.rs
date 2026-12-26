@@ -192,9 +192,9 @@ impl CompromisedKey {
     /// Whether a certificate of `path` carries the compromised key: the
     /// same `SubjectPublicKeyInfo`, byte for byte.
     fn shares_key_with(&self, path: &[OwnedCert]) -> bool {
-        let key = self.certificate.view().spki.as_der();
+        let key = self.certificate.view().spki.to_der();
         path.iter()
-            .any(|certificate| certificate.view().spki.as_der() == key)
+            .any(|certificate| certificate.view().spki.to_der() == key)
     }
 
     /// Of two compromises, the one to report: the earlier.
@@ -236,7 +236,7 @@ impl JudgedPath<'_> {
     pub(super) fn holds(&self, compromised: &CompromisedKey) -> bool {
         self.path
             .iter()
-            .any(|certificate| certificate.as_der() == compromised.certificate.as_der())
+            .any(|certificate| certificate == &compromised.certificate)
     }
 }
 

@@ -107,9 +107,13 @@ impl Imprint {
 /// Whether `certificate` carries the non-critical `id-pkix-ocsp-nocheck`
 /// extension (RFC 6960 sec.4.2.2.2.1; ETSI EN 319 422 clause 4.3.4).
 fn has_ocsp_no_check(certificate: &OwnedCert) -> bool {
-    certificate.view().extensions.is_some_and(|extensions| {
-        path_extension_profile(extensions).is_ok_and(|profile| profile.ocsp_no_check_present)
-    })
+    certificate
+        .view()
+        .extensions_der()
+        .as_deref()
+        .is_some_and(|extensions| {
+            path_extension_profile(extensions).is_ok_and(|profile| profile.ocsp_no_check_present)
+        })
 }
 
 impl Context<'_> {

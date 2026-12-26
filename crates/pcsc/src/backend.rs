@@ -44,32 +44,46 @@ pub fn reader_escape(reader: &ReaderId, command: &[u8]) -> Result<Vec<u8>, PcscE
     let cstr = CString::new(reader.as_str())
         .map_err(|_| PcscError::Transport("reader name has interior NUL".to_owned()))?;
     let mut recv = [0_u8; CCID_ESCAPE_RECV_BUF_BYTES];
-    let codes = [
-        CCID_ESCAPE_CONTROL_CODE_PCSC_LITE,
-        CCID_ESCAPE_CONTROL_CODE_WINDOWS,
-        VENDOR_IFD_EXCHANGE_CONTROL_CODE,
-    ];
-    if let Ok(card) = ctx.connect(&cstr, ShareMode::Direct, Protocols::UNDEFINED) {
-        for code in codes {
-            match card.control(code, command, &mut recv) {
-                Ok(bytes) => return Ok(bytes.to_vec()),
-                Err(pcsc::Error::InvalidValue | pcsc::Error::InvalidParameter) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
+    let mut exchange = |card: &pcsc::Card| {
+        try_escape_codes(|code| card.control(code, command, &mut recv).map(<[u8]>::to_vec))
+    };
+    if let Ok(card) = ctx.connect(&cstr, ShareMode::Direct, Protocols::UNDEFINED)
+        && let Some(reply) = exchange(&card)?
+    {
+        return Ok(reply);
     }
-    if let Some(card) = connect_resilient(&ctx, &cstr)? {
-        for code in codes {
-            match card.control(code, command, &mut recv) {
-                Ok(bytes) => return Ok(bytes.to_vec()),
-                Err(pcsc::Error::InvalidValue | pcsc::Error::InvalidParameter) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
+    if let Some(card) = connect_resilient(&ctx, &cstr)?
+        && let Some(reply) = exchange(&card)?
+    {
+        return Ok(reply);
     }
     Err(PcscError::Transport(
         "reader escape rejected on every control route (SCardControl blocked?)".to_owned(),
     ))
+}
+
+// pcsc-lite returns SCARD_E_UNSUPPORTED_FEATURE for an unknown control
+// code. Only a rejected control route is safe to retry. A transport
+// failure may follow a write that already reached the reader.
+fn try_escape_codes(
+    mut send: impl FnMut(pcsc::ffi::DWORD) -> Result<Vec<u8>, pcsc::Error>,
+) -> Result<Option<Vec<u8>>, pcsc::Error> {
+    for code in [
+        CCID_ESCAPE_CONTROL_CODE_PCSC_LITE,
+        CCID_ESCAPE_CONTROL_CODE_WINDOWS,
+        VENDOR_IFD_EXCHANGE_CONTROL_CODE,
+    ] {
+        match send(code) {
+            Ok(reply) => return Ok(Some(reply)),
+            Err(
+                pcsc::Error::InvalidValue
+                | pcsc::Error::InvalidParameter
+                | pcsc::Error::UnsupportedFeature,
+            ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 /// Reader names paired with card-present flags, as sampled by
@@ -148,43 +162,38 @@ pub struct ReaderIdentity {
     pub ifd_version: Option<IfdVersion>,
 }
 
-/// Read the reader's own identity attributes via `SCardGetAttrib`
-/// on a direct-mode (card-less) connection.
-#[must_use]
-pub fn read_reader_identity(reader: &ReaderId) -> ReaderIdentity {
-    let Ok(ctx) = establish_context() else {
-        return ReaderIdentity::default();
-    };
-    let Ok(cstr) = CString::new(reader.as_str()) else {
-        return ReaderIdentity::default();
-    };
-    let Ok(card) = ctx.connect(&cstr, ShareMode::Direct, Protocols::UNDEFINED) else {
-        return ReaderIdentity::default();
-    };
-    let mut vendor_buf = [0_u8; VENDOR_NAME_BUFFER_BYTES];
-    let vendor_name = card
-        .get_attribute(pcsc::Attribute::VendorName, &mut vendor_buf)
-        .ok()
-        .map(|bytes| {
-            String::from_utf8_lossy(bytes)
-                .trim_matches(|c: char| c == '\0' || c.is_whitespace())
-                .to_owned()
-        })
-        .filter(|name| !name.is_empty());
-    let mut version_buf = [0_u8; IFD_VERSION_BUFFER_BYTES];
-    let ifd_version = card
-        .get_attribute(pcsc::Attribute::VendorIfdVersion, &mut version_buf)
-        .ok()
-        .and_then(|bytes| match bytes {
-            [_build_lo, _build_hi, minor, major, ..] => Some(IfdVersion {
-                major: *major,
-                minor: *minor,
-            }),
-            _short => None,
-        });
-    ReaderIdentity {
-        vendor_name,
-        ifd_version,
+impl PcscCard {
+    /// Read attributes from the existing shared session. A second,
+    /// direct-mode handle can make Windows report UNAVAILABLE and
+    /// advance the event counter even though the same card remains.
+    #[must_use]
+    pub fn reader_identity(&self) -> ReaderIdentity {
+        let card = &self.card;
+        let mut vendor_buf = [0_u8; VENDOR_NAME_BUFFER_BYTES];
+        let vendor_name = card
+            .get_attribute(pcsc::Attribute::VendorName, &mut vendor_buf)
+            .ok()
+            .map(|bytes| {
+                String::from_utf8_lossy(bytes)
+                    .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+                    .to_owned()
+            })
+            .filter(|name| !name.is_empty());
+        let mut version_buf = [0_u8; IFD_VERSION_BUFFER_BYTES];
+        let ifd_version = card
+            .get_attribute(pcsc::Attribute::VendorIfdVersion, &mut version_buf)
+            .ok()
+            .and_then(|bytes| match bytes {
+                [_build_lo, _build_hi, minor, major, ..] => Some(IfdVersion {
+                    major: *major,
+                    minor: *minor,
+                }),
+                _short => None,
+            });
+        ReaderIdentity {
+            vendor_name,
+            ifd_version,
+        }
     }
 }
 
@@ -199,8 +208,25 @@ struct ReaderStatus {
     card_events: u32,
 }
 
+// The Windows Hello software credential presents the Microsoft BTFY
+// profile even without a physical insertion. Restrict this exception to
+// the numbered system reader AND its complete answer to reset.
+const HELLO_ATR: &[u8] = &[
+    0x3b, 0x8d, 0x01, 0x80, 0xfb, 0xa0, 0x00, 0x00, 0x03, 0x97, 0x42, 0x54, 0x46, 0x59, 0x04, 0x01,
+    0xcf,
+];
+
+fn hello_credential(reader: &str, status: &ReaderStatus, atr: &[u8]) -> bool {
+    status.card_present
+        && !status.card_mute
+        && atr == HELLO_ATR
+        && reader
+            .strip_prefix("Windows Hello for Business ")
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Query the named reader's state once, without waiting for a change.
-fn reader_status(ctx: &Context, reader: &str) -> Result<ReaderStatus, PcscError> {
+fn reader_status(ctx: &Context, reader: &str) -> Result<Option<ReaderStatus>, PcscError> {
     let cstr = CString::new(reader)
         .map_err(|e| PcscError::Transport(format!("reader name has interior NUL: {e}")))?;
     let mut states = [ReaderState::new(cstr, State::UNAWARE)];
@@ -210,7 +236,11 @@ fn reader_status(ctx: &Context, reader: &str) -> Result<ReaderStatus, PcscError>
         Err(e) => return Err(e.into()),
     };
     let [state] = &states;
-    decode_status(answered, state.event_state(), state.event_count())
+    let status = decode_status(answered, state.event_state(), state.event_count())?;
+    if cfg!(windows) && hello_credential(reader, &status, state.atr()) {
+        return Ok(None);
+    }
+    Ok(Some(status))
 }
 
 fn decode_status(
@@ -257,7 +287,9 @@ impl ReaderBackend for PcscBackend {
         let names = list_readers(&ctx)?;
         let mut out = Vec::with_capacity(names.len());
         for name in names {
-            let status = reader_status(&ctx, name.as_str())?;
+            let Some(status) = reader_status(&ctx, name.as_str())? else {
+                continue;
+            };
             out.push(ReaderInfo {
                 id: ReaderId::new(name),
                 card_present: status.card_present,
@@ -270,7 +302,9 @@ impl ReaderBackend for PcscBackend {
 
     fn card_events(&self, reader: &ReaderId) -> Result<u32, Self::Error> {
         let ctx = establish_context()?;
-        reader_status(&ctx, reader.as_str())?.occupied_events()
+        reader_status(&ctx, reader.as_str())?
+            .ok_or(PcscError::Pcsc(pcsc::Error::NoSmartcard))?
+            .occupied_events()
     }
 
     fn open_exclusive(

@@ -45,7 +45,11 @@ fn a_revocation_does_not_end_the_walk_and_the_gravest_is_reported() -> TestResul
             answers,
             statuses: Cell::new(0),
         };
-        let result = collect_chains_with(&[chain, chain], reference_time()?, &provider);
+        let result = collect_chains_with(
+            &[chain.clone(), chain.clone()],
+            reference_time()?,
+            &provider,
+        );
         check(
             &provider.statuses.get(),
             &BOTH_PATHS_COUNT,
@@ -157,10 +161,10 @@ fn verified_link_reaches_only_the_explicit_anchor() -> TestResult {
 #[test]
 fn level_t_path_verification_needs_no_revocation_answer() -> TestResult {
     let provider = MissingEvidence::default();
-    let anchors = [dvv_root_ecc_der()];
+    let anchors = [OwnedCert::from_der(dvv_root_ecc_der())?];
     let mut collection = Collection::default();
     let path = verify_chain_with(
-        dvv_intermediate_der(),
+        &OwnedCert::from_der(dvv_intermediate_der())?,
         reference_time()?,
         &anchors,
         &provider,
@@ -168,7 +172,10 @@ fn level_t_path_verification_needs_no_revocation_answer() -> TestResult {
     )?;
     check(
         &path,
-        &vec![dvv_intermediate_der().to_vec(), dvv_root_ecc_der().to_vec()],
+        &vec![
+            OwnedCert::from_der(dvv_intermediate_der())?,
+            OwnedCert::from_der(dvv_root_ecc_der())?,
+        ],
         "leaf-to-approved-anchor path",
     )?;
     check(
@@ -281,9 +288,9 @@ fn non_anchor_unknown_noncritical_extension_is_allowed() -> TestResult {
 #[test]
 fn unsupported_ca_constraints_fail_closed_and_path_len_is_enforced() -> TestResult {
     let certificate = OwnedCert::from_der(dvv_intermediate_der())?;
-    let extensions = certificate
-        .view()
-        .extensions
+    let encoded = certificate.view().extensions_der();
+    let extensions = encoded
+        .as_deref()
         .ok_or("intermediate fixture has no extensions")?;
     let profile = path_extension_profile(extensions)?;
     check(
@@ -397,5 +404,24 @@ fn embedded_candidate_can_build_a_link_but_cannot_become_an_anchor() -> TestResu
         &provider.statuses.get(),
         &0,
         "unanchored dead-end branch does not perform wasted revocation checks",
+    )
+}
+
+#[test]
+fn reachability_requires_a_decodable_anchor_before_deferring_network_work() -> TestResult {
+    let bad = b"malformed anchor".as_slice();
+    check(
+        &check_path_reachable(dvv_intermediate_der(), reference_time()?, &[bad]),
+        &Err(MaterialError::NoTrustAnchor),
+        "invalid anchors cannot defer a trust decision",
+    )?;
+    check(
+        &check_path_reachable(
+            dvv_intermediate_der(),
+            reference_time()?,
+            &[bad, dvv_root_ecc_der()],
+        ),
+        &Ok(()),
+        "a malformed extra entry does not hide a valid anchor",
     )
 }

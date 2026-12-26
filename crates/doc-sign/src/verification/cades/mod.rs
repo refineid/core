@@ -208,7 +208,7 @@ impl CadesSignature {
                     }
                     _ => CadesReadError::SignerCertificateMissing,
                 })?;
-            let material = embedded_material(&signed, signer_certificate.as_der());
+            let material = embedded_material(&signed, &signer_certificate.to_der());
             let attributes = signer.signed_attributes();
             let has_signing_time = attributes
                 .iter()
@@ -326,7 +326,7 @@ impl CadesSignature {
                 [token] => archive_timestamp_v3(
                     &signed,
                     signed_content,
-                    self.signer_certificate.as_der(),
+                    &self.signer_certificate.to_der(),
                     token,
                 ),
                 _ => Err(MALFORMED_ARCHIVE_ATTRIBUTE),

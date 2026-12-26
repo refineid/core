@@ -4,7 +4,7 @@
 //! PC/SC smart card adapter that implements [`ReaderBackend`] and
 //! [`refineid_apdu::CardTransport`] over the cross-platform `pcsc` crate.
 //!
-//! Two T=0 transport conventions live here rather than leaking up
+//! Two ISO 7816 transport conventions live here rather than leaking up
 //! into use cases:
 //!
 //! - **`SW=61xx` `GET RESPONSE` chaining.** The card signals "more
@@ -30,7 +30,8 @@
 //! on it:
 //!
 //! - A [`ReaderAccessCap::Read`] session carries replay-safe
-//!   commands only. Each APDU runs in its own PC/SC transaction
+//!   commands only. [`DocumentSession::read_document`] keeps the public
+//!   files of one document in a transaction. Otherwise each APDU runs in its own transaction
 //!   (`SCardBeginTransaction`/`SCardEndTransaction` via the
 //!   `pcsc` crate's `Card::transaction()`), so one command stream
 //!   is atomic against concurrent peers. A credential command is
@@ -56,15 +57,15 @@ mod transport;
 
 pub use adapter::{CardInsertion, SmartCardAdapter};
 pub use backend::{
-    IfdVersion, PcscBackend, PresenceSignature, ReaderIdentity, presence_signature,
-    read_reader_identity, reader_escape, wait_for_presence_change,
+    IfdVersion, PcscBackend, PresenceSignature, ReaderIdentity, presence_signature, reader_escape,
+    wait_for_presence_change,
 };
 pub use card::{PcscCard, PcscError, establish_context};
 pub use reader::{
     ReaderAccessCap, ReaderBackend, ReaderBackendOps, ReaderFilter, ReaderId, ReaderInfo,
     ReaderPickError, pick_single_reader,
 };
-pub use transport::PcscTransactionCard;
+pub use transport::{DocumentSession, PcscReadCard, PcscTransactionCard};
 
 pub(crate) use card::{connect, list_readers};
 #[cfg(test)]

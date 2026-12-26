@@ -64,7 +64,7 @@ pub(super) unsafe extern "C" fn c_verify_init(
         let Some(session_mut) = module.session_mut(session) else {
             return CKR_SESSION_HANDLE_INVALID;
         };
-        session_mut.begin_verify(requested_mechanism);
+        session_mut.begin_verify(requested_mechanism, key);
         drop(guard);
         CKR_OK
     })
@@ -106,6 +106,9 @@ pub(super) unsafe extern "C" fn c_verify(
         // outcome (v2.40 s5.10.2).
         if let Some(session_mut) = module.session_mut(session) {
             session_mut.clear_verify();
+        }
+        if token.kind_of(verify_state.key()) != Some(ObjectKind::PublicKey) {
+            return CKR_KEY_HANDLE_INVALID;
         }
         drop(guard);
         let input_len = usize_from_ulong(data_len);

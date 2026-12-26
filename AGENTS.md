@@ -55,6 +55,11 @@ Read these canonical policies before making changes:
   `Petri Koistinen <petri.koistinen@refineid.fi>`. Imperative commits,
   no trailers or AI attribution. New source and script files carry
   `Copyright YEAR Petri Koistinen` and `SPDX-License-Identifier: Apache-2.0`.
+- **Signing:** SSH-sign every commit, including merges and commits produced
+  by a rebase. Check `git config --get gpg.format` (ssh), `user.signingkey`
+  and `commit.gpgsign` (true) in this checkout. Use `git commit -S` and
+  verify the branch with `git log --format="%h %G?" origin/main..HEAD`.
+  Check GitHub verification after pushing. Never copy a private key.
 - **Branching:** small, low-risk edits (typos, small `Documentation/`
   updates) may commit directly to `main` once `git/hook/` passes.
   Features, risky changes, or parallel work use a worktree under

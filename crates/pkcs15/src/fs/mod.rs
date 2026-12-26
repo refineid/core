@@ -16,6 +16,7 @@ mod select;
 mod types;
 
 pub use ops::Pkcs15Ops;
+pub use select::master_file_selects;
 pub use types::{
     CertSlot, DF_ESIGN_FID, DF_ESTONIAN_AWP_FID, DF_ESTONIAN_PERSONAL_DATA_FID,
     DF_ESTONIAN_QSCD_FID, EF_AUTH_CERT_ALT_FID, EF_AUTH_CERT_FID, EF_ESTONIAN_2025_AUTH_CERT_FID,

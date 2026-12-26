@@ -85,12 +85,12 @@ pub(super) struct IssuerHashes {
 impl IssuerHashes {
     /// The hashes of `issuer`.
     pub(super) fn of(issuer: Certificate<'_>) -> Self {
-        let name = issuer.subject.as_der();
+        let name = issuer.subject.to_der();
         let key = issuer.spki.subject_public_key_bits();
         Self {
-            sha1_name: crate::digest::Sha1::of(name).into_bytes(),
+            sha1_name: crate::digest::Sha1::of(&name).into_bytes(),
             sha1_key: crate::digest::Sha1::of(key).into_bytes(),
-            sha256_name: *crate::digest::Sha256::of(name).as_bytes(),
+            sha256_name: *crate::digest::Sha256::of(&name).as_bytes(),
             sha256_key: *crate::digest::Sha256::of(key).as_bytes(),
         }
     }
@@ -105,7 +105,7 @@ impl IssuerHashes {
                 issuer_name_hash,
                 issuer_key_hash,
             } => {
-                crate::digest::Sha1::of(certificate.issuer.as_der()).into_bytes() == self.sha1_name
+                crate::digest::Sha1::of(&certificate.issuer.to_der()).into_bytes() == self.sha1_name
                     && *issuer_name_hash == self.sha1_name
                     && *issuer_key_hash == self.sha1_key
             }
@@ -113,7 +113,7 @@ impl IssuerHashes {
                 issuer_name_hash,
                 issuer_key_hash,
             } => {
-                *crate::digest::Sha256::of(certificate.issuer.as_der()).as_bytes()
+                *crate::digest::Sha256::of(&certificate.issuer.to_der()).as_bytes()
                     == self.sha256_name
                     && *issuer_name_hash == self.sha256_name
                     && *issuer_key_hash == self.sha256_key
@@ -172,7 +172,7 @@ impl<'a> VerifiedOcspResponse<'a> {
                 "certificate was not valid at producedAt",
             ));
         }
-        if signer.raw_der == issuer.raw_der {
+        if signer.to_der() == issuer.to_der() {
             return Ok(());
         }
         if signer.issuer != issuer.subject {
@@ -183,7 +183,8 @@ impl<'a> VerifiedOcspResponse<'a> {
         signer
             .verify_signed_by(issuer)
             .map_err(|_why| OcspVerifyError::UnauthorizedResponder("certificate signature"))?;
-        let Some(extensions) = signer.extensions else {
+        let encoded = signer.extensions_der();
+        let Some(extensions) = encoded.as_deref() else {
             return Err(OcspVerifyError::UnauthorizedResponder(
                 "certificate has no OCSP-signing EKU",
             ));

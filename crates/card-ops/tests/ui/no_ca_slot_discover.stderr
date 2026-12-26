@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/no_ca_slot_discover.rs:25:46
+   |
+25 |     let _ = IssuerPath::discover(card, leaf, CertSlot::RootCa, &[]);
+   |             --------------------             ^^^^^^^^^^^^^^^^ expected `LeafSlot`, found `CertSlot`
+   |             |
+   |             arguments to this function are incorrect
+   |
+note: associated function defined here
+  --> src/document/bundle.rs
+   |
+   | impl IssuerPath {
+...
+   |     pub fn discover<T: CardTransport>(
+   |            ^^^^^^^^

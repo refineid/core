@@ -17,7 +17,7 @@ fn describe_template_names_types_and_lengths_only() {
     let value = refineid_digest::Sha1::of(b"template-fixture")
         .as_bytes()
         .to_vec();
-    let rendered = describe_template(&[(CKA_ID, value.clone())]);
+    let rendered = describe_template(&[crate::api::FindAttribute::fixture(CKA_ID, &value)]);
     assert_eq!(
         rendered,
         format!("{CKA_ID:#06x}:len={}", refineid_digest::SHA1_LEN)
@@ -135,12 +135,18 @@ fn the_token_flags_follow_the_key_gate() {
         PinRetries::from_nibble(FINNISH_PRISTINE_RETRIES)
             .expect("test retry count fits the status-word nibble"),
     );
+    use crate::token::CardSessionProfile;
+    use refineid_card_ops::document::DocumentKind::FinnishOrganizationV50;
+    let org = CardSessionProfile::fineid(
+        FinnishOrganizationV50,
+        crate::sign::Mechanism::RsaPkcs,
+        None,
+    );
     let phone = token_info_value(
         "REMOTE-a5a5a5a5",
         PinStatus::Verified,
         KeyGate::Device,
-        None,
-        None,
+        &org,
     );
     let phone_flags = phone.flags;
     assert_eq!(
@@ -151,32 +157,40 @@ fn the_token_flags_follow_the_key_gate() {
             | CKF_PROTECTED_AUTHENTICATION_PATH
     );
     assert_eq!(phone.label, padded_field(super::super::TOKEN_LABEL_PHONE));
-    let card = token_info_value("TEST123", pristine, KeyGate::Login, None, None);
+    let local = |profile| token_info_value("TEST123", pristine, KeyGate::Login, &profile);
+    let card = local(CardSessionProfile::Fineid);
     assert!(card.flags & CKF_LOGIN_REQUIRED != 0);
     assert_eq!(card.flags & CKF_PROTECTED_AUTHENTICATION_PATH, 0);
     assert_eq!(card.label, padded_field(super::super::TOKEN_LABEL_IDENTIFY));
     assert_eq!(card.label, padded_field("PIN1"));
+    #[cfg(feature = "pin-change")]
+    assert_eq!(card.flags & CKF_WRITE_PROTECTED, 0);
+    #[cfg(not(feature = "pin-change"))]
+    assert!(card.flags & CKF_WRITE_PROTECTED != 0);
+    let token = local(org);
+    assert_eq!(token.flags & CKF_WRITE_PROTECTED, 0);
+    assert!(token.flags & CKF_LOGIN_REQUIRED != 0);
 
     let estonian_limit = refineid_auth::PinReferenceScheme::Estonian.pin_retry_limit();
     let estonian_pin = PinStatus::Remaining(
         PinRetries::from_nibble(estonian_limit)
             .expect("test retry count fits the status-word nibble"),
     );
-    let custom_range =
-        refineid_auth::PasswordLengthRange::new(CUSTOM_PIN_MIN_LEN, CUSTOM_PIN_MAX_LEN)
-            .expect("valid range");
     let estonian = token_info_value(
         "TEST123",
         estonian_pin,
         KeyGate::Login,
-        Some(refineid_auth::PinReferenceScheme::Estonian),
-        Some(custom_range),
+        &crate::token::estonian_session(),
     );
     assert_eq!(
         estonian.model,
         padded_field(super::super::TOKEN_MODEL_ESTONIAN)
     );
     assert_eq!(estonian.flags & CKF_USER_PIN_COUNT_LOW, 0);
+    #[cfg(feature = "pin-change")]
+    assert_eq!(estonian.flags & CKF_WRITE_PROTECTED, 0);
+    #[cfg(not(feature = "pin-change"))]
+    assert!(estonian.flags & CKF_WRITE_PROTECTED != 0);
     let estonian_min_pin_len = estonian.ul_min_pin_len;
     let estonian_max_pin_len = estonian.ul_max_pin_len;
     assert_eq!(estonian_min_pin_len, CkUlong::from(CUSTOM_PIN_MIN_LEN));
@@ -234,9 +248,9 @@ fn a_remote_slot_signs_with_or_without_login() {
             unsafe { super::super::c_sign_init(session, &mut mechanism, key) },
             CKR_OK
         );
-        let mut digest: Vec<u8> = (1..=refineid_digest::SHA384_LEN)
-            .map(|byte| u8::try_from(byte).expect("a digest byte"))
-            .collect();
+        let mut digest: [u8; refineid_digest::SHA384_LEN] = core::array::from_fn(|index| {
+            u8::try_from(index.saturating_add(1)).expect("a digest byte")
+        });
         let mut signature = vec![0_u8; crate::sign::ECDSA_P384_SIGNATURE_BYTES];
         let mut signature_len = ulong_of(signature.len());
         let rv = unsafe {
@@ -446,4 +460,37 @@ fn an_absent_phone_holds_one_call_and_that_one_within_the_bound() {
     let granted = granted_waits();
     assert_eq!(granted.len(), 1, "one wait in the handshake: {granted:?}");
     assert!(granted.iter().all(|wait| *wait <= REMOTE_WAKE_WAIT));
+}
+
+#[test]
+fn only_searches_that_can_return_issuers_require_discovery() {
+    use super::super::objects::SearchScope;
+    use crate::api::FindAttribute;
+    use crate::ck::{
+        CKA_CLASS, CKO_CERTIFICATE, CKO_NSS_TRUST, CKO_PRIVATE_KEY, CKO_PROFILE, CKO_PUBLIC_KEY,
+    };
+    let class = |value: CkUlong| FindAttribute::fixture(CKA_CLASS, &value.to_ne_bytes());
+    assert_eq!(SearchScope::for_template(&[]), SearchScope::IncludeIssuers);
+    assert_eq!(
+        SearchScope::for_template(&[FindAttribute::fixture(CKA_ID, b"opaque")]),
+        SearchScope::IncludeIssuers
+    );
+    for predicate in [
+        class(CKO_NSS_TRUST),
+        class(CKO_PROFILE),
+        class(CKO_PRIVATE_KEY),
+        class(CKO_PUBLIC_KEY),
+        FindAttribute::fixture(CKA_CLASS, &[]),
+    ] {
+        assert_eq!(
+            SearchScope::for_template(&[class(CKO_CERTIFICATE), predicate]),
+            SearchScope::TokenOnly
+        );
+    }
+    for value in [CKO_CERTIFICATE, CKO_NSS_TRUST] {
+        assert_eq!(
+            SearchScope::for_template(&[class(value)]),
+            SearchScope::IncludeIssuers
+        );
+    }
 }

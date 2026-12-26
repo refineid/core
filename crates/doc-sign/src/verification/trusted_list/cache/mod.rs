@@ -16,6 +16,7 @@
 mod codec;
 mod fetch;
 mod fs_io;
+mod issuers;
 mod storage;
 mod types;
 
@@ -31,6 +32,7 @@ use super::{LOTL_LOCATION, ListFailure, TrustedList};
 use crate::uri::Uri;
 use refineid_cms::x509::{DateTime, OwnedCert};
 
+pub use issuers::IssuerRegistry;
 pub use storage::ListCache;
 pub use types::{
     AnchorSource, CacheEvent, FINNISH_TERRITORY, FinnishListGap, REFRESH_AFTER, RETRY_AFTER,
@@ -53,6 +55,20 @@ use types::{LISTS_OF_THE_LISTS, without_lists};
 use fetch::{FetchContext, fetch_and_mark, fetch_with_prefetch_and_mark};
 use storage::{CacheLoad, CommitOutcome};
 use types::{age, finnish_gap, read_count, without_lists as empty_anchors};
+
+/// Authenticate a disk snapshot under the configured signers and its
+/// persisted sequence floor, for both refresh and offline discovery.
+fn authenticated_snapshot(
+    records: &[CachedList],
+    signers: &[OwnedCert],
+    floor: Option<u64>,
+) -> Result<TrustedLists, TrustedListError> {
+    let lists = TrustedLists::from_cache(records, signers)?;
+    if floor.is_some_and(|minimum| lists.list_of_the_lists().sequence_number() < minimum) {
+        return Err(TrustedListError::Rollback);
+    }
+    Ok(lists)
+}
 
 /// The anchors of a run at `now`.
 pub fn run_anchors(
@@ -118,24 +134,15 @@ fn run_anchors_inner(
         }
     };
     let cached = (!records.is_empty())
-        .then(|| match TrustedLists::from_cache(&records, signers) {
-            Ok(lists) => {
-                if let Some(floor) = persisted_lotl_sequence
-                    && lists.list_of_the_lists().sequence_number() < floor
-                {
-                    report(CacheEvent::CachedListsUnreadable {
-                        error: TrustedListError::Rollback,
-                    });
+        .then(
+            || match authenticated_snapshot(&records, signers, persisted_lotl_sequence) {
+                Ok(lists) => Some(lists),
+                Err(error) => {
+                    report(CacheEvent::CachedListsUnreadable { error });
                     None
-                } else {
-                    Some(lists)
                 }
-            }
-            Err(error) => {
-                report(CacheEvent::CachedListsUnreadable { error });
-                None
-            }
-        })
+            },
+        )
         .flatten();
     let due = |lists: &TrustedLists| match refresh {
         Refresh::Now => true,

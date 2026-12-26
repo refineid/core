@@ -15,8 +15,8 @@ use crate::backend::CardOpsBackend;
 use crate::pin::{
     ActivateOptions, ActivateReport, ActivationEvidence, CardPinError, ChangePinCredentials,
     ChangePinReport, PinActivation, QualifiedApplication, UnblockPinReport, UnblockPinTarget,
-    activate, change_pin, classify_card_for_activation, ensure_serial, establish_card_session,
-    judge_activation, pin2_requires_change, probe_pin_change_record, re_verify_session,
+    activate, change_pin, classify_card_for_activation, ensure_serial, judge_activation,
+    pin2_requires_change, probe_pin_change_record, re_verify_session,
     restore_pkcs15_after_qualified_application, select_qualified_application_for_pin2, unblock_pin,
 };
 use crate::reader_pick::CredentialIdentity;
@@ -24,6 +24,7 @@ use crate::reader_pick::CredentialIdentity;
 /// Counter-safe snapshot of a contact FINEID or Estonian eID card.
 #[derive(Debug, Clone)]
 pub struct CardSnapshot {
+    session: crate::pin::BoundCardSession,
     /// Exact PC/SC reader name.
     pub reader: String,
     /// Full PKCS#15 chip serial used for operation binding.
@@ -185,6 +186,7 @@ pub fn inspect<B: CardOpsBackend>(
         PinActivation::judge(activation_scheme, pin2_record, pin2)
     });
     let activation = judge_activation(pin1_activation, pin2_activation);
+    let context = context.into_session();
     let printed_serial = context
         .identity
         .printed_serial
@@ -194,9 +196,9 @@ pub fn inspect<B: CardOpsBackend>(
 
     Ok(CardSnapshot {
         reader: context.reader_id.as_str().to_owned(),
-        serial: context.bound_serial,
+        serial: context.bound_serial.clone(),
         printed_serial,
-        identity: context.identity,
+        identity: context.identity.clone(),
         person,
         model: context.model,
         numbering,
@@ -211,53 +213,49 @@ pub fn inspect<B: CardOpsBackend>(
         puk,
         pin1_changed,
         pin2_changed,
+        session: context,
     })
 }
 
-/// Activates the displayed card after binding to `expected_serial`.
+/// Activates the displayed card using its original insertion.
 ///
 /// # Errors
 /// Returns card-swap, policy, PC/SC, or activation failures.
 pub fn activate_displayed<B: CardOpsBackend>(
     backend: &B,
-    expected_serial: &ChipSerial,
-    reader_filter: Option<&ReaderFilter>,
+    displayed: &CardSnapshot,
     options: ActivateOptions,
 ) -> Result<ActivateReport, CardPinError> {
-    let context = classify_card_for_activation(backend, reader_filter)?;
-    ensure_serial(expected_serial, &context.bound_serial)?;
+    let context = displayed.session.clone().into_activation_context();
+    ensure_serial(&displayed.serial, &context.bound_serial)?;
     activate(backend, context, options)
 }
 
-/// Changes PIN 1 or PIN 2 on the displayed card after binding to
-/// `expected_serial`.
+/// Changes PIN 1 or PIN 2 on the displayed card using its original insertion.
 ///
 /// # Errors
 /// Returns card-swap, retry-floor, policy, PC/SC, or card failures.
 pub fn change_pin_displayed<B: CardOpsBackend>(
     backend: &B,
-    expected_serial: &ChipSerial,
-    reader_filter: Option<&ReaderFilter>,
+    displayed: &CardSnapshot,
     credentials: ChangePinCredentials,
 ) -> Result<ChangePinReport, CardPinError> {
-    let session = establish_card_session(backend, reader_filter)?;
-    ensure_serial(expected_serial, &session.bound_serial)?;
+    let session = displayed.session.clone();
+    ensure_serial(&displayed.serial, &session.bound_serial)?;
     change_pin(backend, session.into_pin_management_context(), credentials)
 }
 
-/// Unblocks PIN 1 or PIN 2 on the displayed card with `puk` after binding to
-/// `expected_serial`.
+/// Unblocks PIN 1 or PIN 2 on the displayed card with `puk` using its original insertion.
 ///
 /// # Errors
 /// Returns card-swap, retry-floor, policy, PC/SC, or card failures.
 pub fn unblock_pin_displayed<B: CardOpsBackend>(
     backend: &B,
-    expected_serial: &ChipSerial,
-    reader_filter: Option<&ReaderFilter>,
+    displayed: &CardSnapshot,
     puk: Puk,
     new_pin: UnblockPinTarget,
 ) -> Result<UnblockPinReport, CardPinError> {
-    let session = establish_card_session(backend, reader_filter)?;
-    ensure_serial(expected_serial, &session.bound_serial)?;
+    let session = displayed.session.clone();
+    ensure_serial(&displayed.serial, &session.bound_serial)?;
     unblock_pin(backend, session.into_pin_management_context(), puk, new_pin)
 }

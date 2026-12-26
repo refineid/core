@@ -285,19 +285,26 @@ fn crl_requires_a_current_ordered_next_update() -> TestResult {
 #[test]
 fn walk_guard_rejects_cycles_and_excessive_depth() -> TestResult {
     let mut cycle = WalkGuard::default();
-    cycle.enter(b"same certificate")?;
+    let first = OwnedCert::from_der(dvv_root_ecc_der())?;
+    cycle.enter(&first)?;
+    let reparsed = OwnedCert::from_der(&first.to_der())?;
     check(
-        &cycle.enter(b"same certificate"),
+        &cycle.enter(&reparsed),
         &Err(MaterialError::ChainCycle),
         "cycle error",
     )?;
 
     let mut deep = WalkGuard::default();
+    // Distinct encodings of the signature field exercise full identity,
+    // independently of the link verification performed during a real walk.
     for index in 0..MAX_DEPTH {
-        deep.enter(&index.to_le_bytes())?;
+        let mut der = dvv_intermediate_der().to_vec();
+        let byte = der.last_mut().ok_or("missing fixture signature")?;
+        *byte ^= u8::try_from(index)?;
+        deep.enter(&OwnedCert::from_der(&der)?)?;
     }
     check(
-        &deep.enter(&MAX_DEPTH.to_le_bytes()),
+        &deep.enter(&first),
         &Err(MaterialError::ChainTooDeep),
         "depth error",
     )

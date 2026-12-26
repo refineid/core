@@ -23,7 +23,7 @@ pub mod retry_risk;
 pub mod verify;
 
 pub use activation::{
-    ActivationCode, ActivationReport, ActivationScheme, CardActivationNeeds,
+    ActivationCode, ActivationInput, ActivationReport, ActivationScheme, CardActivationNeeds,
     CredentialHealthReport, CredentialPolicyCounters, PinChangeProbe, PinChangeRecord,
     UnblockingCounter, UsageCounter, parse_policy_counters, pin_awaits_activation,
     probe_pin_change_record_with_scheme, read_pin_change_record,

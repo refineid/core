@@ -9,7 +9,7 @@ use super::types::{MAX_CERTIFICATE_ADDRESSES, MAX_FETCH_BYTES, MaterialError, No
 use crate::http;
 use crate::uri::Uri;
 use crate::validation::ValidationMaterial;
-use refineid_cms::x509::{Certificate, DateTime};
+use refineid_cms::x509::{Certificate, DateTime, OwnedCert};
 
 /// Evidence from nothing: records that a link would have been fetched
 /// from a CA Issuers address, and fetches nothing.
@@ -44,7 +44,7 @@ impl EvidenceProvider for OfflineEvidence {
 #[derive(Debug, Default)]
 pub(super) struct Collection {
     pub(super) material: ValidationMaterial,
-    pub(super) candidates: Vec<Vec<u8>>,
+    pub(super) candidates: Vec<OwnedCert>,
 }
 
 /// Authenticated revocation bytes returned by the production evidence
@@ -94,13 +94,9 @@ impl EvidenceProvider for HttpEvidenceProvider {
     }
 }
 
-pub(super) fn push_candidate(collection: &mut Collection, der: &[u8]) {
-    if !collection
-        .candidates
-        .iter()
-        .any(|candidate| candidate.as_slice() == der)
-    {
-        collection.candidates.push(der.to_vec());
+pub(super) fn push_candidate(collection: &mut Collection, cert: &OwnedCert) {
+    if !collection.candidates.contains(cert) {
+        collection.candidates.push(cert.clone());
     }
 }
 

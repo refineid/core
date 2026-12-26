@@ -147,7 +147,7 @@ impl TrustAnchor {
         self.role == role
             && self.granted.iter().any(|period| period.covers(at))
             && anchor.subject == certificate.subject
-            && anchor.spki.as_der() == certificate.spki.as_der()
+            && anchor.spki.to_der() == certificate.spki.to_der()
     }
 }
 
@@ -210,6 +210,19 @@ impl TrustAnchors {
     #[must_use]
     pub const fn lists_valid_until(&self) -> Option<DateTime> {
         self.lists_valid_until
+    }
+
+    /// Borrow validated issuer certificates, including reissued certificates
+    /// carrying the same subject and key as an active grant.
+    pub fn certificate_issuers(&self, at: DateTime) -> impl Iterator<Item = &OwnedCert> {
+        self.anchors
+            .iter()
+            .filter(|anchor| anchor.role == AnchorRole::CertificateIssuing)
+            .filter(move |anchor| {
+                anchor.granted.iter().any(|period| period.covers(at))
+                    || self.is_anchor(anchor.certificate.view(), anchor.role, at)
+            })
+            .map(TrustAnchor::certificate)
     }
 
     /// Whether `certificate` is an anchor for `role` at `at`.

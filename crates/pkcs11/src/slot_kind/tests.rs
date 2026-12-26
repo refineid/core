@@ -57,7 +57,7 @@ fn a_local_reader_claiming_a_remote_name_stays_local() {
 }
 
 #[test]
-fn a_local_and_a_remote_slot_never_share_a_cache_key() {
+fn only_a_local_slot_can_name_a_pin_cache() {
     let pair_id = RemoteSlotId::parse(&valid_hex()).expect("valid pair id");
     let local = SlotKind::Local {
         reader: ReaderId::new("Generic USB Reader".to_string()),
@@ -67,7 +67,8 @@ fn a_local_and_a_remote_slot_never_share_a_cache_key() {
         label: "Alpha Phone".to_string(),
         context: DisplayText::new("alpha-desk".to_string()).expect("bounded text"),
     };
-    assert!(local.cache_key() != remote.cache_key());
+    assert!(local.local_reader().is_some());
+    assert!(remote.local_reader().is_none());
     assert!(local.display_name() != remote.display_name());
 }
 

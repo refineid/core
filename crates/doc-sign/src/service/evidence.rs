@@ -282,12 +282,13 @@ pub(super) fn embedded_timestamp_path(
     token: &VerifiedTimestampToken,
     timestamp_anchors: &[&[u8]],
 ) -> Result<Vec<Vec<u8>>, TimestampEvidenceError> {
-    let embedded = embedded_certificate_ders(token);
+    let ders = embedded_certificate_ders(token);
+    let embedded: Vec<_> = ders.iter().map(Vec::as_slice).collect();
     if embedded.is_empty() {
         return Err(TimestampEvidenceError::NoEmbeddedCertificate);
     }
     crate::material::verify_chain_to_anchor(
-        token.signer_certificate().as_der(),
+        &token.signer_certificate().to_der(),
         token.generated_at(),
         ChainAnchor::Approved(timestamp_anchors),
         &embedded,
@@ -296,11 +297,11 @@ pub(super) fn embedded_timestamp_path(
 }
 
 /// The certificates the token embeds, as DER.
-fn embedded_certificate_ders(token: &VerifiedTimestampToken) -> Vec<&[u8]> {
+fn embedded_certificate_ders(token: &VerifiedTimestampToken) -> Vec<Vec<u8>> {
     token
         .embedded_certificates()
         .iter()
-        .map(OwnedCert::as_der)
+        .map(OwnedCert::to_der)
         .collect()
 }
 
@@ -313,13 +314,14 @@ pub(super) fn timestamp_validation_material(
     token: &VerifiedTimestampToken,
     timestamp_anchors: &[&[u8]],
 ) -> Result<ValidationMaterial, TimestampEvidenceError> {
-    let embedded = embedded_certificate_ders(token);
+    let ders = embedded_certificate_ders(token);
+    let embedded: Vec<_> = ders.iter().map(Vec::as_slice).collect();
     if embedded.is_empty() {
         return Err(TimestampEvidenceError::NoEmbeddedCertificate);
     }
     crate::material::collect_chains_with_candidates(
         &[ChainStart {
-            leaf_der: token.signer_certificate().as_der(),
+            leaf: token.signer_certificate().clone(),
             reference_time: token.generated_at(),
             anchor: ChainAnchor::Approved(timestamp_anchors),
             nonce_policy: NoncePolicy::AllowMissingEcho,

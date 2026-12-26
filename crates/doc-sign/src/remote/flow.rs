@@ -8,15 +8,15 @@ use refineid_cms::x509::{
     UnvalidatedSignature, extract_key_usage,
 };
 use refineid_digest::{Sha2Digest, Sha384};
-use refineid_remote::{RemoteKeyProfile, SignatureRequest};
+use refineid_remote::{DocumentReader, RemoteKeyProfile, SignatureRequest};
 
 use crate::cades::SignatureAlgorithm;
 use crate::digest::Sha256;
 use crate::document::{self, DocumentPlan};
 use crate::service::{
     LocalVerifyOutcome, SignErrorKind, SignOutput, SignReport, SignSlot, SigningDevice,
-    document_signer, ensure_visible_signature_format, finish_document, load_data_objects,
-    verify_against_certificate,
+    VerifiedSignature, document_signer, ensure_visible_signature_format, finish_document,
+    load_data_objects,
 };
 
 use super::types::{
@@ -44,12 +44,13 @@ impl PhoneSignatureCertificate {
     pub(super) fn from_phone(
         unvalidated: UnvalidatedPhoneCertificate,
     ) -> Result<Self, SignErrorKind> {
-        let cert = OwnedCert::from_der(&unvalidated.0).map_err(|e| {
+        let cert = unvalidated.0.map_err(|e| {
             SignErrorKind::PhoneCertificate(PhoneCertificateError::Unparseable(e.to_string()))
         })?;
         let view = cert.view();
         let non_repudiation = view
-            .extensions
+            .extensions_der()
+            .as_deref()
             .and_then(extract_key_usage)
             .is_some_and(|usage| usage.non_repudiation);
         if !non_repudiation {
@@ -157,42 +158,77 @@ pub fn sign_on_phone(
     signer: &mut dyn RemoteSigner,
     documents: Vec<PhoneSignOptions>,
 ) -> Result<Vec<PhoneDocumentOutcome>, SignErrorKind> {
-    if documents.is_empty() {
-        return Err(SignErrorKind::NoDocuments);
+    let documents = SigningDocuments::admit(documents)?;
+    PhoneSigningReader { signer }.bind(documents).run()
+}
+
+/// Retain the first item separately so batch construction needs no empty case.
+struct SigningDocuments<T> {
+    first: T,
+    rest: Vec<T>,
+}
+
+impl<T> SigningDocuments<T> {
+    fn iter(&self) -> impl Iterator<Item = &T> {
+        core::iter::once(&self.first).chain(&self.rest)
     }
-    for options in &documents {
-        options.document.validate_signing_policy()?;
-        ensure_visible_signature_format(&options.document)?;
+}
+
+impl SigningDocuments<PhoneSignOptions> {
+    fn admit(documents: Vec<PhoneSignOptions>) -> Result<Self, SignErrorKind> {
+        let mut entries = documents.into_iter();
+        let first = entries.next().ok_or(SignErrorKind::NoDocuments)?;
+        let documents = Self {
+            first,
+            rest: entries.collect(),
+        };
+        for options in documents.iter() {
+            options.document.validate_signing_policy()?;
+            ensure_visible_signature_format(&options.document)?;
+        }
+        if !documents.rest.is_empty()
+            && documents
+                .iter()
+                .any(|options| !options.document.format.is_single_file())
+        {
+            return Err(SignErrorKind::PackageInBatch);
+        }
+        Ok(documents)
     }
-    if documents.len() > 1
-        && documents
-            .iter()
-            .any(|options| !options.document.format.is_single_file())
-    {
-        return Err(SignErrorKind::PackageInBatch);
+}
+
+struct PhoneSigningReader<'a> {
+    signer: &'a mut dyn RemoteSigner,
+}
+
+impl DocumentReader for PhoneSigningReader<'_> {
+    type Request = SigningDocuments<PhoneSignOptions>;
+    type Output = Vec<PhoneDocumentOutcome>;
+    type Error = SignErrorKind;
+
+    fn execute(&mut self, documents: Self::Request) -> Result<Self::Output, Self::Error> {
+        let signer = &mut *self.signer;
+        let certificate = PhoneSignatureCertificate::from_phone(
+            signer
+                .signature_certificate()
+                .map_err(SignErrorKind::Phone)?,
+        )?;
+        for options in documents.iter() {
+            options.document.check_signer_path(&certificate.cert)?;
+        }
+        let prepared = SigningDocuments {
+            first: prepare_document(documents.first, &certificate)?,
+            rest: documents
+                .rest
+                .into_iter()
+                .map(|options| prepare_document(options, &certificate))
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        let batch = batch_of(&certificate, &prepared)?;
+        let returned = signer.sign(&batch).map_err(SignErrorKind::Phone)?;
+        let verified = verify_returned(&certificate, prepared, returned)?;
+        Ok(verified.into_iter().map(finish_phone_document).collect())
     }
-    let certificate = PhoneSignatureCertificate::from_phone(
-        signer
-            .signature_certificate()
-            .map_err(SignErrorKind::Phone)?,
-    )?;
-    for options in &documents {
-        options
-            .document
-            .check_signer_path(certificate.cert.as_der())?;
-    }
-    let prepared = documents
-        .into_iter()
-        .map(|options| prepare_document(options, &certificate))
-        .collect::<Result<Vec<_>, _>>()?;
-    let batch = batch_of(&certificate, &prepared)?;
-    let returned = signer.sign(&batch).map_err(SignErrorKind::Phone)?;
-    let signatures = verify_returned(&certificate, &prepared, returned)?;
-    Ok(prepared
-        .into_iter()
-        .zip(signatures)
-        .map(|(document, signature)| finish_phone_document(document, &certificate, &signature))
-        .collect())
 }
 
 /// Read one document and plan it around the phone's certificate.
@@ -295,15 +331,13 @@ fn package_name(output: &SignOutput) -> String {
 /// documents share.
 fn batch_of(
     certificate: &PhoneSignatureCertificate,
-    prepared: &[PreparedDocument],
+    prepared: &SigningDocuments<PreparedDocument>,
 ) -> Result<PhoneSigningBatch, SignErrorKind> {
     // The algorithm is a function of the certificate's key alone
     // (`document_signer`), so every document of the batch names the
     // first one's.
-    let Some(first) = prepared.first() else {
-        return Err(SignErrorKind::NoDocuments);
-    };
-    let algorithm = first
+    let algorithm = prepared
+        .first
         .phone_document
         .request
         .scheme()
@@ -325,40 +359,50 @@ fn batch_of(
 /// over the signed octets of the document at its position.
 fn verify_returned(
     certificate: &PhoneSignatureCertificate,
-    prepared: &[PreparedDocument],
+    prepared: SigningDocuments<PreparedDocument>,
     returned: Vec<UnvalidatedPhoneSignature>,
-) -> Result<Vec<Vec<u8>>, SignErrorKind> {
-    if returned.len() != prepared.len() {
+) -> Result<Vec<VerifiedDocument>, SignErrorKind> {
+    let expected = 1 + prepared.rest.len();
+    if returned.len() != expected {
         return Err(SignErrorKind::PhoneSignatureCount {
-            expected: prepared.len(),
+            expected,
             got: returned.len(),
         });
     }
-    let view = certificate.cert.view();
-    prepared
-        .iter()
+    core::iter::once(prepared.first)
+        .chain(prepared.rest)
         .zip(returned)
         .map(|(document, UnvalidatedPhoneSignature(signature))| {
-            verify_against_certificate(
-                &view,
+            let signature = VerifiedSignature::verify(
+                &certificate.cert,
                 document.verifier,
                 document.plan.to_be_signed(),
                 UnvalidatedSignature::new(&signature),
             )
-            .map(|()| signature)
             .map_err(|detail| SignErrorKind::PhoneSignatureInvalid {
                 document: document.phone_document.name.clone(),
                 detail,
+            })?;
+            Ok(VerifiedDocument {
+                document,
+                signature,
             })
         })
         .collect()
 }
 
-/// Finish one document on the shared finish and report it.
-fn finish_phone_document(
+/// Each answer remains paired with the plan it verified. Collect every
+/// verified answer before allowing the first output write.
+struct VerifiedDocument {
     document: PreparedDocument,
-    certificate: &PhoneSignatureCertificate,
-    signature: &[u8],
+    signature: VerifiedSignature,
+}
+
+fn finish_phone_document(
+    VerifiedDocument {
+        document,
+        signature,
+    }: VerifiedDocument,
 ) -> PhoneDocumentOutcome {
     let PreparedDocument {
         options,
@@ -367,13 +411,7 @@ fn finish_phone_document(
         plan,
         ..
     } = document;
-    let assembled = finish_document(
-        &options.document,
-        plan,
-        &certificate.cert,
-        SignSlot::Qualified,
-        signature,
-    )?;
+    let assembled = finish_document(&options.document, plan, &signature, SignSlot::Qualified)?;
     let signature_path = options.output.write(
         assembled.best_signature_time,
         assembled.below_requested.as_ref(),
@@ -386,11 +424,11 @@ fn finish_phone_document(
         input_sha256,
         signature_path,
         cert_path: None,
-        signature_len: signature.len(),
+        signature_len: signature.as_bytes().len(),
         timestamps: assembled.timestamps,
         best_signature_time: assembled.best_signature_time,
         output_len: assembled.bytes.len(),
-        cert_subject_cn: certificate.cert.view().subject.common_name(),
+        cert_subject_cn: signature.certificate().view().subject.common_name(),
         pin_retries_after: None,
         local_verify: LocalVerifyOutcome::Ok,
         below_requested_level: assembled.below_requested,

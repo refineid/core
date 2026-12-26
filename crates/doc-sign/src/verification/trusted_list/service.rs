@@ -368,9 +368,8 @@ impl TrustService {
                 &self.certificates
             };
             for cert in certs {
-                if let Some((_, periods)) = per_cert
-                    .iter_mut()
-                    .find(|(existing, _)| existing.as_der() == cert.as_der())
+                if let Some((_, periods)) =
+                    per_cert.iter_mut().find(|(existing, _)| existing == cert)
                 {
                     if let Some(last) = periods.last_mut()
                         && last.to() == Some(period.from())

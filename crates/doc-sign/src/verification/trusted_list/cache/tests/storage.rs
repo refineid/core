@@ -398,3 +398,53 @@ fn write_atomically_refuses_exact_candidate_symlink_and_retries() -> TestResult 
         "atomically written file is owner-only",
     )
 }
+
+#[test]
+fn issuer_registry_reuses_only_intact_verified_generations() -> TestResult {
+    let world = World::new();
+    let dir = TempDir::new("trusted-lists-issuers")?;
+    let cache = ListCache::at(dir.path().to_path_buf());
+    let mut registry = super::super::IssuerRegistry::default();
+    let records = world.serve(day(FETCHED))?.1;
+    let signers = world.signers()?;
+    let calls = Cell::new(NOT_FETCHED);
+    let verify = || {
+        calls.set(calls.get() + FETCHED_ONCE);
+        signers.clone()
+    };
+    cache.store(&records)?;
+    let first = registry.resolve(&cache, day(FETCHED), verify);
+    check(&first.len(), &LISTED_ANCHORS, "active issuer")?;
+    check(
+        &registry.resolve(&cache, day(LATER), verify),
+        &first,
+        "same issuer",
+    )?;
+    check_true(
+        registry.resolve(&cache, day(OVERDUE), verify).is_empty(),
+        "expired grant",
+    )?;
+    check(&calls.get(), &FETCHED_ONCE, "one verification")?;
+
+    cache.store(&tampered(&records, CA, PROVIDER))?;
+    check_true(
+        registry.resolve(&cache, day(LATER), verify).is_empty(),
+        "forged national list",
+    )?;
+    cache.store(&records)?;
+    check(
+        &registry.resolve(&cache, day(LATER), verify),
+        &first,
+        "recovered",
+    )?;
+    for entry in fs::read_dir(dir.path())? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == LIST_EXTENSION) {
+            fs::write(path, b"damaged")?;
+        }
+    }
+    check_true(
+        registry.resolve(&cache, day(LATER), verify).is_empty(),
+        "damaged record on warm lookup",
+    )
+}

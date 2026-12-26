@@ -91,7 +91,7 @@ pub(crate) fn select_signer_certificate(
         }
         if !matches
             .iter()
-            .any(|existing: &OwnedCert| existing.as_der() == *cert_der)
+            .any(|existing: &OwnedCert| existing.to_der() == *cert_der)
         {
             matches.push(owned);
         }
@@ -113,10 +113,11 @@ fn certificate_matches_sid(
         SignerIdentifier::IssuerAndSerialNumber {
             issuer_der,
             serial_number,
-        } => Ok(certificate.issuer.as_der() == issuer_der
+        } => Ok(certificate.issuer.to_der() == issuer_der
             && certificate.serial_der.as_bytes() == serial_number),
         SignerIdentifier::SubjectKeyIdentifier(wanted) => {
-            let Some(extensions) = certificate.extensions else {
+            let encoded = certificate.extensions_der();
+            let Some(extensions) = encoded.as_deref() else {
                 return Ok(false);
             };
             let parsed = parse_extensions(extensions)?;
@@ -133,8 +134,9 @@ pub(super) fn tsa_certificate_is_usable(
     if gen_time < certificate.not_before || certificate.not_after < gen_time {
         return Err(TimestampError::NoUsableTsaCertificate);
     }
-    let extensions = certificate
-        .extensions
+    let encoded = certificate.extensions_der();
+    let extensions = encoded
+        .as_deref()
         .ok_or(TimestampError::NoUsableTsaCertificate)?;
     let extensions =
         parse_extensions(extensions).map_err(|_ignored| TimestampError::NoUsableTsaCertificate)?;
@@ -162,9 +164,10 @@ pub(super) fn tsa_name_matches_certificate(
     certificate: Certificate<'_>,
 ) -> Result<bool, TimestampError> {
     match tsa {
-        TsaName::DirectoryName(name_der) => Ok(name_der == certificate.subject.as_der()),
+        TsaName::DirectoryName(name_der) => Ok(name_der == certificate.subject.to_der()),
         TsaName::Rfc822Name(mailbox) => {
-            let Some(extensions) = certificate.extensions else {
+            let encoded = certificate.extensions_der();
+            let Some(extensions) = encoded.as_deref() else {
                 return Ok(false);
             };
             let parsed = parse_extensions(extensions)?;

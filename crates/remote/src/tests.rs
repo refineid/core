@@ -303,3 +303,5 @@ fn remote_signing_registries_are_closed() {
     assert_eq!(scheme_tag(request.scheme()), "rsa_pkcs1");
     assert_eq!(payload_tag(request.payload()), "rsa_pkcs1");
 }
+
+mod reader;

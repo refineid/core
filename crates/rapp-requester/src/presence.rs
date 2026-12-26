@@ -59,7 +59,7 @@ impl CardSighting {
     /// back of the clock stretches the offer by less than one grace.
     #[must_use]
     pub fn stands_for(&self, certificate: &OwnedCert, now_ms: u64) -> bool {
-        CertificateFingerprint::of_certificate(certificate.as_der()) == self.fingerprint
+        CertificateFingerprint::of_certificate(&certificate.to_der()) == self.fingerprint
             && !self.lapsed_at(now_ms)
     }
 

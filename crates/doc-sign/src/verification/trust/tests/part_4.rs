@@ -104,7 +104,7 @@ fn a_compromised_cross_certificate_revokes_every_path_carrying_its_key() {
         "whatever the proof of existence"
     );
     let compromise = verdict.compromise.clone().expect("the compromise is named");
-    assert_eq!(compromise.certificate().as_der(), fixture.cross);
+    assert_eq!(compromise.certificate().to_der(), fixture.cross);
     assert_eq!(compromise.at(), day(REVOKED));
     assert_eq!(compromise.reason(), CrlReason::CaCompromise);
     assert_eq!(
@@ -162,8 +162,8 @@ fn a_compromised_signer_revokes_every_path() {
     assert_eq!(
         verdict
             .compromise
-            .map(|compromise| compromise.certificate().as_der().to_vec()),
-        Some(chain.signer.as_der().to_vec())
+            .map(|compromise| compromise.certificate().to_der().to_vec()),
+        Some(chain.signer.to_der().to_vec())
     );
 }
 
@@ -243,7 +243,7 @@ fn a_compromise_reaches_only_the_paths_carrying_its_key() {
     assert_eq!(
         verdict
             .compromise
-            .map(|compromise| compromise.certificate().as_der().to_vec()),
+            .map(|compromise| compromise.certificate().to_der().to_vec()),
         Some(second_cross)
     );
 

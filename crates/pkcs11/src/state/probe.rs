@@ -7,7 +7,6 @@ use refineid_apdu::{CardTransport, TransportErrorExt as _, TransportErrorKind, T
 use refineid_card_ops::document::{AuthenticationProfile, AuthenticationReadiness};
 use refineid_pcsc::{
     PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId, ReaderIdentity, ReaderInfo,
-    read_reader_identity,
 };
 use refineid_pkcs15::{
     ApplicationLabel, ESTONIAN_EID_APPLICATION_LABEL, Pkcs15Error, Pkcs15Ops as _,
@@ -48,18 +47,33 @@ impl FineidCardObservation {
 fn probe_fineid_card(
     reader: &ReaderId,
     profile: Option<AuthenticationProfile>,
+    chip: Option<&refineid_pkcs15::ChipSerial>,
 ) -> FineidCardObservation {
     let backend = PcscBackend;
-    match backend.open_session(reader, ReaderAccessCap::Read) {
-        Ok(mut card) => match profile {
-            None => probe_card_transport(&mut card),
-            Some(check) => match check.recheck(&mut card) {
-                Some(AuthenticationReadiness::Ready) => FineidCardObservation::Present,
-                _ => FineidCardObservation::Ineligible,
-            },
-        },
-        Err(error) => FineidCardObservation::from_transport_error(error.kind()),
-    }
+    use refineid_pcsc::DocumentSession as _;
+    let result = backend
+        .open_session(reader, ReaderAccessCap::Read)
+        .and_then(|card| {
+            card.read_document(|mut card| {
+                let Some(check) = profile else {
+                    return probe_card_transport(&mut card);
+                };
+                if let Some(expected) = chip
+                    && let Err(error) = crate::token::check_chip(&mut card, expected)
+                {
+                    return if error == crate::ck::CKR_DEVICE_REMOVED {
+                        FineidCardObservation::Absent
+                    } else {
+                        FineidCardObservation::Ineligible
+                    };
+                }
+                match check.recheck(&mut card) {
+                    Some(AuthenticationReadiness::Ready) => FineidCardObservation::Present,
+                    _ => FineidCardObservation::Ineligible,
+                }
+            })
+        });
+    result.unwrap_or_else(|error| FineidCardObservation::from_transport_error(error.kind()))
 }
 
 /// Cheap admission probe over any [`CardTransport`]: accepts a card
@@ -133,6 +147,7 @@ pub(super) trait SlotProber {
         &self,
         reader: &ReaderId,
         profile: Option<AuthenticationProfile>,
+        chip: Option<&refineid_pkcs15::ChipSerial>,
     ) -> FineidCardObservation;
     /// Strong FINEID proof: read and parse the token objects
     /// (EF.TokenInfo + authentication certificate).
@@ -140,9 +155,7 @@ pub(super) trait SlotProber {
         &self,
         reader: &ReaderInfo,
         profile: &mut Option<AuthenticationProfile>,
-    ) -> Result<TokenObjects, CkRv>;
-    /// The reader's own driver-reported identity attributes.
-    fn reader_identity(&self, reader: &ReaderId) -> ReaderIdentity;
+    ) -> Result<(TokenObjects, ReaderIdentity), CkRv>;
 }
 
 /// Production [`SlotProber`] over the live PC/SC stack.
@@ -159,16 +172,17 @@ impl SlotProber for PcscProber {
         &self,
         reader: &ReaderId,
         profile: Option<AuthenticationProfile>,
+        chip: Option<&refineid_pkcs15::ChipSerial>,
     ) -> FineidCardObservation {
-        probe_fineid_card(reader, profile)
+        probe_fineid_card(reader, profile, chip)
     }
 
     fn build_objects(
         &self,
         reader: &ReaderInfo,
         profile: &mut Option<AuthenticationProfile>,
-    ) -> Result<TokenObjects, CkRv> {
-        let objects = build_token_objects(&reader.id, profile)?;
+    ) -> Result<(TokenObjects, ReaderIdentity), CkRv> {
+        let objects = build_token_objects(reader, profile)?;
         // The channel may close after a read while the slot changes. Never
         // attach a delayed result to the next insertion.
         let after = PcscBackend
@@ -178,9 +192,5 @@ impl SlotProber for PcscProber {
             return Err(CKR_DEVICE_ERROR);
         }
         Ok(objects)
-    }
-
-    fn reader_identity(&self, reader: &ReaderId) -> ReaderIdentity {
-        read_reader_identity(reader)
     }
 }

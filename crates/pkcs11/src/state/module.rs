@@ -11,12 +11,12 @@ use crate::ck::{
     CkSlotId,
 };
 use crate::pin_cache::PinSafetyCache;
-use crate::remote::RemoteReading;
 use crate::slot_kind::SlotKind;
-use crate::token::{TokenObjects, build_token_objects};
+use crate::token::TokenObjects;
+use refineid_card_ops::document::DocumentRegistry;
 
 #[cfg(test)]
-use crate::token::remote_token_objects;
+use crate::token::phone_objects;
 
 use super::fork::get_or_create_process_pin_cache;
 use super::session::{Session, SlotRecord};
@@ -38,6 +38,10 @@ pub struct ModuleState {
     /// Entries survive logout/removal so rejection fingerprints cannot
     /// be bypassed without restarting the process.
     pub(super) pin_caches: BTreeMap<CkSlotId, Arc<Mutex<PinSafetyCache>>>,
+    /// Public list signatures are checked outside the module mutex.
+    pub(crate) issuers:
+        Arc<Mutex<refineid_doc_sign::verification::trusted_list::cache::IssuerRegistry>>,
+    pub(super) grants: Arc<[refineid_cms::x509::OwnedCert]>,
     /// Cached token objects per slot while the same card stays
     /// present.
     pub(super) token_cache: BTreeMap<CkSlotId, TokenObjects>,
@@ -49,7 +53,9 @@ pub struct ModuleState {
     /// Active login state for remote RAPP readers (authenticated via on-device protected path).
     pub(super) remote_logged_in: BTreeSet<CkSlotId>,
     /// Physical insertion lifetimes are independent of stable PKCS#11 slot IDs.
-    pub(super) adapter: refineid_pcsc::SmartCardAdapter,
+    pub(super) registry: DocumentRegistry,
+    /// Presence-only check for the interval around an unlocked host call.
+    pub(super) presence: fn() -> Result<Vec<refineid_pcsc::ReaderInfo>, CkRv>,
     /// Only issuance evidence survives non-admission. It is bound to the
     /// insertion, never to the slot name or to a user identity.
     pub(super) local_profiles: Vec<(
@@ -64,26 +70,35 @@ pub struct ModuleState {
 }
 
 impl ModuleState {
-    /// Build empty module state with an initial slot-table refresh,
-    /// admitting the paired phone as `remote` read it.
+    pub(super) fn retire_remote_operations(&mut self, slot: CkSlotId) {
+        for session in self.sessions.values_mut().filter(|s| s.slot_id() == slot) {
+            session.exhaust_find();
+            session.clear_sign();
+            session.clear_verify();
+        }
+    }
+
+    /// Initialization starts no discovery. The first inventory establishes
+    /// whether a phone read is permitted.
     #[must_use]
-    pub(crate) fn new(remote: RemoteReading) -> Self {
-        let mut state = Self {
+    pub(crate) fn new() -> Self {
+        Self {
             slots: Vec::new(),
             next_slot_id: SLOT_ID_BASE,
             sessions: BTreeMap::new(),
             next_session_handle: SESSION_HANDLE_BASE,
             pin_caches: BTreeMap::new(),
+            issuers: Arc::default(),
+            grants: Arc::default(),
             token_cache: BTreeMap::new(),
             event_reported: BTreeMap::new(),
             remote_logged_in: BTreeSet::new(),
-            adapter: refineid_pcsc::SmartCardAdapter::default(),
+            registry: DocumentRegistry::default(),
+            presence: || super::probe::SlotProber::enumerate(&super::probe::PcscProber),
             local_profiles: Vec::new(),
             next_token_generation: FIRST_TOKEN_GENERATION,
             owner_pid: std::process::id(),
-        };
-        state.refresh_slots(remote);
-        state
+        }
     }
 
     /// Process id that created this [`ModuleState`].
@@ -105,10 +120,46 @@ impl ModuleState {
         slot_id: CkSlotId,
         mut objects: TokenObjects,
     ) -> TokenObjects {
-        objects.set_generation(self.next_token_generation);
+        let insertion = self
+            .slot_kind(slot_id)
+            .and_then(SlotKind::local_reader)
+            .and_then(|reader| self.registry.insertion(reader))
+            .cloned();
+        objects.publish(self.next_token_generation, insertion);
         self.next_token_generation = self.next_token_generation.saturating_add(1);
         self.token_cache.insert(slot_id, objects.clone());
         objects
+    }
+
+    /// Capture the insertion that supplied this published token. A reader
+    /// name alone survives removal and reinsertion of the same card.
+    pub(crate) fn authentication_insertion(
+        &self,
+        reader: &refineid_pcsc::ReaderId,
+        token: &TokenObjects,
+    ) -> Option<&refineid_pcsc::CardInsertion> {
+        let insertion = self.registry.insertion(reader)?;
+        if token.insertion() != Some(insertion) {
+            return None;
+        }
+        let document = self.registry.resolve(insertion)?;
+        (document.authentication_certificate() == token.auth_cert()).then_some(insertion)
+    }
+
+    pub(crate) fn phone_source(&self) -> Option<&refineid_card_ops::document::RemoteSource> {
+        self.registry.remote_source()
+    }
+
+    pub(super) fn remove_local_publication(&mut self, slot: CkSlotId) {
+        if let Some(insertion) = self
+            .slot_kind(slot)
+            .and_then(SlotKind::local_reader)
+            .and_then(|reader| self.registry.insertion(reader))
+            .cloned()
+            && let Some(scan) = self.registry.begin_local(&insertion)
+        {
+            self.registry.withdraw_local(scan);
+        }
     }
 
     /// All slot ids in assignment order.
@@ -185,14 +236,14 @@ impl ModuleState {
         &mut self,
         slot_id: CkSlotId,
     ) -> Result<Arc<Mutex<PinSafetyCache>>, CkRv> {
+        let reader = self
+            .slot_kind(slot_id)
+            .and_then(SlotKind::local_reader)
+            .ok_or(CKR_DEVICE_ERROR)?;
         if let Some(cache) = self.pin_caches.get(&slot_id) {
             return Ok(Arc::clone(cache));
         }
-        let cache_key = self
-            .slot_kind(slot_id)
-            .map(SlotKind::cache_key)
-            .ok_or(CKR_DEVICE_ERROR)?;
-        let cache = get_or_create_process_pin_cache(cache_key)?;
+        let cache = get_or_create_process_pin_cache(reader.clone())?;
         self.pin_caches.insert(slot_id, Arc::clone(&cache));
         Ok(cache)
     }
@@ -243,32 +294,26 @@ impl ModuleState {
         }
     }
 
-    /// Return the cached token objects for `slot_id`, building and
-    /// caching them from the card on first need.
-    ///
-    /// A remote slot's objects come from its offer alone, so an
-    /// uncached remote slot has no token.
+    /// Only a completed slot refresh can admit token objects. A cache miss
+    /// cannot authorize fresh reads against a possibly different insertion.
     ///
     /// # Errors
-    /// [`CKR_TOKEN_NOT_PRESENT`] for a remote slot with no cached
-    /// objects; [`CKR_DEVICE_ERROR`] if the slot is unknown or the
-    /// card read / parse fails.
-    pub(crate) fn ensure_token(&mut self, slot_id: CkSlotId) -> Result<TokenObjects, CkRv> {
-        let Some(slot) = self.slots.iter().find(|s| s.id == slot_id) else {
-            return Err(CKR_DEVICE_ERROR);
-        };
+    /// Returns `CKR_DEVICE_ERROR` for an unknown slot and
+    /// `CKR_TOKEN_NOT_PRESENT` for a missing or unadmitted token.
+    pub(crate) fn ensure_token(&self, slot_id: CkSlotId) -> Result<TokenObjects, CkRv> {
+        self.token_ref(slot_id).cloned()
+    }
+
+    pub(crate) fn token_ref(&self, slot_id: CkSlotId) -> Result<&TokenObjects, CkRv> {
+        let slot = self
+            .slots
+            .iter()
+            .find(|s| s.id == slot_id)
+            .ok_or(CKR_DEVICE_ERROR)?;
         if !slot.card_present {
             return Err(CKR_TOKEN_NOT_PRESENT);
         }
-        if let Some(cached) = self.token_cache.get(&slot_id) {
-            return Ok(cached.clone());
-        }
-        if slot.kind.is_remote() {
-            return Err(CKR_TOKEN_NOT_PRESENT);
-        }
-        let reader = slot.kind.local_reader().ok_or(CKR_DEVICE_ERROR)?.clone();
-        let objects = build_token_objects(&reader, &mut None)?;
-        Ok(self.cache_token(slot_id, objects))
+        self.token_cache.get(&slot_id).ok_or(CKR_TOKEN_NOT_PRESENT)
     }
 
     /// The number of open sessions (used by tests / diagnostics).
@@ -291,7 +336,19 @@ impl ModuleState {
             .slot_kind(slot_id)
             .and_then(SlotKind::remote_pair_id)
             .expect("a remote slot");
-        let objects = remote_token_objects(&pair_id, certificate).expect("a FINEID certificate");
+        let SlotKind::Remote { label, context, .. } = self.slot_kind(slot_id).expect("slot") else {
+            unreachable!("remote fixture");
+        };
+        let offer = crate::remote::RemoteOffer::new(
+            pair_id,
+            label.clone(),
+            context.clone(),
+            Some(certificate.clone()),
+        );
+        let scan = self.registry.begin_remote().expect("clear inventory");
+        assert!(self.registry.finish_remote(scan, Some(&offer)));
+        let doc = self.registry.documents().first().expect("offered");
+        let objects = phone_objects(doc).expect("a FINEID certificate");
         self.cache_token(slot_id, objects)
     }
 
@@ -317,10 +374,17 @@ impl ModuleState {
             sessions: BTreeMap::new(),
             next_session_handle: SESSION_HANDLE_BASE,
             pin_caches: BTreeMap::new(),
+            issuers: Arc::default(),
+            grants: Arc::default(),
             token_cache: BTreeMap::new(),
             event_reported: BTreeMap::new(),
             remote_logged_in: BTreeSet::new(),
-            adapter: refineid_pcsc::SmartCardAdapter::default(),
+            registry: {
+                let mut registry = DocumentRegistry::default();
+                registry.observe(&[]);
+                registry
+            },
+            presence: || Ok(Vec::new()),
             local_profiles: Vec::new(),
             next_token_generation: FIRST_TOKEN_GENERATION,
             owner_pid: std::process::id(),

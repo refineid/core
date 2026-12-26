@@ -41,11 +41,12 @@ mod execution;
 mod hash;
 mod jwe;
 mod jws;
+mod reader;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod time;
 
-pub use backend::{BackendFailure, SignOperation, SignRequest, SigningBackend};
+pub use backend::{BackendFailure, SignOperation, SignRequest, SigningBackend, VerifiedReply};
 pub use dispatcher::dispatch;
 pub use error::TransactionError;
 pub use purpose::{KeyAlgorithm, SignPurpose};

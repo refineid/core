@@ -5,22 +5,17 @@
 
 use std::time::Instant;
 
-use refineid_cms::x509::OwnedCert;
+use refineid_card_ops::document::{DocumentSources, IdentityDocument, RemoteKey};
 use refineid_digest::{DigestLength, UnnamedDigest, UnvalidatedDigest};
 use refineid_remote::{DisplayText, SignatureRequest};
 use refineid_sign::P384_ORDER_BYTES;
 
-use crate::ck::{
-    CKR_DATA_INVALID, CKR_DATA_LEN_RANGE, CKR_DEVICE_ERROR, CKR_MECHANISM_INVALID, CkRv,
-};
-use crate::remote::{REMOTE_SIGN_DEADLINE, RemoteSignError, RemoteTokenSource, SessionCertificate};
-use crate::sign::{
-    ECDSA_P384_SIGNATURE_BYTES, RSA3072_SIGNATURE_BYTES, UnvalidatedPkcs11Input, parse_digest_info,
-};
+use crate::ck::{CKR_DATA_INVALID, CKR_DATA_LEN_RANGE, CKR_MECHANISM_INVALID, CkRv};
+use crate::remote::{REMOTE_SIGN_DEADLINE, RemoteSignError, RemoteTokenSource};
+use crate::sign::{AuthenticationSignature, UnvalidatedPkcs11Input, parse_digest_info};
 use crate::slot_kind::RemoteSlotId;
 
-use super::objects::{KeyGate, TokenObjects};
-use super::trust::{attach_ca_chain, ca_chain_for_leaf, load_eu_trusted_list_cas};
+use super::objects::{KeyGate, TokenLeaf, TokenObjects};
 
 /// Ask the paired phone of `pair_id` for the signature of `input`
 /// under `mechanism`.
@@ -37,29 +32,36 @@ use super::trust::{attach_ca_chain, ca_chain_for_leaf, load_eu_trusted_list_cas}
 /// # Errors
 /// [`crate::ck::CKR_DATA_INVALID`] / [`CKR_DATA_LEN_RANGE`] on bad input, the
 /// [`RemoteSignError::ck_rv`] of the source's answer, or
-/// [`CKR_DEVICE_ERROR`] when the signature is not the length the
-/// key produces.
-pub(crate) fn remote_card_sign(
+/// [`crate::ck::CKR_DEVICE_ERROR`] for a malformed signature response.
+#[cfg(test)]
+pub(super) fn remote_card_sign(
     source: &dyn RemoteTokenSource,
     pair_id: &RemoteSlotId,
     key: RemoteKey,
     context: &DisplayText,
     input: UnvalidatedPkcs11Input<'_>,
-) -> Result<Vec<u8>, CkRv> {
+) -> Result<AuthenticationSignature, CkRv> {
     let request = remote_signature_request(key, input)?;
+    request_authentication(source, pair_id, context, &request)
+}
+
+/// Send one already admitted request to its phone. Credential collection
+/// and authorization remain on the device.
+pub(crate) fn request_authentication(
+    source: &dyn RemoteTokenSource,
+    pair_id: &RemoteSlotId,
+    context: &DisplayText,
+    request: &SignatureRequest,
+) -> Result<AuthenticationSignature, CkRv> {
     let started = Instant::now();
     let signature = source
-        .sign(pair_id, &request, context, REMOTE_SIGN_DEADLINE)
+        .sign(pair_id, request, context, REMOTE_SIGN_DEADLINE)
         .map_err(RemoteSignError::ck_rv)?;
     if started.elapsed() > REMOTE_SIGN_DEADLINE {
         crate::diag::diag!("remote_card_sign: the answer missed the deadline");
         return Err(RemoteSignError::Expired.ck_rv());
     }
-    if signature.len() != key.signature_len() {
-        crate::diag::diag!("remote_card_sign: signature length is not the key's");
-        return Err(CKR_DEVICE_ERROR);
-    }
-    Ok(signature)
+    AuthenticationSignature::from_phone(request.scheme(), signature)
 }
 
 /// Build the typed request a phone signs, from the caller's PKCS#11
@@ -69,7 +71,7 @@ pub(crate) fn remote_card_sign(
 /// [`crate::ck::CKR_DATA_INVALID`] on a malformed or degenerate digest,
 /// [`CKR_DATA_LEN_RANGE`] on an ECDSA digest of no SHA-2 length,
 /// [`CKR_MECHANISM_INVALID`] when the mechanism does not fit the key.
-pub(super) fn remote_signature_request(
+pub(crate) fn remote_signature_request(
     key: RemoteKey,
     input: UnvalidatedPkcs11Input<'_>,
 ) -> Result<SignatureRequest, CkRv> {
@@ -111,54 +113,20 @@ pub(super) fn remote_signature_request(
     }
 }
 
-/// The key a remote token serves: one of the two authentication key
-/// profiles a FINEID card carries, decided from the certificate's
-/// public key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RemoteKey {
-    /// RSA-3072 (FINEID S4-1 v3.1).
-    Rsa3072,
-    /// ECDSA over P-384 (FINEID S4-1 v4.0).
-    EcdsaP384,
-}
-
-impl RemoteKey {
-    /// The length of every signature the key produces: the PKCS#1
-    /// block for RSA, the fixed-width `r || s` for ECDSA.
-    #[must_use]
-    pub(crate) const fn signature_len(self) -> usize {
-        match self {
-            Self::Rsa3072 => RSA3072_SIGNATURE_BYTES,
-            Self::EcdsaP384 => ECDSA_P384_SIGNATURE_BYTES,
-        }
-    }
-}
-
-/// Token objects for a phone-served card, from the certificate the
-/// source checked on its session; the serial names the pairing, the
-/// persisted CA certificates complete the chain, and the phone gates
-/// the key ([`KeyGate::Device`]).
-///
-/// # Errors
-/// [`CKR_DEVICE_ERROR`] if the certificate does not parse or carries
-/// a key outside the two FINEID authentication profiles.
-pub(crate) fn remote_token_objects(
-    pair_id: &RemoteSlotId,
-    certificate: &SessionCertificate,
-) -> Result<TokenObjects, CkRv> {
-    let eu_tl_cas = load_eu_trusted_list_cas();
-    remote_token_objects_with_eu_cas(pair_id, certificate, &eu_tl_cas)
-}
-
-pub(super) fn remote_token_objects_with_eu_cas(
-    pair_id: &RemoteSlotId,
-    certificate: &SessionCertificate,
-    eu_tl_cas: &[OwnedCert],
-) -> Result<TokenObjects, CkRv> {
-    let mut objects = TokenObjects::from_cert(certificate.certificate().clone(), KeyGate::Device)?;
-    objects.remote_key()?;
-    objects.set_token_serial(pair_id.token_serial());
-    let chain = ca_chain_for_leaf(objects.auth_cert(), eu_tl_cas);
-    attach_ca_chain(&mut objects, chain, eu_tl_cas);
+/// Only the shared registry can construct a document with a phone origin.
+/// Offline chain discovery remains deferred until the first issuer request.
+pub(crate) fn phone_objects(document: &IdentityDocument) -> Result<TokenObjects, CkRv> {
+    let DocumentSources::Remote(source) = document.origins() else {
+        return Err(crate::ck::CKR_DEVICE_ERROR);
+    };
+    let leaf = document.authentication_leaf().clone();
+    let mut objects = TokenObjects::from_leaf(TokenLeaf::Phone(leaf), KeyGate::Device)?;
+    objects.set_token_serial(source.pairing().token_serial());
     Ok(objects)
+}
+
+impl TokenObjects {
+    pub(crate) const fn pending_phone(&self) -> bool {
+        matches!(self.leaf, TokenLeaf::Phone(_))
+    }
 }

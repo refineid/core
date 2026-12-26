@@ -21,6 +21,24 @@ const FOUR_PROMPTS: usize = 4;
 const FIVE_PROMPTS: usize = 5;
 
 #[test]
+fn incomplete_activation_stops_before_requesting_either_pin() -> TestResult {
+    for slot in [SignSlot::Authentication, SignSlot::Qualified] {
+        let card = SyntheticCard::served()?;
+        card.0.pin2_changed.set(false);
+        let backend = SyntheticBackend::one_reader(true, card.clone());
+        let (mut pin, asked) = counting(|| {});
+        let result = sign_on(&backend, slot, &mut pin)?;
+        check_true(
+            matches!(result, Err(ReaderSignError::CertUnavailable { .. })),
+            "activation",
+        )?;
+        check(&asked.get(), &0, "prompts")?;
+        check_true(card.credential_references().is_empty(), "no credential")?;
+    }
+    Ok(())
+}
+
+#[test]
 fn no_reader_fails_before_the_pin_is_asked() -> TestResult {
     let backend = SyntheticBackend {
         readers: Vec::new(),

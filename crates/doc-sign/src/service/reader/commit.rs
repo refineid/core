@@ -10,25 +10,23 @@ use super::session::Prepared;
 use crate::digest::Sha256;
 use crate::document::DocumentPlan;
 use crate::pin::{CardPin, PinEntryError, PinRole};
-use crate::service::{LocalVerifyOutcome, SignSlot, verify_against_certificate};
+use crate::service::{SignSlot, VerifiedSignature};
 use refineid_apdu::CardTransport;
 use refineid_auth::{AuthError, PinOps as _, PinReferenceScheme, VerifyOutcome};
 use refineid_cms::x509::{
-    Certificate, EcCurve, MessageSignatureAlgorithm, OwnedCert, PublicKeyAlgorithm, SignedMessage,
+    EcCurve, MessageSignatureAlgorithm, OwnedCert, PublicKeyAlgorithm, SignedMessage,
     UnvalidatedSignature,
 };
 use refineid_digest::Sha384 as CoreSha384;
-use refineid_pkcs15::{Pkcs15Ops as _, UnvalidatedCertificate};
+use refineid_pkcs15::Pkcs15Ops as _;
 use refineid_sign::{SignOps as _, SignScheme, SigningKey};
 
 /// What VERIFY and the sign chain produced.
 pub(super) struct Committed {
     /// Retry count surfaced by a non-Ok VERIFY status word.
     pub(super) pin_retries_after: Option<u8>,
-    /// Raw signature bytes off the card.
-    pub(super) signature_bytes: Vec<u8>,
-    /// Rule E7 local-verify outcome.
-    pub(super) local_verify: LocalVerifyOutcome,
+    /// The signature and its verified certificate.
+    pub(super) signature: VerifiedSignature,
     /// The retry status read immediately before VERIFY.
     pub(super) pin_status_before_verify: refineid_auth::verify::PinStatus,
 }
@@ -36,16 +34,10 @@ pub(super) struct Committed {
 /// What the card produced inside the PIN sequence: everything
 /// [`super::flow::finish_signature`] needs once the card session is closed.
 pub(super) struct CardSignOutput {
-    /// DER of the slot cert that produced the signature.
-    pub(super) cert_der: UnvalidatedCertificate,
-    /// The same certificate, parsed, for the assembly parameters.
-    pub(super) cert_owned: OwnedCert,
     /// Retry count surfaced by a non-Ok VERIFY status word.
     pub(super) pin_retries_after: Option<u8>,
-    /// Raw signature bytes off the card.
-    pub(super) signature_bytes: Vec<u8>,
-    /// Rule E7 local-verify outcome.
-    pub(super) local_verify: LocalVerifyOutcome,
+    /// The signature and its verified certificate.
+    pub(super) signature: VerifiedSignature,
     /// The half-built document the signature completes, when a
     /// format was asked for.
     pub(super) plan: Option<DocumentPlan>,
@@ -123,38 +115,35 @@ pub(super) fn unlock_slot_key<'t, T: CardTransport>(
 fn sign_dispatch_by_alg<T: CardTransport>(
     key: SigningKey<'_, T>,
     slot: SignSlot,
-    cert: &Certificate<'_>,
-    cert_algorithm: PublicKeyAlgorithm,
+    cert: &OwnedCert,
     signed_octets: SignedMessage<'_>,
     input_sha256: Sha256,
-) -> Result<(Vec<u8>, LocalVerifyOutcome), ReaderSignError> {
-    match cert_algorithm {
+) -> Result<VerifiedSignature, ReaderSignError> {
+    match cert.view().spki.algorithm() {
         PublicKeyAlgorithm::Rsa { .. } => {
             let signature = key
                 .sign_prehashed_sha256_rsa(input_sha256)
                 .map_err(sign_err_to_kind)?;
-            verify_against_certificate(
+            VerifiedSignature::verify(
                 cert,
                 MessageSignatureAlgorithm::RsaPkcs1Sha256,
                 signed_octets,
                 UnvalidatedSignature::new(signature.as_bytes()),
             )
-            .map_err(ReaderSignError::LocalVerifyFailed)?;
-            Ok((signature.into_bytes(), LocalVerifyOutcome::Ok))
+            .map_err(ReaderSignError::LocalVerifyFailed)
         }
         PublicKeyAlgorithm::Ec(EcCurve::Secp384r1) => {
             let hash_sha384 = CoreSha384::of(signed_octets.as_bytes());
             let signature = key
                 .sign_prehashed_sha384_ecdsa(hash_sha384)
                 .map_err(sign_err_to_kind)?;
-            verify_against_certificate(
+            VerifiedSignature::verify(
                 cert,
                 MessageSignatureAlgorithm::EcdsaSha384Raw,
                 signed_octets,
                 UnvalidatedSignature::new(signature.as_bytes()),
             )
-            .map_err(ReaderSignError::LocalVerifyFailed)?;
-            Ok((signature.into_bytes(), LocalVerifyOutcome::Ok))
+            .map_err(ReaderSignError::LocalVerifyFailed)
         }
         PublicKeyAlgorithm::Ec(curve) => Err(ReaderSignError::UnsupportedCurve { slot, curve }),
         PublicKeyAlgorithm::Other => Err(ReaderSignError::UnsupportedKeyType(slot)),
@@ -221,7 +210,6 @@ fn commit_on_card<T: CardTransport>(
     // have ECC P-384 (secp384r1) + SHA-384. The PSO chain selects the
     // right algRef, the right PSO:HASH hash size, and the right
     // signature-length expectation for each.
-    let cert = prepared.cert_owned.view();
     let pin_status_before_verify = transport
         .pin_status_with_scheme(prepared.scheme, slot.pin_slot())
         .map_err(|e| ReaderSignError::Transport(format!("{e}")))?;
@@ -232,18 +220,16 @@ fn commit_on_card<T: CardTransport>(
         prepared.key_reference,
         pin,
     )?;
-    let (signature_bytes, local_verify) = sign_dispatch_by_alg(
+    let signature = sign_dispatch_by_alg(
         key,
         slot,
-        &cert,
-        cert.spki.algorithm(),
+        &prepared.cert_owned,
         signed_octets,
         signed_sha256,
     )?;
     Ok(Committed {
         pin_retries_after: None,
-        signature_bytes,
-        local_verify,
+        signature,
         pin_status_before_verify,
     })
 }
@@ -251,11 +237,8 @@ fn commit_on_card<T: CardTransport>(
 /// The card's part of the signature, once the transaction has ended.
 pub(super) fn finish_on_card(prepared: Prepared, committed: Committed) -> CardSignOutput {
     CardSignOutput {
-        cert_der: prepared.cert_der,
-        cert_owned: prepared.cert_owned,
         pin_retries_after: committed.pin_retries_after,
-        signature_bytes: committed.signature_bytes,
-        local_verify: committed.local_verify,
+        signature: committed.signature,
         plan: prepared.plan,
     }
 }

@@ -105,7 +105,7 @@ fn embedded_path_terminates_at_approved_timestamp_anchor() -> TestResult {
     let path = embedded_timestamp_path(&token, &anchors)?;
     check(
         &path,
-        &vec![token.signer_certificate().as_der().to_vec()],
+        &vec![token.signer_certificate().to_der().to_vec()],
         "the approved timestamp anchor terminates the path",
     )?;
     check_true(
@@ -165,7 +165,7 @@ fn sectigo_timestamp_path_runs_to_approved_anchor() -> TestResult {
 fn archive_rejects_a_token_without_current_complete_evidence() -> TestResult {
     let token = self_anchored_token_fixture()?;
     let covered_material = ValidationMaterial {
-        certificates: vec![token.signer_certificate().as_der().to_vec()],
+        certificates: vec![token.signer_certificate().to_der().to_vec()],
         ..ValidationMaterial::default()
     };
     let self_issued = self_issued_tsa_der();
@@ -279,7 +279,7 @@ fn live_sectigo_timestamp_response_verifies_directly() -> TestResult {
     )?;
     check_true(!token.token().is_empty(), "timestamp token returned")?;
     check_true(
-        !token.signer_certificate().as_der().is_empty(),
+        !token.signer_certificate().to_der().is_empty(),
         "timestamp signer certificate authenticated",
     )?;
     check_true(

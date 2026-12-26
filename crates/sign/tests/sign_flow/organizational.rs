@@ -45,6 +45,7 @@ pub(crate) fn organizational_unlock_steps(
             probe_pin2_wire(PinReferenceScheme::Organizational),
             probe_served(TRIES_PRISTINE),
         ),
+        super::harness::organizational_pin1(),
         (
             Path::Credential,
             verify_pin2_wire(PinReferenceScheme::Organizational),
@@ -185,6 +186,7 @@ fn a_refused_pin2_yields_no_key() {
             probe_pin2_wire(PinReferenceScheme::Organizational),
             probe_served(TRIES_PRISTINE),
         ),
+        super::harness::organizational_pin1(),
         (
             Path::Credential,
             verify_pin2_wire(PinReferenceScheme::Organizational),

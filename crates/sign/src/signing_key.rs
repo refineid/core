@@ -135,11 +135,7 @@ impl SigningOperation {
 fn finish_signature<Alg: SignatureLength, E>(
     bytes: Vec<u8>,
 ) -> Result<Signature<Alg>, SignError<E>> {
-    let signature = Signature::<Alg>::from_card_bytes(bytes)?;
-    if signature.is_degenerate() {
-        return Err(SignError::MalformedSignature);
-    }
-    Ok(signature)
+    Signature::<Alg>::from_card_bytes(bytes).map_err(SignError::from)
 }
 
 /// A card private key ready to sign one digest: the transport, borrowed

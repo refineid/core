@@ -113,6 +113,10 @@ pub fn system_date_time(now: SystemTime) -> Result<DateTime, TimeError> {
 pub fn format_utc_time(unix: i64) -> Result<[u8; UTC_TIME_LENGTH], TimeError> {
     let seconds = u64::try_from(unix).map_err(|_| TimeError)?;
     let utc = UtcTime::from_unix_duration(Duration::from_secs(seconds)).map_err(|_| TimeError)?;
+    encode_utc_time(utc)
+}
+
+pub(crate) fn encode_utc_time(utc: UtcTime) -> Result<[u8; UTC_TIME_LENGTH], TimeError> {
     let mut out = [0_u8; UTC_TIME_LENGTH];
     let mut writer = SliceWriter::new(&mut out);
     utc.encode_value(&mut writer).map_err(|_| TimeError)?;

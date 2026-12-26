@@ -90,9 +90,12 @@ Certificates - G5R", RSA keys):
   read except EF.CardAccess. EF.CardAccess lists
   `id-PACE-ECDH-GM-AES-CBC-CMAC-256` and `id-PACE-ECDH-IM-AES-CBC-CMAC-256`,
   each with NIST P-256 and P-384 (standardized domain parameters 12 and
-  15). MSE:Set AT naming password reference 3 (PIN 1) or 4 (PIN 2) is
-  accepted (`9000`), which BSI TR-03110-3 §B.14.1 defines as the password
-  selected with its initial tries. The PACE password is PIN 1 or PIN 2
+  15). MSE:Set AT naming password reference 3 (PIN 1), 4 (PIN 2), or 18
+  (`12`, PUK) is accepted (`9000`), which BSI TR-03110-3 §B.14.1 defines
+  as the password selected with its initial tries; real hardware also
+  answers `9000` to MSE:Set AT naming CAN (`02`), so contactless card
+  classification probes organizational PIN 1 (`03`) and PUK (`12`) before
+  CAN (`02`) on cards listing NIST curves. The PACE password is PIN 1 or PIN 2
   (FINEID S1 v4.0, organizational cards, §2.1). PACE with either PIN
   completes over NIST P-384 with a 32-byte encrypted nonce and counts as
   that PIN verified: the authentication key, and after selecting DF.ESIGN

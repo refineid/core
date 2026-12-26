@@ -380,7 +380,7 @@ impl NameExt for Name<'_> {
     }
 
     fn rfc4514(&self) -> Option<String> {
-        rfc4514_name(self.as_der())
+        rfc4514_name(&self.to_der())
     }
 }
 
@@ -431,21 +431,26 @@ impl CertificateExt for Certificate<'_> {
     }
 
     fn crl_distribution_urls(&self) -> Vec<Uri> {
-        self.extensions
+        self.extensions_der()
+            .as_deref()
             .map_or_else(Vec::new, extract_crl_distribution_urls)
     }
 
     fn ocsp_urls(&self) -> Vec<Uri> {
-        self.extensions.map_or_else(Vec::new, extract_ocsp_urls)
+        self.extensions_der()
+            .as_deref()
+            .map_or_else(Vec::new, extract_ocsp_urls)
     }
 
     fn ca_issuers_urls(&self) -> Vec<Uri> {
-        self.extensions
+        self.extensions_der()
+            .as_deref()
             .map_or_else(Vec::new, extract_ca_issuers_urls)
     }
 
     fn subject_alt_emails(&self) -> Vec<EmailAddress> {
-        self.extensions
+        self.extensions_der()
+            .as_deref()
             .map_or_else(Vec::new, extract_subject_alt_emails)
     }
 }

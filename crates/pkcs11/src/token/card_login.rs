@@ -134,7 +134,9 @@ where
     F: FnOnce() -> Result<u32, CkRv>,
 {
     let (live_directory, resolved_scheme, pin1_status) = match profile {
-        CardSessionProfile::Fineid => {
+        CardSessionProfile::Fineid
+        | CardSessionProfile::FineidCitizen
+        | CardSessionProfile::Accepted(_) => {
             if card.select_pkcs15_application().is_err() {
                 clear_positive(pin_cache);
                 return Err(CKR_DEVICE_ERROR);
@@ -175,7 +177,7 @@ where
     }
     let serial = match live_token_serial_in_application(
         card,
-        live_directory.map(|(dir, _)| dir.application_aid()),
+        live_directory.map(|(dir, _)| dir),
         resolved_scheme,
     ) {
         Ok(serial) => serial,
@@ -239,6 +241,9 @@ where
             | AuthError::Outcome(_)
             | AuthError::Command(_)
             | AuthError::UnsupportedSlot { .. }
+            | AuthError::ActivationRequired(_)
+            | AuthError::ActivationChannelRefused
+            | AuthError::ActivationUnconfirmed
             | AuthError::PinNotAwaitingActivation(_),
         ) => {
             clear_positive(pin_cache);

@@ -3,8 +3,6 @@
 
 //! PKCS#11 object handle constants, [`ObjectKind`] mapping, and CA handle bounds.
 
-use refineid_pkcs15::CertSlot;
-
 use crate::ck::CkObjectHandle;
 
 use super::trust::MAX_CA_CERTS;
@@ -30,16 +28,14 @@ pub const OBJ_PROFILE: CkObjectHandle = 4;
 /// `OBJ_CA_BASE + MAX_CA_OBJECTS + index`, so a trust record's handle
 /// names its certificate by the same index.
 pub const OBJ_CA_BASE: CkObjectHandle = 5;
-/// The CA certificate slots this module reads from the card, in the
-/// order they are read: the issuing CA (EF.4336), then the root
-/// (EF.4334).
-pub(super) const ON_CARD_CA_SLOTS: &[CertSlot] = &[CertSlot::IssuingCaEcc, CertSlot::RootCa];
+/// Preserve the existing NSS trust handle offsets across discovery changes.
+const LEGACY_CA_RESERVE: usize = 2;
 /// The most CA certificate objects one token carries: the persisted
 /// cache's bound plus the slots read from the card.
 /// [`super::ca::RefinedTrustStore`] holds no more, which keeps every
 /// [`ObjectKind::Ca`] handle inside its range and every
 /// [`ObjectKind::Trust`] handle inside the range that follows.
-pub(super) const MAX_CA_OBJECTS: usize = MAX_CA_CERTS + ON_CARD_CA_SLOTS.len();
+pub(super) const MAX_CA_OBJECTS: usize = MAX_CA_CERTS + LEGACY_CA_RESERVE;
 /// One past the last handle offset, from [`OBJ_CA_BASE`], of a trust
 /// record: the CA certificate range and the trust range together.
 pub(super) const CA_AND_TRUST_HANDLE_OFFSETS: usize = MAX_CA_OBJECTS * 2;

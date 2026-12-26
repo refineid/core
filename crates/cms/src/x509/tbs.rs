@@ -232,15 +232,17 @@ pub(super) fn parse_tbs<'a>(
 
     Ok(ParsedTbs {
         certificate: Certificate {
-            raw_der: raw,
-            tbs_der,
+            source: super::owned::Source::Input {
+                whole: raw,
+                tbs: tbs_der,
+                extensions,
+            },
             serial_der,
             issuer,
             subject,
             not_before,
             not_after,
             spki,
-            extensions,
             signature_alg_oid,
             signature_bits,
         },

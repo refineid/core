@@ -6,14 +6,14 @@
 use alloc::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use refineid_apdu::{Aid, CardTransport, StatusWord};
+use refineid_apdu::{Aid, CardTransport};
 use refineid_auth::{
     CardPinParameters, FlooredCredential, PasswordLengthRange, PinOps as _, PinReferenceScheme,
     PinSlot, PinStatus, RetryFloorRefusal, check_retry_floor_with_scheme,
 };
 use refineid_pcsc::{PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId};
 use refineid_pkcs15::{
-    ChipSerial, ObjectIdentifier, Pkcs15Error, Pkcs15Ops as _, Pkcs15Path, render_chip_serial,
+    ChipSerial, DocumentNumber, ObjectIdentifier, Pkcs15Ops as _, Pkcs15Path, render_chip_serial,
 };
 
 use crate::ck::{CKR_DEVICE_ERROR, CKR_PIN_LOCKED, CkRv};
@@ -27,15 +27,20 @@ use crate::slot_kind::SlotKind;
 pub(crate) struct DirectoryAuthProfile {
     application_aid: Aid,
     auth_key_reference: refineid_pkcs15::AuthenticationKeyReference,
+    document: DocumentNumber,
+    auth_cert_path: Pkcs15Path,
     aod_path: Pkcs15Path,
     pin1_auth_id: ObjectIdentifier,
     pin1: CardPinParameters,
+    accepted_for_change: bool,
 }
 
 impl DirectoryAuthProfile {
     pub(crate) const fn new(
         application_aid: Aid,
         auth_key_reference: refineid_pkcs15::AuthenticationKeyReference,
+        document: DocumentNumber,
+        auth_cert_path: Pkcs15Path,
         aod_path: Pkcs15Path,
         pin1_auth_id: ObjectIdentifier,
         pin1: CardPinParameters,
@@ -43,10 +48,36 @@ impl DirectoryAuthProfile {
         Self {
             application_aid,
             auth_key_reference,
+            document,
+            auth_cert_path,
             aod_path,
             pin1_auth_id,
             pin1,
+            accepted_for_change: false,
         }
+    }
+
+    /// Bind directory evidence once, before publishing a token. GED24035_015
+    /// sections 8.3 and 8.5 specify the PIN1 block and authentication file.
+    /// Custom directory profiles remain usable for login and signing.
+    pub(super) fn bind(mut self, token: &super::TokenObjects) -> CardSessionProfile {
+        use refineid_auth::{PinBlockEncoding, PinReferenceScheme::Estonian};
+        use refineid_card_ops::document::DocumentKind;
+        self.accepted_for_change = token.pending_directory()
+            && token.kind == DocumentKind::EstonianId2025
+            && DocumentKind::from_estonian_directory(&self.auth_cert_path) == token.kind
+            && token.mechanism() == crate::sign::Mechanism::Ecdsa
+            && self.pin1.scheme() == Estonian
+            && self.pin1.reference() == Estonian.reference(PinSlot::Pin1)
+            && self.pin1.lengths().min() == crate::state::PIN1_MIN_DIGITS
+            && self.pin1.lengths().max() == crate::state::PIN1_MAX_DIGITS
+            && matches!(self.pin1.encoding(), PinBlockEncoding::Padded { stored_length, pad }
+                if usize::from(stored_length) == refineid_auth::PIN_STORED_LENGTH && pad == Estonian.pad());
+        CardSessionProfile::Directory(self)
+    }
+
+    pub(super) const fn accepted_for_change(&self) -> bool {
+        self.accepted_for_change
     }
 
     /// Card-published application identifier selected for PIN and signing
@@ -78,6 +109,11 @@ impl DirectoryAuthProfile {
     }
 }
 
+/// Live numbering required by a hardware-accepted local profile.
+/// Only this module can construct the evidence used by PIN change dispatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AcceptedFineid(PinReferenceScheme);
+
 /// How a local card session selects its application, resolves PIN1
 /// parameters, and addresses its authentication private key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +121,10 @@ pub(crate) enum CardSessionProfile {
     /// FINEID citizen or organizational card: standard PKCS#15 AID,
     /// counter-safe scheme probe, and FINEID key reference.
     Fineid,
+    /// Known citizen numbering without evidence for default PIN changes.
+    FineidCitizen,
+    /// Discovery matched one of the tested FINEID profiles.
+    Accepted(AcceptedFineid),
     /// ISO/IEC 7816-15 directory-discovered card (such as Estonian eID):
     /// card-published AID, EF.AOD path and PIN1 parameters re-confirmed
     /// live before every credential APDU, and EF.PrKDF key reference.
@@ -92,10 +132,69 @@ pub(crate) enum CardSessionProfile {
 }
 
 impl CardSessionProfile {
-    /// Fixed credential numbering when directory discovery identified one.
+    /// A usable local offer supplies the key and issuance evidence together.
+    pub(super) fn from_offer(
+        kind: refineid_card_ops::document::DocumentKind,
+        token: &super::TokenObjects,
+    ) -> Option<Self> {
+        use super::objects::TokenLeaf;
+        let offer = match &token.leaf {
+            TokenLeaf::Local { offer, .. } | TokenLeaf::Eager(offer) => offer,
+            TokenLeaf::Directory(_) | TokenLeaf::Resolved(_) | TokenLeaf::Phone(_) => return None,
+        };
+        Some(Self::classify(
+            kind,
+            token.mechanism(),
+            offer
+                .leaf()
+                .profile()
+                .activation_scheme(PinReferenceScheme::Citizen),
+        ))
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn fineid(
+        kind: refineid_card_ops::document::DocumentKind,
+        mechanism: crate::sign::Mechanism,
+        citizen_scheme: Option<refineid_auth::ActivationScheme>,
+    ) -> Self {
+        Self::classify(kind, mechanism, citizen_scheme)
+    }
+
+    /// The ATR alone cannot distinguish the two citizen issuance schemes.
+    const fn classify(
+        kind: refineid_card_ops::document::DocumentKind,
+        mechanism: crate::sign::Mechanism,
+        citizen_scheme: Option<refineid_auth::ActivationScheme>,
+    ) -> Self {
+        use refineid_card_ops::document::DocumentKind;
+        match (kind, mechanism, citizen_scheme) {
+            (DocumentKind::FinnishOrganizationV50, _, _) => {
+                Self::Accepted(AcceptedFineid(PinReferenceScheme::Organizational))
+            }
+            (
+                DocumentKind::FinnishCitizenV31,
+                crate::sign::Mechanism::RsaPkcs,
+                Some(refineid_auth::ActivationScheme::ActivationCodeIsPuk),
+            )
+            | (
+                DocumentKind::FinnishCitizenV40,
+                crate::sign::Mechanism::Ecdsa,
+                Some(refineid_auth::ActivationScheme::PresetActivationPin),
+            ) => Self::Accepted(AcceptedFineid(PinReferenceScheme::Citizen)),
+            (DocumentKind::FinnishCitizenV31 | DocumentKind::FinnishCitizenV40, _, _) => {
+                Self::FineidCitizen
+            }
+            _ => Self::Fineid,
+        }
+    }
+
+    /// Expected numbering for identified profiles. Confirm it on the live card before a change.
     pub(crate) const fn pin_scheme(&self) -> Option<PinReferenceScheme> {
         match self {
             Self::Fineid => None,
+            Self::Accepted(profile) => Some(profile.0),
+            Self::FineidCitizen => Some(PinReferenceScheme::Citizen),
             Self::Directory(profile) => Some(profile.pin1().scheme()),
         }
     }
@@ -104,7 +203,7 @@ impl CardSessionProfile {
     /// read EF.AOD.
     pub(crate) const fn pin1_length_range(&self) -> Option<PasswordLengthRange> {
         match self {
-            Self::Fineid => None,
+            Self::Fineid | Self::FineidCitizen | Self::Accepted(_) => None,
             Self::Directory(profile) => Some(profile.pin1().lengths()),
         }
     }
@@ -148,34 +247,67 @@ pub(super) fn confirm_live_directory_pin1<T: CardTransport>(
 /// Probe the live PIN1 retry state without consuming a retry.
 #[cfg(test)]
 pub(super) fn card_pin1_status(kind: &SlotKind) -> Result<PinStatus, CkRv> {
-    card_pin1_status_with_profile(kind, &CardSessionProfile::Fineid)
+    card_pin1_status_with_profile(kind, &CardSessionProfile::Fineid, None).map(|(_, status)| status)
 }
 
 /// Probe the live PIN1 retry state under `profile`.
 pub(crate) fn card_pin1_status_with_profile(
     kind: &SlotKind,
     profile: &CardSessionProfile,
-) -> Result<PinStatus, CkRv> {
+    cache: Option<&Arc<Mutex<PinSafetyCache>>>,
+) -> Result<(Option<PinReferenceScheme>, PinStatus), CkRv> {
     // A remote reader reports its own PIN1 state over an authenticated
     // pairing, and this computer has no card to ask. Reaching this arm
     // requires a host-admitted pairing, not a reader name.
     let Some(reader) = kind.local_reader() else {
-        return Ok(PinStatus::Verified);
+        return Ok((None, PinStatus::Verified));
     };
+    // Serialize the probe and its invalidation with login, signing and change.
+    // A later login must never be destroyed by an earlier probe.
+    let clear = |_: &CkRv| {
+        if let Some(cache) = cache {
+            clear_positive(cache);
+        }
+    };
+    let lane = card_lane(reader).inspect_err(clear)?;
+    let _turn = lane
+        .lock()
+        .map_err(|_| CKR_DEVICE_ERROR)
+        .inspect_err(clear)?;
+    let result = read_pin1_status(reader, profile);
+    if let Some(cache) = cache {
+        let mut cache = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match result {
+            Ok((scheme, status)) => cache.observe_pin1(Some(status), scheme),
+            Err(_) => cache.clear_positive(),
+        }
+    }
+    result.map(|(scheme, status)| (Some(scheme), status))
+}
+
+fn read_pin1_status(
+    reader: &ReaderId,
+    profile: &CardSessionProfile,
+) -> Result<(PinReferenceScheme, PinStatus), CkRv> {
     let backend = PcscBackend;
     let mut card = backend
         .open_session(reader, ReaderAccessCap::Read)
         .map_err(|_open_err| CKR_DEVICE_ERROR)?;
     match profile {
-        CardSessionProfile::Fineid => {
+        CardSessionProfile::Fineid
+        | CardSessionProfile::FineidCitizen
+        | CardSessionProfile::Accepted(_) => {
             card.select_pkcs15_application()
                 .map_err(|_select_err| CKR_DEVICE_ERROR)?;
-            card.pin_status(PinSlot::Pin1)
+            card.pin1_status_and_scheme()
                 .map_err(|_status_err| CKR_DEVICE_ERROR)
         }
         CardSessionProfile::Directory(directory) => {
             let live = confirm_live_directory_pin1(&mut card, directory)?;
             card.pin_status_for_parameters(&live)
+                .map(|status| (live.scheme(), status))
                 .map_err(|_status_err| CKR_DEVICE_ERROR)
         }
     }
@@ -183,7 +315,8 @@ pub(crate) fn card_pin1_status_with_profile(
 
 /// The card lane of each local reader this process has signed or
 /// logged in on, by reader name.
-pub(crate) static CARD_LANES: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+pub(crate) static CARD_LANES: Mutex<BTreeMap<ReaderId, Arc<Mutex<()>>>> =
+    Mutex::new(BTreeMap::new());
 
 /// Drop all per-reader card lane locks after `fork(2)`.
 pub(crate) fn clear_card_lanes() {
@@ -199,9 +332,7 @@ pub(crate) fn clear_card_lanes() {
 /// instead of finding the PIN1 out or interleaving its commands.
 pub(super) fn card_lane(reader: &ReaderId) -> Result<Arc<Mutex<()>>, CkRv> {
     let mut lanes = CARD_LANES.lock().map_err(|_poisoned| CKR_DEVICE_ERROR)?;
-    Ok(Arc::clone(
-        lanes.entry(reader.as_str().to_owned()).or_default(),
-    ))
+    Ok(Arc::clone(lanes.entry(reader.clone()).or_default()))
 }
 
 /// Apply the shared retry floor to the PIN 1 status login and signing
@@ -237,65 +368,33 @@ pub(super) const fn retry_floor_rv(refusal: RetryFloorRefusal) -> CkRv {
 
 /// Read the live card's binding serial for [`PinSafetyCache`].
 ///
-/// Prefers EF.TokenInfo under `aid` (or the standard PKCS#15 AID when
-/// `aid` is `None`). If an Estonian card lacks a usable EF.TokenInfo
-/// serial (non-transport, non-security-status failure), falls back to
-/// its printed document number (matching [`super::card_build::build_token_objects`]) and
-/// immediately re-selects `aid` (or the PKCS#15 application) because
-/// `read_document_number` traverses from the MF.
+/// Estonian login, signing and change use the validated document number
+/// regardless of EF.TokenInfo availability. Re-select the application after
+/// the MF-relative read. An unreadable or changed identity stops the operation
+/// before a credential can be presented under a second cache key.
 pub(super) fn live_token_serial_in_application<T: CardTransport>(
     card: &mut T,
-    aid: Option<&Aid>,
+    directory: Option<&DirectoryAuthProfile>,
     scheme: PinReferenceScheme,
 ) -> Result<ChipSerial, CkRv> {
-    let token_info = match aid {
-        Some(aid) => card.read_token_info_in_application(aid),
-        None => card.read_token_info(),
-    };
-    match token_info {
-        Ok(info) => {
-            if let Some(serial) = info
-                .serial_number_hex()
-                .cloned()
-                .map(render_chip_serial)
-                .filter(|serial| !serial.as_str().is_empty())
-            {
-                return Ok(serial);
-            }
-        }
-        Err(
-            Pkcs15Error::Transport(_)
-            | Pkcs15Error::Outcome(_)
-            | Pkcs15Error::Aid(_)
-            | Pkcs15Error::Command(_)
-            | Pkcs15Error::Status(
-                StatusWord::SecurityNotSatisfied | StatusWord::SmDataObjectsIncorrect,
-            ),
-        ) => {
-            return Err(CKR_DEVICE_ERROR);
-        }
-        Err(
-            Pkcs15Error::Status(_)
-            | Pkcs15Error::Empty
-            | Pkcs15Error::TooLarge
-            | Pkcs15Error::InvalidData(_),
-        ) => {}
-    }
     if scheme == PinReferenceScheme::Estonian {
-        let number = card
-            .read_document_number()
-            .map_err(|_read_err| CKR_DEVICE_ERROR)?;
-        match aid {
-            Some(aid) => card.select_application(aid),
+        let number = card.read_document_number().map_err(|_| CKR_DEVICE_ERROR)?;
+        match directory {
+            Some(profile) if profile.document != number => {
+                return Err(crate::ck::CKR_DEVICE_REMOVED);
+            }
+            Some(profile) => card.select_application(profile.application_aid()),
             None => card.select_pkcs15_application(),
         }
-        .map_err(|_select_err| CKR_DEVICE_ERROR)?;
-        let serial = ChipSerial::new(number.as_str().to_owned());
-        if !serial.as_str().is_empty() {
-            return Ok(serial);
-        }
+        .map_err(|_| CKR_DEVICE_ERROR)?;
+        return Ok(ChipSerial::new(number.as_str().to_owned()));
     }
-    Err(CKR_DEVICE_ERROR)
+    let info = card.read_token_info().map_err(|_| CKR_DEVICE_ERROR)?;
+    info.serial_number_hex()
+        .cloned()
+        .map(render_chip_serial)
+        .filter(|serial| !serial.as_str().is_empty())
+        .ok_or(CKR_DEVICE_ERROR)
 }
 
 /// Clear any positively cached PIN1 without touching rejection memory.

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    EcdsaP384, RSA_3072_MODULUS_BYTES, RecoveredPlaintext, RsaCryptogram, RsaPkcs1Sha256,
-    RsaPkcs1Sha384, RsaPkcs1Sha512, RsaPssSha256, RsaPssSha384, RsaPssSha512, Signature,
-    SignatureLength as _,
+    EcdsaP256, EcdsaP384, RSA_3072_MODULUS_BYTES, RecoveredPlaintext, RsaCryptogram,
+    RsaPkcs1Sha256, RsaPkcs1Sha384, RsaPkcs1Sha512, RsaPssSha256, RsaPssSha384, RsaPssSha512,
+    Signature, SignatureError, SignatureLength as _,
 };
 use crate::ECDSA_P384_SIG_BYTES;
 
@@ -26,15 +26,25 @@ fn a_signature_of_the_wrong_length_is_rejected() {
     // An RSA-wide buffer offered as a P-384 signature.
     let error = Signature::<EcdsaP384>::from_card_bytes(vec![SAMPLE_BYTE; RSA_3072_MODULUS_BYTES])
         .expect_err("wrong length");
-    assert_eq!(error.got, RSA_3072_MODULUS_BYTES);
-    assert_eq!(error.expected, ECDSA_P384_SIG_BYTES);
+    assert_eq!(
+        error,
+        SignatureError::Width {
+            got: RSA_3072_MODULUS_BYTES,
+            expected: ECDSA_P384_SIG_BYTES
+        }
+    );
 }
 
 #[test]
 fn an_empty_signature_is_rejected() {
     let error = Signature::<RsaPssSha256>::from_card_bytes(Vec::new()).expect_err("empty");
-    assert_eq!(error.got, 0);
-    assert_eq!(error.expected, RSA_3072_MODULUS_BYTES);
+    assert_eq!(
+        error,
+        SignatureError::Width {
+            got: 0,
+            expected: RSA_3072_MODULUS_BYTES
+        }
+    );
 }
 
 #[test]
@@ -63,43 +73,45 @@ fn a_short_cryptogram_is_rejected() {
 }
 
 #[test]
-fn degenerate_signatures_are_detected() {
-    let all_zero_rsa =
-        Signature::<RsaPkcs1Sha256>::from_card_bytes(vec![0_u8; RSA_3072_MODULUS_BYTES])
-            .expect("exact RSA width");
-    assert!(all_zero_rsa.is_degenerate());
-
-    let nonzero_rsa =
-        Signature::<RsaPkcs1Sha256>::from_card_bytes(vec![SAMPLE_BYTE; RSA_3072_MODULUS_BYTES])
-            .expect("exact RSA width");
-    assert!(!nonzero_rsa.is_degenerate());
-
-    let half_p384 = ECDSA_P384_SIG_BYTES / super::ECDSA_COMPONENT_COUNT;
-    let mut zero_r = vec![0_u8; half_p384];
-    zero_r.extend(core::iter::repeat_n(SAMPLE_BYTE, half_p384));
-    assert!(
-        Signature::<EcdsaP384>::from_card_bytes(zero_r)
-            .expect("exact ECDSA width")
-            .is_degenerate()
+fn refuse_zero_representatives_and_each_zero_component_at_admission() {
+    assert_eq!(
+        Signature::<RsaPkcs1Sha256>::from_card_bytes(vec![0; RSA_3072_MODULUS_BYTES]),
+        Err(SignatureError::Degenerate)
     );
-
-    let mut zero_s = vec![SAMPLE_BYTE; half_p384];
-    zero_s.extend(core::iter::repeat_n(0_u8, half_p384));
-    assert!(
-        Signature::<EcdsaP384>::from_card_bytes(zero_s)
-            .expect("exact ECDSA width")
-            .is_degenerate()
+    let bytes = vec![SAMPLE_BYTE; RSA_3072_MODULUS_BYTES];
+    assert_eq!(
+        Signature::<RsaPkcs1Sha256>::from_card_bytes(bytes.clone())
+            .expect("RSA")
+            .into_bytes(),
+        bytes
     );
-
-    assert!(
-        !Signature::<EcdsaP384>::from_card_bytes(vec![SAMPLE_BYTE; ECDSA_P384_SIG_BYTES])
-            .expect("exact ECDSA width")
-            .is_degenerate()
-    );
-
-    // Short slices passed directly to SignatureLength::is_degenerate must not panic.
-    assert!(EcdsaP384::is_degenerate(&[]));
-    assert!(crate::container::EcdsaP256::is_degenerate(&[SAMPLE_BYTE]));
+    fn check_curve<A: super::SignatureLength>() {
+        const COMPONENTS: usize = 2;
+        const SECOND: u8 = 0x31;
+        let half = A::SIG_BYTES / COMPONENTS;
+        for (r, s) in [(0, SAMPLE_BYTE), (SAMPLE_BYTE, 0)] {
+            let bytes = [vec![r; half], vec![s; half]].concat();
+            assert!(matches!(
+                Signature::<A>::from_card_bytes(bytes),
+                Err(SignatureError::Degenerate)
+            ));
+        }
+        let bytes = [vec![SAMPLE_BYTE; half], vec![SECOND; half]].concat();
+        assert_eq!(
+            Signature::<A>::from_card_bytes(bytes.clone())
+                .expect("r and s")
+                .into_bytes(),
+            bytes
+        );
+        for size in [0, 1, A::SIG_BYTES - 1, A::SIG_BYTES + 1] {
+            assert!(matches!(
+                Signature::<A>::from_card_bytes(vec![0; size]),
+                Err(SignatureError::Width { .. })
+            ));
+        }
+    }
+    check_curve::<EcdsaP256>();
+    check_curve::<EcdsaP384>();
 }
 
 #[test]

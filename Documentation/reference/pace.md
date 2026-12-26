@@ -34,6 +34,30 @@ What the cards publish:
 The curve arithmetic is the RustCrypto `p256`, `p384` and `bp384`
 crates, with constant-time scalar multiplication.
 
+## Windows contactless discovery
+
+On Windows ARM64 with an ACS ACR1581 and an activated Cosmo X
+organization test card, a fresh insertion refused both master-file
+SELECT variants and both EF.CardAccess SELECT variants with `6B00`.
+Repeating after 0.65 and 2.3 seconds on the same connection did not
+help. A PC/SC warm reset on that handle allowed EF.CardAccess selection
+and an 82-byte read. The trace cannot identify which component put the
+card in that state.
+
+FINEID S4-2 v4.0 §4.6.2 lists file `011C`, length `0052` hex, and
+PACE for contactless READ BINARY. On this card the file was readable
+before PACE. Neither the optional master-file refusals `6985` and
+`6A87` nor the final short-read warning `6282` prevented parsing.
+
+The Windows adapter permits one warm reset on a fresh public T=1
+handle when both exact master-file SELECTs and then the primary
+EF.CardAccess SELECT all return `6B00`. It checks the protocol and
+ATR, rebuilds just the primary file SELECT, and continues normal file
+discovery. The reader checks the insertion counter after parsing.
+Credential transactions, PACE and secure messaging are outside this
+recovery path. A caller entering a PIN transaction directly skips
+public discovery and cannot recover there.
+
 ## The nonce
 
 The card chooses the length of its nonce `s`, a multiple of the cipher's
@@ -64,9 +88,13 @@ the CAN (FINEID S1 v4.0, organizational cards, §2.1; FINEID S4-2 v4.0
 §B.14.1). The references are the card's own security-data-object
 identifiers, the ones its VERIFY uses (FINEID S4-2 v4.0 §4.2, §4.3);
 the PUK has one only under the organization numbering. On the Idemia
-Cosmo X organization card, `MSE:Set AT` naming the PUK reference over
-GM-AES-256 and NIST P-384 answers `9000`, observed on hardware; a
-neighbouring reference with the high bit set answers `6A88`.
+Cosmo X organization card, `MSE:Set AT` naming the PUK reference (`12`)
+over GM-AES-256 and NIST P-384 answers `9000`, observed on hardware; a
+neighbouring reference with the high bit set answers `6A88`. Real Cosmo X
+hardware also answers `9000` to `MSE:Set AT` naming the CAN reference
+(`02`), so contactless card classification (`classify_contactless_card`)
+probes organizational PIN 1 (`03`) and PUK (`12`) first on any
+`EF.CardAccess` advertising NIST curves before falling back to `02`.
 
 The password never travels. Both sides derive the nonce key
 `K_pi = SHA-256(password || 00000003)` (BSI TR-03110-3 §A.2.3), and the

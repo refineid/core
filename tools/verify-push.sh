@@ -132,6 +132,19 @@ else
         run_lane "test refineid-pkcs11 (pin-change)" cargo test -p refineid-pkcs11 --features pin-change
     fi
 
+    if [ "$RUN_CARD_OPS_NO_DEFAULT" = "1" ]; then
+        check_card_ops_no_pcsc_tree() {
+            if cargo tree -p refineid-card-ops --no-default-features --edges normal,build --locked \
+                | grep -Eq '(^|[[:space:]])(refineid-pcsc|pcsc-sys|pcsc) v'; then
+                echo "refineid-card-ops --no-default-features must not pull PC/SC dependencies" >&2
+                return 1
+            fi
+        }
+        run_lane "verify refineid-card-ops (no-default-features) has no PC/SC deps" check_card_ops_no_pcsc_tree
+        run_lane "clippy refineid-card-ops (no-default-features)" cargo clippy -p refineid-card-ops --no-default-features --all-targets -- -D warnings
+        run_lane "test refineid-card-ops (no-default-features)" cargo test -p refineid-card-ops --no-default-features
+    fi
+
     if [ "$RUN_DOC_SIGN_NO_DEFAULT" = "1" ]; then
         run_lane "clippy refineid-doc-sign (no-default-features)" cargo clippy -p refineid-doc-sign --no-default-features --all-targets -- -D warnings
         run_lane "test refineid-doc-sign (no-default-features)" cargo test -p refineid-doc-sign --no-default-features
@@ -152,6 +165,9 @@ else
         fi
         if [ "$RUN_PKCS11_PIN_CHANGE" = "1" ]; then
             run_lane "cargo doc refineid-pkcs11 (pin-change)" env RUSTDOCFLAGS="-D warnings" cargo doc -p refineid-pkcs11 --features pin-change --no-deps
+        fi
+        if [ "$RUN_CARD_OPS_NO_DEFAULT" = "1" ]; then
+            run_lane "cargo doc refineid-card-ops (no-default-features)" env RUSTDOCFLAGS="-D warnings" cargo doc -p refineid-card-ops --no-default-features --no-deps
         fi
         if [ "$RUN_DOC_SIGN_NO_DEFAULT" = "1" ]; then
             run_lane "cargo doc refineid-doc-sign (no-default-features)" env RUSTDOCFLAGS="-D warnings" cargo doc -p refineid-doc-sign --no-default-features --no-deps

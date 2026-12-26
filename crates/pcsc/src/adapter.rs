@@ -14,13 +14,29 @@ use crate::{ReaderId, ReaderInfo};
 /// changed PC/SC event count ends that identity, even for the same card and
 /// reader name. References keep no card data, channel or authorization alive.
 #[derive(Clone)]
-pub struct CardInsertion(Arc<ReaderId>);
+pub struct CardInsertion(Arc<Arrival>);
+
+struct Arrival {
+    reader: ReaderId,
+    events: u32,
+}
 
 impl CardInsertion {
     /// The PC/SC slot in which this insertion was observed.
     #[must_use]
     pub fn reader(&self) -> &ReaderId {
-        &self.0
+        &self.0.reader
+    }
+
+    /// Reject a changed event counter on the selected slot while opening
+    /// a transaction. Equal counters alone cannot prove card identity.
+    ///
+    /// # Errors
+    /// Propagates an absent card or unreadable slot.
+    pub fn events_unchanged<B: crate::ReaderBackend>(&self, backend: &B) -> Result<bool, B::Error> {
+        backend
+            .card_events(self.reader())
+            .map(|events| events == self.0.events)
     }
 }
 
@@ -61,6 +77,17 @@ impl core::fmt::Debug for SmartCardAdapter {
 }
 
 impl SmartCardAdapter {
+    /// Two empty readings with different event counts are evidence
+    /// that a card could have come and gone between inventories.
+    #[must_use]
+    pub fn interrupted_empty_slot(&self, reader: &ReaderInfo) -> bool {
+        !reader.card_present
+            && self
+                .slots
+                .get(&reader.id)
+                .is_some_and(|slot| slot.insertion.is_none() && slot.events != reader.card_events)
+    }
+
     /// Apply a complete, successful [enumeration](crate::ReaderBackend::enumerate).
     /// Return the insertions that ended. A busy card without physical change
     /// keeps its identity. An enumeration failure is not an empty inventory.
@@ -81,7 +108,12 @@ impl SmartCardAdapter {
                     .get_mut(&reader.id)
                     .filter(|slot| slot.events == reader.card_events)
                     .and_then(|slot| slot.insertion.take())
-                    .unwrap_or_else(|| CardInsertion(Arc::new(reader.id.clone())))
+                    .unwrap_or_else(|| {
+                        CardInsertion(Arc::new(Arrival {
+                            reader: reader.id.clone(),
+                            events: reader.card_events,
+                        }))
+                    })
             });
             next.insert(
                 reader.id.clone(),

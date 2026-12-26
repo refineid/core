@@ -4,6 +4,7 @@
 //! Post-signature document assembly, development-build level fallback,
 //! and archival container finalization.
 
+use super::VerifiedSignature;
 use crate::cades::SignerParameters;
 use crate::document::DocumentPlan;
 #[cfg(debug_assertions)]
@@ -12,7 +13,6 @@ use crate::material::{ChainAnchor, ChainStart, NoncePolicy, now_date_time};
 use crate::signed_name::BestSignatureTime;
 use crate::timestamp::VerifiedTimestampToken;
 use crate::validation::ValidationMaterial;
-use refineid_cms::x509::OwnedCert;
 
 use super::error::{MaterialPath, SignErrorKind};
 use super::evidence::{
@@ -35,13 +35,13 @@ use super::request::{DocumentRequest, SignSlot, document_signer};
 pub(crate) fn finish_document(
     request: &DocumentRequest,
     plan: DocumentPlan,
-    cert: &OwnedCert,
+    signature: &VerifiedSignature,
     slot: SignSlot,
-    signature_bytes: &[u8],
 ) -> Result<AssembledDocument, SignErrorKind> {
+    let cert = signature.certificate();
     let view = cert.view();
     let parameters = document_signer(&view, view.spki.algorithm(), slot, request.signing_time)?;
-    assemble_document(request, plan, &parameters, signature_bytes, cert.as_der())
+    assemble_document(request, plan, &parameters, signature)
 }
 
 /// Fetch the timestamps and evidence a document signature asked for,
@@ -54,16 +54,13 @@ fn assemble_document(
     request: &DocumentRequest,
     plan: DocumentPlan,
     parameters: &SignerParameters<'_>,
-    signature_bytes: &[u8],
-    leaf_der: &[u8],
+    signature: &VerifiedSignature,
 ) -> Result<AssembledDocument, SignErrorKind> {
     match request.build {
-        SigningBuild::Release => {
-            assemble_at_requested_level(request, plan, parameters, signature_bytes, leaf_der)
-        }
+        SigningBuild::Release => assemble_at_requested_level(request, plan, parameters, signature),
         #[cfg(debug_assertions)]
         SigningBuild::Development => {
-            assemble_at_highest_level(request, &plan, parameters, signature_bytes, leaf_der)
+            assemble_at_highest_level(request, &plan, parameters, signature)
         }
     }
 }
@@ -83,21 +80,14 @@ fn assemble_at_highest_level(
     request: &DocumentRequest,
     plan: &DocumentPlan,
     parameters: &SignerParameters<'_>,
-    signature_bytes: &[u8],
-    leaf_der: &[u8],
+    signature: &VerifiedSignature,
 ) -> Result<AssembledDocument, SignErrorKind> {
     let requested = request.requested_level();
     let mut level = requested;
     let mut reasons: Vec<String> = Vec::new();
     loop {
         let attempt = request.lowered_to(level);
-        match assemble_at_requested_level(
-            &attempt,
-            plan.clone(),
-            parameters,
-            signature_bytes,
-            leaf_der,
-        ) {
+        match assemble_at_requested_level(&attempt, plan.clone(), parameters, signature) {
             Ok(mut assembled) => {
                 // An assembly succeeds only at the level it was asked for.
                 let reached = attempt.requested_level();
@@ -168,9 +158,9 @@ fn assemble_at_requested_level(
     request: &DocumentRequest,
     plan: DocumentPlan,
     parameters: &SignerParameters<'_>,
-    signature_bytes: &[u8],
-    leaf_der: &[u8],
+    signature: &VerifiedSignature,
 ) -> Result<AssembledDocument, SignErrorKind> {
+    let signature_bytes = signature.as_bytes();
     // The timestamp is over the signature, so it can only be
     // fetched now.
     let authorities = request.timestamp_authorities.as_slice();
@@ -196,7 +186,7 @@ fn assemble_at_requested_level(
             .min()
             .unwrap_or_else(now_date_time);
         let signer_material = crate::material::collect_chains(&[ChainStart {
-            leaf_der,
+            leaf: signature.certificate().clone(),
             reference_time,
             anchor: ChainAnchor::Approved(&signer_anchors),
             nonce_policy: NoncePolicy::RequireEcho,

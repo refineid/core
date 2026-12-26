@@ -288,6 +288,6 @@ pub fn plan(
     Ok(SignaturePlan {
         signed_info,
         signed_properties,
-        certificate_der: parameters.certificate.raw_der.to_vec(),
+        certificate_der: parameters.certificate.to_der().to_vec(),
     })
 }

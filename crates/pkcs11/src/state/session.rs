@@ -13,6 +13,7 @@ use crate::ck::{
 };
 use crate::sign::Mechanism;
 use crate::slot_kind::SlotKind;
+use std::sync::{Arc, Weak};
 
 /// One PKCS#11 slot, bound to a device.
 #[derive(Debug, Clone)]
@@ -26,8 +27,8 @@ pub struct SlotRecord {
     /// Whether a validated FINEID card was present at the last
     /// slot-table refresh.
     pub(super) card_present: bool,
-    /// The reader's own vendor / IFD-version attributes, read once
-    /// when the slot is first seen (direct-mode, card-less).
+    /// The reader's own vendor / IFD-version attributes, read on the
+    /// same shared session that admitted the token.
     /// Reported in `CK_SLOT_INFO`: the slot describes the physical
     /// reader, not this module.
     pub(super) reader_identity: ReaderIdentity,
@@ -98,44 +99,56 @@ pub struct FindState {
     /// Handles matching the active template not yet returned to the
     /// caller.
     remaining: Vec<CkObjectHandle>,
+    // A distinct search identity, even when two searches name the same leaf.
+    pending: Option<Arc<CkObjectHandle>>,
 }
 
-/// An in-progress `C_Sign` operation on a session.
+/// A validated key selection for one sign or verify operation.
 #[derive(Debug, Clone, Copy)]
-pub struct SignState {
-    /// The mechanism selected at `C_SignInit`.
+pub struct KeySelection {
     mechanism: Mechanism,
+    key: CkObjectHandle,
 }
 
-impl SignState {
-    /// The mechanism selected at `C_SignInit`.
+impl KeySelection {
+    pub(crate) const fn key(self) -> CkObjectHandle {
+        self.key
+    }
+
     pub(crate) const fn mechanism(self) -> Mechanism {
         self.mechanism
     }
 }
 
+/// Session handles may repeat across module initialization. The allocation
+/// identity stays distinct while a reader has an outstanding operation.
+#[derive(Debug, Default)]
+pub(crate) struct SessionOrigin {
+    slot: CkSlotId,
+}
+
 /// One open session on a slot.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Session {
     /// The slot this session belongs to.
-    slot_id: CkSlotId,
+    origin: Arc<SessionOrigin>,
     /// Session flags as passed to `C_OpenSession`.
     flags: CkFlags,
     /// Active find operation, if `C_FindObjectsInit` has run.
     find: Option<FindState>,
     /// Active sign operation, if `C_SignInit` has run.
-    sign: Option<SignState>,
+    sign: Option<KeySelection>,
     /// Active software verify operation, if `C_VerifyInit` has
     /// run. Independent of `sign` per v2.40 (one active
     /// operation per category).
-    verify: Option<SignState>,
+    verify: Option<KeySelection>,
 }
 
 impl Session {
     /// Construct a fresh session on `slot_id` with `flags`.
-    pub(super) const fn new(slot_id: CkSlotId, flags: CkFlags) -> Self {
+    pub(super) fn new(slot_id: CkSlotId, flags: CkFlags) -> Self {
         Self {
-            slot_id,
+            origin: Arc::new(SessionOrigin { slot: slot_id }),
             flags,
             find: None,
             sign: None,
@@ -144,8 +157,16 @@ impl Session {
     }
 
     /// The slot this session belongs to.
-    pub(crate) const fn slot_id(&self) -> CkSlotId {
-        self.slot_id
+    pub(crate) fn slot_id(&self) -> CkSlotId {
+        self.origin.slot
+    }
+
+    pub(crate) fn origin(&self) -> Weak<SessionOrigin> {
+        Arc::downgrade(&self.origin)
+    }
+
+    pub(crate) fn has_origin(&self, origin: &Weak<SessionOrigin>) -> bool {
+        Weak::ptr_eq(&self.origin(), origin)
     }
 
     /// The session flags passed to `C_OpenSession`.
@@ -154,7 +175,7 @@ impl Session {
     }
 
     /// The active sign operation, if any.
-    pub(crate) const fn sign_state(&self) -> Option<SignState> {
+    pub(crate) const fn sign_state(&self) -> Option<KeySelection> {
         self.sign
     }
 
@@ -163,9 +184,47 @@ impl Session {
         self.sign.is_some()
     }
 
-    /// Begin a find operation with the given matching handles.
     pub(crate) fn begin_find(&mut self, handles: Vec<CkObjectHandle>) {
-        self.find = Some(FindState { remaining: handles });
+        self.find = Some(FindState {
+            remaining: handles,
+            pending: None,
+        });
+    }
+
+    /// The class-only certificate search always starts with the document leaf.
+    pub(crate) fn begin_certificates(&mut self, leaf: CkObjectHandle) {
+        self.find = Some(FindState {
+            remaining: vec![leaf],
+            pending: Some(Arc::new(leaf)),
+        });
+    }
+
+    pub(crate) fn pending_issuers(&self, max: usize) -> Option<Arc<CkObjectHandle>> {
+        let find = self.find.as_ref()?;
+        if max <= find.remaining.len() {
+            return None;
+        }
+        find.pending.clone()
+    }
+
+    pub(crate) fn append_issuers(
+        &mut self,
+        search: &Arc<CkObjectHandle>,
+        handles: impl Iterator<Item = CkObjectHandle>,
+    ) -> bool {
+        let Some(find) = self.find.as_mut() else {
+            return false;
+        };
+        if !find
+            .pending
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, search))
+        {
+            return false;
+        }
+        find.pending = None;
+        find.remaining.extend(handles);
+        true
     }
 
     /// Return the next batch of up to `max` find handles, or `None`
@@ -181,6 +240,7 @@ impl Session {
     pub(crate) fn exhaust_find(&mut self) {
         if let Some(find) = self.find.as_mut() {
             find.remaining.clear();
+            find.pending = None;
         }
     }
 
@@ -191,8 +251,8 @@ impl Session {
     }
 
     /// Begin a sign operation with the given mechanism.
-    pub(crate) fn begin_sign(&mut self, mechanism: Mechanism) {
-        self.sign = Some(SignState { mechanism });
+    pub(crate) fn begin_sign(&mut self, mechanism: Mechanism, key: CkObjectHandle) {
+        self.sign = Some(KeySelection { mechanism, key });
     }
 
     /// Clear any active sign operation.
@@ -201,7 +261,7 @@ impl Session {
     }
 
     /// The active verify operation, if any.
-    pub(crate) const fn verify_state(&self) -> Option<SignState> {
+    pub(crate) const fn verify_state(&self) -> Option<KeySelection> {
         self.verify
     }
 
@@ -211,8 +271,8 @@ impl Session {
     }
 
     /// Begin a verify operation with the given mechanism.
-    pub(crate) fn begin_verify(&mut self, mechanism: Mechanism) {
-        self.verify = Some(SignState { mechanism });
+    pub(crate) fn begin_verify(&mut self, mechanism: Mechanism, key: CkObjectHandle) {
+        self.verify = Some(KeySelection { mechanism, key });
     }
 
     /// Clear any active verify operation.

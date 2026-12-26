@@ -35,7 +35,6 @@ mod attributes;
 mod ca;
 mod card_build;
 mod card_login;
-#[cfg(feature = "pin-change")]
 mod card_pin_change;
 mod card_session;
 mod card_sign;
@@ -45,6 +44,7 @@ mod objects;
 mod personal_code;
 mod remote;
 mod trust;
+pub(super) use trust::registered_issuers;
 mod verify;
 
 pub use attributes::AttrValue;
@@ -65,20 +65,9 @@ pub use handles::ObjectKind;
     )
 )]
 pub use handles::{OBJ_CA_BASE, OBJ_CERTIFICATE, OBJ_PRIVATE_KEY, OBJ_PROFILE, OBJ_PUBLIC_KEY};
-#[expect(
-    unused_imports,
-    reason = "re-exported to preserve token module surface across submodule split"
-)]
-pub use objects::TokenKeyMaterial;
 pub use objects::{KeyGate, TokenObjects};
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "re-exported to preserve token module surface across submodule split"
-    )
-)]
-pub use remote::RemoteKey;
+#[cfg(test)]
+pub use refineid_card_ops::document::RemoteKey;
 
 #[cfg(unix)]
 pub(crate) use card_session::CARD_LANES;
@@ -88,18 +77,17 @@ pub(crate) use card_session::{CardSessionProfile, clear_card_lanes};
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
-pub(super) use card_build::build_token_objects;
+pub(super) use card_build::{build_token_objects, check_chip};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
 pub(super) use card_login::card_login_with_profile;
-#[cfg(feature = "pin-change")]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
-pub(super) use card_pin_change::card_change_pin1_with_profile;
+pub(super) use card_pin_change::{ChangeReader, PinChange, supports_pin_change};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
@@ -109,12 +97,12 @@ pub(super) use card_session::card_pin1_status_with_profile;
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
-pub(super) use card_sign::card_sign_with_profile;
+pub(super) use card_sign::{SelectedLogin, card_sign_with_profile};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
-pub(super) use remote::{remote_card_sign, remote_token_objects};
+pub(super) use remote::{phone_objects, remote_signature_request, request_authentication};
 
 #[cfg(test)]
 use crate::pin_cache::PinSafetyCache;
@@ -123,7 +111,7 @@ use crate::sign::ECDSA_P384_SIGNATURE_BYTES;
 #[cfg(test)]
 use crate::slot_kind::{RemoteSlotId, SlotKind};
 #[cfg(test)]
-use attributes::{bool_attr, non_empty, ulong_attr};
+use attributes::{bool_attr, ulong_attr};
 #[cfg(test)]
 use card_build::build_token_objects_from_card;
 #[cfg(test)]
@@ -152,11 +140,9 @@ use refineid_cms::x509::OwnedCert;
 #[cfg(test)]
 use refineid_pkcs15::ChipSerial;
 #[cfg(test)]
-use remote::{remote_signature_request, remote_token_objects_with_eu_cas};
+use remote::remote_card_sign;
 #[cfg(test)]
-use trust::{
-    ca_chain_for_leaf, is_ca_cert, is_cert_valid, is_cert_valid_at, load_eu_trusted_list_cas_from,
-};
+use trust::{ca_chain_for_leaf, is_cert_valid, is_cert_valid_at, load_eu_trusted_list_cas_from};
 
 #[cfg(test)]
 mod personal_code_tests;
@@ -167,3 +153,5 @@ mod personal_code_tests;
     reason = "unit tests assert on fixed offsets of compile-time-known byte fixtures; production code stays panic-free."
 )]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::estonian_session;
