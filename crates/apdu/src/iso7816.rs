@@ -294,6 +294,9 @@ impl SelectFile {
             SelectFileResponseMode::Fci | SelectFileResponseMode::Fcp
         ) {
             out.push(Self::LE_ANY);
+            if data_len > 0 {
+                return CommandApdu::short_case_4(out);
+            }
         }
         CommandApdu::from_wire(out)
     }

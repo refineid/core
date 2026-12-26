@@ -1052,6 +1052,7 @@ dependencies = [
  "refineid-apdu",
  "refineid-auth",
  "refineid-ber",
+ "refineid-card-ops",
  "refineid-cms",
  "refineid-digest",
  "refineid-pace",
@@ -1112,7 +1113,6 @@ dependencies = [
  "refineid-apdu",
  "refineid-atr",
  "refineid-pkcs15",
- "zeroize",
 ]
 
 [[package]]

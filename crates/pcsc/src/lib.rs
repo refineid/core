@@ -63,7 +63,7 @@ pub use backend::{
 pub use card::{PcscCard, PcscError, establish_context};
 pub use reader::{
     ReaderAccessCap, ReaderBackend, ReaderBackendOps, ReaderFilter, ReaderId, ReaderInfo,
-    ReaderPickError, pick_single_reader,
+    ReaderPickError, pick_observed_reader, pick_single_reader,
 };
 pub use transport::{DocumentSession, PcscReadCard, PcscTransactionCard};
 
@@ -76,7 +76,6 @@ use refineid_apdu::TransportOutcome;
 use transport::{
     EXTENDED_RESPONSE_DATA_MAX_BYTES, MAX_GET_RESPONSE_CHUNKS, SW1_BYTES_AVAILABLE, SW1_WRONG_LE,
     T0Transmitter, TransmitBreak, exchange_credential, exchange_plain, run_t0_exchange,
-    t0_case3_from_short_case4,
 };
 
 #[cfg(test)]

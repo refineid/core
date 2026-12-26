@@ -131,7 +131,9 @@ impl SignatureAlgorithm {
         }
     }
 
-    pub(super) const fn digest_size(self) -> usize {
+    /// Required digest length in bytes for this wire algorithm.
+    #[must_use]
+    pub const fn digest_size(self) -> usize {
         match self {
             Self::EcdsaSha224 => 28,
             Self::EcdsaSha256 | Self::RsaPkcs1Sha256 | Self::RsaPssSha256 => 32,

@@ -368,6 +368,8 @@ impl SigningSession for SyntheticCard {
 
 /// Readers and the card in them.
 struct SyntheticBackend {
+    events: Rc<core::cell::Cell<u32>>,
+    remove_after_credential: bool,
     readers: Vec<ReaderInfo>,
     card: SyntheticCard,
 }
@@ -375,6 +377,8 @@ struct SyntheticBackend {
 impl SyntheticBackend {
     fn one_reader(card_present: bool, card: SyntheticCard) -> Self {
         Self {
+            events: Rc::default(),
+            remove_after_credential: false,
             readers: vec![ReaderInfo {
                 id: ReaderId::new(SYNTHETIC_READER.to_owned()),
                 card_present,
@@ -395,7 +399,10 @@ impl ReaderBackend for SyntheticBackend {
     }
 
     fn card_events(&self, _reader: &ReaderId) -> Result<u32, Self::Error> {
-        Ok(0)
+        if self.remove_after_credential && !self.card.credential_references().is_empty() {
+            return Ok(self.events.get() + 1);
+        }
+        Ok(self.events.get())
     }
 
     fn open_exclusive(

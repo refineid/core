@@ -109,7 +109,7 @@ pub(super) enum TokenLeaf {
     },
     Eager(refineid_card_ops::document::AuthenticationCertificate),
     /// Directory-discovered local leaf awaiting an offline issuer lookup.
-    Directory(AuthenticationLeaf),
+    Directory(Box<refineid_card_ops::document::DirectoryAuthentication>),
     Phone(AuthenticationLeaf),
     Resolved(AuthenticationLeaf),
 }
@@ -128,9 +128,8 @@ impl TokenLeaf {
     const fn facts(&self) -> &AuthenticationLeaf {
         match self {
             Self::Local { offer, .. } | Self::Eager(offer) => offer.leaf(),
-            Self::Directory(certificate)
-            | Self::Resolved(certificate)
-            | Self::Phone(certificate) => certificate,
+            Self::Directory(admission) => admission.leaf(),
+            Self::Resolved(certificate) | Self::Phone(certificate) => certificate,
         }
     }
 }
@@ -167,8 +166,8 @@ pub struct TokenObjects {
     /// Which raised token these objects belong to; its handles are
     /// offset by this many [`TOKEN_HANDLE_SPACE`]s.
     generation: CkObjectHandle,
-    /// A phone never acquires a local insertion, even when it offers the same leaf.
-    insertion: Option<refineid_pcsc::CardInsertion>,
+    /// Exact registry lifetime pinned to this generation of handles.
+    source: Option<refineid_card_ops::document::PublishedSource>,
 }
 
 impl TokenObjects {
@@ -216,7 +215,7 @@ impl TokenObjects {
             key_gate,
             session_profile: CardSessionProfile::Fineid,
             generation: 0,
-            insertion: None,
+            source: None,
         })
     }
 
@@ -225,14 +224,18 @@ impl TokenObjects {
     pub(crate) fn publish(
         &mut self,
         generation: CkObjectHandle,
-        insertion: Option<refineid_pcsc::CardInsertion>,
+        source: Option<refineid_card_ops::document::PublishedSource>,
     ) {
         self.generation = generation;
-        self.insertion = insertion;
+        self.source = source;
     }
 
-    pub(crate) const fn insertion(&self) -> Option<&refineid_pcsc::CardInsertion> {
-        self.insertion.as_ref()
+    pub(crate) fn insertion(&self) -> Option<&refineid_pcsc::CardInsertion> {
+        self.source()?.insertion()
+    }
+
+    pub(crate) const fn source(&self) -> Option<&refineid_card_ops::document::PublishedSource> {
+        self.source.as_ref()
     }
 
     /// The handle of one of this token's objects.

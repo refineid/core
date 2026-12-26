@@ -146,6 +146,15 @@ impl fmt::Display for CommandDataError {
 
 impl core::error::Error for CommandDataError {}
 
+/// ISO 7816-4 Annex A. Only short case 4 loses its trailing Le on T=0.
+/// The builder knows the case before it serializes the command.
+#[derive(Debug, PartialEq, Eq)]
+enum Transmission {
+    Complete,
+    CorrectableRead,
+    ShortCase4,
+}
+
 /// One outgoing replay-safe command APDU.
 ///
 /// The type deliberately has no constructor from raw bytes and does not
@@ -160,9 +169,7 @@ impl core::error::Error for CommandDataError {}
 pub struct CommandApdu {
     /// Wire bytes: CLA INS P1 P2, then Lc + data and/or Le by case.
     bytes: Vec<u8>,
-    /// Whether a T=0 adapter may correct Le once after a wrong-Le status.
-    /// Only typed, read-only case-2 builders opt in.
-    wrong_le_retry: bool,
+    transmission: Transmission,
 }
 
 /// Length of a short case-2 command: header plus Le.
@@ -213,7 +220,7 @@ impl CommandApdu {
         bytes.push(lc);
         bytes.extend_from_slice(data);
         bytes.push(le);
-        Ok(Self::from_wire(bytes))
+        Ok(Self::short_case_4(bytes))
     }
 
     /// Split a large data field into a command-chained sequence under one
@@ -291,7 +298,23 @@ impl CommandApdu {
     pub(crate) const fn from_wire(bytes: Vec<u8>) -> Self {
         Self {
             bytes,
-            wrong_le_retry: false,
+            transmission: Transmission::Complete,
+        }
+    }
+
+    pub(crate) const fn short_case_4(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            transmission: Transmission::ShortCase4,
+        }
+    }
+
+    /// Borrow the T=0 command without allocating a second wire buffer.
+    #[must_use]
+    pub fn as_t0_bytes(&self) -> &[u8] {
+        match self.transmission {
+            Transmission::ShortCase4 => &self.bytes[..self.bytes.len() - LE_LEN],
+            Transmission::Complete | Transmission::CorrectableRead => self.as_bytes(),
         }
     }
 
@@ -301,7 +324,9 @@ impl CommandApdu {
     /// unreachable for any non-case-2 shape.
     #[must_use]
     pub(crate) fn allow_wrong_le_retry(mut self) -> Self {
-        self.wrong_le_retry = self.bytes.len() == SHORT_CASE_2_LEN;
+        if self.bytes.len() == SHORT_CASE_2_LEN {
+            self.transmission = Transmission::CorrectableRead;
+        }
         self
     }
 
@@ -311,7 +336,7 @@ impl CommandApdu {
     /// builder did not opt into the retry.
     #[must_use]
     pub fn corrected_wrong_le(&self, le: u8) -> Option<Self> {
-        if !self.wrong_le_retry {
+        if self.transmission != Transmission::CorrectableRead {
             return None;
         }
         let mut bytes = self.bytes.clone();
@@ -319,7 +344,7 @@ impl CommandApdu {
         *last = le;
         Some(Self {
             bytes,
-            wrong_le_retry: false,
+            transmission: Transmission::Complete,
         })
     }
 

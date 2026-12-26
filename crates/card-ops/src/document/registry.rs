@@ -21,11 +21,17 @@ pub struct LocalScan {
     ticket: Arc<()>,
 }
 
+impl LocalScan {
+    pub(super) fn evidence(&self) -> Weak<()> {
+        Arc::downgrade(&self.ticket)
+    }
+}
+
 /// A single catalog of certificate-bearing documents and travel-only insertions.
 /// Re-resolve a source after each change. Observations grant no operation.
 pub struct DocumentRegistry {
     adapter: SmartCardAdapter,
-    probes: BTreeMap<ReaderId, Weak<()>>,
+    pub(super) probes: BTreeMap<ReaderId, Weak<()>>,
     pub(super) phone: super::remote::PhoneDiscovery,
     pub(super) documents: Vec<IdentityDocument>,
     passports: Vec<PassportSource>,
@@ -117,7 +123,9 @@ impl DocumentRegistry {
             .find(|entry| entry.insertion() == source)?;
         match &entry.readiness {
             DocumentReadiness::Bundled(bundle) => Some(bundle),
-            DocumentReadiness::Directory | DocumentReadiness::Fineid { .. } => None,
+            DocumentReadiness::Directory
+            | DocumentReadiness::DirectoryToken
+            | DocumentReadiness::Fineid { .. } => None,
         }
     }
 
@@ -276,19 +284,23 @@ impl DocumentRegistry {
         }
     }
 
-    /// Record a directory observation without conferring FINEID readiness.
+    /// Admit only a directory-discovered credential. A bare certificate
+    /// identifies a document but supplies no evidence for a key operation.
     pub fn record_directory(
         &mut self,
         scan: LocalScan,
-        kind: super::DocumentKind,
-        leaf: &AuthenticationLeaf,
+        admission: &super::DirectoryAuthentication,
     ) {
+        if !admission.belongs_to(&scan) {
+            self.withdraw_local(scan);
+            return;
+        }
         if self.accepts(&scan) {
             self.attach(
                 scan.insertion,
-                kind,
-                leaf.clone(),
-                DocumentReadiness::Directory,
+                admission.kind(),
+                admission.leaf().clone(),
+                DocumentReadiness::DirectoryToken,
             );
         }
     }
@@ -333,6 +345,7 @@ impl DocumentRegistry {
         self.unresolved.retain(|other| other != &insertion);
         let source = LocalSource {
             insertion,
+            presentation: Arc::new(()),
             readiness,
         };
         if let Some(document) = self

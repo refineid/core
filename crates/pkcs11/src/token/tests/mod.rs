@@ -16,6 +16,7 @@ pub(super) use crate::ck::{CKR_DEVICE_ERROR, CKR_PIN_LOCKED};
 mod part_1;
 
 mod part_2;
+pub(crate) use part_2::admitted_token;
 
 mod part_3;
 

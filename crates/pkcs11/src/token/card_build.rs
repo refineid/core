@@ -6,9 +6,8 @@
 use refineid_apdu::{
     CardTransport, StatusWord, TransportErrorExt, TransportErrorKind, TransportOutcome,
 };
-use refineid_auth::{CardPinParameters, PinReferenceScheme};
 use refineid_card_ops::document::{
-    AuthenticationFile, AuthenticationLeaf, AuthenticationProfile, AuthenticationReadError,
+    AuthenticationFile, AuthenticationProfile, AuthenticationReadError, DirectoryAuthentication,
     DocumentKind, LocalAuthentication,
 };
 use refineid_cms::x509::OwnedCert;
@@ -54,6 +53,7 @@ fn token_info_serial(info: Option<TokenInfo>) -> Option<String> {
 /// discovery fails or omits required EF.AOD parameters, or the
 /// certificate cannot be read or parsed.
 pub(crate) fn build_token_objects(
+    scan: &refineid_card_ops::document::LocalScan,
     reader: &ReaderInfo,
     profile: &mut Option<AuthenticationProfile>,
 ) -> Result<(TokenObjects, ReaderIdentity), CkRv> {
@@ -68,8 +68,12 @@ pub(crate) fn build_token_objects(
     });
     let mut objects = card
         .read_document(|mut tx| {
-            let mut objects =
-                build_token_objects_from_card(&mut tx, load_eu_trusted_list_cas, profile)?;
+            let mut objects = build_token_objects_from_card(
+                Some(scan),
+                &mut tx,
+                load_eu_trusted_list_cas,
+                profile,
+            )?;
             // Without a physical event count there is no evidence linking
             // this channel to a later one. Finish within this transaction.
             if reader.card_events == 0 {
@@ -85,11 +89,12 @@ pub(crate) fn build_token_objects(
 /// Transport-generic core of [`build_token_objects`], testable without
 /// PC/SC hardware.
 pub(super) fn build_token_objects_from_card<T: CardTransport>(
+    scan: Option<&refineid_card_ops::document::LocalScan>,
     card: &mut T,
     load_anchors: impl FnOnce() -> Vec<OwnedCert>,
     profile: &mut Option<AuthenticationProfile>,
 ) -> Result<TokenObjects, CkRv> {
-    let (leaf, directory_profile, token_serial, kind) =
+    let (admission, directory_profile, token_serial) =
         match LocalAuthentication::read(card, AuthenticationFile::Primary) {
             Ok(cert) => return fineid_objects(card, cert, profile, load_anchors),
             Err(
@@ -109,22 +114,15 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
                     .map_err(|_empty| CKR_DEVICE_ERROR)?;
                 match card.discover_application_by_label(&label) {
                     Ok(aid) => {
-                        let discovered = card
-                            .discover_authentication_profile(&aid)
-                            .map_err(|_disc_err| CKR_DEVICE_ERROR)?;
-                        let pin1 = CardPinParameters::from_aod(
-                            PinReferenceScheme::Estonian,
-                            discovered.pin1(),
-                        )
-                        .map_err(|_param_err| CKR_DEVICE_ERROR)?;
+                        let (admission, discovered) =
+                            DirectoryAuthentication::read(card, &aid, scan)
+                                .map_err(|_| CKR_DEVICE_ERROR)?;
+                        let pin1 = admission.pin();
                         if pin1.lengths().max() < crate::state::PIN1_MIN_DIGITS
                             || pin1.lengths().min() > crate::state::PIN1_MAX_DIGITS
                         {
                             return Err(CKR_DEVICE_ERROR);
                         }
-                        let cert = card
-                            .read_certificate_at(discovered.auth_cert_path())
-                            .map_err(|_cert_err| CKR_DEVICE_ERROR)?;
                         let document = card.read_document_number().map_err(|_| CKR_DEVICE_ERROR)?;
                         let serial = document.as_str().to_owned();
                         let profile = DirectoryAuthProfile::new(
@@ -136,12 +134,7 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
                             discovered.pin1_auth_id().clone(),
                             pin1,
                         );
-                        (
-                            OwnedCert::from_der(cert.as_bytes()).map_err(|_| CKR_DEVICE_ERROR)?,
-                            profile,
-                            serial,
-                            DocumentKind::from_estonian_directory(discovered.auth_cert_path()),
-                        )
+                        (admission, profile, serial)
                     }
                     Err(
                         Pkcs15Error::Transport(_)
@@ -161,10 +154,9 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
 
     // Directory issuers come entirely from the offline registry. Never
     // verify signed XML with a live PC/SC transaction or module lock held.
-    let mut objects = TokenObjects::from_leaf(
-        TokenLeaf::Directory(AuthenticationLeaf::from_certificate(leaf)),
-        KeyGate::Login,
-    )?;
+    let kind = admission.kind();
+    let mut objects =
+        TokenObjects::from_leaf(TokenLeaf::Directory(Box::new(admission)), KeyGate::Login)?;
     objects.kind = kind;
     objects.set_directory_profile(directory_profile);
     objects.set_token_serial(token_serial);
@@ -230,10 +222,8 @@ impl TokenObjects {
             TokenLeaf::Local { offer, .. } | TokenLeaf::Eager(offer) => {
                 registry.record_offer(scan, self.kind, offer)
             }
-            TokenLeaf::Directory(leaf) | TokenLeaf::Resolved(leaf) => {
-                registry.record_directory(scan, self.kind, leaf)
-            }
-            TokenLeaf::Phone(_) => {}
+            TokenLeaf::Directory(admission) => registry.record_directory(scan, admission),
+            TokenLeaf::Resolved(_) | TokenLeaf::Phone(_) => {}
         }
     }
 

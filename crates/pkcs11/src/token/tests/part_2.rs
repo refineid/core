@@ -4,7 +4,7 @@
 mod file_card;
 use super::helpers::apdu_response;
 use super::{ObjectKind, OwnedCert, StatusWord};
-use file_card::FileCard;
+pub(crate) use file_card::admitted_token;
 
 #[test]
 fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps_cka_trusted_false()
@@ -119,7 +119,7 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
 
     // EU TL list holds only the superseded CA (same DN, old key).
     // The card carries the reissued CA (new key) and the root.
-    let mut card = FileCard {
+    let mut card = file_card::FileCard {
         info: super::helpers::token_info_der_fixture(),
         directory: true,
         auth_cert: leaf_der.clone(),
@@ -133,6 +133,7 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
     let mut loaded = false;
     let mut profile = None;
     let refused = super::super::build_token_objects_from_card(
+        None,
         &mut card,
         || {
             loaded = true;
@@ -150,6 +151,7 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
     assert_eq!(card.ca_slot_reads, 0);
     card.changed = true;
     let mut objects = super::super::build_token_objects_from_card(
+        None,
         &mut card,
         || {
             loaded = true;
@@ -245,7 +247,7 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
     // When `new_ca` is present in the verified EU Trusted List, `new_ca`
     // receives client_auth + email_protection delegator trust while the
     // on-card root above it stays MustVerifyTrust.
-    let mut eu_card = FileCard {
+    let mut eu_card = file_card::FileCard {
         info: super::helpers::token_info_der_fixture(),
         directory: false,
         auth_cert: leaf_der,
@@ -257,6 +259,7 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
         changed: true,
     };
     let mut eu_objects = super::super::build_token_objects_from_card(
+        None,
         &mut eu_card,
         || {
             loaded = true;
@@ -445,7 +448,7 @@ fn rsa_citizen_discovery_advertises_pin_change_only_for_accepted_issuance() {
             &rsa,
             &rsa,
         );
-        let mut card = FileCard {
+        let mut card = file_card::FileCard {
             info: super::helpers::token_info_der_fixture(),
             directory: true,
             auth_cert,
@@ -457,9 +460,9 @@ fn rsa_citizen_discovery_advertises_pin_change_only_for_accepted_issuance() {
             changed: true,
         };
         let mut objects =
-            super::super::build_token_objects_from_card(&mut card, Vec::new, &mut None)
+            super::super::build_token_objects_from_card(None, &mut card, Vec::new, &mut None)
                 .expect("activated RSA card");
-        assert_only_local_offers_can_bind(objects.auth_cert());
+        file_card::assert_only_local_offers_can_bind(objects.auth_cert());
         objects.bind_fineid_kind(DocumentKind::FinnishCitizenV31);
         let mut missing = objects.clone();
         assert!(objects.chip().is_some());
@@ -478,23 +481,5 @@ fn rsa_citizen_discovery_advertises_pin_change_only_for_accepted_issuance() {
         assert_eq!(token.flags & CKF_WRITE_PROTECTED == 0, not_before == before);
         #[cfg(feature = "pin-change")]
         assert_eq!(token.flags & CKF_WRITE_PROTECTED, 0);
-    }
-}
-
-fn assert_only_local_offers_can_bind(cert: &OwnedCert) {
-    use super::super::{KeyGate, TokenObjects, objects::TokenLeaf};
-    use refineid_card_ops::document::{AuthenticationLeaf, DocumentKind};
-    let mut resolved = TokenObjects::from_cert(cert.clone(), KeyGate::Login).expect("resolved");
-    let mut phone = TokenObjects::from_leaf(
-        TokenLeaf::Phone(AuthenticationLeaf::from_certificate(cert.clone())),
-        KeyGate::Device,
-    )
-    .expect("phone");
-    let mut discovered = resolved.clone();
-    discovered.set_directory_profile(super::directory_fixture::parameters());
-    for token in [&mut resolved, &mut phone, &mut discovered] {
-        let prior = token.session_profile().clone();
-        token.bind_fineid_kind(DocumentKind::FinnishCitizenV31);
-        assert_eq!(token.session_profile(), &prior);
     }
 }

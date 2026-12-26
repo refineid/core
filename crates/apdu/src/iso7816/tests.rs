@@ -222,10 +222,11 @@ fn select_file_covers_every_target_and_response_mode() {
                 response_mode: mode,
             }
             .into_apdu();
-            assert_eq!(
-                apdu.as_bytes(),
-                expected_select_file_wire(ApduClass::Plain, target, mode).as_slice()
-            );
+            let expected = expected_select_file_wire(ApduClass::Plain, target, mode);
+            assert_eq!(apdu.as_bytes(), expected);
+            let case_four = target.data_len() > 0 && mode != SelectFileResponseMode::None;
+            let transmitted = expected.len() - usize::from(case_four);
+            assert_eq!(apdu.as_t0_bytes(), &expected[..transmitted]);
         }
     }
 }

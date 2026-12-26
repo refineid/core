@@ -18,9 +18,9 @@ use refineid_remote::DocumentReader;
 use crate::backend::CardOpsBackend;
 
 use super::error::{CardPinError, auth_to_card_pin};
+use super::re_verify_session;
 use super::session::{
-    PinManagementCardContext, re_verify_session, restore_pkcs15_if_pin2_selected,
-    select_pin2_application_if_needed,
+    PinManagementCardContext, restore_pkcs15_if_pin2_selected, select_pin2_application_if_needed,
 };
 use super::types::{PinManageSlot, fmt_line};
 

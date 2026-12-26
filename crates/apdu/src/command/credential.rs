@@ -205,6 +205,8 @@ pub struct CredentialCommand {
     bytes: [u8; CREDENTIAL_WIRE_MAX],
     /// Wire length in bytes.
     length: u8,
+    /// Transmission length before the optional protected Le.
+    t0_length: u8,
 }
 
 /// Wire bytes preceding the data field of a credential command: the header
@@ -223,7 +225,11 @@ impl CredentialCommand {
         let body_start = APDU_HEADER_LEN + LC_LEN;
         bytes[body_start..body_start + data_len].copy_from_slice(&body.bytes[..data_len]);
         let length = CREDENTIAL_WIRE_PREFIX + body.length;
-        Self { bytes, length }
+        Self {
+            bytes,
+            length,
+            t0_length: length,
+        }
     }
 
     /// Assemble the secure-messaging-protected form of a credential
@@ -272,7 +278,11 @@ impl CredentialCommand {
         let body_start = APDU_HEADER_LEN + LC_LEN;
         bytes[body_start..body_start + body.len()].copy_from_slice(body);
         bytes[body_start + body.len()] = le;
-        Ok(Self { bytes, length })
+        Ok(Self {
+            bytes,
+            length,
+            t0_length: CREDENTIAL_WIRE_PREFIX + lc,
+        })
     }
 
     /// Wire length of the assembled command in bytes.
@@ -286,6 +296,13 @@ impl CredentialCommand {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.length == 0
+    }
+
+    /// Consume a credential for T=0 using its original zeroizing storage.
+    /// ISO 7816-4 Annex A omits Le only for the protected short case-4 form.
+    /// The same custody rules as [`Self::expose_wire`] apply.
+    pub fn expose_t0_wire<R>(self, send: impl FnOnce(&[u8]) -> R) -> R {
+        send(&self.bytes[..usize::from(self.t0_length)])
     }
 
     /// Consume the command and expose its wire bytes to a transport

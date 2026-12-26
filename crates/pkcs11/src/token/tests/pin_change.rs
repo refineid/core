@@ -296,11 +296,10 @@ fn live_organizational_numbering_stops_a_citizen_change_before_credentials() {
 #[test]
 fn estonian_change_requires_the_accepted_directory_and_rechecks_live_parameters() {
     use super::super::{
-        KeyGate, TokenObjects, card_pin_change::run_card_change_pin1_with_profile,
-        objects::TokenLeaf, supports_pin_change,
+        KeyGate, card_pin_change::run_card_change_pin1_with_profile, supports_pin_change,
     };
     use super::directory_fixture::{CUSTOM_AID, CUSTOM_AOD_EF, CUSTOM_AUTH_ID, CUSTOM_KEY_REF};
-    use refineid_card_ops::document::{AuthenticationLeaf, DocumentKind};
+    use refineid_card_ops::document::DocumentKind;
     // GED24035_015 section 8.3, PIN AUTH and the padded CHANGE REFERENCE DATA block.
     const PIN1: u8 = 0x81;
     const MIN: u8 = 4;
@@ -319,15 +318,8 @@ fn estonian_change_requires_the_accepted_directory_and_rechecks_live_parameters(
             PIN1,
         )
     };
-    let leaf = super::OwnedCert::from_der(&super::helpers::read_test_cert(
-        "fineid-intermediate-01-citizen-g4e.der",
-    ))
-    .expect("P-384 fixture");
-    let mut objects = TokenObjects::from_leaf(
-        TokenLeaf::Directory(AuthenticationLeaf::from_certificate(leaf)),
-        KeyGate::Login,
-    )
-    .expect("directory leaf");
+    let mut objects = super::part_7::estonian_token();
+    objects.kind = DocumentKind::Unrecognized;
     objects.set_directory_profile(parameters(PAD));
     #[cfg(not(feature = "pin-change"))]
     assert!(!supports_pin_change(objects.session_profile()));
