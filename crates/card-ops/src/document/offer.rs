@@ -72,6 +72,12 @@ impl RemoteSlotId {
         Ok(Self { bytes })
     }
 
+    /// A typed pairing record already established the exact wire width.
+    #[must_use]
+    pub const fn from_array(bytes: [u8; PAIR_ID_SIZE]) -> Self {
+        Self { bytes }
+    }
+
     /// The pair identifier's bytes.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; PAIR_ID_SIZE] {

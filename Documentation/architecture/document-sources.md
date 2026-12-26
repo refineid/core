@@ -358,6 +358,46 @@ The protocol engine sees typed commands regardless of the physical
 interface. A RAPP request describes an operation rather than forwarding
 card commands.
 
+### One reader per operation
+
+[DocumentReader](../../crates/remote/src/reader.rs) binds a reader to its
+request type. Consuming a `ReaderOperation` dispatches once. The shared
+contract has no PC/SC dependency, so a phone-only build uses the same
+document verification and assembly path.
+
+```mermaid
+flowchart TD
+    Bind["Bind request to selected reader"] --> Auth["Browser authentication"]
+    Bind --> Doc["Document signing"]
+    Auth --> Guard["Check source, session and key"]
+    Guard --> IO["Release lock and dispatch once"]
+    IO --> Recheck{"Same selection?"}
+    Recheck -->|Yes| Reply["Return signature under session lock"]
+    Recheck -->|No| Drop["Discard response"]
+    Doc --> Local["Local signing reader · selected slot and PIN source"]
+    Doc --> Phone["Phone signing reader · approved nonempty batch"]
+    Local --> Verify["Verify signature against signed data and parsed leaf"]
+    Phone --> Verify
+    Verify --> Finish["Assemble only verified documents"]
+```
+
+Local authentication requires the exact insertion that published the
+token. The phone uses a continuous offer and its consent context. A
+failed source check ends the operation without retrying on another reader.
+
+For document signing the local reader rechecks the card in the PIN
+transaction. The phone reader accepts a nonempty batch and keeps each
+answer with the document it verified. No output is written before all
+answers verify. [VerifiedSignature](../../crates/doc-sign/src/service/verified.rs)
+retains its certificate and algorithm-specific signature value through
+assembly. Signer and timestamp paths start with parsed certificates.
+
+The [SCS reader](../../crates/scs/src/reader.rs) binds a direct request,
+handshake, transaction signature or detached CMS plan to the platform
+backend. Transaction requests take their purpose, origin and leaf
+fingerprint from the agreement. The CMS plan supplies the same typed
+digest for the signed attributes and holder consent.
+
 ### Browser authentication in PKCS#11
 
 ```mermaid

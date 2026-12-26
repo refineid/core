@@ -91,7 +91,7 @@ fn start<'a>(
     include_leaf: bool,
 ) -> Result<ChainStart<'a>, Box<dyn core::error::Error>> {
     Ok(ChainStart {
-        leaf_der,
+        leaf: refineid_cms::x509::OwnedCert::from_der(leaf_der)?,
         reference_time: reference_time()?,
         anchor: ChainAnchor::Approved(anchors),
         nonce_policy: NoncePolicy::RequireEcho,

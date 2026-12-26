@@ -255,3 +255,31 @@ fn certificate_batches_keep_issuers_with_the_original_search() {
     assert!(session.pending_issuers(BOTH).is_none());
     assert_eq!(session.next_find_batch(BOTH), Some(vec![]));
 }
+
+#[test]
+fn same_leaf_in_the_same_reader_still_requires_a_new_selection() {
+    let prober = CountingProber {
+        reader: "Contact",
+        card_events: 0,
+        observation: FineidCardObservation::Present,
+        certificate: Some(offered_cert().certificate().clone()),
+    };
+    let reader = ReaderId::new(prober.reader.to_owned());
+    let mut state = state_with_slots(&[]);
+    state.refresh_slots_with(&prober).expect("present");
+    let token = state.ensure_token(1).expect("token");
+    let selected = state
+        .authentication_insertion(&reader, &token)
+        .expect("selected")
+        .clone();
+    state.retire_local_slot(&reader);
+    assert!(state.authentication_insertion(&reader, &token).is_none());
+    state.refresh_slots_with(&prober).expect("reinserted");
+    let returned = state.ensure_token(1).expect("new token");
+    assert_eq!(returned.auth_cert(), token.auth_cert());
+    assert!(state.authentication_insertion(&reader, &token).is_none());
+    let replacement = state
+        .authentication_insertion(&reader, &returned)
+        .expect("new selection");
+    assert!(&selected != replacement);
+}

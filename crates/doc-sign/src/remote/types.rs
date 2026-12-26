@@ -19,27 +19,23 @@ const DOCUMENT_NAME_BYTES: RangeInclusive<usize> = 1..=MAX_DOCUMENT_NAME_BYTES;
 /// The upper bound of [`DOCUMENT_NAME_BYTES`].
 pub(super) const MAX_DOCUMENT_NAME_BYTES: usize = 256;
 
-/// The certificate DER the paired phone returned for its card's
-/// qualified-signature key, not yet checked.
-///
-/// Transit: it is consumed by [`sign_on_phone`](super::sign_on_phone),
-/// which parses it and refuses anything but a qualified-signature
-/// certificate.
-pub struct UnvalidatedPhoneCertificate(pub(super) Vec<u8>);
+/// A decoded phone response awaiting qualified-key admission. Parse at
+/// the wire boundary and retain the precise failure for the signing caller.
+pub struct UnvalidatedPhoneCertificate(
+    pub(super) Result<refineid_cms::x509::OwnedCert, refineid_cms::x509::X509Error>,
+);
 
 impl UnvalidatedPhoneCertificate {
-    /// The `certificate` of the phone's `read_certificate` result.
+    /// Consume the certificate field of a RAPP read response.
     #[must_use]
-    pub const fn from_der(der: Vec<u8>) -> Self {
-        Self(der)
+    pub fn from_der(der: Vec<u8>) -> Self {
+        Self(refineid_cms::x509::OwnedCert::from_der(&der))
     }
 }
 
 impl fmt::Debug for UnvalidatedPhoneCertificate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UnvalidatedPhoneCertificate")
-            .field("len", &self.0.len())
-            .finish()
+        f.write_str("UnvalidatedPhoneCertificate")
     }
 }
 

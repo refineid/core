@@ -41,6 +41,7 @@ mod execution;
 mod hash;
 mod jwe;
 mod jws;
+mod reader;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod time;
