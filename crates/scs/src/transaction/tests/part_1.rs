@@ -4,8 +4,8 @@
 use super::{
     BackendFailure, Duration, KeyAlgorithm, ORIGIN, RAW_PAYLOAD_FILL, RAW_PAYLOAD_LENGTH,
     SIGNS_AFTER_BEGIN, SIGNS_AFTER_EXECUTE, ScriptedBackend, SignOperation, SignPurpose,
-    TransactionError, TransactionManager, backend, backend_with, base64, begin_payload,
-    mint_certificate, mint_jws, qualified_begin_payload, service, shared_array, test_now,
+    TransactionError, TransactionManager, backend, backend_with, base64, begin_payload, mint_jws,
+    qualified_begin_payload, service, shared_array, test_now,
 };
 
 /// Begin, then execute: the channel carries one signature, and
@@ -49,7 +49,7 @@ fn begin_then_execute_signs() {
         response
             .get("signature")
             .and_then(serde_json::Value::as_str),
-        Some(base64::encode(b"card-signature")).as_deref()
+        Some(base64::encode(&backend.signed().remove(1).signature)).as_deref()
     );
     assert_eq!(
         response
@@ -233,7 +233,7 @@ fn execute_origin_must_match_begin() {
 #[test]
 fn empty_chain_refuses_begin() {
     let service = service();
-    let backend = ScriptedBackend::answering(Vec::new(), KeyAlgorithm::Rsa, Vec::new());
+    let backend = ScriptedBackend::empty();
     let manager = TransactionManager::new();
     let begin_jws = mint_jws(&service.key, &begin_payload(&service));
     assert_eq!(
@@ -249,11 +249,8 @@ fn empty_chain_refuses_begin() {
 #[test]
 fn backend_refusal_fails_begin() {
     let service = service();
-    let minted = mint_certificate();
-    let backend = ScriptedBackend::refusing_sign(
-        [minted.der].into(),
-        BackendFailure::CredentialRefused("no card".to_owned()),
-    );
+    let backend =
+        ScriptedBackend::refusing(BackendFailure::CredentialRefused("no card".to_owned()));
     let manager = TransactionManager::new();
     let begin_jws = mint_jws(&service.key, &begin_payload(&service));
     assert_eq!(

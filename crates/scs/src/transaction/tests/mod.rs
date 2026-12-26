@@ -95,15 +95,14 @@ fn shared_array(
         .expect("32-byte key")
 }
 
-/// A backend answering a fixed signature for the minted chain.
+/// A backend signing with the selected synthetic key.
 fn backend() -> ScriptedBackend {
     backend_with(KeyAlgorithm::Rsa)
 }
 
-/// A backend answering a fixed signature behind `algorithm`.
+/// A backend signing under `algorithm`.
 fn backend_with(algorithm: KeyAlgorithm) -> ScriptedBackend {
-    let minted = mint_certificate();
-    ScriptedBackend::answering([minted.der].into(), algorithm, b"card-signature".to_vec())
+    ScriptedBackend::serving(algorithm)
 }
 
 /// Signs placed by a begin alone.

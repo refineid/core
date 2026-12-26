@@ -159,3 +159,11 @@ pub(super) fn puk(digits: &[u8]) -> Puk {
 }
 
 pub(super) fn require_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+pub(super) fn entry(
+    digits: &[u8],
+) -> Result<refineid_auth::ActivationInput, refineid_auth::CredentialInputError> {
+    refineid_auth::ActivationInput::reconstruct(refineid_auth::UnvalidatedSecret::from_owned_bytes(
+        digits.to_vec(),
+    ))
+}

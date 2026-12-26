@@ -368,3 +368,30 @@ fn credential_continuation_never_replays_even_after_a_failure() {
         );
     }
 }
+
+#[test]
+fn refusal_from_get_response_is_not_a_direct_select_refusal() {
+    // ISO 7816-4 status for wrong P1/P2.
+    const WRONG_PARAMETERS: u16 = 0x6B00;
+    let select = refineid_apdu::iso7816::SelectEfNoFci {
+        fid: refineid_apdu::FileId::CARD_ACCESS,
+    }
+    .into_apdu();
+    let refusal = || Step::Reply(WRONG_PARAMETERS.to_be_bytes().to_vec());
+    let mut direct = ScriptedCard::new(vec![refusal()]);
+    let (_, status) =
+        super::transport::exchange_standalone(&mut direct, Protocol::T1, &select).expect("direct");
+    assert_eq!(status, Some(StatusWord::WrongParametersP1P2));
+    let mut chained = ScriptedCard::new(vec![
+        Step::Reply(vec![super::SW1_BYTES_AVAILABLE, CHAIN_REMAINING_BYTES]),
+        refusal(),
+    ]);
+    let (outcome, status) =
+        super::transport::exchange_standalone(&mut chained, Protocol::T1, &select)
+            .expect("chained");
+    assert_eq!(
+        expect_response(outcome).status_word(),
+        StatusWord::WrongParametersP1P2
+    );
+    assert_eq!(status, None);
+}

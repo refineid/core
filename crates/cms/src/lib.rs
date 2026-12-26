@@ -21,4 +21,6 @@ pub mod rsa;
 pub mod signed_data;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
+mod verified;
 pub mod x509;
+pub use verified::VerifiedSignature;

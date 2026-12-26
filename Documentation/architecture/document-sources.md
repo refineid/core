@@ -185,6 +185,56 @@ has at least one source across the two collections. A requester can offer
 only operations supported by its selected source and, for remote access,
 the [RAPP operation set](../protocols/rapp-v26.11.8.md).
 
+## Registry for local and RAPP sources in Rust
+
+```mermaid
+flowchart TD
+    Inventory["Complete PC/SC inventory"] --> Gate{"Local presence"}
+    Gate -->|Occupied| Local["Withdraw phone and retire its selection"]
+    Gate -->|Unknown or ambiguous| Stop["Suspend phone discovery"]
+    Gate -->|Clear| Scan["Begin RemoteScan"]
+    Scan --> Host["Read the paired phone outside the module lock"]
+    Host --> Check{"Still clear and scan current?"}
+    Check -->|No| Drop["Discard this result"]
+    Check -->|Yes| Offer{"Confirmed supported authentication key?"}
+    Offer -->|No| Withdraw["Withdraw the phone source"]
+    Offer -->|Yes| Remote["RemoteSource · one continuous offer"]
+    Local --> Probe["Classify each insertion independently"]
+    Probe --> Sources["LocalSource · one per insertion"]
+    Sources --> Catalog["DocumentRegistry"]
+    Remote --> Catalog
+    Catalog --> Identity["IdentityDocument · parsed leaf and capabilities"]
+```
+
+On Windows the PC/SC boundary excludes the Windows Hello software
+credential only when the numbered system reader and its complete ATR
+both match. An unfamiliar device, a missing ATR or a muted card never
+qualifies for this exception.
+
+[DocumentRegistry](../../crates/card-ops/src/document/registry.rs) owns
+insertion lifetimes and [phone selection](../../crates/card-ops/src/document/remote.rs).
+After `refresh()`, `LocalDocumentReader::begin_remote()` grants one scan
+only if the inventory established absence. Read the host outside the
+registry lock. `finish_remote()` checks the inventory again. A new scan,
+local arrival or failed inventory invalidates any outstanding result.
+A changed event count between two empty readings also ends the phone
+selection. A publication probe uses a `LocalScan` tied to its insertion.
+A later check, mute, inventory or withdrawal retires that probe.
+
+Use `IdentityDocument::origins()` to select the effective route.
+`sources()` lists only local insertions for local OS publishers.
+A phone supplies a session-confirmed authentication leaf and a supported
+key profile. Its national document kind stays unrecognized. An RSA or
+EC key alone proves no card generation, local PIN rights, travel access,
+or document signing capability.
+
+Keep a `RemoteSource` for the duration of a selection and recheck it with
+`resolve_remote()`. Pairing, displayed consent context and parsed leaf must
+remain unchanged. The same offer after a withdrawal starts a new lifetime.
+PKCS#11 gives the replacement new object handles even when its slot ID
+survives. The host owns RAPP transport suspension, session closure and the
+revocation backlog under [section 5.2](../protocols/rapp-transport-and-discovery-hierarchy.md).
+
 ## Rust contact card discovery
 
 The platform owns a [`LocalDocumentReader`](../../crates/card-ops/src/document.rs)
@@ -308,6 +358,94 @@ The protocol engine sees typed commands regardless of the physical
 interface. A RAPP request describes an operation rather than forwarding
 card commands.
 
+### One reader per operation
+
+[DocumentReader](../../crates/remote/src/reader.rs) binds a reader to its
+request type. Consuming a `ReaderOperation` dispatches once. The shared
+contract has no PC/SC dependency, so a phone-only build uses the same
+document verification and assembly path.
+
+```mermaid
+flowchart TD
+    Bind["Bind request to selected reader"] --> Auth["Browser authentication"]
+    Bind --> Doc["Document signing"]
+    Bind --> Maintenance["Local maintenance"]
+    Maintenance --> Select["Check selected insertion inside transaction"]
+    Select --> Contact["Contact · match chip serial"]
+    Select --> NFC["NFC · establish selected PACE channel"]
+    Contact --> Change["Check activation state, card lengths and retry floors"]
+    NFC --> Change
+    Change --> End["Apply selected changes and reset"]
+    Bind --> SCS["SCS · select certificate and role once"]
+    SCS --> Verify
+    Auth --> Guard["Check source, session and key"]
+    Guard --> IO["Release lock and dispatch once"]
+    IO --> Recheck{"Same selection?"}
+    Recheck -->|Yes| Reply["Return signature under session lock"]
+    Recheck -->|No| Drop["Discard response"]
+    Doc --> Local["Local signing reader · selected slot and PIN source"]
+    Doc --> Phone["Phone signing reader · approved nonempty batch"]
+    Local --> Verify["Verify signature against signed data and parsed leaf"]
+    Phone --> Verify
+    Verify --> Finish["Assemble only verified documents"]
+```
+
+Local authentication requires the exact insertion that published the
+token. The phone uses a continuous offer and its consent context. A
+failed source check ends the operation without retrying on another reader.
+
+For document signing the local reader rechecks the card in the PIN
+transaction. The phone reader accepts a nonempty batch and keeps each
+answer with the document it verified. No output is written before all
+answers verify. [VerifiedSignature](../../crates/cms/src/verified.rs)
+retains its certificate and algorithm-specific signature value through
+assembly. Signer and timestamp paths start with parsed certificates.
+
+The [SCS reader](../../crates/scs/src/reader.rs) binds a direct request,
+handshake, transaction signature or detached CMS plan to the platform
+backend. Transaction requests take their purpose, origin and leaf
+fingerprint from the agreement. The CMS plan supplies the same typed
+digest for the signed attributes and holder consent. The selected leaf
+determines the key algorithm. The backend receives a borrowed signing
+message, role, origin and parsed leaf. It must confirm that leaf in the
+transaction before spending a credential. The reader verifies each raw
+response against that key and message before encoding a response.
+
+### Activation and PIN maintenance
+
+The [maintenance reader](../../crates/card-ops/src/pin/reader.rs)
+takes only local selections. Contact discovery retains an immutable
+snapshot and the original insertion. A read-only gate checks the
+insertion and chip serial before prompting. A mutation checks the event
+count again inside one exclusive transaction. The contact path checks
+the full chip serial before changes. NFC selection retains its original
+insertion and uses the selected CAN or organizational PACE path.
+Call `select_contactless` before collecting credentials. The selection holds
+a shared connection across entry and consumes it for the transaction.
+A reader reconnect cannot substitute a new handle with a recycled count. Displayed contact
+operations use the original snapshot. They never rediscover a card by serial.
+Within a card-ops process, dispatch retires all pending maintenance prompts
+for the reader, even if the outcome is uncertain. Start a new selection
+before collecting another entry. This does not coordinate other processes.
+
+An activation entry moves from `UnvalidatedSecret` to `ActivationInput`
+and then to the card's `ActivationCode`. One transaction owns the code
+through both requested slots. Both entries must fit before the first
+write. A failed first write stops the batch. The second slot requires
+fresh insertion, chip and activation evidence. `PartialActivation` reports
+a confirmed PIN 1 change when the second check or command fails.
+If the final reset fails, `ActivationCleanup` preserves only the slots
+the card confirmed. No reader retries an uncertain write.
+
+The optional PKCS#11 PIN change reader requires the insertion that
+published the token. An entry captured before reading either PIN becomes
+stale if another change finishes before session lookup resolves the reader.
+It joins the same prompt generation, drops held login
+state before dispatch, clears any intervening login inside the reader lane and
+checks the event count and chip or certificate inside the card transaction.
+The default build keeps PIN change disabled.
+
+
 ### Browser authentication in PKCS#11
 
 ```mermaid
@@ -330,8 +468,9 @@ It checks the selected session and login generation after obtaining
 the reader lane and under the PIN checkout lock. The phone
 reader checks the pairing, display context and key before sending a request
 and again before returning the answer. These checks compare the live
-offer with the selected source and the latest discovery state. They
-cannot publish an older observation over a newer discovery. The host confirms the certificate
+offer with the selected source and the latest discovery state. A sign
+can withdraw its own source on a mismatch. It cannot publish a replacement
+or undo a newer observation. The host confirms the certificate
 and verifies the RAPP response.
 
 Both paths return a signature for the requested scheme. Construction

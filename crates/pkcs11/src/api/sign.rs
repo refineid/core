@@ -3,32 +3,26 @@
 
 //! PKCS#11 signing and PIN-change entry points (`C_SignInit`, `C_Sign`, `C_SetPIN`).
 
-#[cfg(feature = "pin-change")]
-use super::abi::{caller_pin, classify_pin_error};
+use super::abi::caller_pin;
 use super::abi::{
     catch_ffi_panic, deliver_bytes, lock_module, read_phone_for_session, ulong_from_usize,
     usize_from_ulong,
 };
-#[cfg(not(feature = "pin-change"))]
-use crate::ck::CKR_FUNCTION_NOT_SUPPORTED;
 use crate::ck::{
     CKR_ARGUMENTS_BAD, CKR_BUFFER_TOO_SMALL, CKR_CRYPTOKI_NOT_INITIALIZED, CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID, CKR_MECHANISM_PARAM_INVALID, CKR_OK, CKR_OPERATION_ACTIVE,
     CKR_OPERATION_NOT_INITIALIZED, CKR_SESSION_HANDLE_INVALID, CkBytePtr, CkMechanismPtr,
     CkObjectHandle, CkRv, CkSessionHandle, CkUlong, CkUlongPtr, CkUtf8CharPtr,
 };
-#[cfg(feature = "pin-change")]
 use crate::ck::{CKR_DEVICE_ERROR, CKR_FUNCTION_NOT_SUPPORTED, CKR_PIN_LEN_RANGE};
 use crate::diag::diag;
-#[cfg(feature = "pin-change")]
-use crate::pin::PinBytes;
 use crate::sign::{Mechanism, UnvalidatedPkcs11Input};
+use refineid_auth::{CredentialInputError, Pin1, UnvalidatedSecret};
 mod reader;
 use crate::state::{ModuleState, Session};
-#[cfg(feature = "pin-change")]
-use crate::state::{PIN1_MAX_DIGITS, PIN1_MIN_DIGITS};
 use crate::token::ObjectKind;
 use reader::Authentication;
+use refineid_card_ops::document::DocumentReader as _;
 
 /// `C_SignInit`: select the sign mechanism for a session (v2.40
 /// s5.9.1).
@@ -178,19 +172,13 @@ pub(super) unsafe extern "C" fn c_sign(
     })
 }
 
-/// `C_SetPIN` (login-only build): PIN change is gated off until the
-/// counter-safe path is hardware-proven on a 2026 ECC card. Matches
-/// the write-protected token flag NSS sees. Build with
-/// `--features pin-change` to enable the real implementation below.
-#[cfg(not(feature = "pin-change"))]
-pub(super) unsafe extern "C" fn c_set_pin(
-    _session: CkSessionHandle,
-    _old_pin: CkUtf8CharPtr,
-    _old_len: CkUlong,
-    _new_pin: CkUtf8CharPtr,
-    _new_len: CkUlong,
-) -> CkRv {
-    CKR_FUNCTION_NOT_SUPPORTED
+const fn change_input_error(error: CredentialInputError) -> CkRv {
+    match error {
+        CredentialInputError::NonDigit { .. } => crate::ck::CKR_PIN_INVALID,
+        CredentialInputError::Empty { .. } | CredentialInputError::WrongLength { .. } => {
+            CKR_PIN_LEN_RANGE
+        }
+    }
 }
 
 /// `C_SetPIN`: change PIN1 via `CHANGE REFERENCE DATA` (v2.40
@@ -199,7 +187,6 @@ pub(super) unsafe extern "C" fn c_set_pin(
 /// success the card has cleared its PIN presentation and reset the
 /// retry counter; the cached login PIN1 is invalidated so later
 /// signs verify a fresh `C_Login` rather than a dead value.
-#[cfg(feature = "pin-change")]
 pub(super) unsafe extern "C" fn c_set_pin(
     session: CkSessionHandle,
     old_pin: CkUtf8CharPtr,
@@ -211,27 +198,29 @@ pub(super) unsafe extern "C" fn c_set_pin(
         if old_pin.is_null() || new_pin.is_null() {
             return CKR_ARGUMENTS_BAD;
         }
+        let entry = match refineid_card_ops::pin::MaintenanceEntry::start() {
+            Ok(entry) => entry,
+            Err(_) => return CKR_DEVICE_ERROR,
+        };
         // SAFETY: old_pin is non-null (checked above) and the caller
         // guarantees it points to `old_len` octets; `caller_pin` reads at
-        // most `PIN_READ_LIMIT` octets straight into zeroizing `PinBytes`
+        // most `PIN_READ_LIMIT` octets straight into zeroizing `UnvalidatedSecret`
         // without logging (PIN secrecy rule).
-        let current = match PinBytes::new(unsafe { caller_pin(old_pin, old_len) }) {
+        let current = match Pin1::reconstruct(UnvalidatedSecret::from_owned_bytes(unsafe {
+            caller_pin(old_pin, old_len)
+        })) {
             Ok(pin) => pin,
-            Err(error) => return classify_pin_error(error),
+            Err(error) => return change_input_error(error),
         };
         // SAFETY: new_pin is non-null (checked above) and the caller
         // guarantees it points to `new_len` octets; same bounded,
         // zeroizing, never-logged handling.
-        let new = match PinBytes::new(unsafe { caller_pin(new_pin, new_len) }) {
+        let new = match Pin1::reconstruct(UnvalidatedSecret::from_owned_bytes(unsafe {
+            caller_pin(new_pin, new_len)
+        })) {
             Ok(pin) => pin,
-            Err(error) => return classify_pin_error(error),
+            Err(error) => return change_input_error(error),
         };
-        if let Err(_role_err) = current.validate_digits(PIN1_MIN_DIGITS, PIN1_MAX_DIGITS) {
-            return CKR_PIN_LEN_RANGE;
-        }
-        if let Err(_role_err) = new.validate_digits(PIN1_MIN_DIGITS, PIN1_MAX_DIGITS) {
-            return CKR_PIN_LEN_RANGE;
-        }
         let mut guard = match lock_module() {
             Ok(guard) => guard,
             Err(err) => return err,
@@ -252,6 +241,18 @@ pub(super) unsafe extern "C" fn c_set_pin(
         let Some(reader) = kind.local_reader().cloned() else {
             return CKR_FUNCTION_NOT_SUPPORTED;
         };
+        if session_ref.flags() & crate::ck::CKF_RW_SESSION == 0 {
+            return crate::ck::CKR_SESSION_READ_ONLY;
+        }
+        // A direct C caller can ignore the advertised token flags.
+        // Refuse an unsupported profile before disturbing a live login.
+        match module.token_ref(slot_id) {
+            Ok(token) if !token.permits_pin_change() => {
+                return CKR_FUNCTION_NOT_SUPPORTED;
+            }
+            Err(error) => return error,
+            Ok(_) => {}
+        }
         // Invalidate the cached login PIN1 *before* the card round trip.
         // The module re-verifies the cached PIN inside every sign; once
         // CHANGE REFERENCE DATA runs, the old cached value is dead, so a
@@ -262,25 +263,42 @@ pub(super) unsafe extern "C" fn c_set_pin(
         // (rather than replacing it with the new value) forces a fresh
         // C_Login with the new PIN, so the module never *assumes* a PIN
         // it has not seen the card accept via a real VERIFY.
-        module.logout(slot_id);
-        let profile = match module.ensure_token(slot_id) {
-            Ok(objects) => objects.session_profile().clone(),
+        let prompt = match entry.bind(&reader) {
+            Ok(prompt) => prompt,
+            Err(_) => return crate::ck::CKR_DEVICE_REMOVED,
+        };
+        let cache = match module.pin_cache(slot_id) {
+            Ok(cache) => cache,
             Err(error) => return error,
         };
+        module.logout(slot_id);
+        let token = match module.token_ref(slot_id) {
+            Ok(token) => token,
+            Err(error) => return error,
+        };
+        let Some(insertion) = module.authentication_insertion(&reader, token).cloned() else {
+            return crate::ck::CKR_DEVICE_REMOVED;
+        };
+        let profile = token.session_profile().clone();
         if let Some(range) = profile.pin1_length_range()
-            && !range.contains(new.as_bytes().len())
+            && !range.contains(new.digit_count())
         {
             return CKR_PIN_LEN_RANGE;
         }
-        // Drop the lock before card IO (an unrelated PKCS#11 call must
-        // not block on the card round trip).
-        drop(guard);
-        if let Err(err) =
-            crate::token::card_change_pin1_with_profile(&reader, current, new, &profile)
-        {
-            return err;
+        let operation = crate::token::ChangeReader {
+            cache,
+            insertion,
+            profile,
+            chip: token.chip().cloned(),
+            leaf: token.auth_cert().clone(),
         }
-        CKR_OK
+        .bind(crate::token::PinChange { current, new });
+        drop(guard);
+        match prompt.run(|| operation.run()) {
+            Ok(Ok(())) => CKR_OK,
+            Ok(Err(err)) => err,
+            Err(_) => crate::ck::CKR_DEVICE_REMOVED,
+        }
     })
 }
 

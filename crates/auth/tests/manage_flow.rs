@@ -244,11 +244,12 @@ fn activation_with_the_code_as_puk_follows_the_puk_floor() {
             commands: vec![],
         };
         let lengths = transport.read_card_pin_lengths().expect("lengths read");
-        let result = transport.activate_card(
+        let result = transport.activate_bound(
             &lengths,
             activation_code(PUK_DIGITS),
             Some(pin1(NEW_PIN1_DIGITS)),
             Some(pin2(NEW_PIN2_DIGITS)),
+            |_| Ok::<(), AuthError<String>>(()),
         );
         (result, transport.commands.len())
     };
@@ -365,11 +366,12 @@ fn organization_card_activation_resets_each_pin_under_the_organizational_numberi
     let mut transport = factory_organization_card();
     let lengths = transport.read_card_pin_lengths().expect("lengths read");
     let report = transport
-        .activate_card(
+        .activate_bound(
             &lengths,
             activation_code(PUK_DIGITS),
             Some(pin1(NEW_PIN1_DIGITS)),
             Some(pin2(NEW_PIN2_DIGITS)),
+            |_| Ok::<(), AuthError<String>>(()),
         )
         .expect("the PUK counter is pristine");
     assert_eq!(report.scheme, ActivationScheme::ActivationCodeIsPuk);
@@ -401,11 +403,12 @@ fn organization_card_activation_sets_twelve_digit_pins_unpadded() {
     let mut transport = factory_organization_card();
     let lengths = transport.read_card_pin_lengths().expect("lengths read");
     let report = transport
-        .activate_card(
+        .activate_bound(
             &lengths,
             activation_code(PUK_DIGITS),
             Some(pin1(LONGEST_DIGITS)),
             Some(pin2(LONGEST_DIGITS)),
+            |_| Ok::<(), AuthError<String>>(()),
         )
         .expect("the PUK counter is pristine");
     assert_eq!(report.pin1, Some(ManageOutcome::Ok));

@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 use refineid_digest::HashAlg;
 
-use crate::backend::{SignOperation, SignRequest, SigningBackend};
+use crate::backend::SigningBackend;
 use crate::base64;
 use crate::challenge;
 use crate::codec;
@@ -22,8 +22,10 @@ use crate::document::{SignRequestDocument, SignResponseDocument, VersionDocument
 use crate::error::TransactionError;
 use crate::hash;
 use crate::http;
+use crate::reader::{Operation, ScsReader};
 use crate::transaction::TransactionManager;
 use crate::values;
+use refineid_remote::DocumentReader;
 
 /// Dispatch one request and answer the response bytes.
 pub fn dispatch(
@@ -271,34 +273,26 @@ fn sign_json(
         Ok(flight) => flight,
         Err(error) => return sign_error(error.code, &error.message, origin),
     };
-    let operation = if purpose == crate::purpose::SignPurpose::Authentication {
-        SignOperation::AuthenticationChallenge
-    } else {
-        SignOperation::Document
+    let reader = match ScsReader::select(backend, purpose, origin) {
+        Ok(reader) => reader,
+        Err(error) => return sign_error(error.code, &error.message, origin),
     };
-    let signature = backend.sign(SignRequest {
-        purpose,
-        hash,
-        data: raw,
-        origin: origin.map(str::to_owned),
-        operation,
-        consent_digest: None,
-        expected_leaf_cert_sha256: None,
-    });
+    let signature = (&reader)
+        .bind(Operation::Direct {
+            message: refineid_cms::x509::SignedMessage::new(&raw),
+            hash,
+        })
+        .run();
     match signature {
         Ok(signature) => {
-            let signature = match codec::ecdsa_adjust(signature, backend.key_algorithm(purpose)) {
+            let signature = match codec::ecdsa_adjust(signature, reader.algorithm()) {
                 Ok(signature) => signature,
                 Err(error) => return sign_error(error.code, &error.message, origin),
             };
             let response = SignResponseDocument::ok(
                 base64::encode(&signature),
-                backend.key_algorithm(purpose).scs_name(hash),
-                backend
-                    .certificate_chain(purpose)
-                    .iter()
-                    .map(|certificate| base64::encode(certificate))
-                    .collect(),
+                reader.algorithm().scs_name(hash),
+                reader.encoded_chain(),
             );
             json_response(values::HTTP_OK, &response.encode(), origin)
         }

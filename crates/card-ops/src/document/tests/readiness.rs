@@ -76,14 +76,21 @@ fn the_leaf_determines_capabilities_even_before_activation() {
 
 #[test]
 fn interrupted_readiness_retires_the_bundle_until_issuer_discovery() {
-    use refineid_apdu::{CardTransport, CommandApdu, CredentialCommand, TransportOutcome};
+    use refineid_apdu::{
+        CardTransport, CommandApdu, CredentialCommand, ResponseApdu, StatusWord, TransportOutcome,
+    };
     struct NoIssuers {
         credential_sent: bool,
     }
     impl CardTransport for NoIssuers {
         type Error = &'static str;
         fn transmit(&mut self, _: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
-            Err("no issuer directory")
+            let [sw1, sw2] = StatusWord::FileNotFound.as_u16().to_be_bytes();
+            Ok(TransportOutcome::Response(ResponseApdu {
+                body: Vec::new(),
+                sw1,
+                sw2,
+            }))
         }
         fn transmit_credential(
             &mut self,
@@ -102,7 +109,9 @@ fn interrupted_readiness_retires_the_bundle_until_issuer_discovery() {
                 let mut card = NoIssuers {
                     credential_sent: false,
                 };
-                let bundle = offer.into_bundle(&mut card, &[]);
+                let bundle = offer
+                    .into_bundle(&mut card, &[])
+                    .expect("missing issuer directory is non-fatal");
                 assert!(!card.credential_sent);
                 Some(Discovery::Ready(
                     crate::document::DocumentKind::FinnishCitizenV40,

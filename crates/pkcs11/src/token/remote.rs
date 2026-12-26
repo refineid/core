@@ -5,18 +5,17 @@
 
 use std::time::Instant;
 
-use refineid_cms::x509::OwnedCert;
+use refineid_card_ops::document::{DocumentSources, IdentityDocument, RemoteKey};
 use refineid_digest::{DigestLength, UnnamedDigest, UnvalidatedDigest};
 use refineid_remote::{DisplayText, SignatureRequest};
 use refineid_sign::P384_ORDER_BYTES;
 
 use crate::ck::{CKR_DATA_INVALID, CKR_DATA_LEN_RANGE, CKR_MECHANISM_INVALID, CkRv};
-use crate::remote::{REMOTE_SIGN_DEADLINE, RemoteSignError, RemoteTokenSource, SessionCertificate};
+use crate::remote::{REMOTE_SIGN_DEADLINE, RemoteSignError, RemoteTokenSource};
 use crate::sign::{AuthenticationSignature, UnvalidatedPkcs11Input, parse_digest_info};
 use crate::slot_kind::RemoteSlotId;
 
 use super::objects::{KeyGate, TokenLeaf, TokenObjects};
-use super::trust::{attach_ca_chain, ca_chain_for_leaf};
 
 /// Ask the paired phone of `pair_id` for the signature of `input`
 /// under `mechanism`.
@@ -114,51 +113,20 @@ pub(crate) fn remote_signature_request(
     }
 }
 
-/// The key a remote token serves: one of the two authentication key
-/// profiles a FINEID card carries, decided from the certificate's
-/// public key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RemoteKey {
-    /// RSA-3072 (FINEID S4-1 v3.1).
-    Rsa3072,
-    /// ECDSA over P-384 (FINEID S4-1 v4.0).
-    EcdsaP384,
-}
-
-/// Token objects for a phone-served card, from the certificate the
-/// source checked on its session; the serial names the pairing and
-/// offline chain discovery waits for an issuer request. The phone gates
-/// the key ([`KeyGate::Device`]).
-///
-/// # Errors
-/// [`crate::ck::CKR_DEVICE_ERROR`] if the certificate does not parse or carries
-/// a key outside the two FINEID authentication profiles.
-pub(crate) fn remote_token_objects(
-    pair_id: &RemoteSlotId,
-    certificate: &SessionCertificate,
-) -> Result<TokenObjects, CkRv> {
-    let leaf = certificate.leaf().clone();
+/// Only the shared registry can construct a document with a phone origin.
+/// Offline chain discovery remains deferred until the first issuer request.
+pub(crate) fn phone_objects(document: &IdentityDocument) -> Result<TokenObjects, CkRv> {
+    let DocumentSources::Remote(source) = document.origins() else {
+        return Err(crate::ck::CKR_DEVICE_ERROR);
+    };
+    let leaf = document.authentication_leaf().clone();
     let mut objects = TokenObjects::from_leaf(TokenLeaf::Phone(leaf), KeyGate::Device)?;
-    objects.remote_key()?;
-    objects.set_token_serial(pair_id.token_serial());
+    objects.set_token_serial(source.pairing().token_serial());
     Ok(objects)
 }
 
 impl TokenObjects {
     pub(crate) const fn pending_phone(&self) -> bool {
         matches!(self.leaf, TokenLeaf::Phone(_))
-    }
-
-    pub(crate) fn resolve_phone(&mut self, issuers: &[OwnedCert]) {
-        if let TokenLeaf::Phone(leaf) = &self.leaf {
-            let chain = ca_chain_for_leaf(self.auth_cert(), issuers);
-            // The cache may be temporarily absent, stale or still being
-            // populated. Keep discovery retryable until a path exists.
-            if chain.is_empty() {
-                return;
-            }
-            self.leaf = TokenLeaf::Resolved(leaf.clone());
-            attach_ca_chain(self, chain, issuers);
-        }
     }
 }

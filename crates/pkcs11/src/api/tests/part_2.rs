@@ -241,8 +241,7 @@ fn manufacturer_names_refineid() {
         "TEST123",
         PinStatus::Remaining(retries),
         KeyGate::Login,
-        None,
-        None,
+        &crate::token::CardSessionProfile::Fineid,
     );
     assert_eq!(token.manufacturer_id, expected);
     let mut info: CkInfo = unsafe { core::mem::zeroed() };
@@ -337,7 +336,6 @@ fn a_caller_pin_is_read_up_to_one_past_the_longest() {
 
 /// `C_SetPIN` bounds both PIN buffer reads to [`PIN_READ_LIMIT`]
 /// and rejects null PIN pointers before reading either buffer.
-#[cfg(feature = "pin-change")]
 #[test]
 fn set_pin_bounds_both_caller_buffers_and_rejects_null_pointers() {
     use crate::ck::{CK_INVALID_HANDLE, CKR_ARGUMENTS_BAD, CKR_PIN_LEN_RANGE};

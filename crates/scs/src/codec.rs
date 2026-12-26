@@ -419,13 +419,13 @@ pub(crate) fn p256_spki_key(spki_der: &[u8]) -> Result<p256::PublicKey, ()> {
 /// Convert the card's raw signature to the SCS response form: ECDSA as
 /// X9.62 DER, RSA as returned (DVV SCS v1.3 sec.2.6.1).
 pub(crate) fn ecdsa_adjust(
-    raw: Vec<u8>,
+    signature: refineid_cms::VerifiedSignature,
     key_algorithm: crate::purpose::KeyAlgorithm,
 ) -> Result<Vec<u8>, TransactionError> {
     if key_algorithm != crate::purpose::KeyAlgorithm::Ecdsa {
-        return Ok(raw);
+        return Ok(signature.as_bytes().to_vec());
     }
-    ecdsa_signature_der(&raw)
+    ecdsa_signature_der(signature.as_bytes())
         .map_err(|()| TransactionError::internal_error("encode ECDSA signature"))
 }
 

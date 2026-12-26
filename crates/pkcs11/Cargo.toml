@@ -1,6 +1,6 @@
 [package]
 name = "refineid-pkcs11"
-description = "PKCS#11 v2.40 cryptoki module for FINEID -- a minimal read-only, sign-only cdylib exposing the card's authentication certificate + private key for Firefox / NSS client-certificate TLS."
+description = "PKCS#11 v2.40 cryptoki module for FINEID -- Firefox / NSS client authentication and local FINEID PIN1 management."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,6 +15,7 @@ default = ["export-entry-point"]
 # function list out, builds without it and re-exports
 # `refineid_pkcs11::get_function_list`.
 export-entry-point = []
+# Extend PIN1 changes to additional local profiles.
 pin-change = []
 
 [lints]

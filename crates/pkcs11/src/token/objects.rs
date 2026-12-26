@@ -3,21 +3,19 @@
 
 //! Token key material, gating, and cached [`TokenObjects`].
 
-use refineid_auth::{PasswordLengthRange, PinReferenceScheme};
 use refineid_card_ops::document::{AuthenticationKey, AuthenticationLeaf, NamedCurvePoint};
 use refineid_cms::rsa::RsaPublicKey;
 use refineid_cms::x509::{EcCurve, OwnedCert};
 use refineid_digest::Sha1;
 
 use crate::ck::{CKK_EC, CKK_RSA, CKR_DEVICE_ERROR, CkObjectHandle, CkRv, CkUlong};
-use crate::sign::{Mechanism, RSA3072_MODULUS_BITS};
+use crate::sign::Mechanism;
 
 use super::ca::{CaObject, RefinedTrustStore};
 use super::card_session::{CardSessionProfile, DirectoryAuthProfile};
 use super::der::{OID_SERIAL_NUMBER, extract_common_name, extract_dn_attribute};
 use super::handles::{ObjectKind, TOKEN_HANDLE_SPACE};
 use super::personal_code::PersonalCode;
-use super::remote::RemoteKey;
 
 /// Fixed human-readable token / object label used when the card's
 /// certificate carries no usable common name. NSS shows it in the
@@ -109,6 +107,9 @@ pub(super) enum TokenLeaf {
         chip: refineid_pkcs15::ChipSerial,
         issuers: IssuerState,
     },
+    Eager(refineid_card_ops::document::AuthenticationCertificate),
+    /// Directory-discovered local leaf awaiting an offline issuer lookup.
+    Directory(AuthenticationLeaf),
     Phone(AuthenticationLeaf),
     Resolved(AuthenticationLeaf),
 }
@@ -126,8 +127,10 @@ impl TokenLeaf {
 
     const fn facts(&self) -> &AuthenticationLeaf {
         match self {
-            Self::Local { offer, .. } => offer.leaf(),
-            Self::Resolved(certificate) | Self::Phone(certificate) => certificate,
+            Self::Local { offer, .. } | Self::Eager(offer) => offer.leaf(),
+            Self::Directory(certificate)
+            | Self::Resolved(certificate)
+            | Self::Phone(certificate) => certificate,
         }
     }
 }
@@ -138,6 +141,7 @@ impl TokenLeaf {
 pub struct TokenObjects {
     /// The parsed leaf authentication certificate.
     pub(super) leaf: TokenLeaf,
+    pub(super) kind: refineid_card_ops::document::DocumentKind,
     /// [`crate::ck::CKA_ID`]: SHA-1 of the SPKI DER, shared by cert and key.
     auth_cert_id: Sha1,
     /// Human-readable label for [`crate::ck::CKA_LABEL`]: the holder's personal
@@ -163,6 +167,8 @@ pub struct TokenObjects {
     /// Which raised token these objects belong to; its handles are
     /// offset by this many [`TOKEN_HANDLE_SPACE`]s.
     generation: CkObjectHandle,
+    /// A phone never acquires a local insertion, even when it offers the same leaf.
+    insertion: Option<refineid_pcsc::CardInsertion>,
 }
 
 impl TokenObjects {
@@ -172,6 +178,7 @@ impl TokenObjects {
     /// # Errors
     /// [`CKR_DEVICE_ERROR`] if the key algorithm is neither RSA nor
     /// secp384r1 EC (the only two FINEID auth profiles).
+    #[cfg(test)]
     pub(crate) fn from_cert(auth_cert: OwnedCert, key_gate: KeyGate) -> Result<Self, CkRv> {
         Self::from_leaf(
             TokenLeaf::Resolved(AuthenticationLeaf::from_certificate(auth_cert)),
@@ -200,6 +207,7 @@ impl TokenObjects {
         let ca_store = RefinedTrustStore::default();
         Ok(Self {
             leaf,
+            kind: refineid_card_ops::document::DocumentKind::Unrecognized,
             auth_cert_id,
             auth_cert_label,
             token_serial: String::new(),
@@ -208,13 +216,23 @@ impl TokenObjects {
             key_gate,
             session_profile: CardSessionProfile::Fineid,
             generation: 0,
+            insertion: None,
         })
     }
 
     /// Place the objects in the handle range of the token being
     /// raised.
-    pub(crate) const fn set_generation(&mut self, generation: CkObjectHandle) {
+    pub(crate) fn publish(
+        &mut self,
+        generation: CkObjectHandle,
+        insertion: Option<refineid_pcsc::CardInsertion>,
+    ) {
         self.generation = generation;
+        self.insertion = insertion;
+    }
+
+    pub(crate) const fn insertion(&self) -> Option<&refineid_pcsc::CardInsertion> {
+        self.insertion.as_ref()
     }
 
     /// The handle of one of this token's objects.
@@ -254,24 +272,23 @@ impl TokenObjects {
         &self.session_profile
     }
 
-    /// The credential numbering fixed by directory discovery, when present.
-    #[cfg_attr(not(test), allow(dead_code))]
-    #[must_use]
-    pub(crate) const fn pin_scheme(&self) -> Option<PinReferenceScheme> {
-        self.session_profile.pin_scheme()
+    /// A change needs the same full cache binding used for login.
+    pub(crate) fn permits_pin_change(&self) -> bool {
+        (self.chip().is_some() || matches!(self.session_profile, CardSessionProfile::Directory(_)))
+            && super::supports_pin_change(&self.session_profile)
     }
 
-    /// Card-published PIN1 digit-length bounds, when directory discovery
-    /// read them from EF.AOD.
-    #[cfg_attr(not(test), allow(dead_code))]
-    #[must_use]
-    pub(crate) const fn pin1_length_range(&self) -> Option<PasswordLengthRange> {
-        self.session_profile.pin1_length_range()
+    /// Only locally discovered FINEID offers carry evidence for this policy.
+    pub(super) fn bind_fineid_kind(&mut self, kind: refineid_card_ops::document::DocumentKind) {
+        if let Some(profile) = CardSessionProfile::from_offer(kind, self) {
+            self.kind = kind;
+            self.session_profile = profile;
+        }
     }
 
     /// Attach the card-published ISO/IEC 7816-15 directory profile.
     pub(crate) fn set_directory_profile(&mut self, profile: DirectoryAuthProfile) {
-        self.session_profile = CardSessionProfile::Directory(profile);
+        self.session_profile = profile.bind(self);
     }
 
     /// The rendered chip serial from EF.TokenInfo; empty when the
@@ -314,24 +331,6 @@ impl TokenObjects {
     #[must_use]
     pub(super) const fn ca_store(&self) -> &RefinedTrustStore {
         &self.ca_store
-    }
-
-    /// The key a phone-served token signs with, decided from the
-    /// certificate's public key.
-    ///
-    /// # Errors
-    /// [`CKR_DEVICE_ERROR`] when the key is neither RSA-3072 nor
-    /// P-384, the two profiles a FINEID authentication key has.
-    pub(crate) fn remote_key(&self) -> Result<RemoteKey, CkRv> {
-        match &self.key_material {
-            TokenKeyMaterial::Rsa(key)
-                if CkUlong::try_from(key.modulus.bit_length()) == Ok(RSA3072_MODULUS_BITS) =>
-            {
-                Ok(RemoteKey::Rsa3072)
-            }
-            TokenKeyMaterial::P384(_) => Ok(RemoteKey::EcdsaP384),
-            TokenKeyMaterial::Rsa(_) => Err(CKR_DEVICE_ERROR),
-        }
     }
 
     /// Add a chain-building CA certificate (asserting no delegator trust)

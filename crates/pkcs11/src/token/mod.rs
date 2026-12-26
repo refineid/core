@@ -35,7 +35,6 @@ mod attributes;
 mod ca;
 mod card_build;
 mod card_login;
-#[cfg(feature = "pin-change")]
 mod card_pin_change;
 mod card_session;
 mod card_sign;
@@ -67,14 +66,8 @@ pub use handles::ObjectKind;
 )]
 pub use handles::{OBJ_CA_BASE, OBJ_CERTIFICATE, OBJ_PRIVATE_KEY, OBJ_PROFILE, OBJ_PUBLIC_KEY};
 pub use objects::{KeyGate, TokenObjects};
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "re-exported to preserve token module surface across submodule split"
-    )
-)]
-pub use remote::RemoteKey;
+#[cfg(test)]
+pub use refineid_card_ops::document::RemoteKey;
 
 #[cfg(unix)]
 pub(crate) use card_session::CARD_LANES;
@@ -90,12 +83,11 @@ pub(super) use card_build::{build_token_objects, check_chip};
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
 pub(super) use card_login::card_login_with_profile;
-#[cfg(feature = "pin-change")]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
-pub(super) use card_pin_change::card_change_pin1_with_profile;
+pub(super) use card_pin_change::{ChangeReader, PinChange, supports_pin_change};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
@@ -110,7 +102,7 @@ pub(super) use card_sign::{SelectedLogin, card_sign_with_profile};
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
-pub(super) use remote::{remote_signature_request, remote_token_objects, request_authentication};
+pub(super) use remote::{phone_objects, remote_signature_request, request_authentication};
 
 #[cfg(test)]
 use crate::pin_cache::PinSafetyCache;
@@ -161,3 +153,5 @@ mod personal_code_tests;
     reason = "unit tests assert on fixed offsets of compile-time-known byte fixtures; production code stays panic-free."
 )]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::estonian_session;

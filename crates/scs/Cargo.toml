@@ -20,6 +20,7 @@ workspace = true
 refineid-ber.workspace = true
 refineid-cms.workspace = true
 refineid-digest.workspace = true
+refineid-remote.workspace = true
 
 aes-gcm.workspace = true
 base64ct.workspace = true

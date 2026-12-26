@@ -208,8 +208,25 @@ struct ReaderStatus {
     card_events: u32,
 }
 
+// The Windows Hello software credential presents the Microsoft BTFY
+// profile even without a physical insertion. Restrict this exception to
+// the numbered system reader AND its complete answer to reset.
+const HELLO_ATR: &[u8] = &[
+    0x3b, 0x8d, 0x01, 0x80, 0xfb, 0xa0, 0x00, 0x00, 0x03, 0x97, 0x42, 0x54, 0x46, 0x59, 0x04, 0x01,
+    0xcf,
+];
+
+fn hello_credential(reader: &str, status: &ReaderStatus, atr: &[u8]) -> bool {
+    status.card_present
+        && !status.card_mute
+        && atr == HELLO_ATR
+        && reader
+            .strip_prefix("Windows Hello for Business ")
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Query the named reader's state once, without waiting for a change.
-fn reader_status(ctx: &Context, reader: &str) -> Result<ReaderStatus, PcscError> {
+fn reader_status(ctx: &Context, reader: &str) -> Result<Option<ReaderStatus>, PcscError> {
     let cstr = CString::new(reader)
         .map_err(|e| PcscError::Transport(format!("reader name has interior NUL: {e}")))?;
     let mut states = [ReaderState::new(cstr, State::UNAWARE)];
@@ -219,7 +236,11 @@ fn reader_status(ctx: &Context, reader: &str) -> Result<ReaderStatus, PcscError>
         Err(e) => return Err(e.into()),
     };
     let [state] = &states;
-    decode_status(answered, state.event_state(), state.event_count())
+    let status = decode_status(answered, state.event_state(), state.event_count())?;
+    if cfg!(windows) && hello_credential(reader, &status, state.atr()) {
+        return Ok(None);
+    }
+    Ok(Some(status))
 }
 
 fn decode_status(
@@ -266,7 +287,9 @@ impl ReaderBackend for PcscBackend {
         let names = list_readers(&ctx)?;
         let mut out = Vec::with_capacity(names.len());
         for name in names {
-            let status = reader_status(&ctx, name.as_str())?;
+            let Some(status) = reader_status(&ctx, name.as_str())? else {
+                continue;
+            };
             out.push(ReaderInfo {
                 id: ReaderId::new(name),
                 card_present: status.card_present,
@@ -279,7 +302,9 @@ impl ReaderBackend for PcscBackend {
 
     fn card_events(&self, reader: &ReaderId) -> Result<u32, Self::Error> {
         let ctx = establish_context()?;
-        reader_status(&ctx, reader.as_str())?.occupied_events()
+        reader_status(&ctx, reader.as_str())?
+            .ok_or(PcscError::Pcsc(pcsc::Error::NoSmartcard))?
+            .occupied_events()
     }
 
     fn open_exclusive(

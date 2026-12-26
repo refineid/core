@@ -21,6 +21,9 @@ mod activate_types;
 mod contactless;
 mod error;
 mod manage;
+mod prompt;
+pub use prompt::{MaintenanceEntry, Prompt as MaintenancePrompt};
+mod reader;
 mod session;
 mod types;
 
@@ -30,8 +33,8 @@ pub use activate_types::{
     ActivationTarget,
 };
 pub use contactless::{
-    change_org_pin_contactless, change_pin_contactless_with_can, unblock_org_pin_contactless,
-    unblock_pin_contactless_with_can,
+    ContactlessSelection, change_org_pin_contactless, change_pin_contactless_with_can,
+    select_contactless, unblock_org_pin_contactless, unblock_pin_contactless_with_can,
 };
 pub use error::CardPinError;
 pub(crate) use error::auth_to_card_pin;
@@ -40,8 +43,9 @@ pub use manage::{
     change_pin, probe_change_gate, probe_unblock_gate, probe_unblock_gate_for_slot, unblock_pin,
 };
 pub use session::{
-    ActivationCardContext, BoundCardSession, PinManagementCardContext, QualifiedApplication,
-    classify_card_for_activation, ensure_serial, establish_card_session, re_verify_session,
+    ActivationCardContext, BoundCardSession, CardDetails, PinManagementCardContext,
+    QualifiedApplication, classify_card_for_activation, ensure_serial, establish_card_session,
+    re_verify_session,
 };
 pub(crate) use session::{
     restore_pkcs15_after_qualified_application, select_qualified_application_for_pin2,

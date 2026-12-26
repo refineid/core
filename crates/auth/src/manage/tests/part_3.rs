@@ -142,7 +142,13 @@ fn estonian_change_and_unblock_pin2_work_while_activate_card_fails_closed() {
     )
     .expect("valid PUK-form activation code");
     let activate_pin2_err = transport
-        .activate_card(&lengths, activation_code, None, Some(pin2(NEW_PIN2_DIGITS)))
+        .activate_bound(
+            &lengths,
+            activation_code,
+            None,
+            Some(pin2(NEW_PIN2_DIGITS)),
+            |_| Ok::<(), AuthError<String>>(()),
+        )
         .expect_err("Estonian activate_card with PIN2 must fail closed");
     assert!(matches!(
         activate_pin2_err,
@@ -162,7 +168,13 @@ fn estonian_change_and_unblock_pin2_work_while_activate_card_fails_closed() {
     )
     .expect("valid PUK-form activation code");
     let activate_pin1_err = transport
-        .activate_card(&lengths, activation_code, Some(pin1(NEW_DIGITS)), None)
+        .activate_bound(
+            &lengths,
+            activation_code,
+            Some(pin1(NEW_DIGITS)),
+            None,
+            |_| Ok::<(), AuthError<String>>(()),
+        )
         .expect_err("Estonian activate_card must fail closed even for PIN1-only");
     assert!(matches!(
         activate_pin1_err,

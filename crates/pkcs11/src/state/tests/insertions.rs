@@ -138,13 +138,17 @@ fn loss_of_readiness_ends_the_session_without_ending_the_insertion() {
     let reader = ReaderId::new(prober.reader.to_owned());
     let mut state = state_with_slots(&[]);
     state.refresh_slots_with(&prober).expect("admit");
-    let source = state.adapter.insertion(&reader).expect("insertion").clone();
+    let source = state
+        .registry
+        .insertion(&reader)
+        .expect("insertion")
+        .clone();
     let session = state.open_session(1, CKF_SERIAL_SESSION);
     prober.observation = FineidCardObservation::Ineligible;
     state.refresh_slots_with(&prober).expect("withdraw");
     assert!(state.session(session).is_none());
     assert!(state.ensure_token(1).is_err());
-    assert!(state.adapter.is_current(&source));
+    assert!(state.registry.is_current(&source));
     prober.observation = FineidCardObservation::Present;
     state.refresh_slots_with(&prober).expect("ready again");
     assert!(state.ensure_token(1).is_ok());
@@ -164,7 +168,11 @@ fn issuer_read_requires_continuity_before_and_after_the_transaction() {
     for swapped_before in [true, false] {
         let mut state = state_with_slots(&[]);
         state.refresh_slots_with(&initial).expect("one card");
-        let source = state.adapter.insertion(&reader).expect("insertion").clone();
+        let source = state
+            .registry
+            .insertion(&reader)
+            .expect("insertion")
+            .clone();
         let session = state.open_session(1, CKF_SERIAL_SESSION);
         let prober = TwoReaders {
             replaced: Cell::new(swapped_before),
@@ -194,7 +202,7 @@ pub(crate) fn check_suspended_offer(objects: TokenObjects) {
     let mut state = state_with_slots(&[]);
     state.refresh_slots_with(&prober).expect("admit");
     let source = state
-        .adapter
+        .registry
         .insertion(&ReaderId::new(OTHER.to_owned()))
         .expect("insertion")
         .clone();
@@ -208,7 +216,7 @@ pub(crate) fn check_suspended_offer(objects: TokenObjects) {
     );
     assert!(state.session(session).is_none());
     assert!(state.ensure_token(1).is_err());
-    assert!(state.adapter.is_current(&source));
+    assert!(state.registry.is_current(&source));
     state.refresh_slots_with(&prober).expect("ready again");
     let restored = state.ensure_token(1).expect("no second leaf read");
     assert!(restored.kind_of(handle).is_none());
@@ -223,7 +231,7 @@ pub(crate) fn check_suspended_offer(objects: TokenObjects) {
     prober.card_events += 1;
     state.refresh_slots_with(&prober).expect("replacement");
     assert!(state.ensure_token(1).is_err());
-    assert!(!state.adapter.is_current(&source));
+    assert!(!state.registry.is_current(&source));
 }
 
 #[test]
@@ -246,4 +254,32 @@ fn certificate_batches_keep_issuers_with_the_original_search() {
     session.exhaust_find();
     assert!(session.pending_issuers(BOTH).is_none());
     assert_eq!(session.next_find_batch(BOTH), Some(vec![]));
+}
+
+#[test]
+fn same_leaf_in_the_same_reader_still_requires_a_new_selection() {
+    let prober = CountingProber {
+        reader: "Contact",
+        card_events: 0,
+        observation: FineidCardObservation::Present,
+        certificate: Some(offered_cert().certificate().clone()),
+    };
+    let reader = ReaderId::new(prober.reader.to_owned());
+    let mut state = state_with_slots(&[]);
+    state.refresh_slots_with(&prober).expect("present");
+    let token = state.ensure_token(1).expect("token");
+    let selected = state
+        .authentication_insertion(&reader, &token)
+        .expect("selected")
+        .clone();
+    state.retire_local_slot(&reader);
+    assert!(state.authentication_insertion(&reader, &token).is_none());
+    state.refresh_slots_with(&prober).expect("reinserted");
+    let returned = state.ensure_token(1).expect("new token");
+    assert_eq!(returned.auth_cert(), token.auth_cert());
+    assert!(state.authentication_insertion(&reader, &token).is_none());
+    let replacement = state
+        .authentication_insertion(&reader, &returned)
+        .expect("new selection");
+    assert!(&selected != replacement);
 }

@@ -48,6 +48,18 @@ pub enum CardPinError {
         /// Human-readable detail naming where the serial was missing.
         description: String,
     },
+    /// The transaction failed to reset after the card confirmed changes.
+    ActivationCleanup {
+        /// Only confirmed slots. Treat all other requested writes as uncertain.
+        confirmed: super::ActivationTarget,
+        /// Transaction cleanup failure.
+        cause: Box<CardPinError>,
+    },
+    /// PIN 1 was set, but completion of PIN 2 is unconfirmed.
+    PartialActivation {
+        /// Failure after the first successful activation.
+        cause: Box<CardPinError>,
+    },
     /// The bound card session was invalidated between session open and the
     /// operation (card swap, removal, or reader change).
     CardSessionRevoked {
@@ -84,6 +96,11 @@ pub enum CardPinError {
 impl fmt::Display for CardPinError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ActivationCleanup { confirmed, cause } => write!(
+                f,
+                "activation confirmed for {confirmed:?} only, reset failed: {cause}"
+            ),
+            Self::PartialActivation { cause } => write!(f, "PIN 1 set, PIN 2 unconfirmed: {cause}"),
             Self::ReaderPick(e) => write!(f, "{e}"),
             Self::Pcsc(e) => write!(f, "PC/SC: {e}"),
             Self::PinInput(r) => write!(f, "PIN / PUK rejected locally: {r}"),
@@ -187,5 +204,11 @@ pub(crate) fn auth_to_card_pin(e: AuthError<impl fmt::Display>) -> CardPinError 
         AuthError::PinNotAwaitingActivation(slot) => {
             CardPinError::Transport(format!("{slot:?} is not awaiting activation"))
         }
+    }
+}
+
+impl<E: fmt::Display> From<AuthError<E>> for CardPinError {
+    fn from(error: AuthError<E>) -> Self {
+        auth_to_card_pin(error)
     }
 }

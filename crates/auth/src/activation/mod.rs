@@ -50,7 +50,7 @@ pub(crate) use policy::{
 #[cfg(test)]
 use scheme::DVV_PRESET_PIN_CUTOVER_EPOCH_SECONDS;
 pub use scheme::{
-    ActivationCode, ActivationReport, ActivationScheme, CardActivationNeeds,
+    ActivationCode, ActivationInput, ActivationReport, ActivationScheme, CardActivationNeeds,
     CredentialHealthReport, PinChangeRecord, pin_awaits_activation,
 };
 

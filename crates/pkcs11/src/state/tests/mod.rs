@@ -19,6 +19,7 @@ pub(super) use refineid_pcsc::ReaderId;
 pub(super) use refineid_remote::DisplayText;
 
 mod insertions;
+mod registry;
 pub(crate) use insertions::check_suspended_offer;
 mod part_1;
 

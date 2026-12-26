@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
-use refineid_digest::SHA256_LEN;
+use refineid_digest::Sha256;
 use zeroize::Zeroizing;
 
 use crate::backend::SigningBackend;
@@ -54,7 +54,7 @@ pub(crate) struct AgreedTransaction {
     pub(crate) server_key: String,
     /// SHA-256 fingerprint of the leaf certificate returned at `begin`,
     /// verified against the backend chain at `execute`.
-    pub(crate) leaf_cert_sha256: [u8; SHA256_LEN],
+    pub(crate) leaf_cert_sha256: Sha256,
 }
 
 impl AgreedTransaction {
@@ -63,7 +63,7 @@ impl AgreedTransaction {
         origin: String,
         purpose: SignPurpose,
         server_key: String,
-        leaf_cert_sha256: [u8; SHA256_LEN],
+        leaf_cert_sha256: Sha256,
     ) -> Self {
         Self {
             key,

@@ -252,7 +252,7 @@ fn the_key_gate_decides_whether_the_private_key_is_private() {
         super::super::KeyGate::Login,
     )
     .expect("parses");
-    let phone = super::super::remote_token_objects(
+    let phone = super::phone_token(
         &pair_id(),
         &crate::remote::SessionCertificate::new(&cert_der).expect("valid test certificate"),
     )
@@ -285,37 +285,17 @@ fn the_remote_key_follows_the_certificate() {
     let ec_der = read_test_cert("fineid-intermediate-01-citizen-g4e.der");
     let rsa_4096_der = read_test_cert("fineid-intermediate-02-citizen-g4r.der");
     let p256_der = read_test_cert("p256-alpha.der");
-    let ec = super::super::TokenObjects::from_cert(
-        OwnedCert::from_der(&ec_der).expect("fixture"),
-        super::super::KeyGate::Device,
-    )
-    .expect("parses");
-    assert_eq!(ec.remote_key(), Ok(super::super::RemoteKey::EcdsaP384));
-    let rsa = super::super::TokenObjects::from_cert(
-        OwnedCert::from_der(&rsa_4096_der).expect("fixture"),
-        super::super::KeyGate::Device,
-    )
-    .expect("parses");
-    assert_eq!(rsa.remote_key(), Err(crate::ck::CKR_DEVICE_ERROR));
-    assert_eq!(
-        super::super::TokenObjects::from_cert(
-            OwnedCert::from_der(&p256_der).expect("fixture"),
-            super::super::KeyGate::Device
-        )
-        .map(|_| ()),
-        Err(crate::ck::CKR_DEVICE_ERROR)
-    );
     for refused in [rsa_4096_der, p256_der] {
         let certificate =
             crate::remote::SessionCertificate::new(&refused).expect("valid test certificate");
         assert_eq!(
-            super::super::remote_token_objects(&pair_id(), &certificate).map(|_| ()),
+            super::phone_token(&pair_id(), &certificate).map(|_| ()),
             Err(crate::ck::CKR_DEVICE_ERROR)
         );
     }
     let certificate =
         crate::remote::SessionCertificate::new(&ec_der).expect("valid test certificate");
-    let objects = super::super::remote_token_objects(&pair_id(), &certificate).expect("served");
+    let objects = super::phone_token(&pair_id(), &certificate).expect("served");
     assert_eq!(objects.token_serial(), "REMOTE-a5a5a5a5");
 }
 

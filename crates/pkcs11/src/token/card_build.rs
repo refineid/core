@@ -8,7 +8,8 @@ use refineid_apdu::{
 };
 use refineid_auth::{CardPinParameters, PinReferenceScheme};
 use refineid_card_ops::document::{
-    AuthenticationFile, AuthenticationProfile, AuthenticationReadError, LocalAuthentication,
+    AuthenticationFile, AuthenticationLeaf, AuthenticationProfile, AuthenticationReadError,
+    DocumentKind, LocalAuthentication,
 };
 use refineid_cms::x509::OwnedCert;
 use refineid_pcsc::{PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderIdentity, ReaderInfo};
@@ -22,7 +23,7 @@ use crate::ck::{CKR_DEVICE_ERROR, CkRv};
 use super::card_session::DirectoryAuthProfile;
 
 use super::objects::{IssuerState, KeyGate, TokenLeaf, TokenObjects};
-use super::trust::{attach_ca_chain, ca_chain_for_leaf, load_eu_trusted_list_cas};
+use super::trust::{attach_ca_chain, load_eu_trusted_list_cas};
 
 /// Extract the plastic-printed or rendered chip serial from a parsed
 /// EF.TokenInfo, if present.
@@ -62,7 +63,10 @@ pub(crate) fn build_token_objects(
         .open_session(&reader.id, ReaderAccessCap::Read)
         .map_err(|_open_err| CKR_DEVICE_ERROR)?;
     let identity = card.reader_identity();
-    let objects = card
+    let kind = card.atr().map_or(DocumentKind::Unrecognized, |atr| {
+        DocumentKind::from_atr(&atr)
+    });
+    let mut objects = card
         .read_document(|mut tx| {
             let mut objects =
                 build_token_objects_from_card(&mut tx, load_eu_trusted_list_cas, profile)?;
@@ -74,6 +78,7 @@ pub(crate) fn build_token_objects(
             Ok::<_, CkRv>(objects)
         })
         .map_err(|_| CKR_DEVICE_ERROR)??;
+    objects.bind_fineid_kind(kind);
     Ok((objects, identity))
 }
 
@@ -84,7 +89,7 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
     load_anchors: impl FnOnce() -> Vec<OwnedCert>,
     profile: &mut Option<AuthenticationProfile>,
 ) -> Result<TokenObjects, CkRv> {
-    let (leaf, directory_profile, token_serial) =
+    let (leaf, directory_profile, token_serial, kind) =
         match LocalAuthentication::read(card, AuthenticationFile::Primary) {
             Ok(cert) => return fineid_objects(card, cert, profile, load_anchors),
             Err(
@@ -120,18 +125,13 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
                         let cert = card
                             .read_certificate_at(discovered.auth_cert_path())
                             .map_err(|_cert_err| CKR_DEVICE_ERROR)?;
-                        let document_number = card.read_document_number().ok();
-                        let serial = if let Some(number) = document_number {
-                            Some(number.as_str().to_owned())
-                        } else {
-                            token_info_serial(
-                                card.read_token_info_in_application(discovered.application_aid())
-                                    .ok(),
-                            )
-                        };
+                        let document = card.read_document_number().map_err(|_| CKR_DEVICE_ERROR)?;
+                        let serial = document.as_str().to_owned();
                         let profile = DirectoryAuthProfile::new(
                             discovered.application_aid().clone(),
                             discovered.auth_key_reference(),
+                            document,
+                            discovered.auth_cert_path().clone(),
                             discovered.aod_path().clone(),
                             discovered.pin1_auth_id().clone(),
                             pin1,
@@ -140,6 +140,7 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
                             OwnedCert::from_der(cert.as_bytes()).map_err(|_| CKR_DEVICE_ERROR)?,
                             profile,
                             serial,
+                            DocumentKind::from_estonian_directory(discovered.auth_cert_path()),
                         )
                     }
                     Err(
@@ -158,14 +159,15 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
             }
         };
 
-    let mut objects = TokenObjects::from_cert(leaf, KeyGate::Login)?;
+    // Directory issuers come entirely from the offline registry. Never
+    // verify signed XML with a live PC/SC transaction or module lock held.
+    let mut objects = TokenObjects::from_leaf(
+        TokenLeaf::Directory(AuthenticationLeaf::from_certificate(leaf)),
+        KeyGate::Login,
+    )?;
+    objects.kind = kind;
     objects.set_directory_profile(directory_profile);
-    let anchors = load_anchors();
-    let chain = ca_chain_for_leaf(objects.auth_cert(), &anchors);
-    attach_ca_chain(&mut objects, chain, &anchors);
-    if let Some(serial) = token_serial {
-        objects.set_token_serial(serial);
-    }
+    objects.set_token_serial(token_serial);
     Ok(objects)
 }
 
@@ -198,9 +200,17 @@ fn fineid_objects<T: CardTransport>(
         Ok(objects)
     } else {
         let anchors = load_anchors();
-        let bundle = offer.into_bundle(card, &anchors);
-        let mut objects =
-            TokenObjects::from_leaf(TokenLeaf::Resolved(bundle.leaf().clone()), KeyGate::Login)?;
+        let bundle = offer
+            .clone()
+            .into_bundle(card, &anchors)
+            .map_err(|error| match error {
+                Pkcs15Error::Outcome(
+                    TransportOutcome::NoCard | TransportOutcome::ReaderRemoved,
+                ) => crate::ck::CKR_DEVICE_REMOVED,
+                Pkcs15Error::Transport(error) => reader_error(error),
+                _ => CKR_DEVICE_ERROR,
+            })?;
+        let mut objects = TokenObjects::from_leaf(TokenLeaf::Eager(offer), KeyGate::Login)?;
         attach_ca_chain(
             &mut objects,
             bundle.path().certificates().to_vec(),
@@ -211,21 +221,45 @@ fn fineid_objects<T: CardTransport>(
 }
 
 impl TokenObjects {
-    pub(crate) const fn chip(&self) -> Option<&refineid_pkcs15::ChipSerial> {
+    pub(crate) fn register_local(
+        &self,
+        registry: &mut refineid_card_ops::document::DocumentRegistry,
+        scan: refineid_card_ops::document::LocalScan,
+    ) {
         match &self.leaf {
-            TokenLeaf::Local { chip, .. } => Some(chip),
-            TokenLeaf::Resolved(_) | TokenLeaf::Phone(_) => None,
+            TokenLeaf::Local { offer, .. } | TokenLeaf::Eager(offer) => {
+                registry.record_offer(scan, self.kind, offer)
+            }
+            TokenLeaf::Directory(leaf) | TokenLeaf::Resolved(leaf) => {
+                registry.record_directory(scan, self.kind, leaf)
+            }
+            TokenLeaf::Phone(_) => {}
         }
     }
 
+    pub(crate) const fn chip(&self) -> Option<&refineid_pkcs15::ChipSerial> {
+        match &self.leaf {
+            TokenLeaf::Local { chip, .. } => Some(chip),
+            TokenLeaf::Eager(_)
+            | TokenLeaf::Directory(_)
+            | TokenLeaf::Resolved(_)
+            | TokenLeaf::Phone(_) => None,
+        }
+    }
+
+    pub(crate) const fn pending_directory(&self) -> bool {
+        matches!(self.leaf, TokenLeaf::Directory(_))
+    }
+
     pub(crate) const fn awaits_issuers(&self) -> bool {
-        matches!(
-            self.leaf,
-            TokenLeaf::Local {
-                issuers: IssuerState::Pending,
-                ..
-            }
-        )
+        self.pending_directory()
+            || matches!(
+                self.leaf,
+                TokenLeaf::Local {
+                    issuers: IssuerState::Pending,
+                    ..
+                }
+            )
     }
 
     /// A hidden token carries no trust across suspension. Its next
@@ -288,7 +322,9 @@ impl TokenObjects {
             return;
         }
         let anchors = load_anchors();
-        let bundle = offer.clone().into_bundle(card, &anchors);
+        let Ok(bundle) = offer.clone().into_bundle(card, &anchors) else {
+            return;
+        };
         *issuers = IssuerState::Resolved;
         attach_ca_chain(self, bundle.path().certificates().to_vec(), &anchors);
     }

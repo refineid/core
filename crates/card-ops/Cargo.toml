@@ -14,19 +14,40 @@ doctest = false
 [lints]
 workspace = true
 
+[features]
+default = ["pcsc"]
+# Workstation PC/SC reader discovery, card inspection, PIN maintenance,
+# and local/remote document registry workflows. Off, the crate keeps
+# transport-agnostic card-document primitives (`document::IssuerPath`,
+# `document::LeafSlot`, `document::MAX_CA_CERTS`) so platforms without
+# PC/SC can build with `--no-default-features` and share the same logic.
+pcsc = [
+    "dep:hex",
+    "dep:refineid-atr",
+    "dep:refineid-auth",
+    "dep:refineid-emrtd",
+    "dep:refineid-pace",
+    "dep:refineid-pcsc",
+    "dep:refineid-remote",
+    "dep:zeroize",
+]
+
 [dependencies]
+hex = { workspace = true, optional = true }
+refineid-remote = { workspace = true, optional = true }
 refineid-apdu.workspace = true
-refineid-atr.workspace = true
-refineid-auth.workspace = true
+refineid-atr = { workspace = true, optional = true }
+refineid-auth = { workspace = true, optional = true }
 refineid-cms.workspace = true
-refineid-emrtd.workspace = true
-refineid-pace.workspace = true
-refineid-pcsc.workspace = true
+refineid-emrtd = { workspace = true, optional = true }
+refineid-pace = { workspace = true, optional = true }
+refineid-pcsc = { workspace = true, optional = true }
 refineid-pkcs15.workspace = true
-zeroize.workspace = true
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 const-oid.workspace = true
 refineid-ber.workspace = true
 refineid-cms = { workspace = true, features = ["testkit"] }
 refineid-pace = { workspace = true, features = ["testkit"] }
+trybuild.workspace = true

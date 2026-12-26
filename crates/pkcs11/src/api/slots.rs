@@ -4,7 +4,7 @@
 //! PKCS#11 slot, token, and mechanism discovery entry points
 //! (OASIS PKCS#11 v2.40 s5.5).
 
-use refineid_auth::{PasswordLengthRange, PinReferenceScheme, PinStatus};
+use refineid_auth::{PinReferenceScheme, PinStatus};
 
 use super::abi::{
     EC_KEY_BITS, RSA_KEY_BITS, TOKEN_FIRMWARE_VERSION, TOKEN_HARDWARE_VERSION, catch_ffi_panic,
@@ -39,12 +39,9 @@ pub(super) unsafe extern "C" fn c_get_slot_list(
         if count.is_null() {
             return CKR_ARGUMENTS_BAD;
         }
-        match lock_module() {
-            Ok(guard) if guard.is_none() => return CKR_CRYPTOKI_NOT_INITIALIZED,
-            Ok(_) => {}
-            Err(err) => return err,
+        if let Err(error) = super::abi::refresh_catalog(None, Patience::Wake) {
+            return error;
         }
-        let remote = crate::remote::read_installed(Patience::Wake);
         let mut guard = match lock_module() {
             Ok(guard) => guard,
             Err(err) => return err,
@@ -52,7 +49,6 @@ pub(super) unsafe extern "C" fn c_get_slot_list(
         let Some(module) = guard.as_mut() else {
             return CKR_CRYPTOKI_NOT_INITIALIZED;
         };
-        module.refresh_slots(remote);
         let only_present = token_present != 0;
         let ids: Vec<CkSlotId> = module
             .slot_ids()
@@ -157,19 +153,30 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
         };
         let rv = if slot.card_present() {
             let kind = slot.kind().clone();
-            let (serial, key_gate, profile) = match module.ensure_token(slot_id) {
+            let (serial, key_gate, profile, writable) = match module.ensure_token(slot_id) {
                 Ok(objects) => (
                     objects.token_serial().to_owned(),
                     objects.key_gate(),
                     objects.session_profile().clone(),
+                    objects.permits_pin_change(),
                 ),
                 Err(error) => {
                     diag!("C_GetTokenInfo slot={slot_id} ensure_token error={error:#06x}");
                     return error;
                 }
             };
+            let cache = if kind.is_remote() {
+                None
+            } else {
+                match module.pin_cache(slot_id) {
+                    Ok(cache) => Some(cache),
+                    Err(error) => return error,
+                }
+            };
             drop(guard);
-            let pin1_status = match crate::token::card_pin1_status_with_profile(&kind, &profile) {
+            let probe =
+                crate::token::card_pin1_status_with_profile(&kind, &profile, cache.as_ref());
+            let (numbering, pin1_status) = match probe {
                 Ok(status) => status,
                 Err(error) => {
                     diag!("C_GetTokenInfo slot={slot_id} auth_status error={error:#06x}");
@@ -178,12 +185,13 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
             };
             // SAFETY: caller guarantees info is a writable CK_TOKEN_INFO.
             unsafe {
-                info.write(token_info_value(
+                info.write(live_token_info(
                     &serial,
                     pin1_status,
                     key_gate,
-                    profile.pin_scheme(),
-                    profile.pin1_length_range(),
+                    &profile,
+                    numbering,
+                    writable,
                 ));
             }
             CKR_OK
@@ -239,23 +247,38 @@ pub(super) const TOKEN_MODEL_ESTONIAN: &str = "ESTeID";
 ///
 /// The login flags follow the token's [`KeyGate`], the same value
 /// that sets the private key's `CKA_PRIVATE`.
-pub(super) fn token_info_value(
+#[cfg(test)]
+pub(crate) fn token_info_value(
     serial: &str,
     pin1_status: PinStatus,
     key_gate: KeyGate,
-    pin_scheme: Option<PinReferenceScheme>,
-    pin_lengths: Option<PasswordLengthRange>,
+    profile: &crate::token::CardSessionProfile,
 ) -> CkTokenInfo {
-    // With `pin-change` enabled the token is not write-protected, so
-    // NSS offers "Change Password" -> C_SetPIN. In the default
-    // (login-only) build the token reports write-protected and NSS
-    // greys the change dialog out; object mutation is refused
-    // per-function (`C_CreateObject` and friends are stubs) either way.
-    #[cfg(feature = "pin-change")]
-    let base_flags = CKF_LOGIN_REQUIRED | CKF_USER_PIN_INITIALIZED | CKF_TOKEN_INITIALIZED;
-    #[cfg(not(feature = "pin-change"))]
-    let base_flags =
-        CKF_LOGIN_REQUIRED | CKF_USER_PIN_INITIALIZED | CKF_TOKEN_INITIALIZED | CKF_WRITE_PROTECTED;
+    live_token_info(
+        serial,
+        pin1_status,
+        key_gate,
+        profile,
+        profile.pin_scheme(),
+        crate::token::supports_pin_change(profile),
+    )
+}
+
+fn live_token_info(
+    serial: &str,
+    pin1_status: PinStatus,
+    key_gate: KeyGate,
+    profile: &crate::token::CardSessionProfile,
+    pin_scheme: Option<PinReferenceScheme>,
+    writable: bool,
+) -> CkTokenInfo {
+    let pin_lengths = profile.pin1_length_range();
+    // NSS uses the token flag to offer Change Password. Object writes
+    // remain unsupported, and phone slots always use the device gate.
+    let mut base_flags = CKF_LOGIN_REQUIRED | CKF_USER_PIN_INITIALIZED | CKF_TOKEN_INITIALIZED;
+    if !writable {
+        base_flags |= CKF_WRITE_PROTECTED;
+    }
     let (flags, label) = match key_gate {
         KeyGate::Login => (
             base_flags | user_pin_status_flags(pin1_status, pin_scheme),

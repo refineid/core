@@ -6,7 +6,7 @@
 
 use core::fmt;
 
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::ZeroizeOnDrop;
 
 use crate::credentials::{CredentialInputError, CredentialRole, SecretDigits, UnvalidatedSecret};
 use crate::manage::ManageOutcome;
@@ -135,23 +135,70 @@ impl CardActivationNeeds {
     }
 }
 
+/// A single locally entered candidate before the issuing scheme is known.
+/// The only refinement left is matching the selected card's scheme.
+///
+/// ```compile_fail
+/// fn duplicate(input: refineid_auth::ActivationInput) { let _copy = input.clone(); }
+/// ```
+#[derive(ZeroizeOnDrop)]
+pub struct ActivationInput(SecretDigits);
+
+impl ActivationInput {
+    /// Take custody of a platform entry and wipe the ingress buffer.
+    ///
+    /// # Errors
+    /// Reject malformed credentials without disclosing their contents.
+    pub fn reconstruct(input: UnvalidatedSecret) -> Result<Self, CredentialInputError> {
+        SecretDigits::reconstruct(
+            input,
+            CredentialRole::ActivationCode,
+            crate::credentials::PIN_MIN_LENGTH,
+            crate::credentials::PIN_MAX_LENGTH,
+        )
+        .map(Self)
+    }
+
+    /// Bind an entry to the activation scheme without duplicating it.
+    ///
+    /// # Errors
+    /// The entry must match the scheme selected from the card.
+    pub fn for_scheme(
+        self,
+        scheme: ActivationScheme,
+    ) -> Result<ActivationCode, CredentialInputError> {
+        let count = scheme.activation_entry_digit_count();
+        if self.0.digit_count() != count {
+            return Err(CredentialInputError::WrongLength {
+                role: CredentialRole::ActivationCode,
+                expected_min: count,
+                expected_max: count,
+            });
+        }
+        Ok(ActivationCode {
+            input: self,
+            scheme,
+        })
+    }
+}
+
+impl fmt::Debug for ActivationInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ActivationInput([redacted])")
+    }
+}
+
 /// A validated activation PIN of either scheme.
 ///
 /// Ensures the entered digits strictly match the scheme-specific digit count
 /// (7 digits for preset PIN, 8 digits for PUK), carries the scheme it was
 /// validated for, and zeroizes on drop.
 pub struct ActivationCode {
-    digits: SecretDigits,
+    input: ActivationInput,
     scheme: ActivationScheme,
 }
 
-impl Drop for ActivationCode {
-    fn drop(&mut self) {
-        self.digits.zeroize();
-    }
-}
-
-/// The digits are wiped by the `Drop` above; the scheme is not secret.
+/// The owned input wipes its digits on every exit.
 impl ZeroizeOnDrop for ActivationCode {}
 
 impl ActivationCode {
@@ -166,8 +213,12 @@ impl ActivationCode {
         scheme: ActivationScheme,
     ) -> Result<Self, CredentialInputError> {
         let count = scheme.activation_entry_digit_count();
-        SecretDigits::reconstruct(input, CredentialRole::ActivationCode, count, count)
-            .map(|digits| Self { digits, scheme })
+        SecretDigits::reconstruct(input, CredentialRole::ActivationCode, count, count).map(
+            |digits| Self {
+                input: ActivationInput(digits),
+                scheme,
+            },
+        )
     }
 
     /// The scheme whose digit count this code was validated against.
@@ -178,7 +229,7 @@ impl ActivationCode {
 
     /// Borrow validated secret digits for credential commands.
     pub(crate) fn digits(&self) -> &[u8] {
-        self.digits.secret_bytes()
+        self.input.0.secret_bytes()
     }
 }
 
