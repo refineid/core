@@ -3,7 +3,7 @@
 
 //! Token key material, gating, and cached [`TokenObjects`].
 
-use refineid_auth::{PasswordLengthRange, PinReferenceScheme};
+use refineid_auth::PinReferenceScheme;
 use refineid_card_ops::document::{AuthenticationKey, AuthenticationLeaf, NamedCurvePoint};
 use refineid_cms::rsa::RsaPublicKey;
 use refineid_cms::x509::{EcCurve, OwnedCert};
@@ -268,25 +268,19 @@ impl TokenObjects {
         &self.session_profile
     }
 
-    /// The document profile supplies the advertised numbering. PIN changes
-    /// check the live card again inside the selected reader transaction.
-    #[must_use]
-    pub(crate) const fn pin_scheme(&self) -> Option<PinReferenceScheme> {
-        match (&self.session_profile, self.kind) {
-            (
-                CardSessionProfile::Fineid,
-                refineid_card_ops::document::DocumentKind::FinnishOrganizationV50,
-            ) => Some(PinReferenceScheme::Organizational),
-            _ => self.session_profile.pin_scheme(),
+    /// Only locally discovered FINEID offers carry evidence for this policy.
+    pub(super) fn bind_fineid_kind(&mut self, kind: refineid_card_ops::document::DocumentKind) {
+        if matches!(self.leaf, TokenLeaf::Local { .. } | TokenLeaf::Eager(_)) {
+            self.kind = kind;
+            self.session_profile = CardSessionProfile::fineid(
+                kind,
+                self.mechanism(),
+                self.leaf
+                    .facts()
+                    .profile()
+                    .activation_scheme(PinReferenceScheme::Citizen),
+            );
         }
-    }
-
-    /// Card-published PIN1 digit-length bounds, when directory discovery
-    /// read them from EF.AOD.
-    #[cfg_attr(not(test), allow(dead_code))]
-    #[must_use]
-    pub(crate) const fn pin1_length_range(&self) -> Option<PasswordLengthRange> {
-        self.session_profile.pin1_length_range()
     }
 
     /// Attach the card-published ISO/IEC 7816-15 directory profile.

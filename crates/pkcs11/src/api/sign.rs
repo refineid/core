@@ -247,7 +247,7 @@ pub(super) unsafe extern "C" fn c_set_pin(
         // A direct C caller can ignore the advertised token flags.
         // Refuse an unsupported profile before disturbing a live login.
         match module.token_ref(slot_id) {
-            Ok(token) if !crate::token::supports_pin_change(token.pin_scheme()) => {
+            Ok(token) if !crate::token::supports_pin_change(token.session_profile()) => {
                 return CKR_FUNCTION_NOT_SUPPORTED;
             }
             Err(error) => return error,

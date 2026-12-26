@@ -3,7 +3,8 @@
 
 //! PKCS#11 v2.40 authentication and local PIN1 management for FINEID.
 //!
-//! Local FINEID organizational cards support `C_SetPIN` by default.
+//! Local FINEID organizational cards and preset-activation P-384 citizen
+//! cards (S4-1 v4.0) support `C_SetPIN` by default.
 //! The `pin-change` feature opts additional local profiles into PIN1
 //! changes. Paired phones remain write-protected. PIN2, recovery and
 //! activation stay outside the browser module.

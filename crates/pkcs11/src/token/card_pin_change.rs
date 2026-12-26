@@ -11,18 +11,21 @@ use refineid_pkcs15::Pkcs15Ops as _;
 use crate::ck::{
     CKR_DEVICE_ERROR, CKR_PIN_EXPIRED, CKR_PIN_INCORRECT, CKR_PIN_LEN_RANGE, CKR_PIN_LOCKED, CkRv,
 };
-use refineid_auth::{Pin1, PinReferenceScheme};
+use refineid_auth::Pin1;
 use refineid_card_ops::document::DocumentReader;
 
 use super::card_session::{
     CardSessionProfile, card_lane, confirm_live_directory_pin1, retry_floor_rv,
 };
 
-/// Only the local organizational profile is enabled by default. Other
-/// local profiles retain the explicit build-time opt-in. The remote
-/// device gate never accepts a PIN on this computer.
-pub(crate) const fn supports_pin_change(scheme: Option<PinReferenceScheme>) -> bool {
-    cfg!(feature = "pin-change") || matches!(scheme, Some(PinReferenceScheme::Organizational))
+/// Only hardware-accepted local profiles are writable by default.
+/// Phone slots always require the separate device gate.
+pub(crate) const fn supports_pin_change(profile: &CardSessionProfile) -> bool {
+    cfg!(feature = "pin-change")
+        || matches!(
+            profile,
+            CardSessionProfile::FineidOrganizational | CardSessionProfile::FineidPresetCitizen
+        )
 }
 
 pub(crate) struct ChangeReader {
@@ -93,8 +96,14 @@ pub(super) fn run_card_change_pin1_with_profile<T: CardTransport>(
     new_pin: Pin1,
     profile: &CardSessionProfile,
 ) -> Result<(), CkRv> {
+    if !supports_pin_change(profile) {
+        return Err(crate::ck::CKR_FUNCTION_NOT_SUPPORTED);
+    }
     let outcome = match profile {
-        CardSessionProfile::Fineid => {
+        CardSessionProfile::Fineid
+        | CardSessionProfile::FineidCitizen
+        | CardSessionProfile::FineidOrganizational
+        | CardSessionProfile::FineidPresetCitizen => {
             card.select_pkcs15_application()
                 .map_err(|_select_err| CKR_DEVICE_ERROR)?;
             // The empty-body VERIFY probe consumes no retry and resolves the
@@ -104,7 +113,10 @@ pub(super) fn run_card_change_pin1_with_profile<T: CardTransport>(
             let scheme = card
                 .resolve_pin_reference_scheme()
                 .map_err(|_probe_err| CKR_DEVICE_ERROR)?;
-            if !supports_pin_change(Some(scheme)) {
+            if profile
+                .pin_scheme()
+                .is_some_and(|expected| expected != scheme)
+            {
                 return Err(crate::ck::CKR_FUNCTION_NOT_SUPPORTED);
             }
             // Reads only; no retry counter is touched.
@@ -120,9 +132,6 @@ pub(super) fn run_card_change_pin1_with_profile<T: CardTransport>(
             card.change_pin1(&lengths, curr_pin, new_pin)
         }
         CardSessionProfile::Directory(directory) => {
-            if !cfg!(feature = "pin-change") {
-                return Err(crate::ck::CKR_FUNCTION_NOT_SUPPORTED);
-            }
             let live = confirm_live_directory_pin1(card, directory)?;
             if live
                 .check_length(CredentialRole::Pin1, curr_pin.digit_count())

@@ -78,9 +78,7 @@ pub(crate) fn build_token_objects(
             Ok::<_, CkRv>(objects)
         })
         .map_err(|_| CKR_DEVICE_ERROR)??;
-    if matches!(objects.leaf, TokenLeaf::Local { .. } | TokenLeaf::Eager(_)) {
-        objects.kind = kind;
-    }
+    objects.bind_fineid_kind(kind);
     Ok((objects, identity))
 }
 

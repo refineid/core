@@ -153,3 +153,5 @@ mod personal_code_tests;
     reason = "unit tests assert on fixed offsets of compile-time-known byte fixtures; production code stays panic-free."
 )]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::estonian_session;

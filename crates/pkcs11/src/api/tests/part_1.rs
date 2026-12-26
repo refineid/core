@@ -135,12 +135,12 @@ fn the_token_flags_follow_the_key_gate() {
         PinRetries::from_nibble(FINNISH_PRISTINE_RETRIES)
             .expect("test retry count fits the status-word nibble"),
     );
+    use crate::token::CardSessionProfile;
     let phone = token_info_value(
         "REMOTE-a5a5a5a5",
         PinStatus::Verified,
         KeyGate::Device,
-        None,
-        None,
+        &CardSessionProfile::FineidPresetCitizen,
     );
     let phone_flags = phone.flags;
     assert_eq!(
@@ -151,7 +151,8 @@ fn the_token_flags_follow_the_key_gate() {
             | CKF_PROTECTED_AUTHENTICATION_PATH
     );
     assert_eq!(phone.label, padded_field(super::super::TOKEN_LABEL_PHONE));
-    let card = token_info_value("TEST123", pristine, KeyGate::Login, None, None);
+    let local = |profile| token_info_value("TEST123", pristine, KeyGate::Login, &profile);
+    let card = local(CardSessionProfile::Fineid);
     assert!(card.flags & CKF_LOGIN_REQUIRED != 0);
     assert_eq!(card.flags & CKF_PROTECTED_AUTHENTICATION_PATH, 0);
     assert_eq!(card.label, padded_field(super::super::TOKEN_LABEL_IDENTIFY));
@@ -160,30 +161,25 @@ fn the_token_flags_follow_the_key_gate() {
     assert_eq!(card.flags & CKF_WRITE_PROTECTED, 0);
     #[cfg(not(feature = "pin-change"))]
     assert!(card.flags & CKF_WRITE_PROTECTED != 0);
-    let org = token_info_value(
-        "TEST123",
-        pristine,
-        KeyGate::Login,
-        Some(refineid_auth::PinReferenceScheme::Organizational),
-        None,
-    );
-    assert_eq!(org.flags & CKF_WRITE_PROTECTED, 0);
-    assert!(org.flags & CKF_LOGIN_REQUIRED != 0);
+    for profile in [
+        CardSessionProfile::FineidOrganizational,
+        CardSessionProfile::FineidPresetCitizen,
+    ] {
+        let token = local(profile);
+        assert_eq!(token.flags & CKF_WRITE_PROTECTED, 0);
+        assert!(token.flags & CKF_LOGIN_REQUIRED != 0);
+    }
 
     let estonian_limit = refineid_auth::PinReferenceScheme::Estonian.pin_retry_limit();
     let estonian_pin = PinStatus::Remaining(
         PinRetries::from_nibble(estonian_limit)
             .expect("test retry count fits the status-word nibble"),
     );
-    let custom_range =
-        refineid_auth::PasswordLengthRange::new(CUSTOM_PIN_MIN_LEN, CUSTOM_PIN_MAX_LEN)
-            .expect("valid range");
     let estonian = token_info_value(
         "TEST123",
         estonian_pin,
         KeyGate::Login,
-        Some(refineid_auth::PinReferenceScheme::Estonian),
-        Some(custom_range),
+        &crate::token::estonian_session(),
     );
     assert_eq!(
         estonian.model,

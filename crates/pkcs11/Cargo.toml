@@ -1,6 +1,6 @@
 [package]
 name = "refineid-pkcs11"
-description = "PKCS#11 v2.40 cryptoki module for FINEID -- Firefox / NSS client authentication and local organizational PIN1 management."
+description = "PKCS#11 v2.40 cryptoki module for FINEID -- Firefox / NSS client authentication and local FINEID PIN1 management."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

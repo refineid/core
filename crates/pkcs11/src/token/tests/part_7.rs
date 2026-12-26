@@ -259,11 +259,11 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
             .expect("directory-driven discovery builds Estonian TokenObjects");
     discovery_card.assert_drained();
     assert_eq!(
-        objects.pin_scheme(),
+        objects.session_profile().pin_scheme(),
         Some(refineid_auth::PinReferenceScheme::Estonian)
     );
     assert_eq!(
-        objects.pin1_length_range(),
+        objects.session_profile().pin1_length_range(),
         Some(refineid_auth::PasswordLengthRange::new(CUSTOM_MIN, CUSTOM_MAX).expect("range"))
     );
     let profile = objects.session_profile().clone();

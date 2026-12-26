@@ -241,8 +241,7 @@ fn manufacturer_names_refineid() {
         "TEST123",
         PinStatus::Remaining(retries),
         KeyGate::Login,
-        None,
-        None,
+        &crate::token::CardSessionProfile::Fineid,
     );
     assert_eq!(token.manufacturer_id, expected);
     let mut info: CkInfo = unsafe { core::mem::zeroed() };

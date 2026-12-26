@@ -211,15 +211,10 @@ fn estonian_login_does_not_fall_back_to_document_number_on_token_info_transport_
 #[cfg(feature = "pin-change")]
 #[test]
 fn directory_change_pin1_honors_live_aod_parameters_and_fails_closed_on_drift() {
-    const CUSTOM_AID: &[u8] = &[0xD2, 0x33, 0x00, 0x00, 0x00, 0x45, 0x45, 0x32];
-    const CUSTOM_AOD_EF: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0x5203);
-    const CUSTOM_AUTH_ID: u8 = 0x11;
-    const CUSTOM_KEY_REF: u8 = 0x01;
-    const CUSTOM_PIN1_REF: u8 = 0x84;
-    const CUSTOM_MIN: u8 = 5;
-    const CUSTOM_STORED: u8 = 8;
-    const CUSTOM_MAX: u8 = 8;
-    const CUSTOM_PAD: u8 = 0xFF;
+    use super::directory_fixture::{
+        CUSTOM_AID, CUSTOM_AOD_EF, CUSTOM_AUTH_ID, CUSTOM_MAX, CUSTOM_MIN, CUSTOM_PAD,
+        CUSTOM_PIN1_REF, CUSTOM_STORED,
+    };
     const CURRENT_PIN1_DIGITS: &[u8] = b"54321";
     const REPLACEMENT_PIN1_DIGITS: &[u8] = b"67890";
     const TWO_PIN_BLOCKS: u8 = 2;
@@ -235,14 +230,7 @@ fn directory_change_pin1_honors_live_aod_parameters_and_fails_closed_on_drift() 
         CUSTOM_MAX,
         Some(CUSTOM_PAD),
     );
-    let profile = super::super::CardSessionProfile::Directory(parsed_directory_profile(
-        CUSTOM_AID,
-        CUSTOM_AOD_EF,
-        CUSTOM_KEY_REF,
-        CUSTOM_AUTH_ID,
-        &ef_aod,
-        CUSTOM_PIN1_REF,
-    ));
+    let profile = super::estonian_session();
     let pristine = refineid_auth::PinReferenceScheme::Estonian.pin_retry_limit();
     let steps = vec![
         (

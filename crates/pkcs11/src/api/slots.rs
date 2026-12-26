@@ -4,7 +4,7 @@
 //! PKCS#11 slot, token, and mechanism discovery entry points
 //! (OASIS PKCS#11 v2.40 s5.5).
 
-use refineid_auth::{PasswordLengthRange, PinReferenceScheme, PinStatus};
+use refineid_auth::{PinReferenceScheme, PinStatus};
 
 use super::abi::{
     EC_KEY_BITS, RSA_KEY_BITS, TOKEN_FIRMWARE_VERSION, TOKEN_HARDWARE_VERSION, catch_ffi_panic,
@@ -153,12 +153,11 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
         };
         let rv = if slot.card_present() {
             let kind = slot.kind().clone();
-            let (serial, key_gate, profile, scheme) = match module.ensure_token(slot_id) {
+            let (serial, key_gate, profile) = match module.ensure_token(slot_id) {
                 Ok(objects) => (
                     objects.token_serial().to_owned(),
                     objects.key_gate(),
                     objects.session_profile().clone(),
-                    objects.pin_scheme(),
                 ),
                 Err(error) => {
                     diag!("C_GetTokenInfo slot={slot_id} ensure_token error={error:#06x}");
@@ -175,13 +174,7 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
             };
             // SAFETY: caller guarantees info is a writable CK_TOKEN_INFO.
             unsafe {
-                info.write(token_info_value(
-                    &serial,
-                    pin1_status,
-                    key_gate,
-                    scheme,
-                    profile.pin1_length_range(),
-                ));
+                info.write(token_info_value(&serial, pin1_status, key_gate, &profile));
             }
             CKR_OK
         } else {
@@ -240,13 +233,14 @@ pub(super) fn token_info_value(
     serial: &str,
     pin1_status: PinStatus,
     key_gate: KeyGate,
-    pin_scheme: Option<PinReferenceScheme>,
-    pin_lengths: Option<PasswordLengthRange>,
+    profile: &crate::token::CardSessionProfile,
 ) -> CkTokenInfo {
+    let pin_scheme = profile.pin_scheme();
+    let pin_lengths = profile.pin1_length_range();
     // NSS uses the token flag to offer Change Password. Object writes
     // remain unsupported, and phone slots always use the device gate.
     let mut base_flags = CKF_LOGIN_REQUIRED | CKF_USER_PIN_INITIALIZED | CKF_TOKEN_INITIALIZED;
-    if !crate::token::supports_pin_change(pin_scheme) {
+    if !crate::token::supports_pin_change(profile) {
         base_flags |= CKF_WRITE_PROTECTED;
     }
     let (flags, label) = match key_gate {

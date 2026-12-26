@@ -215,6 +215,16 @@ impl AuthenticationProfile {
         Self(certificate.view().not_before)
     }
 
+    /// Resolve issuance policy from the validated authentication certificate
+    /// and PIN numbering. Current activation state still requires a live check.
+    #[must_use]
+    pub fn activation_scheme(
+        &self,
+        numbering: refineid_auth::PinReferenceScheme,
+    ) -> Option<refineid_auth::ActivationScheme> {
+        activation_scheme_for_card(numbering, Some(self.0))
+    }
+
     /// Check mutable state on the original insertion. A broken or refused
     /// channel returns `None` and must not be used for further commands.
     pub fn recheck<T: CardTransport>(&self, card: &mut T) -> Option<AuthenticationReadiness> {
@@ -224,7 +234,7 @@ impl AuthenticationProfile {
         if matches!(status, PinStatus::Other(_)) {
             return None;
         }
-        let scheme = activation_scheme_for_card(numbering, Some(self.0));
+        let scheme = self.activation_scheme(numbering);
         match refineid_auth::activation::require_activated(
             card,
             numbering,

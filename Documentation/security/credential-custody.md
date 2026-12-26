@@ -166,10 +166,14 @@ against contactless radio-range attackers:
 - UI uses OS secure text fields; CLI reads echo-off from a terminal,
   never argv or env.
 
-## PKCS#11 organizational PIN1 changes
+## PKCS#11 PIN1 changes
 
-The local organizational token offers `C_SetPIN` in a read/write
-session. Discovery uses the document kind to advertise this capability.
+Local FINEID organizational cards and activated S4-1 v4.0 citizen cards
+with a P-384 authentication key and preset activation PIN issuance
+support `C_SetPIN` in a read/write session by default. Citizen discovery
+combines document kind and key type with Core's issuance policy from
+the validated authentication certificate. Older citizen cards can share
+the same ATR. An unknown issuance scheme leaves changes disabled by default.
 The selected reader confirms the insertion, chip or authentication
 certificate, and live PIN numbering before the PIN change. The wider
 `pin-change` build option remains necessary for other local profiles.

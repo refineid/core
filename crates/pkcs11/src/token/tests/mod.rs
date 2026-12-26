@@ -403,3 +403,37 @@ fn phone_token(
     assert!(registry.finish_remote(scan, Some(&offer)));
     super::phone_objects(registry.documents().first().ok_or(CKR_DEVICE_ERROR)?)
 }
+
+// Synthetic directory profile shared with the custom AOD change test in part_8.
+// ISO/IEC 7816-15 EF.AOD, with deliberately nonstandard test identifiers.
+mod directory_fixture {
+    use super::{build_aod_record, parsed_directory_profile};
+    pub(super) const CUSTOM_AID: &[u8] = b"TEST-AID";
+    pub(super) const CUSTOM_AOD_EF: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0x5203);
+    pub(super) const CUSTOM_AUTH_ID: u8 = 0x11;
+    pub(super) const CUSTOM_KEY_REF: u8 = 0x01;
+    pub(super) const CUSTOM_PIN1_REF: u8 = 0x84;
+    pub(super) const CUSTOM_MIN: u8 = 5;
+    pub(super) const CUSTOM_STORED: u8 = 8;
+    pub(super) const CUSTOM_MAX: u8 = 8;
+    pub(super) const CUSTOM_PAD: u8 = 0xFF;
+    pub(crate) fn estonian_session() -> crate::token::CardSessionProfile {
+        let aod = build_aod_record(
+            CUSTOM_AUTH_ID,
+            CUSTOM_PIN1_REF,
+            CUSTOM_MIN,
+            CUSTOM_STORED,
+            CUSTOM_MAX,
+            Some(CUSTOM_PAD),
+        );
+        crate::token::CardSessionProfile::Directory(parsed_directory_profile(
+            CUSTOM_AID,
+            CUSTOM_AOD_EF,
+            CUSTOM_KEY_REF,
+            CUSTOM_AUTH_ID,
+            &aod,
+            CUSTOM_PIN1_REF,
+        ))
+    }
+}
+pub(crate) use directory_fixture::estonian_session;
