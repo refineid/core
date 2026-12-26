@@ -313,7 +313,7 @@ where
         if info.card_mute {
             continue;
         }
-        if probe_card_access(backend, &info.id) {
+        if probe_card_access(backend, info) {
             candidates.push(info.id.clone());
         }
     }
@@ -395,15 +395,16 @@ where
 
 /// Probes a single reader for a contactless card serving `EF.CardAccess`
 /// pre-PACE.
-fn probe_card_access<B: ReaderBackend>(backend: &B, reader_id: &ReaderId) -> bool
+fn probe_card_access<B: ReaderBackend>(backend: &B, info: &ReaderInfo) -> bool
 where
     B::Error: fmt::Display,
 {
-    let Ok(mut transport) = backend.open_exclusive(reader_id, ReaderAccessCap::Read) else {
+    let Ok(mut transport) = backend.open_exclusive(&info.id, ReaderAccessCap::Read) else {
         return false;
     };
     let _master_file = transport.select_mf();
     read_card_access(&mut transport).is_ok()
+        && backend.card_events(&info.id).ok() == Some(info.card_events)
 }
 
 /// Picks exactly one contactless (PACE-capable) reader serving
@@ -449,7 +450,7 @@ where
         if info.card_mute {
             continue;
         }
-        if probe_card_access(backend, &info.id) {
+        if probe_card_access(backend, info) {
             candidates.push(info);
         }
     }
