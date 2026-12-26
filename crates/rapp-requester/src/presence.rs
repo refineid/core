@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What sessions on this computer heard of a pairing's card, and the identity
-//! offer it bounds (RAPP v26.11.8 section 8.4).
+//! offer it bounds (RAPP v26.12.25 section 8.4).
 //!
 //! A requester offers a pairing's identity to local consumers on a
 //! certificate whose fingerprint the custodian confirmed on a session, and

@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Operation lifecycles of RAPP v26.11.8 section 8, with the requester and
+//! Operation lifecycles of RAPP v26.12.25 section 8, with the requester and
 //! custodian engines exchanging messages through their wire encoding.
 
 #![expect(

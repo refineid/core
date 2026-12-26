@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Service withdrawal (RAPP v26.11.8 §4.5) against its corpus.
+//! Service withdrawal (RAPP v26.12.25 §4.5) against its corpus.
 
 #![expect(
     clippy::expect_used,
@@ -17,7 +17,8 @@ use refineid_rapp::{
 };
 use serde::Deserialize;
 
-const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-withdrawal-v26.11.8.json";
+const CORPUS_REL_PATH: &str =
+    "../../Documentation/protocols/vectors/rapp-withdrawal-v26.12.25.json";
 
 #[derive(Deserialize)]
 struct Corpus {

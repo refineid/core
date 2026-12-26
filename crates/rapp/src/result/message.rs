@@ -48,7 +48,7 @@ impl ResultResponse {
     }
 }
 
-/// One `operation.result` (RAPP v26.11.8 section 7.1).
+/// One `operation.result` (RAPP v26.12.25 section 7.1).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperationResultMessage {
     /// The operation this result ends.
@@ -218,7 +218,9 @@ fn result_matches_operation(result: &CardOperationResult, operation: &CardOperat
             CardOperation::ReadCertificate { .. }
         ) | (
             CardOperationResult::Signature(_),
-            CardOperation::BrowserAuthenticate { .. } | CardOperation::SignDocument { .. }
+            CardOperation::BrowserAuthenticate { .. }
+                | CardOperation::WebEidAuthenticate { .. }
+                | CardOperation::SignDocument { .. }
         )
     )
 }
@@ -315,7 +317,9 @@ fn result_from_wire(
         CardOperation::ReadCertificate { .. } => {
             CardOperationResult::Certificate(take_bytes(&mut body, "certificate")?)
         }
-        CardOperation::BrowserAuthenticate { .. } | CardOperation::SignDocument { .. } => {
+        CardOperation::BrowserAuthenticate { .. }
+        | CardOperation::WebEidAuthenticate { .. }
+        | CardOperation::SignDocument { .. } => {
             CardOperationResult::Signature(take_bytes(&mut body, "signature")?)
         }
         CardOperation::BatchSignDocuments { .. } => {

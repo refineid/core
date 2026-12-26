@@ -120,7 +120,7 @@ impl RappOperationBridge {
         self.finish_failure(&operation_id, ProxyFailure::RequestInvalidOrUnsupported)
     }
 
-    /// The retry floor ended the operation: two or one remaining attempts
+    /// The retry floor ended the operation: one remaining attempt
     /// for the PIN or an unreadable counter, with no verification sent, or
     /// no tries left or a blocked PIN (section 10.2).
     ///

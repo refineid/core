@@ -93,7 +93,7 @@ impl PairRecord {
     /// Constructs a validated pairing record whose storage the peer has
     /// confirmed. The pairing flow builds its record unconfirmed and
     /// confirms it only through an [`ActivePairing`](crate::ActivePairing)
-    /// (RAPP v26.11.8 section 4.3 item 4).
+    /// (RAPP v26.12.25 section 4.3 item 4).
     ///
     /// `peer_display_name` is the name the peer sent in its
     /// `pairing.hello` (section 4.3 item 4): the record has a name for its

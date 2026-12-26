@@ -19,6 +19,8 @@ pub enum RappOperationKind {
     ReadSignatureCertificate,
     /// PIN 1 verify and private-key operation over a hashed challenge.
     BrowserAuthenticate,
+    /// Per-request PIN 1, isolated from the TLS cache.
+    WebEidAuthenticate,
     /// PIN 2 verify and private-key operation over a document digest.
     SignDocument,
     /// One PIN 2 verify and one private-key operation per document digest,
@@ -117,6 +119,8 @@ pub struct RappOperationDescriptor {
     /// for a package the package's own name; or a browser authentication's
     /// `origin`, which the authorizer does not show (section 11 item 1).
     pub display_context: Option<String>,
+    /// For Web eID, compare the live authentication leaf before PIN use.
+    pub certificate_fingerprint: Option<Vec<u8>>,
     /// The files a package holds, shown under its name in container order;
     /// present exactly when a `sign_document` signs a package (section 9.3).
     pub contained_files: Option<Vec<String>>,
@@ -137,6 +141,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
         match operation {
             CardOperation::InspectCard => Self {
                 kind: RappOperationKind::InspectCard,
+                certificate_fingerprint: None,
                 display_context: None,
                 contained_files: None,
                 key_profile: None,
@@ -147,6 +152,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
             },
             CardOperation::ReadIdentity => Self {
                 kind: RappOperationKind::ReadIdentity,
+                certificate_fingerprint: None,
                 display_context: None,
                 contained_files: None,
                 key_profile: None,
@@ -159,6 +165,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 kind: CertificateKind::Authentication,
             } => Self {
                 kind: RappOperationKind::ReadAuthenticationCertificate,
+                certificate_fingerprint: None,
                 display_context: None,
                 contained_files: None,
                 key_profile: None,
@@ -171,6 +178,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 kind: CertificateKind::Signature,
             } => Self {
                 kind: RappOperationKind::ReadSignatureCertificate,
+                certificate_fingerprint: None,
                 display_context: None,
                 contained_files: None,
                 key_profile: None,
@@ -186,6 +194,25 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 digest,
             } => Self {
                 kind: RappOperationKind::BrowserAuthenticate,
+                certificate_fingerprint: None,
+                display_context: Some(origin.as_str().to_owned()),
+                contained_files: None,
+                key_profile: Some(exported_key_profile(*key_profile)),
+                algorithm: Some(exported_algorithm(*algorithm)),
+                digest: digest.clone(),
+                document_names: Vec::new(),
+                digests: Vec::new(),
+            },
+            CardOperation::WebEidAuthenticate {
+                origin,
+                certificate_fingerprint,
+                nonce_hash: _,
+                key_profile,
+                algorithm,
+                digest,
+            } => Self {
+                kind: RappOperationKind::WebEidAuthenticate,
+                certificate_fingerprint: Some(certificate_fingerprint.as_bytes().to_vec()),
                 display_context: Some(origin.as_str().to_owned()),
                 contained_files: None,
                 key_profile: Some(exported_key_profile(*key_profile)),
@@ -202,6 +229,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 digest,
             } => Self {
                 kind: RappOperationKind::SignDocument,
+                certificate_fingerprint: None,
                 display_context: Some(document_name.as_str().to_owned()),
                 contained_files: contained_files.as_ref().map(|files| files.names().to_vec()),
                 key_profile: Some(exported_key_profile(*key_profile)),
@@ -217,6 +245,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 digests,
             } => Self {
                 kind: RappOperationKind::BatchSignDocuments,
+                certificate_fingerprint: None,
                 display_context: None,
                 contained_files: None,
                 key_profile: Some(exported_key_profile(*key_profile)),

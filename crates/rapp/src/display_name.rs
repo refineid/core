@@ -1,14 +1,14 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! The name an endpoint gives itself (RAPP v26.11.8 section 4.3 item 3).
+//! The name an endpoint gives itself (RAPP v26.12.25 section 4.3 item 3).
 
 use core::fmt;
 
 use crate::display_text::is_forbidden_display_code_point;
 
 /// Most UTF-8 bytes a `display_name` or a `platform` carries (RAPP
-/// v26.11.8 section 7.1, `display_name_max_bytes`).
+/// v26.12.25 section 7.1, `display_name_max_bytes`).
 pub const DISPLAY_NAME_MAX_BYTES: usize = 256;
 
 /// The name an endpoint sends for itself in `pairing.hello`,

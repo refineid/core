@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! The requester engine: the workstation side of RAPP v26.11.8.
+//! The requester engine: the workstation side of RAPP v26.12.25.
 //!
 //! The engine drives pairing, sessions, and operations through the
 //! canonical protocol boundaries of `refineid_rapp`: the tries of a typed
@@ -50,7 +50,7 @@ struct WithdrawalState {
     changed: Condvar,
 }
 
-/// This computer's withdrawal from remote use (RAPP v26.11.8 section 4.5
+/// This computer's withdrawal from remote use (RAPP v26.12.25 section 4.5
 /// item 8), raised once from any thread. A requester that follows it closes
 /// its open session with `service_withdrawn` within a quarter of
 /// `QUIT_WITHDRAWAL_BOUND_MS` of the raise, whatever the session waits for,

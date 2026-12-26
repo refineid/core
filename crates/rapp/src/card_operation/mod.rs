@@ -9,6 +9,7 @@
 mod definition;
 mod request;
 mod types;
+mod web_eid;
 
 pub use definition::{CardOperation, ContainedFiles};
 pub use request::{

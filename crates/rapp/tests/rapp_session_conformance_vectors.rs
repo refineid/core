@@ -17,7 +17,7 @@ use refineid_rapp::{
 };
 use serde::Deserialize;
 
-const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-v26.11.8.json";
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-v26.12.25.json";
 const GRANT_TEST_OPERATION_ID_BYTE: u8 = 0x11;
 const GRANT_TEST_START_MS: u64 = 1_000;
 const GRANT_TEST_LIFETIME_MS: u64 = 5_000;

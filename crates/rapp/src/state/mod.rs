@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The pairing, session and operation machines of the RAPP state model
-//! (`Documentation/protocols/rapp-state-machine-v26.11.8.yaml`), and the runtime state
+//! (`Documentation/protocols/rapp-state-machine-v26.12.25.yaml`), and the runtime state
 //! an endpoint keeps. No failure revokes a pairing; only a user or the peer's
 //! revocation notice does.
 

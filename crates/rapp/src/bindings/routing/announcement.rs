@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::bindings::RappBindingError;
 
 /// The custodian's re-announcement once a card is back after it closed
-/// sessions with `card_unavailable` (RAPP v26.11.8 section 8.4 item 5; the
+/// sessions with `card_unavailable` (RAPP v26.12.25 section 8.4 item 5; the
 /// `card_available_again` event of `custodian_service`).
 #[allow(
     missing_debug_implementations,

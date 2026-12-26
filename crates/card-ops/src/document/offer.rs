@@ -111,7 +111,7 @@ impl core::fmt::Debug for RemoteSlotId {
 
 /// The authentication certificate of the card the phone serves: DER-validated
 /// here, and confirmed by fingerprint on a session by the host source
-/// (RAPP v26.11.8 section 8.4 item 2).
+/// (RAPP v26.12.25 section 8.4 item 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionCertificate(AuthenticationLeaf);
 
@@ -168,7 +168,7 @@ impl RemoteOffer {
     /// `certificate` is present while the source offers the card: a
     /// certificate whose fingerprint the phone confirmed on a session,
     /// kept between sessions until the offer is withdrawn as RAPP
-    /// v26.11.8 section 8.4 item 3 says. The token exists exactly then.
+    /// v26.12.25 section 8.4 item 3 says. The token exists exactly then.
     #[must_use]
     pub const fn new(
         pair_id: RemoteSlotId,
