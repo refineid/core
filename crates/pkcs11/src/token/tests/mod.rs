@@ -30,6 +30,7 @@ mod part_7;
 mod part_8;
 
 mod helpers;
+mod queued_login;
 
 use helpers::{TOKEN_INFO_READ_CHUNK, apdu_response, der_tlv};
 

@@ -263,7 +263,15 @@ pub struct PinSafetyCache {
     negative: refineid_auth::PinSafetyCache,
 }
 
+/// One lifetime of a login on a specific reader cache.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LoginGeneration(u64);
+
 impl PinSafetyCache {
+    pub(crate) const fn login_generation(&self) -> LoginGeneration {
+        LoginGeneration(self.generation)
+    }
+
     /// Construct a fresh cache.
     ///
     /// # Errors

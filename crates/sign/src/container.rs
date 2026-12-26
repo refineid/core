@@ -5,9 +5,10 @@
 //!
 //! Binding a signature to the scheme that produced it keeps an RSA
 //! signature from being handed where an ECDSA one is expected, and vice
-//! versa. The card returns raw bytes; the constructor checks the length
-//! the algorithm fixes, so a `Signature<Alg>` that exists is exactly
-//! `Alg`'s width and downstream never re-measures it.
+//! versa. Generic consumers use `Alg: SignatureLength`. The constructor
+//! reports [`SignatureError::Width`] for a mismatched encoding and
+//! [`SignatureError::Degenerate`] for a zero RSA value or ECDSA component.
+//! Once admitted, the signature retains the algorithm's structured parts.
 
 use zeroize::ZeroizeOnDrop;
 
@@ -60,6 +61,10 @@ mod sealed {
         const WIDTH: usize;
         fn admit(bytes: Vec<u8>) -> Result<Self, SignatureError>;
         fn wire(&self) -> &[u8];
+
+        fn into_wire(self) -> Vec<u8> {
+            self.wire().to_vec()
+        }
     }
 
     /// The modulus-wide RSA signature representative (RFC 8017 section 8).
@@ -85,6 +90,11 @@ mod sealed {
 
         fn wire(&self) -> &[u8] {
             self.0.as_slice()
+        }
+
+        fn into_wire(self) -> Vec<u8> {
+            let bytes: Box<[u8]> = self.0;
+            bytes.into_vec()
         }
     }
 
@@ -211,7 +221,7 @@ impl<Alg: SignatureLength> Signature<Alg> {
     /// Encode the signature for an owning wire consumer.
     #[must_use]
     pub fn into_bytes(self) -> Vec<u8> {
-        self.parts.wire().to_vec()
+        self.parts.into_wire()
     }
 
     /// Width on the wire.

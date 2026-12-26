@@ -13,7 +13,7 @@ use crate::ck::{
 };
 use crate::sign::Mechanism;
 use crate::slot_kind::SlotKind;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// One PKCS#11 slot, bound to a device.
 #[derive(Debug, Clone)]
@@ -128,7 +128,7 @@ pub(crate) struct SessionOrigin {
 }
 
 /// One open session on a slot.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Session {
     /// The slot this session belongs to.
     origin: Arc<SessionOrigin>,
@@ -161,12 +161,12 @@ impl Session {
         self.origin.slot
     }
 
-    pub(crate) fn origin(&self) -> Arc<SessionOrigin> {
-        Arc::clone(&self.origin)
+    pub(crate) fn origin(&self) -> Weak<SessionOrigin> {
+        Arc::downgrade(&self.origin)
     }
 
-    pub(crate) fn has_origin(&self, origin: &Arc<SessionOrigin>) -> bool {
-        Arc::ptr_eq(&self.origin, origin)
+    pub(crate) fn has_origin(&self, origin: &Weak<SessionOrigin>) -> bool {
+        Weak::ptr_eq(&self.origin(), origin)
     }
 
     /// The session flags passed to `C_OpenSession`.

@@ -29,15 +29,18 @@ fn withdraw() {
     script_phone(PhoneScript::default());
 }
 
-fn change_context() {
-    let offer = crate::remote::RemoteOffer::new(
+fn other_context() -> crate::remote::RemoteOffer {
+    crate::remote::RemoteOffer::new(
         test_pair_id(),
         "Alpha Phone".to_owned(),
         refineid_remote::DisplayText::new("other-desk".to_owned()).expect("context"),
         Some(crate::remote::SessionCertificate::new(&phone_cert_der()).expect("fixture")),
-    );
+    )
+}
+
+fn change_context() {
     script_phone(PhoneScript {
-        offer: Some(offer),
+        offer: Some(other_context()),
         ..PhoneScript::default()
     });
 }
@@ -45,6 +48,20 @@ fn change_context() {
 #[test]
 fn same_key_in_a_different_phone_context_cannot_receive_an_old_answer() {
     authenticate_after_change(change_context, false, CKR_DEVICE_REMOVED);
+}
+
+fn admit_new_context() {
+    // The sign call still sees the previous snapshot from the host.
+    let mut guard = MODULE.lock().expect("module");
+    guard
+        .as_mut()
+        .expect("initialized")
+        .admit_remote(crate::remote::RemoteReading::Offer(Some(other_context())));
+}
+
+#[test]
+fn an_old_phone_snapshot_cannot_undo_a_concurrent_admission() {
+    authenticate_after_change(admit_new_context, false, CKR_DEVICE_REMOVED);
 }
 
 fn reinitialize() {

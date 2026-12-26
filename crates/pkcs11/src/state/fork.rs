@@ -70,7 +70,7 @@ pub(crate) fn register_fork_handlers() {
 
     type ModuleGuard = MutexGuard<'static, Option<ModuleState>>;
     type PinCachesGuard = MutexGuard<'static, BTreeMap<ReaderId, Arc<Mutex<PinSafetyCache>>>>;
-    type CardLanesGuard = MutexGuard<'static, BTreeMap<String, Arc<Mutex<()>>>>;
+    type CardLanesGuard = MutexGuard<'static, BTreeMap<ReaderId, Arc<Mutex<()>>>>;
 
     struct ForkGuards {
         module: UnsafeCell<Option<ModuleGuard>>,

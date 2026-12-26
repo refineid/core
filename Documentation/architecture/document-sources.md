@@ -325,9 +325,13 @@ flowchart LR
 
 [Reader selection](../../crates/pkcs11/src/api/sign/reader.rs) binds a
 single operation to the selected source. Size queries and short buffers
-leave it pending. Only the local reader can use the PIN cache. The phone
+leave it pending. Only the local reader can use the PIN cache.
+It checks the selected session and login generation after obtaining
+the reader lane and under the PIN checkout lock. The phone
 reader checks the pairing, display context and key before sending a request
-and again before returning the answer. The host confirms the certificate
+and again before returning the answer. These checks compare the live
+offer with the selected source and the latest discovery state. They
+cannot publish an older observation over a newer discovery. The host confirms the certificate
 and verifies the RAPP response.
 
 Both paths return a signature for the requested scheme. Construction

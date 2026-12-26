@@ -183,7 +183,8 @@ pub(crate) fn card_pin1_status_with_profile(
 
 /// The card lane of each local reader this process has signed or
 /// logged in on, by reader name.
-pub(crate) static CARD_LANES: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+pub(crate) static CARD_LANES: Mutex<BTreeMap<ReaderId, Arc<Mutex<()>>>> =
+    Mutex::new(BTreeMap::new());
 
 /// Drop all per-reader card lane locks after `fork(2)`.
 pub(crate) fn clear_card_lanes() {
@@ -199,9 +200,7 @@ pub(crate) fn clear_card_lanes() {
 /// instead of finding the PIN1 out or interleaving its commands.
 pub(super) fn card_lane(reader: &ReaderId) -> Result<Arc<Mutex<()>>, CkRv> {
     let mut lanes = CARD_LANES.lock().map_err(|_poisoned| CKR_DEVICE_ERROR)?;
-    Ok(Arc::clone(
-        lanes.entry(reader.as_str().to_owned()).or_default(),
-    ))
+    Ok(Arc::clone(lanes.entry(reader.clone()).or_default()))
 }
 
 /// Apply the shared retry floor to the PIN 1 status login and signing

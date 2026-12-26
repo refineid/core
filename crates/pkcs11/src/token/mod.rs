@@ -105,7 +105,7 @@ pub(super) use card_session::card_pin1_status_with_profile;
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
-pub(super) use card_sign::card_sign_with_profile;
+pub(super) use card_sign::{SelectedLogin, card_sign_with_profile};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"

@@ -9,25 +9,24 @@ use crate::ck::{
     CKR_CRYPTOKI_NOT_INITIALIZED, CKR_DEVICE_REMOVED, CKR_SESSION_CLOSED, CkObjectHandle, CkRv,
     CkSessionHandle,
 };
-use crate::pin_cache::PinSafetyCache;
-use crate::remote::{Patience, read_installed};
+use crate::remote::{Patience, RemoteReading, read_installed};
 use crate::sign::{AuthenticationSignature, CardSignInput, UnvalidatedPkcs11Input};
 use crate::slot_kind::{RemoteSlotId, SlotKind};
 use crate::state::{ModuleState, SessionOrigin};
 use crate::token::{
-    CardSessionProfile, ObjectKind, card_sign_with_profile, remote_signature_request,
-    request_authentication,
+    CardSessionProfile, ObjectKind, SelectedLogin, card_sign_with_profile,
+    remote_signature_request, request_authentication,
 };
 use refineid_pcsc::ReaderId;
 use refineid_remote::DisplayText;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{MutexGuard, Weak};
 
 type ModuleGuard = MutexGuard<'static, Option<ModuleState>>;
 
 struct LocalAuthenticationReader {
     reader: ReaderId,
     profile: CardSessionProfile,
-    cache: Arc<Mutex<PinSafetyCache>>,
+    login: SelectedLogin,
     request: CardSignInput,
 }
 
@@ -50,7 +49,7 @@ pub(super) struct Authentication {
 
 struct Selection {
     session: CkSessionHandle,
-    origin: Arc<SessionOrigin>,
+    origin: Weak<SessionOrigin>,
     key: CkObjectHandle,
 }
 
@@ -73,7 +72,7 @@ impl Authentication {
                 reader: reader.clone(),
                 profile: token.session_profile().clone(),
                 request: CardSignInput::parse(input)?,
-                cache: module.pin_cache(slot)?,
+                login: SelectedLogin::capture(module.pin_cache(slot)?, origin.clone())?,
             }),
             SlotKind::Remote {
                 pair_id, context, ..
@@ -96,7 +95,7 @@ impl Authentication {
     pub(super) fn authenticate(self) -> Result<(AuthenticationSignature, ModuleGuard), CkRv> {
         let (answer, phone) = match self.reader {
             DocumentReader::Local(local) => (
-                card_sign_with_profile(&local.reader, &local.cache, local.request, &local.profile)?,
+                card_sign_with_profile(&local.reader, &local.login, local.request, &local.profile)?,
                 None,
             ),
             DocumentReader::Remote(phone) => {
@@ -116,22 +115,31 @@ impl Selection {
     /// answer. A phone reading may block, so obtain it before the lock.
     fn current(&self, phone: Option<&RemoteDocumentReader>) -> Result<ModuleGuard, CkRv> {
         let offer = phone.map(|phone| (phone, read_installed(Patience::AtOnce)));
-        let mut guard = lock_module()?;
-        let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
+        let guard = lock_module()?;
+        let module = guard.as_ref().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
         let slot = module
             .session(self.session)
             .filter(|s| s.has_origin(&self.origin))
             .ok_or(CKR_SESSION_CLOSED)?
             .slot_id();
-        if let Some((phone, offer)) = offer {
-            module.admit_remote(offer);
+        let token = module.token_ref(slot).map_err(|_| CKR_DEVICE_REMOVED)?;
+        // A reading can be older than a concurrent discovery. Never publish
+        // it from an operation or use it to reverse a newer admission.
+        if let Some((phone, reading)) = offer {
+            let RemoteReading::Offer(Some(live)) = reading else {
+                return Err(CKR_DEVICE_REMOVED);
+            };
             if !matches!(module.slot_kind(slot), Some(SlotKind::Remote { pair_id, context, .. })
                     if pair_id == &phone.pairing && context == &phone.context)
+                || live.pair_id() != &phone.pairing
+                || live.context() != &phone.context
+                || live
+                    .certificate()
+                    .is_none_or(|leaf| leaf.certificate() != token.auth_cert())
             {
                 return Err(CKR_DEVICE_REMOVED);
             }
         }
-        let token = module.token_ref(slot).map_err(|_| CKR_DEVICE_REMOVED)?;
         if token.kind_of(self.key) != Some(ObjectKind::PrivateKey) {
             return Err(CKR_DEVICE_REMOVED);
         }
