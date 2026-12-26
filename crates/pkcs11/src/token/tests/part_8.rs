@@ -145,13 +145,24 @@ fn estonian_login_uses_the_document_number_without_reading_token_info() {
         (probe_for(scheme), probe_ok.clone()),
     ];
     steps.extend(document_steps());
-    steps.extend([
-        (
-            select_pkcs15_wire(),
-            Ok(apdu_response(&[], StatusWord::Success)),
-        ),
-        (probe_for(scheme), probe_ok),
-    ]);
+    steps.push((
+        select_pkcs15_wire(),
+        Ok(apdu_response(&[], StatusWord::Success)),
+    ));
+    let mut changing = ScriptedLoginCard::new(steps.clone(), None);
+    const SYNTHETIC_CHIP: &str = "01020304";
+    let chip = refineid_pkcs15::ChipSerial::new(SYNTHETIC_CHIP.to_owned());
+    let (numbering, binding) = super::super::card_pin_change::change_identity(
+        &mut changing,
+        &super::super::CardSessionProfile::Fineid,
+        Some(&chip),
+    )
+    .expect("readable chip serial does not override the Estonian document");
+    changing.assert_drained();
+    assert_eq!(changing.credentials_sent, 0);
+    assert_eq!(numbering, scheme);
+    assert_eq!(binding.as_str(), DOC_NUMBER_TEXT);
+    steps.push((probe_for(scheme), probe_ok));
     let mut card = ScriptedLoginCard::new(steps, Some(Ok(StatusWord::Success)));
     let pin_cache = std::sync::Arc::new(std::sync::Mutex::new(login_cache()));
     super::super::run_card_login_with_profile(

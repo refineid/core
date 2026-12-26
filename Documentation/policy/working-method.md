@@ -61,6 +61,11 @@ rules and commands.
 - **Identity:** Author and Committer are always
   `Petri Koistinen <petri.koistinen@refineid.fi>` (GitHub's web-merge
   committer is allowed for web and Dependabot merges).
+- **Signing:** SSH-sign local commits, including merge commits, and check
+  the resulting signatures before pushing. Configure the signing key for
+  the project account in each clone. Check GitHub verification on the PR
+  head and the squash commit. GitHub-signed merges and bot commits may use
+  GitHub's verified signing identity.
 - **Messages:** imperative subject and body only; zero trailers or AI
   attribution lines.
 - **File headers:** new source, script, and hook files carry the two-line

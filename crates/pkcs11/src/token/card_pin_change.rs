@@ -11,8 +11,9 @@ use refineid_pkcs15::Pkcs15Ops as _;
 use crate::ck::{
     CKR_DEVICE_ERROR, CKR_PIN_EXPIRED, CKR_PIN_INCORRECT, CKR_PIN_LEN_RANGE, CKR_PIN_LOCKED, CkRv,
 };
-use refineid_auth::Pin1;
+use refineid_auth::{Pin1, PinReferenceScheme};
 use refineid_card_ops::document::DocumentReader;
+use refineid_pkcs15::ChipSerial;
 
 use super::card_session::{
     CardSessionProfile, card_lane, confirm_live_directory_pin1, retry_floor_rv,
@@ -42,34 +43,44 @@ pub(crate) struct PinChange {
     pub(crate) new: Pin1,
 }
 
+/// Resolve unknown numbering before choosing an identity, even when
+/// EF.TokenInfo supplied a chip serial during discovery.
+pub(super) fn change_identity<T: CardTransport>(
+    card: &mut T,
+    profile: &CardSessionProfile,
+    chip: Option<&ChipSerial>,
+) -> Result<(PinReferenceScheme, ChipSerial), CkRv> {
+    let scheme = if let Some(scheme) = profile.pin_scheme() {
+        scheme
+    } else {
+        card.select_pkcs15_application()
+            .map_err(|_| CKR_DEVICE_ERROR)?;
+        card.resolve_pin_reference_scheme()
+            .map_err(|_| CKR_DEVICE_ERROR)?
+    };
+    if scheme != PinReferenceScheme::Estonian
+        && let Some(chip) = chip
+    {
+        return Ok((scheme, refineid_pkcs15::render_chip_serial(chip.clone())));
+    }
+    let directory = match profile {
+        CardSessionProfile::Directory(directory) => Some(directory),
+        _ => None,
+    };
+    let serial = super::card_session::live_token_serial_in_application(card, directory, scheme)?;
+    Ok((scheme, serial))
+}
+
 impl ChangeReader {
-    fn prepare_replacement<T: CardTransport>(
+    fn prepare_replacement(
         &self,
-        card: &mut T,
+        serial: &ChipSerial,
         change: &PinChange,
     ) -> Result<refineid_auth::pin_cache::PendingPin1Change, CkRv> {
-        // Match login's full binding. The display serial may be shortened.
-        let serial = if let Some(chip) = &self.chip {
-            refineid_pkcs15::render_chip_serial(chip.clone())
-        } else {
-            let directory = match &self.profile {
-                CardSessionProfile::Directory(directory) => Some(directory),
-                _ => None,
-            };
-            let scheme = if let Some(scheme) = self.profile.pin_scheme() {
-                scheme
-            } else {
-                card.select_pkcs15_application()
-                    .map_err(|_| CKR_DEVICE_ERROR)?;
-                card.resolve_pin_reference_scheme()
-                    .map_err(|_| CKR_DEVICE_ERROR)?
-            };
-            super::card_session::live_token_serial_in_application(card, directory, scheme)?
-        };
         let mut cache = self.cache.lock().map_err(|_| CKR_DEVICE_ERROR)?;
         cache
             .rejections()
-            .prepare_pin1_change(&serial, &change.current, &change.new)
+            .prepare_pin1_change(serial, &change.current, &change.new)
             .ok_or(CKR_PIN_INCORRECT)
     }
 }
@@ -115,8 +126,15 @@ impl DocumentReader for ChangeReader {
                 )?;
                 confirm_rediscovery(&self.profile, &self.leaf, &live)?;
             }
-            let pending = self.prepare_replacement(&mut card, &change)?;
-            let outcome = dispatch_change(&mut card, change.current, change.new, &self.profile)?;
+            let (scheme, serial) = change_identity(&mut card, &self.profile, self.chip.as_ref())?;
+            let pending = self.prepare_replacement(&serial, &change)?;
+            let outcome = dispatch_change(
+                &mut card,
+                change.current,
+                change.new,
+                &self.profile,
+                Some(scheme),
+            )?;
             let mut cache = self
                 .cache
                 .lock()
@@ -153,7 +171,7 @@ pub(super) fn run_card_change_pin1_with_profile<T: CardTransport>(
     new_pin: Pin1,
     profile: &CardSessionProfile,
 ) -> Result<(), CkRv> {
-    dispatch_change(card, curr_pin, new_pin, profile).and_then(change_result)
+    dispatch_change(card, curr_pin, new_pin, profile, profile.pin_scheme()).and_then(change_result)
 }
 
 fn dispatch_change<T: CardTransport>(
@@ -161,6 +179,7 @@ fn dispatch_change<T: CardTransport>(
     curr_pin: Pin1,
     new_pin: Pin1,
     profile: &CardSessionProfile,
+    expected: Option<PinReferenceScheme>,
 ) -> Result<refineid_auth::ManageOutcome, CkRv> {
     if !supports_pin_change(profile) {
         return Err(crate::ck::CKR_FUNCTION_NOT_SUPPORTED);
@@ -178,10 +197,7 @@ fn dispatch_change<T: CardTransport>(
             let scheme = card
                 .resolve_pin_reference_scheme()
                 .map_err(|_probe_err| CKR_DEVICE_ERROR)?;
-            if profile
-                .pin_scheme()
-                .is_some_and(|expected| expected != scheme)
-            {
+            if expected.is_some_and(|bound| bound != scheme) {
                 return Err(crate::ck::CKR_FUNCTION_NOT_SUPPORTED);
             }
             // Reads only; no retry counter is touched.
