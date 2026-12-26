@@ -76,6 +76,10 @@ pub(crate) fn remote_signature_request(
     input: UnvalidatedPkcs11Input<'_>,
 ) -> Result<SignatureRequest, CkRv> {
     match (key, input) {
+        (RemoteKey::Rsa3072, UnvalidatedPkcs11Input::RsaPssSha256(input)) => {
+            SignatureRequest::rsa_pss_sha256(crate::sign::pss_digest(input)?)
+                .map_err(|_| CKR_DATA_INVALID)
+        }
         (RemoteKey::Rsa3072, UnvalidatedPkcs11Input::RsaPkcs(digest_info)) => {
             let parsed = parse_digest_info(digest_info)?;
             SignatureRequest::rsa_pkcs1(parsed.into_rsa_pkcs1_digest())
@@ -109,7 +113,10 @@ pub(crate) fn remote_signature_request(
             Ok(request)
         }
         (RemoteKey::Rsa3072, UnvalidatedPkcs11Input::Ecdsa(_))
-        | (RemoteKey::EcdsaP384, UnvalidatedPkcs11Input::RsaPkcs(_)) => Err(CKR_MECHANISM_INVALID),
+        | (
+            RemoteKey::EcdsaP384,
+            UnvalidatedPkcs11Input::RsaPkcs(_) | UnvalidatedPkcs11Input::RsaPssSha256(_),
+        ) => Err(CKR_MECHANISM_INVALID),
     }
 }
 

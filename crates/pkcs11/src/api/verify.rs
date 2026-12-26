@@ -12,7 +12,7 @@ use crate::ck::{
     CkBytePtr, CkMechanismPtr, CkObjectHandle, CkRv, CkSessionHandle, CkUlong,
 };
 use crate::diag::diag;
-use crate::sign::{Mechanism, UnvalidatedPkcs11Input};
+use crate::sign::UnvalidatedPkcs11Input;
 use crate::state::Session;
 use crate::token::ObjectKind;
 
@@ -29,12 +29,12 @@ pub(super) unsafe extern "C" fn c_verify_init(
         if mechanism.is_null() {
             return CKR_ARGUMENTS_BAD;
         }
-        // SAFETY: caller guarantees mechanism is a valid CK_MECHANISM.
-        let requested = unsafe { mechanism.read() }.mechanism;
-        diag!("C_VerifyInit session={session} mechanism={requested:#06x}");
-        let Some(requested_mechanism) = Mechanism::from_ck_type(requested) else {
-            return CKR_MECHANISM_INVALID;
-        };
+        // SAFETY: the Cryptoki caller supplies a readable descriptor and parameters.
+        let requested_mechanism =
+            match unsafe { super::mechanism::admit(mechanism.read_unaligned()) } {
+                Ok(validated) => validated,
+                Err(error) => return error,
+            };
         let mut guard = match lock_module() {
             Ok(guard) => guard,
             Err(err) => return err,
@@ -58,7 +58,11 @@ pub(super) unsafe extern "C" fn c_verify_init(
         if token.kind_of(key) != Some(ObjectKind::PublicKey) {
             return CKR_KEY_HANDLE_INVALID;
         }
-        if token.mechanism() != requested_mechanism {
+        if !token
+            .key_profile()
+            .mechanisms()
+            .contains(&requested_mechanism)
+        {
             return CKR_MECHANISM_INVALID;
         }
         let Some(session_mut) = module.session_mut(session) else {
@@ -73,7 +77,7 @@ pub(super) unsafe extern "C" fn c_verify_init(
 /// `C_Verify`: single-part software verification (v2.40 s5.10.2).
 /// No card IO and no PIN: the check runs against the cached
 /// certificate public key (`CKM_RSA_PKCS`: canonical explicit-`NULL`
-/// SHA-256 `DigestInfo`; `CKM_ECDSA`: SHA-1/SHA-2 width precomputed
+/// SHA-256 `DigestInfo`, CKM_RSA_PKCS_PSS: bare SHA-256, `CKM_ECDSA`: SHA-1/SHA-2 width precomputed
 /// digest + raw `r || s`).
 pub(super) unsafe extern "C" fn c_verify(
     session: CkSessionHandle,
