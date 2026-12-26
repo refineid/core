@@ -23,111 +23,11 @@ use alloc::string::{String, ToString};
 use refineid_pcsc::ReaderId;
 use refineid_remote::DisplayText;
 
-/// Byte length of the pair identifier that names a remote reader.
-///
-/// RAPP v26.11.8 derives `pair_id` as the first 16 bytes of
-/// `SHA-512("RAPP-pair-id-v1" || h)`. This crate states the length
-/// locally rather than depending on `refineid-rapp`: the PKCS#11 module
-/// needs the pair identifier only as a slot key, and taking a
-/// dependency on the RAPP protocol crate to read its own key length
-/// would couple the module to a wire format it never parses.
-pub const PAIR_ID_SIZE: usize = 16;
-
-/// Hex-encoded characters a [`RemoteSlotId`] renders as: two per byte.
-const PAIR_ID_HEX_SIZE: usize = PAIR_ID_SIZE * 2;
-
-/// Leading bytes of the pair identifier that name a remote token's
-/// serial number; eight hex characters tell pairings apart in a
-/// token list without printing the whole identifier.
-const SERIAL_PAIR_ID_BYTES: usize = 4;
-
-/// Prefix of a remote token's serial number, before the pair
-/// identifier's leading hex.
-const REMOTE_SERIAL_PREFIX: &str = "REMOTE-";
+pub use refineid_card_ops::document::{PAIR_ID_SIZE, RemoteSlotId, RemoteSlotIdError};
 
 /// Prefix a remote reader's display name carries, so a paired phone is
 /// distinguishable from a USB reader in a slot list.
 const REMOTE_DISPLAY_PREFIX: &str = "RefineID Remote ";
-
-/// Why a candidate pair identifier is not a [`RemoteSlotId`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RemoteSlotIdError {
-    /// The candidate is not a whole number of hex-encoded bytes.
-    NotHex,
-    /// The candidate decodes to a different number of bytes than a
-    /// RAPP pair identifier.
-    WrongLength,
-}
-
-impl core::fmt::Display for RemoteSlotIdError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::NotHex => f.write_str("pair identifier is not hex"),
-            Self::WrongLength => f.write_str("pair identifier is not a RAPP pair id length"),
-        }
-    }
-}
-
-/// The pair identifier of one paired remote RAPP reader.
-///
-/// The predicate -- a hex encoding of exactly [`PAIR_ID_SIZE`] bytes --
-/// is checked once, here, so that every later holder of the value may
-/// read it, use it as a slot key, and render it back to hex without
-/// re-checking. The hex form is regenerated from the bytes rather than
-/// kept beside them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RemoteSlotId {
-    bytes: [u8; PAIR_ID_SIZE],
-}
-
-impl RemoteSlotId {
-    /// Validates a hex-encoded pair identifier from the pairing record.
-    ///
-    /// # Errors
-    ///
-    /// [`RemoteSlotIdError::NotHex`] when a character outside `[0-9a-f]`
-    /// appears, [`RemoteSlotIdError::WrongLength`] when the decoded
-    /// length is not [`PAIR_ID_SIZE`].
-    ///
-    /// [`RemoteSlotIdError`]: crate::slot_kind::RemoteSlotIdError
-    pub fn parse(hex: &str) -> Result<Self, RemoteSlotIdError> {
-        if hex.len() != PAIR_ID_HEX_SIZE || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(if hex.len() != PAIR_ID_HEX_SIZE {
-                RemoteSlotIdError::WrongLength
-            } else {
-                RemoteSlotIdError::NotHex
-            });
-        }
-        let decoded = hex::decode(hex).map_err(|_| RemoteSlotIdError::NotHex)?;
-        let mut bytes = [0_u8; PAIR_ID_SIZE];
-        bytes.copy_from_slice(&decoded);
-        Ok(Self { bytes })
-    }
-
-    /// The pair identifier's bytes.
-    #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; PAIR_ID_SIZE] {
-        &self.bytes
-    }
-
-    /// The serial number a token served through this pairing
-    /// reports: `REMOTE-` and the identifier's leading four bytes as
-    /// lower-case hex.
-    #[must_use]
-    pub fn token_serial(self) -> String {
-        let mut serial = String::from(REMOTE_SERIAL_PREFIX);
-        serial.push_str(&hex::encode(
-            self.bytes.get(..SERIAL_PAIR_ID_BYTES).unwrap_or_default(),
-        ));
-        serial
-    }
-
-    /// The pair identifier re-encoded as lower-case hex.
-    #[must_use]
-    pub fn to_hex(self) -> String {
-        hex::encode(self.bytes)
-    }
-}
 
 /// The device a slot is bound to, as decided at its border.
 #[derive(Debug, Clone, PartialEq, Eq)]

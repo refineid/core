@@ -221,19 +221,36 @@ pub(super) fn lock_module() -> Result<std::sync::MutexGuard<'static, Option<Modu
 /// [`CKR_CRYPTOKI_NOT_INITIALIZED`] before `C_Initialize`; an unknown
 /// slot is left for the call to report.
 pub(super) fn read_phone_for_slot(slot_id: CkSlotId) -> Result<(), CkRv> {
-    let is_phone = {
-        let guard = lock_module()?;
-        let module = guard.as_ref().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
-        module.slot_kind(slot_id).is_some_and(SlotKind::is_remote)
+    refresh_catalog(Some(slot_id), Patience::Wake)
+}
+
+/// A full slot request also probes local cards. A targeted phone call
+/// needs only presence. Neither holds the module lock over host I/O.
+pub(super) fn refresh_catalog(target: Option<CkSlotId>, patience: Patience) -> Result<(), CkRv> {
+    let scan = {
+        let mut guard = lock_module()?;
+        let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
+        if let Some(slot) = target {
+            if !module.slot_kind(slot).is_some_and(SlotKind::is_remote) {
+                return Ok(());
+            }
+            module.check_presence()?;
+        } else {
+            module.refresh_slots();
+        }
+        if crate::remote::installed().is_none() {
+            return Ok(());
+        }
+        let Some(scan) = module.begin_remote() else {
+            return Ok(());
+        };
+        scan
     };
-    if !is_phone {
-        return Ok(());
-    }
-    let remote = crate::remote::read_installed(Patience::Wake);
+    let remote = crate::remote::read_installed(patience);
     let mut guard = lock_module()?;
     let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
-    module.admit_remote(remote);
-    Ok(())
+    module.check_presence()?;
+    module.finish_remote(scan, remote)
 }
 
 /// [`read_phone_for_slot`] for the slot of `session`; an unknown

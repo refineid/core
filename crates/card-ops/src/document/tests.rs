@@ -90,6 +90,7 @@ impl ReaderBackend for Inventory {
 
 mod profiles;
 mod readiness;
+mod remote;
 
 #[test]
 fn each_source_ends_independently_and_names_do_not_merge_cards() {

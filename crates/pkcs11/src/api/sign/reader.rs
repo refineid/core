@@ -9,16 +9,16 @@ use crate::ck::{
     CKR_CRYPTOKI_NOT_INITIALIZED, CKR_DEVICE_REMOVED, CKR_SESSION_CLOSED, CkObjectHandle, CkRv,
     CkSessionHandle,
 };
-use crate::remote::{Patience, RemoteReading, read_installed};
+use crate::remote::{Patience, read_installed};
 use crate::sign::{AuthenticationSignature, CardSignInput, UnvalidatedPkcs11Input};
-use crate::slot_kind::{RemoteSlotId, SlotKind};
+use crate::slot_kind::SlotKind;
 use crate::state::{ModuleState, SessionOrigin};
 use crate::token::{
     CardSessionProfile, ObjectKind, SelectedLogin, card_sign_with_profile,
     remote_signature_request, request_authentication,
 };
+use refineid_card_ops::document::RemoteSource;
 use refineid_pcsc::ReaderId;
-use refineid_remote::DisplayText;
 use std::sync::{MutexGuard, Weak};
 
 type ModuleGuard = MutexGuard<'static, Option<ModuleState>>;
@@ -31,9 +31,8 @@ struct LocalAuthenticationReader {
 }
 
 struct RemoteDocumentReader {
-    pairing: RemoteSlotId,
+    source: RemoteSource,
     request: refineid_remote::SignatureRequest,
-    context: DisplayText,
 }
 
 enum DocumentReader {
@@ -76,11 +75,17 @@ impl Authentication {
             }),
             SlotKind::Remote {
                 pair_id, context, ..
-            } => DocumentReader::Remote(RemoteDocumentReader {
-                pairing: *pair_id,
-                request: remote_signature_request(token.remote_key()?, input)?,
-                context: context.clone(),
-            }),
+            } => {
+                let source = module
+                    .phone_source()
+                    .filter(|source| source.pairing() == pair_id && source.context() == context)
+                    .cloned()
+                    .ok_or(CKR_DEVICE_REMOVED)?;
+                DocumentReader::Remote(RemoteDocumentReader {
+                    request: remote_signature_request(source.key(), input)?,
+                    source,
+                })
+            }
         };
         Ok(Self {
             selection: Selection {
@@ -101,8 +106,12 @@ impl Authentication {
             DocumentReader::Remote(phone) => {
                 drop(self.selection.current(Some(&phone))?);
                 let source = crate::remote::installed().ok_or(CKR_DEVICE_REMOVED)?;
-                let answer =
-                    request_authentication(source, &phone.pairing, &phone.context, &phone.request)?;
+                let answer = request_authentication(
+                    source,
+                    phone.source.pairing(),
+                    phone.source.context(),
+                    &phone.request,
+                )?;
                 (answer, Some(phone))
             }
         };
@@ -114,33 +123,43 @@ impl Selection {
     /// Check the same session and key generation before returning an
     /// answer. A phone reading may block, so obtain it before the lock.
     fn current(&self, phone: Option<&RemoteDocumentReader>) -> Result<ModuleGuard, CkRv> {
-        let offer = phone.map(|phone| (phone, read_installed(Patience::AtOnce)));
-        let guard = lock_module()?;
-        let module = guard.as_ref().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
+        let offer = if let Some(phone) = phone {
+            let mut guard = lock_module()?;
+            let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
+            module.check_presence()?;
+            if !module
+                .session(self.session)
+                .is_some_and(|s| s.has_origin(&self.origin))
+            {
+                return Err(CKR_SESSION_CLOSED);
+            }
+            if module.phone_source() != Some(&phone.source) {
+                return Err(CKR_DEVICE_REMOVED);
+            }
+            let scan = module.begin_remote().ok_or(CKR_DEVICE_REMOVED)?;
+            drop(guard);
+            Some((phone, scan, read_installed(Patience::AtOnce)))
+        } else {
+            None
+        };
+        let mut guard = lock_module()?;
+        let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
+        let confirmed = if let Some((phone, scan, reading)) = offer {
+            module.check_presence()?;
+            module.confirm_remote(scan, &phone.source, reading)
+        } else {
+            true
+        };
         let slot = module
             .session(self.session)
             .filter(|s| s.has_origin(&self.origin))
             .ok_or(CKR_SESSION_CLOSED)?
             .slot_id();
         let token = module.token_ref(slot).map_err(|_| CKR_DEVICE_REMOVED)?;
-        // A reading can be older than a concurrent discovery. Never publish
-        // it from an operation or use it to reverse a newer admission.
-        if let Some((phone, reading)) = offer {
-            let RemoteReading::Offer(Some(live)) = reading else {
-                return Err(CKR_DEVICE_REMOVED);
-            };
-            if !matches!(module.slot_kind(slot), Some(SlotKind::Remote { pair_id, context, .. })
-                    if pair_id == &phone.pairing && context == &phone.context)
-                || live.pair_id() != &phone.pairing
-                || live.context() != &phone.context
-                || live
-                    .certificate()
-                    .is_none_or(|leaf| leaf.certificate() != token.auth_cert())
-            {
-                return Err(CKR_DEVICE_REMOVED);
-            }
-        }
         if token.kind_of(self.key) != Some(ObjectKind::PrivateKey) {
+            return Err(CKR_DEVICE_REMOVED);
+        }
+        if !confirmed {
             return Err(CKR_DEVICE_REMOVED);
         }
         Ok(guard)

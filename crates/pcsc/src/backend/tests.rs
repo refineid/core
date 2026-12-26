@@ -53,3 +53,20 @@ fn only_control_rejection_allows_another_route() {
     });
     assert_eq!(result, Err(pcsc::Error::NotTransacted));
 }
+
+#[test]
+fn only_the_known_windows_hello_credential_is_virtual() {
+    use super::{HELLO_ATR, hello_credential};
+    let reader = "Windows Hello for Business 1";
+    let card = decode_status(true, State::PRESENT | State::UNPOWERED, 0).expect("present");
+    let muted = decode_status(true, State::PRESENT | State::MUTE, 0).expect("muted");
+    assert!(hello_credential(reader, &card, HELLO_ATR));
+    assert!(!hello_credential("Contact", &card, HELLO_ATR));
+    assert!(!hello_credential(
+        "Windows Hello for Business USB",
+        &card,
+        HELLO_ATR
+    ));
+    assert!(!hello_credential(reader, &card, &[]));
+    assert!(!hello_credential(reader, &muted, HELLO_ATR));
+}

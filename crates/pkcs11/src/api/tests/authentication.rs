@@ -64,6 +64,25 @@ fn an_old_phone_snapshot_cannot_undo_a_concurrent_admission() {
     authenticate_after_change(admit_new_context, false, CKR_DEVICE_REMOVED);
 }
 
+fn insert_local() {
+    let mut guard = MODULE.lock().expect("module");
+    guard
+        .as_mut()
+        .expect("initialized")
+        .retire_local_slot(&refineid_pcsc::ReaderId::new("Contact".to_owned()));
+}
+
+#[test]
+fn a_local_arrival_ends_an_in_flight_phone_operation() {
+    authenticate_after_change(insert_local, false, CKR_DEVICE_REMOVED);
+}
+
+#[test]
+fn a_local_arrival_after_sizing_sends_no_phone_request() {
+    // The operation has been retired already when the final call arrives.
+    authenticate_after_change(insert_local, true, CKR_OPERATION_NOT_INITIALIZED);
+}
+
 fn reinitialize() {
     *MODULE.lock().expect("module") = Some(opened_phone().0);
 }
@@ -114,6 +133,18 @@ fn authenticate_after_change(change: fn(), before: bool, expected: CkRv) {
         CKR_OPERATION_NOT_INITIALIZED
     );
     assert_eq!(phone_requests(), calls + usize::from(!before));
+    if expected == CKR_DEVICE_REMOVED {
+        let guard = MODULE.lock().expect("module");
+        let state = guard.as_ref().expect("state");
+        // Even a withdrawal first observed by C_Sign must end this
+        // generation. A newer discovery may already have replaced it.
+        assert!(
+            state
+                .token_ref(1)
+                .ok()
+                .is_none_or(|token| token.kind_of(key).is_none())
+        );
+    }
 }
 
 #[test]

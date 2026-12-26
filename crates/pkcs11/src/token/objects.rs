@@ -10,14 +10,13 @@ use refineid_cms::x509::{EcCurve, OwnedCert};
 use refineid_digest::Sha1;
 
 use crate::ck::{CKK_EC, CKK_RSA, CKR_DEVICE_ERROR, CkObjectHandle, CkRv, CkUlong};
-use crate::sign::{Mechanism, RSA3072_MODULUS_BITS};
+use crate::sign::Mechanism;
 
 use super::ca::{CaObject, RefinedTrustStore};
 use super::card_session::{CardSessionProfile, DirectoryAuthProfile};
 use super::der::{OID_SERIAL_NUMBER, extract_common_name, extract_dn_attribute};
 use super::handles::{ObjectKind, TOKEN_HANDLE_SPACE};
 use super::personal_code::PersonalCode;
-use super::remote::RemoteKey;
 
 /// Fixed human-readable token / object label used when the card's
 /// certificate carries no usable common name. NSS shows it in the
@@ -109,6 +108,7 @@ pub(super) enum TokenLeaf {
         chip: refineid_pkcs15::ChipSerial,
         issuers: IssuerState,
     },
+    Eager(refineid_card_ops::document::AuthenticationCertificate),
     Phone(AuthenticationLeaf),
     Resolved(AuthenticationLeaf),
 }
@@ -126,7 +126,7 @@ impl TokenLeaf {
 
     const fn facts(&self) -> &AuthenticationLeaf {
         match self {
-            Self::Local { offer, .. } => offer.leaf(),
+            Self::Local { offer, .. } | Self::Eager(offer) => offer.leaf(),
             Self::Resolved(certificate) | Self::Phone(certificate) => certificate,
         }
     }
@@ -138,6 +138,7 @@ impl TokenLeaf {
 pub struct TokenObjects {
     /// The parsed leaf authentication certificate.
     pub(super) leaf: TokenLeaf,
+    pub(super) kind: refineid_card_ops::document::DocumentKind,
     /// [`crate::ck::CKA_ID`]: SHA-1 of the SPKI DER, shared by cert and key.
     auth_cert_id: Sha1,
     /// Human-readable label for [`crate::ck::CKA_LABEL`]: the holder's personal
@@ -200,6 +201,7 @@ impl TokenObjects {
         let ca_store = RefinedTrustStore::default();
         Ok(Self {
             leaf,
+            kind: refineid_card_ops::document::DocumentKind::Unrecognized,
             auth_cert_id,
             auth_cert_label,
             token_serial: String::new(),
@@ -314,24 +316,6 @@ impl TokenObjects {
     #[must_use]
     pub(super) const fn ca_store(&self) -> &RefinedTrustStore {
         &self.ca_store
-    }
-
-    /// The key a phone-served token signs with, decided from the
-    /// certificate's public key.
-    ///
-    /// # Errors
-    /// [`CKR_DEVICE_ERROR`] when the key is neither RSA-3072 nor
-    /// P-384, the two profiles a FINEID authentication key has.
-    pub(crate) fn remote_key(&self) -> Result<RemoteKey, CkRv> {
-        match &self.key_material {
-            TokenKeyMaterial::Rsa(key)
-                if CkUlong::try_from(key.modulus.bit_length()) == Ok(RSA3072_MODULUS_BITS) =>
-            {
-                Ok(RemoteKey::Rsa3072)
-            }
-            TokenKeyMaterial::P384(_) => Ok(RemoteKey::EcdsaP384),
-            TokenKeyMaterial::Rsa(_) => Err(CKR_DEVICE_ERROR),
-        }
     }
 
     /// Add a chain-building CA certificate (asserting no delegator trust)

@@ -404,8 +404,7 @@ fn remote_token_attaches_only_eu_trusted_ca_and_grants_delegator_trust() {
         crate::remote::SessionCertificate::new(&leaf_der).expect("valid test certificate");
     let root = OwnedCert::from_der(&root_der).expect("valid root");
 
-    let mut verified =
-        super::super::remote_token_objects(&pair_id, &session_cert).expect("phone leaf");
+    let mut verified = super::phone_token(&pair_id, &session_cert).expect("phone leaf");
     let handle = verified.handle(ObjectKind::Certificate);
     assert!(verified.pending_phone());
     assert!(!verified.object_exists(ObjectKind::Ca(0)));

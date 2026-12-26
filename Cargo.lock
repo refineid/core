@@ -991,6 +991,7 @@ name = "refineid-card-ops"
 version = "26.12.26"
 dependencies = [
  "const-oid",
+ "hex",
  "refineid-apdu",
  "refineid-atr",
  "refineid-auth",
@@ -1000,6 +1001,7 @@ dependencies = [
  "refineid-pace",
  "refineid-pcsc",
  "refineid-pkcs15",
+ "refineid-remote",
  "zeroize",
 ]
 

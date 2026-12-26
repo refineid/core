@@ -185,6 +185,56 @@ has at least one source across the two collections. A requester can offer
 only operations supported by its selected source and, for remote access,
 the [RAPP operation set](../protocols/rapp-v26.11.8.md).
 
+## Registry for local and RAPP sources in Rust
+
+```mermaid
+flowchart TD
+    Inventory["Complete PC/SC inventory"] --> Gate{"Local presence"}
+    Gate -->|Occupied| Local["Withdraw phone and retire its selection"]
+    Gate -->|Unknown or ambiguous| Stop["Suspend phone discovery"]
+    Gate -->|Clear| Scan["Begin RemoteScan"]
+    Scan --> Host["Read the paired phone outside the module lock"]
+    Host --> Check{"Still clear and scan current?"}
+    Check -->|No| Drop["Discard this result"]
+    Check -->|Yes| Offer{"Confirmed supported authentication key?"}
+    Offer -->|No| Withdraw["Withdraw the phone source"]
+    Offer -->|Yes| Remote["RemoteSource · one continuous offer"]
+    Local --> Probe["Classify each insertion independently"]
+    Probe --> Sources["LocalSource · one per insertion"]
+    Sources --> Catalog["DocumentRegistry"]
+    Remote --> Catalog
+    Catalog --> Identity["IdentityDocument · parsed leaf and capabilities"]
+```
+
+On Windows the PC/SC boundary excludes the Windows Hello software
+credential only when the numbered system reader and its complete ATR
+both match. An unfamiliar device, a missing ATR or a muted card never
+qualifies for this exception.
+
+[DocumentRegistry](../../crates/card-ops/src/document/registry.rs) owns
+insertion lifetimes and [phone selection](../../crates/card-ops/src/document/remote.rs).
+After `refresh()`, `LocalDocumentReader::begin_remote()` grants one scan
+only if the inventory established absence. Read the host outside the
+registry lock. `finish_remote()` checks the inventory again. A new scan,
+local arrival or failed inventory invalidates any outstanding result.
+A changed event count between two empty readings also ends the phone
+selection. A publication probe uses a `LocalScan` tied to its insertion.
+A later check, mute, inventory or withdrawal retires that probe.
+
+Use `IdentityDocument::origins()` to select the effective route.
+`sources()` lists only local insertions for local OS publishers.
+A phone supplies a session-confirmed authentication leaf and a supported
+key profile. Its national document kind stays unrecognized. An RSA or
+EC key alone proves no card generation, local PIN rights, travel access,
+or document signing capability.
+
+Keep a `RemoteSource` for the duration of a selection and recheck it with
+`resolve_remote()`. Pairing, displayed consent context and parsed leaf must
+remain unchanged. The same offer after a withdrawal starts a new lifetime.
+PKCS#11 gives the replacement new object handles even when its slot ID
+survives. The host owns RAPP transport suspension, session closure and the
+revocation backlog under [section 5.2](../protocols/rapp-transport-and-discovery-hierarchy.md).
+
 ## Rust contact card discovery
 
 The platform owns a [`LocalDocumentReader`](../../crates/card-ops/src/document.rs)
@@ -330,8 +380,9 @@ It checks the selected session and login generation after obtaining
 the reader lane and under the PIN checkout lock. The phone
 reader checks the pairing, display context and key before sending a request
 and again before returning the answer. These checks compare the live
-offer with the selected source and the latest discovery state. They
-cannot publish an older observation over a newer discovery. The host confirms the certificate
+offer with the selected source and the latest discovery state. A sign
+can withdraw its own source on a mismatch. It cannot publish a replacement
+or undo a newer observation. The host confirms the certificate
 and verifies the RAPP response.
 
 Both paths return a signature for the requested scheme. Construction

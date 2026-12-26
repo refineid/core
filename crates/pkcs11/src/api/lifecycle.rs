@@ -62,14 +62,8 @@ pub(super) unsafe extern "C" fn c_initialize(init_args: CkVoidPtr) -> CkRv {
             // its own locking callbacks.
         }
         diag!("C_Initialize");
-        match lock_module() {
-            Ok(guard) if guard.is_some() => return CKR_CRYPTOKI_ALREADY_INITIALIZED,
-            Ok(_) => {}
-            Err(err) => return err,
-        }
-        // Initializing asks the phone for nothing: the slot listing that
-        // follows is the caller's first question.
-        let remote = crate::remote::read_installed(Patience::AtOnce);
+        // A phone can be consulted only after a complete local inventory.
+        // Leave both PC/SC and the phone idle until the first slot request.
         let mut guard = match lock_module() {
             Ok(guard) => guard,
             Err(err) => return err,
@@ -77,7 +71,7 @@ pub(super) unsafe extern "C" fn c_initialize(init_args: CkVoidPtr) -> CkRv {
         if guard.is_some() {
             return CKR_CRYPTOKI_ALREADY_INITIALIZED;
         }
-        *guard = Some(ModuleState::new(remote));
+        *guard = Some(ModuleState::new());
         CKR_OK
     })
 }
@@ -177,7 +171,9 @@ pub(super) unsafe extern "C" fn c_wait_for_slot_event(
             return CKR_ARGUMENTS_BAD;
         }
         // A non-blocking poll reads the phone without waiting for it.
-        let remote = crate::remote::read_installed(Patience::AtOnce);
+        if let Err(error) = super::abi::refresh_catalog(None, Patience::AtOnce) {
+            return error;
+        }
         let mut guard = match lock_module() {
             Ok(guard) => guard,
             Err(err) => return err,
@@ -185,7 +181,6 @@ pub(super) unsafe extern "C" fn c_wait_for_slot_event(
         let Some(module) = guard.as_mut() else {
             return CKR_CRYPTOKI_NOT_INITIALIZED;
         };
-        module.refresh_slots(remote);
         let event = module.take_slot_event();
         drop(guard);
         let Some(slot_id) = event else {

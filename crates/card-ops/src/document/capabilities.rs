@@ -94,6 +94,7 @@ enum Services {
     Estonian,
     TravelOnly(TravelAccess),
     Unknown,
+    RemoteAuthentication,
 }
 
 impl Services {
@@ -131,6 +132,16 @@ pub struct DocumentCapabilities {
 }
 
 impl DocumentCapabilities {
+    /// A phone proves an authentication offer. It supplies no local card
+    /// profile, management rights or travel application evidence.
+    pub(super) fn remote(key: &AuthenticationKey) -> Self {
+        Self {
+            kind: DocumentKind::Unrecognized,
+            services: Services::RemoteAuthentication,
+            authentication: Some(key.clone()),
+        }
+    }
+
     pub(super) fn from_leaf(kind: DocumentKind, leaf: &AuthenticationLeaf) -> Self {
         let mut result = kind.capabilities();
         if result.can_authenticate() {
@@ -148,7 +159,7 @@ impl DocumentCapabilities {
     /// Profile supports eID authentication. Publication still requires a ready insertion.
     #[must_use]
     pub const fn can_authenticate(&self) -> bool {
-        self.services.has_eid()
+        self.services.has_eid() || matches!(self.services, Services::RemoteAuthentication)
     }
 
     /// Profile supports document signing. This grants no signing permission.
@@ -174,7 +185,7 @@ impl DocumentCapabilities {
             }
             Services::Organization => Some(UnsealCredentialKind::Organizational),
             Services::TravelOnly(TravelAccess::NfcWithMrz) => Some(UnsealCredentialKind::Mrz),
-            Services::Unknown => None,
+            Services::Unknown | Services::RemoteAuthentication => None,
         }
     }
 
@@ -184,7 +195,10 @@ impl DocumentCapabilities {
         match self.services {
             Services::Citizen => Some(TravelAccess::NfcWithCan),
             Services::TravelOnly(access) => Some(access),
-            Services::Organization | Services::Estonian | Services::Unknown => None,
+            Services::Organization
+            | Services::Estonian
+            | Services::Unknown
+            | Services::RemoteAuthentication => None,
         }
     }
 

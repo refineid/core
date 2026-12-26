@@ -47,7 +47,7 @@ impl ModuleState {
                 .and_then(SlotKind::local_reader)
                 .ok_or(CKR_DEVICE_REMOVED)?;
             let source = self
-                .adapter
+                .registry
                 .insertion(reader)
                 .cloned()
                 .ok_or(CKR_DEVICE_REMOVED)?;
