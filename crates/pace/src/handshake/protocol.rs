@@ -9,10 +9,10 @@ use subtle::ConstantTimeEq as _;
 use zeroize::Zeroizing;
 
 use refineid_apdu::{CardTransport, PinRetries, ResponseApdu, StatusWord};
-use refineid_auth::{FlooredCredential, PinReferenceScheme, PinSlot, PinStatus, check_retry_floor};
+use refineid_auth::{FlooredCredential, PinSlot, PinStatus, check_retry_floor};
 use refineid_ber::BerTlv;
 
-use super::password::{initial_tries, sealed::Password};
+use super::password::{PasswordReference, initial_tries, sealed::Password};
 use super::session::{Completed, PaceMidwayState, SessionKeys};
 use super::{
     AUTH_TOKEN_LEN, AuthTokenOut, BSI_TR03110_ZERO_IV, DynamicAuthData, EncryptedNonce,
@@ -92,8 +92,8 @@ pub fn check_org_recovery<T: CardTransport>(
         PinSlot::Pin2 => PinSlot::Pin1,
     };
     for slot in [target, other] {
-        let reference = PinReferenceScheme::Organizational.reference(slot);
-        let status = template_response(transport, suite, reference)?.status_word();
+        let status = template_response(transport, suite, PasswordReference::for_org_slot(slot))?
+            .status_word();
         let blocked = status == StatusWord::AuthenticationBlocked
             || matches!(status, StatusWord::PinIncorrect { retries } if retries.is_exhausted());
         if blocked && slot == target {
@@ -207,8 +207,9 @@ fn set_authentication_template<T: CardTransport>(
         Some(FlooredCredential::Puk) | None => None,
     };
     if let Some(slot) = other {
-        let reference = PinReferenceScheme::Organizational.reference(slot);
-        match template_response(transport, suite, reference)?.status_word() {
+        match template_response(transport, suite, PasswordReference::for_org_slot(slot))?
+            .status_word()
+        {
             StatusWord::Success => {}
             StatusWord::PinIncorrect { retries }
                 if !retries.is_exhausted()
@@ -216,7 +217,7 @@ fn set_authentication_template<T: CardTransport>(
             status => return Err(PaceError::Status("other PIN activation", status)),
         }
     }
-    let response = template_response(transport, suite, password.reference())?;
+    let response = template_response(transport, suite, PasswordReference::of_password(password))?;
     let status = response.status_word();
     let Some(credential) = password.floored_credential() else {
         return if response.is_ok() {
@@ -240,15 +241,15 @@ fn set_authentication_template<T: CardTransport>(
     Ok(Some(pin_status))
 }
 
-fn template_response<T: CardTransport>(
+pub(super) fn template_response<T: CardTransport>(
     transport: &mut T,
     suite: PaceInfo,
-    reference: u8,
+    reference: PasswordReference,
 ) -> Result<ResponseApdu, PaceError<T::Error>> {
     let mechanism = suite.protocol_oid();
     let mut encoder = refineid_ber::BerEncoder::with_capacity(mechanism.len());
     encoder.push_tlv(TAG_MSE_MECHANISM, mechanism)?;
-    encoder.push_tlv(TAG_MSE_PASSWORD, &[reference])?;
+    encoder.push_tlv(TAG_MSE_PASSWORD, &[reference.wire_byte()])?;
     encoder.push_tlv(TAG_MSE_DOMAIN, &[suite.domain().parameter_id()])?;
     let command = MseSetAt {
         data: encoder.finish(),

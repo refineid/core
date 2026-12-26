@@ -4,8 +4,9 @@
 //! Sealed PACE password abstraction and typed session-opening proofs.
 
 use refineid_auth::{
-    FlooredCredential, ManageOutcome, PacePasswordKey, Pin1, Pin2, PinReferenceScheme, PinSlot,
-    PinStatus, Puk, VerifyOutcome, counter_after_unanswered, counter_after_verify, lowered_counter,
+    FlooredCredential, ManageOutcome, PUK_REFERENCE_ORGANIZATIONAL, PacePasswordKey, Pin1, Pin2,
+    PinReferenceScheme, PinSlot, PinStatus, Puk, VerifyOutcome, counter_after_unanswered,
+    counter_after_verify, lowered_counter,
 };
 
 use super::{
@@ -289,25 +290,53 @@ impl sealed::Sealed for Puk {
     }
 }
 
-impl Password<'_> {
-    /// The `MSE:Set AT` password reference. The organizational card
-    /// enables PACE under the security-data-object identifier of the
-    /// credential (FINEID S4-2 v4.0 section 6), the PIN AUTH, PIN SIG and
-    /// PIN PUK identifiers its VERIFY uses (sections 4.2 and 4.3). Only
-    /// PIN AUTH matches BSI TR-03110-3 section B.14.1's PIN reference;
-    /// PIN SIG uses FINEID S4-2 v4.0's identifier (which collides with
-    /// BSI TR-03110-3's PUK identifier). The PUK has a reference only
-    /// under the organizational numbering.
-    pub(super) const fn reference(&self) -> u8 {
-        match self {
-            Self::Can(_) => PASSWORD_REF_CAN,
-            Self::Mrz(_) => PASSWORD_REF_MRZ,
-            Self::Pin1(_) => PinReferenceScheme::Organizational.reference(PinSlot::Pin1),
-            Self::Pin2(_) => PinReferenceScheme::Organizational.reference(PinSlot::Pin2),
-            Self::Puk(_) => PinReferenceScheme::Organizational.puk_reference(),
+/// Nominal PACE password reference transmitted in `MSE:Set AT`
+/// (BSI TR-03110-3 section B.14.1; FINEID S4-2 v4.0 sections 4.2, 4.3 and 6).
+///
+/// Keeps raw password reference bytes restricted to the single `MSE:Set AT`
+/// BER-encoding site instead of passing unrestricted `u8` across internal
+/// handshake helpers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PasswordReference {
+    Can,
+    Mrz,
+    OrgPin1,
+    OrgPin2,
+    OrgPuk,
+}
+
+impl PasswordReference {
+    pub(super) const fn for_org_slot(slot: PinSlot) -> Self {
+        match slot {
+            PinSlot::Pin1 => Self::OrgPin1,
+            PinSlot::Pin2 => Self::OrgPin2,
         }
     }
 
+    pub(super) const fn of_password(password: &Password<'_>) -> Self {
+        match password {
+            Password::Can(_) => Self::Can,
+            Password::Mrz(_) => Self::Mrz,
+            Password::Pin1(_) => Self::OrgPin1,
+            Password::Pin2(_) => Self::OrgPin2,
+            Password::Puk(_) => Self::OrgPuk,
+        }
+    }
+
+    /// The `MSE:Set AT` password reference octet (FINEID S4-2 v4.0 sections
+    /// 4.2, 4.3 and 6; BSI TR-03110-3 section B.14.1).
+    pub(super) const fn wire_byte(self) -> u8 {
+        match self {
+            Self::Can => PASSWORD_REF_CAN,
+            Self::Mrz => PASSWORD_REF_MRZ,
+            Self::OrgPin1 => PinReferenceScheme::Organizational.reference(PinSlot::Pin1),
+            Self::OrgPin2 => PinReferenceScheme::Organizational.reference(PinSlot::Pin2),
+            Self::OrgPuk => PUK_REFERENCE_ORGANIZATIONAL,
+        }
+    }
+}
+
+impl Password<'_> {
     /// The credential whose retry counter a failed handshake spends;
     /// `None` for the Card Access Number and MRZ key, which have no counter.
     pub(super) const fn floored_credential(&self) -> Option<FlooredCredential> {

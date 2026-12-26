@@ -295,7 +295,8 @@ fn the_puk_is_announced_under_the_organizational_puk_reference_and_completes() {
 #[test]
 fn the_puk_reference_is_the_organizational_numbering_s_puk() {
     assert_eq!(
-        Password::Puk(&puk()).reference(),
+        crate::handshake::password::PasswordReference::of_password(&Password::Puk(&puk()))
+            .wire_byte(),
         PinReferenceScheme::Organizational.puk_reference()
     );
 }

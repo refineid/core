@@ -26,6 +26,7 @@
 //! before the first `GENERAL AUTHENTICATE` is sent.
 
 mod password;
+mod probe;
 mod protocol;
 mod session;
 
@@ -35,6 +36,9 @@ mod tests;
 pub use password::{
     OpenedByCan, OpenedByMrz, OpenedByPin1, OpenedByPin2, OpenedByPuk, PacePassword,
     Pin2PresentationSpent,
+};
+pub use probe::{
+    OrganizationalPasswordSlot, classify_contactless_card, probe_organizational_password_status,
 };
 pub(crate) use protocol::random_scalar_mod_n;
 pub use protocol::{check_org_recovery, run_pace};
