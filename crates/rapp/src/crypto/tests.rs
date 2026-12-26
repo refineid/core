@@ -24,7 +24,7 @@ const PEER_PAD_BYTE: u8 = 0xee;
 const X25519_HIGH_BIT_MASK: u8 = 0x80;
 const TEST_NONCE_COUNTER: u64 = 0x0102_0304_0506_0708;
 
-/// RAPP v26.12.25 section 4.3 item 1: the pairing prologue on BLE is 146 bytes.
+/// RAPP v26.12.26 section 4.3 item 1: the pairing prologue on BLE is 146 bytes.
 #[test]
 fn pairing_prologue_matches_the_specified_length() {
     const BLE_PAIRING_PROLOGUE_LENGTH: usize = 146;

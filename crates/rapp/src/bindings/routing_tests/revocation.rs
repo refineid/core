@@ -243,7 +243,11 @@ fn a_requester_receiving_on_a_revoked_pairing_closes_with_pairing_revoked() {
     let (requester, custodian) = established_with(&requester_record, &granted_custodian_record());
     let status = frame(
         custodian
-            .report_card_status(None, RappCardReader::Absent)
+            .report_card_status(
+                None,
+                RappCardReader::Absent,
+                crate::RappSigningAvailability::Unavailable,
+            )
             .expect("custodian reports its card"),
     );
     requester_record

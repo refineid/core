@@ -3,7 +3,7 @@
 
 //! How a stored pairing finds its peer without naming itself on the wire:
 //! rotating discovery hints (hierarchy specification §4.3) and per-dial
-//! session routing tags (RAPP v26.12.25 §2.2.1).
+//! session routing tags (RAPP v26.12.26 §2.2.1).
 //!
 //! Both are keyed by the pairing's static X25519 agreement, which only the
 //! two endpoints know. A discovery hint changes every 15 minutes and a
@@ -73,7 +73,7 @@ impl core::fmt::Debug for DiscoveryKey {
 
 impl DiscoveryKey {
     /// Derives the key of a stored pairing. A pairing the peer never
-    /// confirmed storing is not announced (RAPP v26.12.25 section 4.3
+    /// confirmed storing is not announced (RAPP v26.12.26 section 4.3
     /// item 4).
     ///
     /// # Errors
@@ -227,7 +227,7 @@ impl core::fmt::Debug for RoutingKey {
 
 impl RoutingKey {
     /// Derives the key of a stored pairing. A pairing the peer never
-    /// confirmed storing neither routes nor dials (RAPP v26.12.25 section
+    /// confirmed storing neither routes nor dials (RAPP v26.12.26 section
     /// 4.3 item 4).
     ///
     /// # Errors
@@ -321,7 +321,7 @@ pub struct RandomUnavailable;
 pub enum RecordKeyError {
     /// The static agreement is the identity point.
     DegenerateAgreement(DegenerateAgreement),
-    /// The peer never confirmed that it stored the pairing (RAPP v26.12.25
+    /// The peer never confirmed that it stored the pairing (RAPP v26.12.26
     /// section 4.3 item 4).
     StorageUnconfirmed,
 }
