@@ -69,15 +69,20 @@ fn keep_graver(kept: &mut Option<MaterialError>, found: MaterialError) {
 /// A revoked answer goes into `revoked` ([`keep_graver`]) and the walk
 /// goes on; any other failure ends it.
 pub(super) fn walk<P: EvidenceProvider>(
-    start: ChainStart<'_>,
-    leaf: &OwnedCert,
+    start: &ChainStart<'_>,
     evidence_time: DateTime,
     provider: &P,
     collection: &mut Collection,
     revoked: &mut Option<MaterialError>,
 ) -> Result<(), MaterialError> {
     let anchors = approved_anchors(start.anchor.anchor_ders())?;
-    let path = verify_chain_with(leaf, start.reference_time, &anchors, provider, collection)?;
+    let path = verify_chain_with(
+        &start.leaf,
+        start.reference_time,
+        &anchors,
+        provider,
+        collection,
+    )?;
 
     if start.include_leaf
         && let Some(first) = path.first()

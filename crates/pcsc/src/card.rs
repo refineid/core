@@ -161,7 +161,7 @@ pub(crate) fn connect(
         .ok_or_else(|| PcscError::Transport("connected card has no active protocol".into()))?;
     Ok(Some(PcscCard {
         #[cfg(windows)]
-        startup: startup::CosmoRead::qualify(access, protocol, &atr),
+        startup: startup::PublicRead::qualify(access, protocol, Atr::new(&atr).ok().as_ref()),
         card,
         atr,
         protocol,
@@ -209,7 +209,7 @@ pub(super) fn pin_sequence_permitted(access: ReaderAccessCap) -> Result<(), Pcsc
 /// `SCardDisconnect(SCARD_RESET_CARD)`.
 pub struct PcscCard {
     #[cfg(windows)]
-    startup: Option<startup::CosmoRead>,
+    startup: Option<startup::PublicRead>,
     /// Owned `pcsc::Card` handle.
     pub(super) card: Card,
     /// Card's Answer-To-Reset bytes, captured at connect time
@@ -345,7 +345,11 @@ impl crate::DocumentSession for PcscCard {
         // Only a cold Cosmo contact card may need its first public SELECT
         // repeated after a warm reset. Do that before locking the sequence.
         #[cfg(windows)]
-        if self.startup.is_some() {
+        if self
+            .startup
+            .as_ref()
+            .is_some_and(startup::PublicRead::needs_contact_select)
+        {
             use refineid_pkcs15::fs::Pkcs15Ops as _;
             self.select_pkcs15_application()
                 .map_err(|_| PcscError::Transport("contact application unavailable".into()))?;

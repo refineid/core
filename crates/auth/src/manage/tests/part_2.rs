@@ -360,11 +360,12 @@ fn refused_activation_status_never_reaches_a_credential_command() {
                         scheme,
                     )
                     .expect("fixture");
-                    let result = card.activate_card(
+                    let result = card.activate_bound(
                         &CardPinLengths::not_listed(PinReferenceScheme::Citizen),
                         code,
                         Some(pin1(NEW_DIGITS)),
                         request_both.then(|| pin2(NEW_PIN2_DIGITS)),
+                        |_| Ok::<(), AuthError<String>>(()),
                     );
                     assert!(matches!(result, Err(AuthError::ActivationChannelRefused)));
                     let slots: &[PinSlot] = match slot {

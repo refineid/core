@@ -38,13 +38,13 @@ pub use inspect::{
 pub use pin::{
     ActivateOptions, ActivatePreflightOutcome, ActivateReport, ActivationCardContext,
     ActivationEvidence, ActivationInput, ActivationMode, ActivationTarget, BoundCardSession,
-    CardPinError, ChangePinCredentials, ChangePinReport, PIN2_CHANGE_NOTICE, PinActivation,
-    PinManageSlot, PinManagementCardContext, QualifiedApplication, UnblockGateReport,
-    UnblockPinReport, UnblockPinTarget, activate, change_org_pin_contactless, change_pin,
-    change_pin_contactless_with_can, classify_card_for_activation, ensure_serial,
+    CardPinError, ChangePinCredentials, ChangePinReport, ContactlessSelection, PIN2_CHANGE_NOTICE,
+    PinActivation, PinManageSlot, PinManagementCardContext, QualifiedApplication,
+    UnblockGateReport, UnblockPinReport, UnblockPinTarget, activate, change_org_pin_contactless,
+    change_pin, change_pin_contactless_with_can, classify_card_for_activation, ensure_serial,
     establish_card_session, judge_activation, pin2_requires_change, probe_activation_gate,
     probe_change_gate, probe_unblock_gate, probe_unblock_gate_for_slot, re_verify_session,
-    unblock_org_pin_contactless, unblock_pin, unblock_pin_contactless_with_can,
+    select_contactless, unblock_org_pin_contactless, unblock_pin, unblock_pin_contactless_with_can,
 };
 #[cfg(feature = "pcsc")]
 pub use reader_pick::{

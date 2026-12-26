@@ -6,7 +6,6 @@
 use std::time::Instant;
 
 use refineid_card_ops::document::{DocumentSources, IdentityDocument, RemoteKey};
-use refineid_cms::x509::OwnedCert;
 use refineid_digest::{DigestLength, UnnamedDigest, UnvalidatedDigest};
 use refineid_remote::{DisplayText, SignatureRequest};
 use refineid_sign::P384_ORDER_BYTES;
@@ -17,7 +16,6 @@ use crate::sign::{AuthenticationSignature, UnvalidatedPkcs11Input, parse_digest_
 use crate::slot_kind::RemoteSlotId;
 
 use super::objects::{KeyGate, TokenLeaf, TokenObjects};
-use super::trust::{attach_ca_chain, ca_chain_for_leaf};
 
 /// Ask the paired phone of `pair_id` for the signature of `input`
 /// under `mechanism`.
@@ -130,18 +128,5 @@ pub(crate) fn phone_objects(document: &IdentityDocument) -> Result<TokenObjects,
 impl TokenObjects {
     pub(crate) const fn pending_phone(&self) -> bool {
         matches!(self.leaf, TokenLeaf::Phone(_))
-    }
-
-    pub(crate) fn resolve_phone(&mut self, issuers: &[OwnedCert]) {
-        if let TokenLeaf::Phone(leaf) = &self.leaf {
-            let chain = ca_chain_for_leaf(self.auth_cert(), issuers);
-            // The cache may be temporarily absent, stale or still being
-            // populated. Keep discovery retryable until a path exists.
-            if chain.is_empty() {
-                return;
-            }
-            self.leaf = TokenLeaf::Resolved(leaf.clone());
-            attach_ca_chain(self, chain, issuers);
-        }
     }
 }

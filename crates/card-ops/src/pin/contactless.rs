@@ -16,11 +16,58 @@ use refineid_pace::{Can, PaceError, SmTransport, read_card_access, run_pace};
 use refineid_pcsc::ReaderFilter;
 use refineid_pkcs15::{Pkcs15Ops as _, derive_printed_serial, render_chip_serial};
 
+use super::reader::{Maintenance, perform_on};
 use crate::backend::CardOpsBackend;
-use crate::reader_pick::pick_contactless_reader;
+use crate::reader_pick::pick_contactless_insertion;
 
 use super::error::{CardPinError, auth_to_card_pin};
 use super::manage::{ChangePinCredentials, ChangePinReport, UnblockPinReport, UnblockPinTarget};
+
+/// Single-use local NFC selection. Capture before collecting any credentials.
+///
+/// ```compile_fail
+/// use refineid_card_ops::{ContactlessSelection, CardOpsBackend};
+/// fn reuse<B: CardOpsBackend>(selection: ContactlessSelection<'_, B>) {
+///     drop(selection);
+///     drop(selection);
+/// }
+/// ```
+pub struct ContactlessSelection<'a, B: CardOpsBackend> {
+    backend: &'a B,
+    channel: B::Transport,
+    source: ContactlessSource,
+}
+
+pub(super) struct ContactlessSource {
+    pub(super) insertion: refineid_pcsc::CardInsertion,
+    pub(super) prompt: super::prompt::Prompt,
+}
+
+/// Select the insertion that owns the next contactless maintenance prompt.
+///
+/// # Errors
+/// Returns selection failures or a conflicting maintenance dispatch.
+pub fn select_contactless<'a, B: CardOpsBackend>(
+    backend: &'a B,
+    reader_filter: Option<&ReaderFilter>,
+) -> Result<ContactlessSelection<'a, B>, CardPinError> {
+    let insertion = pick_contactless_insertion(backend, reader_filter)?;
+    let prompt = super::prompt::Prompt::capture(insertion.reader())?;
+    // Keep a shared handle, never a transaction, across entry. Reader
+    // reconnection can recycle the event counter but invalidates the handle.
+    let channel = backend
+        .open_exclusive(
+            insertion.reader(),
+            refineid_pcsc::ReaderAccessCap::PinSequence,
+        )
+        .map_err(B::map_error)?;
+    super::reader::confirm(backend, &insertion)?;
+    Ok(ContactlessSelection {
+        backend,
+        channel,
+        source: ContactlessSource { insertion, prompt },
+    })
+}
 
 fn read_contactless_serial<T: CardTransport>(transport: &mut T) -> String {
     transport
@@ -74,56 +121,24 @@ fn map_pin2_change_error<E: fmt::Display>(error: Pin2ChangeError<E>) -> CardPinE
 /// are enforced before `RESET RETRY COUNTER` is transmitted.
 ///
 /// # Errors
-/// Returns reader-pick, CAN PACE, PUK retry-floor, length-policy, PKCS#15,
+/// Returns stale-selection, CAN PACE, PUK retry-floor, length-policy, PKCS#15,
 /// or transport failures.
 pub fn unblock_pin_contactless_with_can<B: CardOpsBackend>(
-    backend: &B,
-    reader_filter: Option<&ReaderFilter>,
+    selected: ContactlessSelection<'_, B>,
     can: &Can,
     puk: Puk,
     target: UnblockPinTarget,
 ) -> Result<UnblockPinReport, CardPinError> {
-    let reader_id = pick_contactless_reader(backend, reader_filter)?;
-    let reader_name = reader_id.as_str().to_owned();
+    let ContactlessSelection {
+        backend,
+        channel,
+        source,
+    } = selected;
+    let reader_name = source.insertion.reader().as_str().to_owned();
     let manage_slot = target.slot();
 
-    let (card_serial, outcome) = backend
-        .run_pin_sequence(
-            &reader_id,
-            |tx| -> Result<(String, ManageOutcome), CardPinError> {
-                let _mf = tx.select_mf();
-                let card_access = read_card_access(tx).map_err(|error| {
-                    CardPinError::Transport(format!(
-                        "contactless EF.CardAccess read failed: {error}"
-                    ))
-                })?;
-                let session = run_pace(tx, &card_access, can).map_err(map_can_pace_error)?;
-                let mut sm = SmTransport::new(tx.reborrow(), session);
-
-                sm.select_pkcs15_application()
-                    .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
-                let card_serial = read_contactless_serial(&mut sm);
-                sm.select_pkcs15_application()
-                    .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
-                let numbering = sm
-                    .resolve_pin_reference_scheme()
-                    .map_err(auth_to_card_pin)?;
-                let lengths = sm
-                    .read_card_pin_lengths_with_scheme(numbering)
-                    .map_err(auth_to_card_pin)?;
-
-                let outcome = match target {
-                    UnblockPinTarget::Pin1(new) => sm
-                        .unblock_pin1(&lengths, puk, new)
-                        .map_err(auth_to_card_pin)?,
-                    UnblockPinTarget::Pin2(new) => sm
-                        .unblock_pin2(&lengths, puk, new)
-                        .map_err(auth_to_card_pin)?,
-                };
-                Ok((card_serial, outcome))
-            },
-        )
-        .map_err(B::map_error)??;
+    let (card_serial, outcome) =
+        perform_on(backend, channel, &source, CanRecovery { can, puk, target })?;
 
     Ok(UnblockPinReport {
         reader: reader_name,
@@ -141,55 +156,23 @@ pub fn unblock_pin_contactless_with_can<B: CardOpsBackend>(
 /// PIN-length bounds and retry floor before `CHANGE REFERENCE DATA` is sent.
 ///
 /// # Errors
-/// Returns reader-pick, CAN PACE, retry-floor, length-policy, PKCS#15, or
+/// Returns stale-selection, CAN PACE, retry-floor, length-policy, PKCS#15, or
 /// transport failures.
 pub fn change_pin_contactless_with_can<B: CardOpsBackend>(
-    backend: &B,
-    reader_filter: Option<&ReaderFilter>,
+    selected: ContactlessSelection<'_, B>,
     can: &Can,
     credentials: ChangePinCredentials,
 ) -> Result<ChangePinReport, CardPinError> {
-    let reader_id = pick_contactless_reader(backend, reader_filter)?;
-    let reader_name = reader_id.as_str().to_owned();
+    let ContactlessSelection {
+        backend,
+        channel,
+        source,
+    } = selected;
+    let reader_name = source.insertion.reader().as_str().to_owned();
     let manage_slot = credentials.slot();
 
-    let (card_serial, outcome) = backend
-        .run_pin_sequence(
-            &reader_id,
-            |tx| -> Result<(String, ManageOutcome), CardPinError> {
-                let _mf = tx.select_mf();
-                let card_access = read_card_access(tx).map_err(|error| {
-                    CardPinError::Transport(format!(
-                        "contactless EF.CardAccess read failed: {error}"
-                    ))
-                })?;
-                let session = run_pace(tx, &card_access, can).map_err(map_can_pace_error)?;
-                let mut sm = SmTransport::new(tx.reborrow(), session);
-
-                sm.select_pkcs15_application()
-                    .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
-                let card_serial = read_contactless_serial(&mut sm);
-                sm.select_pkcs15_application()
-                    .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
-                let numbering = sm
-                    .resolve_pin_reference_scheme()
-                    .map_err(auth_to_card_pin)?;
-                let lengths = sm
-                    .read_card_pin_lengths_with_scheme(numbering)
-                    .map_err(auth_to_card_pin)?;
-
-                let outcome = match credentials {
-                    ChangePinCredentials::Pin1 { current, new } => sm
-                        .change_pin1(&lengths, current, new)
-                        .map_err(auth_to_card_pin)?,
-                    ChangePinCredentials::Pin2 { current, new } => sm
-                        .change_pin2(&lengths, current, new)
-                        .map_err(auth_to_card_pin)?,
-                };
-                Ok((card_serial, outcome))
-            },
-        )
-        .map_err(B::map_error)??;
+    let (card_serial, outcome) =
+        perform_on(backend, channel, &source, CanChange { can, credentials })?;
 
     Ok(ChangePinReport {
         reader: reader_name,
@@ -205,64 +188,24 @@ pub fn change_pin_contactless_with_can<B: CardOpsBackend>(
 /// `PaceHandshake` `RESET RETRY COUNTER` inside one `PinSequence`.
 ///
 /// # Errors
-/// Returns reader-pick, PUK retry-floor, length-policy, PKCS#15 / `DF.ESIGN`
+/// Returns stale-selection, PUK retry-floor, length-policy, PKCS#15 / `DF.ESIGN`
 /// selection, or transport failures. A wrong PUK surfaces as
 /// [`ManageOutcome::WrongCredential`] or [`ManageOutcome::Locked`] inside `Ok`.
 pub fn unblock_org_pin_contactless<B: CardOpsBackend>(
-    backend: &B,
-    reader_filter: Option<&ReaderFilter>,
+    selected: ContactlessSelection<'_, B>,
     puk: Puk,
     target: UnblockPinTarget,
 ) -> Result<UnblockPinReport, CardPinError> {
-    let reader_id = pick_contactless_reader(backend, reader_filter)?;
-    let reader_name = reader_id.as_str().to_owned();
+    let ContactlessSelection {
+        backend,
+        channel,
+        source,
+    } = selected;
+    let reader_name = source.insertion.reader().as_str().to_owned();
     let manage_slot = target.slot();
 
-    let (card_serial, outcome) = backend
-        .run_pin_sequence(
-            &reader_id,
-            |tx| -> Result<(String, ManageOutcome), CardPinError> {
-                let _mf = tx.select_mf();
-                let card_access = read_card_access(tx).map_err(|error| {
-                    CardPinError::Transport(format!(
-                        "contactless EF.CardAccess read failed: {error}"
-                    ))
-                })?;
-                refineid_pace::check_org_recovery(tx, &card_access, manage_slot.as_pin_slot())
-                    .map_err(|error| {
-                        CardPinError::Transport(format!("recovery preflight: {error}"))
-                    })?;
-                let session = match run_pace(tx, &card_access, &puk) {
-                    Ok(session) => session,
-                    Err(error) => return map_org_pace_error(error).map(|o| (String::new(), o)),
-                };
-                let mut sm = SmTransport::new(tx.reborrow(), session);
-
-                sm.select_pkcs15_application()
-                    .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
-                let card_serial = read_contactless_serial(&mut sm);
-                sm.select_pkcs15_application()
-                    .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
-                let lengths = sm
-                    .read_card_pin_lengths_with_scheme(PinReferenceScheme::Organizational)
-                    .map_err(auth_to_card_pin)?;
-
-                let outcome = match target {
-                    UnblockPinTarget::Pin1(new) => sm
-                        .reset_pin1_after_puk_pace(&lengths, new, ChannelProof::PaceHandshake)
-                        .map_err(auth_to_card_pin)?,
-                    UnblockPinTarget::Pin2(new) => {
-                        sm.select_esign_directory().map_err(|error| {
-                            CardPinError::Pkcs15Select(format!("SELECT DF.ESIGN: {error}"))
-                        })?;
-                        sm.reset_pin2_after_puk_pace(&lengths, new, ChannelProof::PaceHandshake)
-                            .map_err(auth_to_card_pin)?
-                    }
-                };
-                Ok((card_serial, outcome))
-            },
-        )
-        .map_err(B::map_error)??;
+    let (card_serial, outcome) =
+        perform_on(backend, channel, &source, OrgRecovery { puk, target })?;
 
     Ok(UnblockPinReport {
         reader: reader_name,
@@ -278,84 +221,22 @@ pub fn unblock_org_pin_contactless<B: CardOpsBackend>(
 /// `CHANGE REFERENCE DATA` (`PresentAgain`) inside one `PinSequence`.
 ///
 /// # Errors
-/// Returns reader-pick, retry-floor, length-policy, PKCS#15 / `DF.ESIGN`
+/// Returns stale-selection, retry-floor, length-policy, PKCS#15 / `DF.ESIGN`
 /// selection, or transport failures. A wrong current PIN surfaces as
 /// [`ManageOutcome::WrongCredential`] or [`ManageOutcome::Locked`] inside `Ok`.
 pub fn change_org_pin_contactless<B: CardOpsBackend>(
-    backend: &B,
-    reader_filter: Option<&ReaderFilter>,
+    selected: ContactlessSelection<'_, B>,
     credentials: ChangePinCredentials,
 ) -> Result<ChangePinReport, CardPinError> {
-    let reader_id = pick_contactless_reader(backend, reader_filter)?;
-    let reader_name = reader_id.as_str().to_owned();
+    let ContactlessSelection {
+        backend,
+        channel,
+        source,
+    } = selected;
+    let reader_name = source.insertion.reader().as_str().to_owned();
     let manage_slot = credentials.slot();
 
-    let (card_serial, outcome) = backend
-        .run_pin_sequence(
-            &reader_id,
-            |tx| -> Result<(String, ManageOutcome), CardPinError> {
-                let _mf = tx.select_mf();
-                let card_access = read_card_access(tx).map_err(|error| {
-                    CardPinError::Transport(format!(
-                        "contactless EF.CardAccess read failed: {error}"
-                    ))
-                })?;
-
-                match credentials {
-                    ChangePinCredentials::Pin1 { current, new } => {
-                        let session = match run_pace(tx, &card_access, &current) {
-                            Ok(session) => session,
-                            Err(error) => {
-                                return map_org_pace_error(error).map(|o| (String::new(), o));
-                            }
-                        };
-                        let mut sm = SmTransport::new(tx.reborrow(), session);
-                        sm.select_pkcs15_application()
-                            .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
-                        let card_serial = read_contactless_serial(&mut sm);
-                        sm.select_pkcs15_application()
-                            .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
-                        let lengths = sm
-                            .read_card_pin_lengths_with_scheme(PinReferenceScheme::Organizational)
-                            .map_err(auth_to_card_pin)?;
-                        let outcome = sm
-                            .change_pin1_after_pin1_pace(
-                                &lengths,
-                                new,
-                                ChannelProof::PresentAgain(current),
-                            )
-                            .map_err(auth_to_card_pin)?;
-                        Ok((card_serial, outcome))
-                    }
-                    ChangePinCredentials::Pin2 { current, new } => {
-                        let session = match run_pace(tx, &card_access, &current) {
-                            Ok(session) => session,
-                            Err(error) => {
-                                return map_org_pace_error(error).map(|o| (String::new(), o));
-                            }
-                        };
-                        let mut sm = SmTransport::new(tx.reborrow(), session);
-                        sm.select_pkcs15_application()
-                            .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
-                        let card_serial = read_contactless_serial(&mut sm);
-                        sm.select_pkcs15_application()
-                            .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
-                        let lengths = sm
-                            .read_card_pin_lengths_with_scheme(PinReferenceScheme::Organizational)
-                            .map_err(auth_to_card_pin)?;
-                        let outcome = sm
-                            .change_pin2_after_pin2_pace(
-                                &lengths,
-                                new,
-                                ChannelProof::PresentAgain(current),
-                            )
-                            .map_err(map_pin2_change_error)?;
-                        Ok((card_serial, outcome))
-                    }
-                }
-            },
-        )
-        .map_err(B::map_error)??;
+    let (card_serial, outcome) = perform_on(backend, channel, &source, OrgChange { credentials })?;
 
     Ok(ChangePinReport {
         reader: reader_name,
@@ -364,4 +245,211 @@ pub fn change_org_pin_contactless<B: CardOpsBackend>(
         slot: manage_slot,
         outcome,
     })
+}
+
+struct CanRecovery<'a> {
+    can: &'a Can,
+    puk: Puk,
+    target: UnblockPinTarget,
+}
+impl Maintenance for CanRecovery<'_> {
+    type Selection = ContactlessSource;
+    type Output = (String, ManageOutcome);
+    fn apply<E: core::fmt::Debug + core::fmt::Display + refineid_apdu::TransportErrorExt>(
+        self,
+        _source: &Self::Selection,
+        tx: &mut crate::backend::PinSequenceTransport<'_, E>,
+        _: impl Fn() -> Result<(), CardPinError>,
+    ) -> Result<Self::Output, CardPinError> {
+        let Self { can, puk, target } = self;
+        let _mf = tx.select_mf();
+        let card_access = read_card_access(tx).map_err(|error| {
+            CardPinError::Transport(format!("contactless EF.CardAccess read failed: {error}"))
+        })?;
+        let session = run_pace(tx, &card_access, can).map_err(map_can_pace_error)?;
+        let mut sm = SmTransport::new(tx.reborrow(), session);
+
+        sm.select_pkcs15_application()
+            .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
+        let card_serial = read_contactless_serial(&mut sm);
+        sm.select_pkcs15_application()
+            .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
+        let numbering = sm
+            .resolve_pin_reference_scheme()
+            .map_err(auth_to_card_pin)?;
+        let lengths = sm
+            .read_card_pin_lengths_with_scheme(numbering)
+            .map_err(auth_to_card_pin)?;
+
+        let outcome = match target {
+            UnblockPinTarget::Pin1(new) => sm
+                .unblock_pin1(&lengths, puk, new)
+                .map_err(auth_to_card_pin)?,
+            UnblockPinTarget::Pin2(new) => sm
+                .unblock_pin2(&lengths, puk, new)
+                .map_err(auth_to_card_pin)?,
+        };
+        Ok((card_serial, outcome))
+    }
+}
+
+struct CanChange<'a> {
+    can: &'a Can,
+    credentials: ChangePinCredentials,
+}
+impl Maintenance for CanChange<'_> {
+    type Selection = ContactlessSource;
+    type Output = (String, ManageOutcome);
+    fn apply<E: core::fmt::Debug + core::fmt::Display + refineid_apdu::TransportErrorExt>(
+        self,
+        _source: &Self::Selection,
+        tx: &mut crate::backend::PinSequenceTransport<'_, E>,
+        _: impl Fn() -> Result<(), CardPinError>,
+    ) -> Result<Self::Output, CardPinError> {
+        let Self { can, credentials } = self;
+        let _mf = tx.select_mf();
+        let card_access = read_card_access(tx).map_err(|error| {
+            CardPinError::Transport(format!("contactless EF.CardAccess read failed: {error}"))
+        })?;
+        let session = run_pace(tx, &card_access, can).map_err(map_can_pace_error)?;
+        let mut sm = SmTransport::new(tx.reborrow(), session);
+
+        sm.select_pkcs15_application()
+            .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
+        let card_serial = read_contactless_serial(&mut sm);
+        sm.select_pkcs15_application()
+            .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
+        let numbering = sm
+            .resolve_pin_reference_scheme()
+            .map_err(auth_to_card_pin)?;
+        let lengths = sm
+            .read_card_pin_lengths_with_scheme(numbering)
+            .map_err(auth_to_card_pin)?;
+
+        let outcome = match credentials {
+            ChangePinCredentials::Pin1 { current, new } => sm
+                .change_pin1(&lengths, current, new)
+                .map_err(auth_to_card_pin)?,
+            ChangePinCredentials::Pin2 { current, new } => sm
+                .change_pin2(&lengths, current, new)
+                .map_err(auth_to_card_pin)?,
+        };
+        Ok((card_serial, outcome))
+    }
+}
+
+struct OrgRecovery {
+    puk: Puk,
+    target: UnblockPinTarget,
+}
+impl Maintenance for OrgRecovery {
+    type Selection = ContactlessSource;
+    type Output = (String, ManageOutcome);
+    fn apply<E: core::fmt::Debug + core::fmt::Display + refineid_apdu::TransportErrorExt>(
+        self,
+        _source: &Self::Selection,
+        tx: &mut crate::backend::PinSequenceTransport<'_, E>,
+        _: impl Fn() -> Result<(), CardPinError>,
+    ) -> Result<Self::Output, CardPinError> {
+        let Self { puk, target } = self;
+        let _mf = tx.select_mf();
+        let card_access = read_card_access(tx).map_err(|error| {
+            CardPinError::Transport(format!("contactless EF.CardAccess read failed: {error}"))
+        })?;
+        refineid_pace::check_org_recovery(tx, &card_access, target.slot().as_pin_slot())
+            .map_err(|error| CardPinError::Transport(format!("recovery preflight: {error}")))?;
+        let session = match run_pace(tx, &card_access, &puk) {
+            Ok(session) => session,
+            Err(error) => return map_org_pace_error(error).map(|o| (String::new(), o)),
+        };
+        let mut sm = SmTransport::new(tx.reborrow(), session);
+
+        sm.select_pkcs15_application()
+            .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
+        let card_serial = read_contactless_serial(&mut sm);
+        sm.select_pkcs15_application()
+            .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
+        let lengths = sm
+            .read_card_pin_lengths_with_scheme(PinReferenceScheme::Organizational)
+            .map_err(auth_to_card_pin)?;
+
+        let outcome = match target {
+            UnblockPinTarget::Pin1(new) => sm
+                .reset_pin1_after_puk_pace(&lengths, new, ChannelProof::PaceHandshake)
+                .map_err(auth_to_card_pin)?,
+            UnblockPinTarget::Pin2(new) => {
+                sm.select_esign_directory().map_err(|error| {
+                    CardPinError::Pkcs15Select(format!("SELECT DF.ESIGN: {error}"))
+                })?;
+                sm.reset_pin2_after_puk_pace(&lengths, new, ChannelProof::PaceHandshake)
+                    .map_err(auth_to_card_pin)?
+            }
+        };
+        Ok((card_serial, outcome))
+    }
+}
+
+struct OrgChange {
+    credentials: ChangePinCredentials,
+}
+impl Maintenance for OrgChange {
+    type Selection = ContactlessSource;
+    type Output = (String, ManageOutcome);
+    fn apply<E: core::fmt::Debug + core::fmt::Display + refineid_apdu::TransportErrorExt>(
+        self,
+        _source: &Self::Selection,
+        tx: &mut crate::backend::PinSequenceTransport<'_, E>,
+        _: impl Fn() -> Result<(), CardPinError>,
+    ) -> Result<Self::Output, CardPinError> {
+        let Self { credentials } = self;
+        let _mf = tx.select_mf();
+        let card_access = read_card_access(tx).map_err(|error| {
+            CardPinError::Transport(format!("contactless EF.CardAccess read failed: {error}"))
+        })?;
+
+        match credentials {
+            ChangePinCredentials::Pin1 { current, new } => {
+                let session = match run_pace(tx, &card_access, &current) {
+                    Ok(session) => session,
+                    Err(error) => {
+                        return map_org_pace_error(error).map(|o| (String::new(), o));
+                    }
+                };
+                let mut sm = SmTransport::new(tx.reborrow(), session);
+                sm.select_pkcs15_application()
+                    .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
+                let card_serial = read_contactless_serial(&mut sm);
+                sm.select_pkcs15_application()
+                    .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
+                let lengths = sm
+                    .read_card_pin_lengths_with_scheme(PinReferenceScheme::Organizational)
+                    .map_err(auth_to_card_pin)?;
+                let outcome = sm
+                    .change_pin1_after_pin1_pace(&lengths, new, ChannelProof::PresentAgain(current))
+                    .map_err(auth_to_card_pin)?;
+                Ok((card_serial, outcome))
+            }
+            ChangePinCredentials::Pin2 { current, new } => {
+                let session = match run_pace(tx, &card_access, &current) {
+                    Ok(session) => session,
+                    Err(error) => {
+                        return map_org_pace_error(error).map(|o| (String::new(), o));
+                    }
+                };
+                let mut sm = SmTransport::new(tx.reborrow(), session);
+                sm.select_pkcs15_application()
+                    .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
+                let card_serial = read_contactless_serial(&mut sm);
+                sm.select_pkcs15_application()
+                    .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
+                let lengths = sm
+                    .read_card_pin_lengths_with_scheme(PinReferenceScheme::Organizational)
+                    .map_err(auth_to_card_pin)?;
+                let outcome = sm
+                    .change_pin2_after_pin2_pace(&lengths, new, ChannelProof::PresentAgain(current))
+                    .map_err(map_pin2_change_error)?;
+                Ok((card_serial, outcome))
+            }
+        }
+    }
 }

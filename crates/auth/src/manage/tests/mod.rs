@@ -275,13 +275,17 @@ const ACTIVATION_PIN_DIGITS: &[u8] = b"7654321";
 
 /// Commands a preset activation of both PINs sends: the PIN 1
 /// container read and counter probe, the same for PIN 2, then one
-/// CHANGE REFERENCE DATA per PIN.
+/// CHANGE REFERENCE DATA per PIN, refreshing evidence between writes.
 const PRESET_ACTIVATION_INSTRUCTIONS: &[u8] = &[
     GET_DATA_INS,
     VERIFY_INS,
     GET_DATA_INS,
     VERIFY_INS,
     CHANGE_REFERENCE_DATA_INS,
+    GET_DATA_INS,
+    VERIFY_INS,
+    GET_DATA_INS,
+    VERIFY_INS,
     CHANGE_REFERENCE_DATA_INS,
 ];
 
@@ -291,7 +295,7 @@ const PRESET_PIN1_CHANGE_INDEX: usize = 4;
 
 /// Wire index of the second CHANGE REFERENCE DATA in a preset
 /// activation of both PINs.
-const PRESET_PIN2_CHANGE_INDEX: usize = 5;
+const PRESET_PIN2_CHANGE_INDEX: usize = PRESET_ACTIVATION_INSTRUCTIONS.len() - 1;
 
 /// A citizen card under the preset activation PIN scheme: its PIN
 /// container reports each PIN unchanged since manufacture, its
@@ -324,11 +328,12 @@ impl PresetCard {
             ActivationScheme::PresetActivationPin,
         )
         .expect("valid preset activation PIN fixture");
-        self.activate_card(
+        self.activate_bound(
             &CardPinLengths::not_listed(PinReferenceScheme::Citizen),
             code,
             new_pin1,
             new_pin2,
+            |_| Ok::<(), AuthError<String>>(()),
         )
     }
 

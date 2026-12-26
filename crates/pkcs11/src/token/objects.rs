@@ -3,7 +3,6 @@
 
 //! Token key material, gating, and cached [`TokenObjects`].
 
-use refineid_auth::{PasswordLengthRange, PinReferenceScheme};
 use refineid_card_ops::document::{AuthenticationKey, AuthenticationLeaf, NamedCurvePoint};
 use refineid_cms::rsa::RsaPublicKey;
 use refineid_cms::x509::{EcCurve, OwnedCert};
@@ -109,6 +108,8 @@ pub(super) enum TokenLeaf {
         issuers: IssuerState,
     },
     Eager(refineid_card_ops::document::AuthenticationCertificate),
+    /// Directory-discovered local leaf awaiting an offline issuer lookup.
+    Directory(AuthenticationLeaf),
     Phone(AuthenticationLeaf),
     Resolved(AuthenticationLeaf),
 }
@@ -127,7 +128,9 @@ impl TokenLeaf {
     const fn facts(&self) -> &AuthenticationLeaf {
         match self {
             Self::Local { offer, .. } | Self::Eager(offer) => offer.leaf(),
-            Self::Resolved(certificate) | Self::Phone(certificate) => certificate,
+            Self::Directory(certificate)
+            | Self::Resolved(certificate)
+            | Self::Phone(certificate) => certificate,
         }
     }
 }
@@ -164,6 +167,8 @@ pub struct TokenObjects {
     /// Which raised token these objects belong to; its handles are
     /// offset by this many [`TOKEN_HANDLE_SPACE`]s.
     generation: CkObjectHandle,
+    /// A phone never acquires a local insertion, even when it offers the same leaf.
+    insertion: Option<refineid_pcsc::CardInsertion>,
 }
 
 impl TokenObjects {
@@ -173,6 +178,7 @@ impl TokenObjects {
     /// # Errors
     /// [`CKR_DEVICE_ERROR`] if the key algorithm is neither RSA nor
     /// secp384r1 EC (the only two FINEID auth profiles).
+    #[cfg(test)]
     pub(crate) fn from_cert(auth_cert: OwnedCert, key_gate: KeyGate) -> Result<Self, CkRv> {
         Self::from_leaf(
             TokenLeaf::Resolved(AuthenticationLeaf::from_certificate(auth_cert)),
@@ -210,13 +216,23 @@ impl TokenObjects {
             key_gate,
             session_profile: CardSessionProfile::Fineid,
             generation: 0,
+            insertion: None,
         })
     }
 
     /// Place the objects in the handle range of the token being
     /// raised.
-    pub(crate) const fn set_generation(&mut self, generation: CkObjectHandle) {
+    pub(crate) fn publish(
+        &mut self,
+        generation: CkObjectHandle,
+        insertion: Option<refineid_pcsc::CardInsertion>,
+    ) {
         self.generation = generation;
+        self.insertion = insertion;
+    }
+
+    pub(crate) const fn insertion(&self) -> Option<&refineid_pcsc::CardInsertion> {
+        self.insertion.as_ref()
     }
 
     /// The handle of one of this token's objects.
@@ -256,24 +272,23 @@ impl TokenObjects {
         &self.session_profile
     }
 
-    /// The credential numbering fixed by directory discovery, when present.
-    #[cfg_attr(not(test), allow(dead_code))]
-    #[must_use]
-    pub(crate) const fn pin_scheme(&self) -> Option<PinReferenceScheme> {
-        self.session_profile.pin_scheme()
+    /// A change needs the same full cache binding used for login.
+    pub(crate) fn permits_pin_change(&self) -> bool {
+        (self.chip().is_some() || matches!(self.session_profile, CardSessionProfile::Directory(_)))
+            && super::supports_pin_change(&self.session_profile)
     }
 
-    /// Card-published PIN1 digit-length bounds, when directory discovery
-    /// read them from EF.AOD.
-    #[cfg_attr(not(test), allow(dead_code))]
-    #[must_use]
-    pub(crate) const fn pin1_length_range(&self) -> Option<PasswordLengthRange> {
-        self.session_profile.pin1_length_range()
+    /// Only locally discovered FINEID offers carry evidence for this policy.
+    pub(super) fn bind_fineid_kind(&mut self, kind: refineid_card_ops::document::DocumentKind) {
+        if let Some(profile) = CardSessionProfile::from_offer(kind, self) {
+            self.kind = kind;
+            self.session_profile = profile;
+        }
     }
 
     /// Attach the card-published ISO/IEC 7816-15 directory profile.
     pub(crate) fn set_directory_profile(&mut self, profile: DirectoryAuthProfile) {
-        self.session_profile = CardSessionProfile::Directory(profile);
+        self.session_profile = profile.bind(self);
     }
 
     /// The rendered chip serial from EF.TokenInfo; empty when the

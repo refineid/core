@@ -18,6 +18,7 @@ pub(super) use crate::ck::{
 mod authentication;
 mod issuers;
 mod part_1;
+mod pin_change;
 
 mod part_2;
 

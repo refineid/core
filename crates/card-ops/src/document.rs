@@ -27,6 +27,8 @@ mod offer;
 #[cfg(feature = "pcsc")]
 mod registry;
 #[cfg(feature = "pcsc")]
+pub use refineid_remote::{DocumentReader, ReaderOperation};
+#[cfg(feature = "pcsc")]
 pub use registry::{DocumentRegistry, LocalScan};
 #[cfg(feature = "pcsc")]
 mod remote;

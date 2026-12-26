@@ -22,6 +22,13 @@ user-id = 6025
 user-login = "Thomasdezeeuw"
 user-name = "Thomas de Zeeuw"
 
+[[publisher.trybuild]]
+version = "1.0.127"
+when = "2026-12-09"
+user-id = 3618
+user-login = "dtolnay"
+user-name = "David Tolnay"
+
 [[publisher.unicode-xid]]
 version = "0.2.6"
 when = "2024-09-19"

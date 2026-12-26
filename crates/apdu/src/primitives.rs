@@ -213,6 +213,9 @@ impl FileId {
     /// section 8.2.1.1.
     pub const MF: Self = Self::from_u16(0x3F00);
 
+    /// EF.CardAccess under the master file (BSI TR-03110-3 table 2).
+    pub const CARD_ACCESS: Self = Self::from_u16(0x011C);
+
     /// Wrap the two wire bytes.
     #[must_use]
     pub const fn new(bytes: [u8; Self::LENGTH]) -> Self {

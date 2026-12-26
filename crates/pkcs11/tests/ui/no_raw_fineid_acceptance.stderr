@@ -1,0 +1,11 @@
+error[E0603]: module `token` is private
+ --> tests/ui/no_raw_fineid_acceptance.rs:6:30
+  |
+6 |     let _ = refineid_pkcs11::token::card_session::AcceptedFineid(
+  |                              ^^^^^ private module -------------- tuple struct `AcceptedFineid` is not publicly re-exported
+  |
+note: the module `token` is defined here
+ --> src/lib.rs
+  |
+  | mod token;
+  | ^^^^^^^^^

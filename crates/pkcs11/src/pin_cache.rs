@@ -447,6 +447,18 @@ impl PinSafetyCache {
         self.outstanding.strong_count() > 0 || self.positive_pin1.is_some()
     }
 
+    /// Only accessed under the reader lane, outside card I/O.
+    pub(crate) fn rejections(&mut self) -> &mut refineid_auth::PinSafetyCache {
+        &mut self.negative
+    }
+
+    /// Any failed probe or reduced counter also retires outstanding loans.
+    pub(crate) fn observe_pin1(&mut self, status: Option<PinStatus>, scheme: PinReferenceScheme) {
+        if !status.is_some_and(|live| pin1_status_permits_reusable_cache(live, scheme)) {
+            self.clear_positive();
+        }
+    }
+
     /// Whether `pin` was previously rejected by the card identified by `serial`.
     #[must_use]
     pub fn is_rejected(&self, serial: &ChipSerial, pin: &PinBytes) -> bool {

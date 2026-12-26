@@ -30,6 +30,7 @@ mod part_7;
 mod part_8;
 
 mod helpers;
+mod pin_change;
 mod queued_login;
 
 use helpers::{TOKEN_INFO_READ_CHUNK, apdu_response, der_tlv};
@@ -241,17 +242,6 @@ fn select_mf_wire() -> Vec<u8> {
     .to_vec()
 }
 
-fn select_any_fid_wire(fid: refineid_apdu::FileId) -> Vec<u8> {
-    refineid_apdu::iso7816::SelectFile {
-        class: refineid_apdu::ApduClass::Plain,
-        target: refineid_apdu::iso7816::SelectFileTarget::AnyByFileId(Some(fid)),
-        response_mode: refineid_apdu::iso7816::SelectFileResponseMode::None,
-    }
-    .into_apdu()
-    .as_bytes()
-    .to_vec()
-}
-
 /// Build a [`super::DirectoryAuthProfile`] purely through the
 /// ISO/IEC 7816-15 parsers (`ObjectDirectory::of`,
 /// `PrivateKeyDirectory::of`, `AuthenticationObjects::parse`),
@@ -273,25 +263,36 @@ fn parsed_directory_profile(
     const KEY_USAGE_SIGN_BIT_STRING_TLV: &[u8] = &[0x03, 0x02, 0x05, 0x20];
     const ONE_OCTET_LEN: u8 = 0x01;
 
-    let mut odf_raw_path = Vec::new();
-    odf_raw_path.extend_from_slice(refineid_apdu::FileId::MF.as_bytes());
-    odf_raw_path.extend_from_slice(aod_fid.as_bytes());
-    let odf_bytes = der_tlv(
-        DER_TAG_ODF_AUTH_OBJECTS,
-        &der_tlv(
-            DER_TAG_SEQUENCE,
-            &der_tlv(DER_TAG_OCTET_STRING, &odf_raw_path),
-        ),
-    );
-    let refineid_pkcs15::ObjectDirectoryRead::Parsed(odf) = refineid_pkcs15::ObjectDirectory::of(
-        refineid_pkcs15::FileContent::from_read(odf_bytes, refineid_pkcs15::FileEnd::Confirmed),
-    ) else {
-        std::panic::panic_any("synthetic EF.ODF parses")
+    let parse_path = |steps: &[refineid_apdu::FileId]| {
+        let mut odf_raw_path = Vec::new();
+        odf_raw_path.extend_from_slice(refineid_apdu::FileId::MF.as_bytes());
+        for step in steps {
+            odf_raw_path.extend_from_slice(step.as_bytes());
+        }
+        let odf_bytes = der_tlv(
+            DER_TAG_ODF_AUTH_OBJECTS,
+            &der_tlv(
+                DER_TAG_SEQUENCE,
+                &der_tlv(DER_TAG_OCTET_STRING, &odf_raw_path),
+            ),
+        );
+        let refineid_pkcs15::ObjectDirectoryRead::Parsed(odf) =
+            refineid_pkcs15::ObjectDirectory::of(refineid_pkcs15::FileContent::from_read(
+                odf_bytes,
+                refineid_pkcs15::FileEnd::Confirmed,
+            ))
+        else {
+            std::panic::panic_any("synthetic EF.ODF parses")
+        };
+        odf.plain_file_paths(refineid_pkcs15::ObjectClass::AuthObjects)
+            .expect("EF.AOD path present")[0]
+            .clone()
     };
-    let aod_path = odf
-        .plain_file_paths(refineid_pkcs15::ObjectClass::AuthObjects)
-        .expect("EF.AOD path present")[0]
-        .clone();
+    let aod_path = parse_path(&[aod_fid]);
+    let cert_path = parse_path(&[
+        refineid_pkcs15::DF_ESTONIAN_AWP_FID,
+        refineid_pkcs15::EF_ESTONIAN_2025_AUTH_CERT_FID,
+    ]);
 
     let mut prkdf_coa = Vec::new();
     prkdf_coa.extend_from_slice(&der_tlv(DER_TAG_UTF8_STRING, b"Auth Key"));
@@ -338,6 +339,9 @@ fn parsed_directory_profile(
     super::DirectoryAuthProfile::new(
         refineid_apdu::Aid::from_slice(aid).expect("valid AID"),
         parsed_key_ref,
+        refineid_pkcs15::DocumentNumber::from_ascii(part_8::DOC_NUMBER_TEXT.as_bytes())
+            .expect("document"),
+        cert_path,
         aod_path,
         parsed_auth_id,
         pin1_params,
@@ -402,3 +406,41 @@ fn phone_token(
     assert!(registry.finish_remote(scan, Some(&offer)));
     super::phone_objects(registry.documents().first().ok_or(CKR_DEVICE_ERROR)?)
 }
+
+// Synthetic directory profile shared with the custom AOD change test in part_8.
+// ISO/IEC 7816-15 EF.AOD, with deliberately nonstandard test identifiers.
+mod directory_fixture {
+    use super::{build_aod_record, parsed_directory_profile};
+    pub(super) const CUSTOM_AID: &[u8] = b"TEST-AID";
+    pub(super) const CUSTOM_AOD_EF: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0x5203);
+    pub(super) const CUSTOM_AUTH_ID: u8 = 0x11;
+    pub(super) const CUSTOM_KEY_REF: u8 = 0x01;
+    pub(super) const CUSTOM_PIN1_REF: u8 = 0x84;
+    pub(super) const CUSTOM_MIN: u8 = 5;
+    pub(super) const CUSTOM_STORED: u8 = 8;
+    pub(super) const CUSTOM_MAX: u8 = 8;
+    pub(super) const CUSTOM_PAD: u8 = 0xFF;
+    pub(crate) fn estonian_session() -> crate::token::CardSessionProfile {
+        crate::token::CardSessionProfile::Directory(parameters())
+    }
+
+    pub(super) fn parameters() -> crate::token::DirectoryAuthProfile {
+        let aod = build_aod_record(
+            CUSTOM_AUTH_ID,
+            CUSTOM_PIN1_REF,
+            CUSTOM_MIN,
+            CUSTOM_STORED,
+            CUSTOM_MAX,
+            Some(CUSTOM_PAD),
+        );
+        parsed_directory_profile(
+            CUSTOM_AID,
+            CUSTOM_AOD_EF,
+            CUSTOM_KEY_REF,
+            CUSTOM_AUTH_ID,
+            &aod,
+            CUSTOM_PIN1_REF,
+        )
+    }
+}
+pub(crate) use directory_fixture::estonian_session;

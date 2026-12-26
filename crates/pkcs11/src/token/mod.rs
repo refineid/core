@@ -35,7 +35,6 @@ mod attributes;
 mod ca;
 mod card_build;
 mod card_login;
-#[cfg(feature = "pin-change")]
 mod card_pin_change;
 mod card_session;
 mod card_sign;
@@ -84,12 +83,11 @@ pub(super) use card_build::{build_token_objects, check_chip};
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
 pub(super) use card_login::card_login_with_profile;
-#[cfg(feature = "pin-change")]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
-pub(super) use card_pin_change::card_change_pin1_with_profile;
+pub(super) use card_pin_change::{ChangeReader, PinChange, supports_pin_change};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
@@ -155,3 +153,5 @@ mod personal_code_tests;
     reason = "unit tests assert on fixed offsets of compile-time-known byte fixtures; production code stays panic-free."
 )]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::estonian_session;

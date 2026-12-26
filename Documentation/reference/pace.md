@@ -34,6 +34,30 @@ What the cards publish:
 The curve arithmetic is the RustCrypto `p256`, `p384` and `bp384`
 crates, with constant-time scalar multiplication.
 
+## Windows contactless discovery
+
+On Windows ARM64 with an ACS ACR1581 and an activated Cosmo X
+organization test card, a fresh insertion refused both master-file
+SELECT variants and both EF.CardAccess SELECT variants with `6B00`.
+Repeating after 0.65 and 2.3 seconds on the same connection did not
+help. A PC/SC warm reset on that handle allowed EF.CardAccess selection
+and an 82-byte read. The trace cannot identify which component put the
+card in that state.
+
+FINEID S4-2 v4.0 §4.6.2 lists file `011C`, length `0052` hex, and
+PACE for contactless READ BINARY. On this card the file was readable
+before PACE. Neither the optional master-file refusals `6985` and
+`6A87` nor the final short-read warning `6282` prevented parsing.
+
+The Windows adapter permits one warm reset on a fresh public T=1
+handle when both exact master-file SELECTs and then the primary
+EF.CardAccess SELECT all return `6B00`. It checks the protocol and
+ATR, rebuilds just the primary file SELECT, and continues normal file
+discovery. The reader checks the insertion counter after parsing.
+Credential transactions, PACE and secure messaging are outside this
+recovery path. A caller entering a PIN transaction directly skips
+public discovery and cannot recover there.
+
 ## The nonce
 
 The card chooses the length of its nonce `s`, a multiple of the cipher's
