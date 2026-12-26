@@ -11,12 +11,12 @@ use crate::ck::{
     CkSlotId,
 };
 use crate::pin_cache::PinSafetyCache;
-use crate::remote::RemoteReading;
 use crate::slot_kind::SlotKind;
 use crate::token::TokenObjects;
+use refineid_card_ops::document::DocumentRegistry;
 
 #[cfg(test)]
-use crate::token::remote_token_objects;
+use crate::token::phone_objects;
 
 use super::fork::get_or_create_process_pin_cache;
 use super::session::{Session, SlotRecord};
@@ -53,7 +53,9 @@ pub struct ModuleState {
     /// Active login state for remote RAPP readers (authenticated via on-device protected path).
     pub(super) remote_logged_in: BTreeSet<CkSlotId>,
     /// Physical insertion lifetimes are independent of stable PKCS#11 slot IDs.
-    pub(super) adapter: refineid_pcsc::SmartCardAdapter,
+    pub(super) registry: DocumentRegistry,
+    /// Presence-only check for the interval around an unlocked host call.
+    pub(super) presence: fn() -> Result<Vec<refineid_pcsc::ReaderInfo>, CkRv>,
     /// Only issuance evidence survives non-admission. It is bound to the
     /// insertion, never to the slot name or to a user identity.
     pub(super) local_profiles: Vec<(
@@ -76,11 +78,11 @@ impl ModuleState {
         }
     }
 
-    /// Build empty module state without touching local readers,
-    /// admitting the paired phone as `remote` read it.
+    /// Initialization starts no discovery. The first inventory establishes
+    /// whether a phone read is permitted.
     #[must_use]
-    pub(crate) fn new(remote: RemoteReading) -> Self {
-        let mut state = Self {
+    pub(crate) fn new() -> Self {
+        Self {
             slots: Vec::new(),
             next_slot_id: SLOT_ID_BASE,
             sessions: BTreeMap::new(),
@@ -91,13 +93,12 @@ impl ModuleState {
             token_cache: BTreeMap::new(),
             event_reported: BTreeMap::new(),
             remote_logged_in: BTreeSet::new(),
-            adapter: refineid_pcsc::SmartCardAdapter::default(),
+            registry: DocumentRegistry::default(),
+            presence: || super::probe::SlotProber::enumerate(&super::probe::PcscProber),
             local_profiles: Vec::new(),
             next_token_generation: FIRST_TOKEN_GENERATION,
             owner_pid: std::process::id(),
-        };
-        state.admit_remote(remote);
-        state
+        }
     }
 
     /// Process id that created this [`ModuleState`].
@@ -123,6 +124,22 @@ impl ModuleState {
         self.next_token_generation = self.next_token_generation.saturating_add(1);
         self.token_cache.insert(slot_id, objects.clone());
         objects
+    }
+
+    pub(crate) fn phone_source(&self) -> Option<&refineid_card_ops::document::RemoteSource> {
+        self.registry.remote_source()
+    }
+
+    pub(super) fn remove_local_publication(&mut self, slot: CkSlotId) {
+        if let Some(insertion) = self
+            .slot_kind(slot)
+            .and_then(SlotKind::local_reader)
+            .and_then(|reader| self.registry.insertion(reader))
+            .cloned()
+            && let Some(scan) = self.registry.begin_local(&insertion)
+        {
+            self.registry.withdraw_local(scan);
+        }
     }
 
     /// All slot ids in assignment order.
@@ -299,7 +316,19 @@ impl ModuleState {
             .slot_kind(slot_id)
             .and_then(SlotKind::remote_pair_id)
             .expect("a remote slot");
-        let objects = remote_token_objects(&pair_id, certificate).expect("a FINEID certificate");
+        let SlotKind::Remote { label, context, .. } = self.slot_kind(slot_id).expect("slot") else {
+            unreachable!("remote fixture");
+        };
+        let offer = crate::remote::RemoteOffer::new(
+            pair_id,
+            label.clone(),
+            context.clone(),
+            Some(certificate.clone()),
+        );
+        let scan = self.registry.begin_remote().expect("clear inventory");
+        assert!(self.registry.finish_remote(scan, Some(&offer)));
+        let doc = self.registry.documents().first().expect("offered");
+        let objects = phone_objects(doc).expect("a FINEID certificate");
         self.cache_token(slot_id, objects)
     }
 
@@ -330,7 +359,12 @@ impl ModuleState {
             token_cache: BTreeMap::new(),
             event_reported: BTreeMap::new(),
             remote_logged_in: BTreeSet::new(),
-            adapter: refineid_pcsc::SmartCardAdapter::default(),
+            registry: {
+                let mut registry = DocumentRegistry::default();
+                registry.observe(&[]);
+                registry
+            },
+            presence: || Ok(Vec::new()),
             local_profiles: Vec::new(),
             next_token_generation: FIRST_TOKEN_GENERATION,
             owner_pid: std::process::id(),

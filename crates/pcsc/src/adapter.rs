@@ -61,6 +61,17 @@ impl core::fmt::Debug for SmartCardAdapter {
 }
 
 impl SmartCardAdapter {
+    /// Two empty readings with different event counts are evidence
+    /// that a card could have come and gone between inventories.
+    #[must_use]
+    pub fn interrupted_empty_slot(&self, reader: &ReaderInfo) -> bool {
+        !reader.card_present
+            && self
+                .slots
+                .get(&reader.id)
+                .is_some_and(|slot| slot.insertion.is_none() && slot.events != reader.card_events)
+    }
+
     /// Apply a complete, successful [enumeration](crate::ReaderBackend::enumerate).
     /// Return the insertions that ended. A busy card without physical change
     /// keeps its identity. An enumeration failure is not an empty inventory.

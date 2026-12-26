@@ -67,14 +67,8 @@ pub use handles::ObjectKind;
 )]
 pub use handles::{OBJ_CA_BASE, OBJ_CERTIFICATE, OBJ_PRIVATE_KEY, OBJ_PROFILE, OBJ_PUBLIC_KEY};
 pub use objects::{KeyGate, TokenObjects};
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "re-exported to preserve token module surface across submodule split"
-    )
-)]
-pub use remote::RemoteKey;
+#[cfg(test)]
+pub use refineid_card_ops::document::RemoteKey;
 
 #[cfg(unix)]
 pub(crate) use card_session::CARD_LANES;
@@ -110,7 +104,7 @@ pub(super) use card_sign::{SelectedLogin, card_sign_with_profile};
     clippy::redundant_pub_crate,
     reason = "private root module helpers are used by sibling api and state modules; plain pub would widen the crate's public surface"
 )]
-pub(super) use remote::{remote_signature_request, remote_token_objects, request_authentication};
+pub(super) use remote::{phone_objects, remote_signature_request, request_authentication};
 
 #[cfg(test)]
 use crate::pin_cache::PinSafetyCache;

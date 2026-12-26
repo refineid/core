@@ -39,12 +39,9 @@ pub(super) unsafe extern "C" fn c_get_slot_list(
         if count.is_null() {
             return CKR_ARGUMENTS_BAD;
         }
-        match lock_module() {
-            Ok(guard) if guard.is_none() => return CKR_CRYPTOKI_NOT_INITIALIZED,
-            Ok(_) => {}
-            Err(err) => return err,
+        if let Err(error) = super::abi::refresh_catalog(None, Patience::Wake) {
+            return error;
         }
-        let remote = crate::remote::read_installed(Patience::Wake);
         let mut guard = match lock_module() {
             Ok(guard) => guard,
             Err(err) => return err,
@@ -52,7 +49,6 @@ pub(super) unsafe extern "C" fn c_get_slot_list(
         let Some(module) = guard.as_mut() else {
             return CKR_CRYPTOKI_NOT_INITIALIZED;
         };
-        module.refresh_slots(remote);
         let only_present = token_present != 0;
         let ids: Vec<CkSlotId> = module
             .slot_ids()

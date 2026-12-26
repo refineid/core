@@ -8,7 +8,8 @@ use refineid_apdu::{
 };
 use refineid_auth::{CardPinParameters, PinReferenceScheme};
 use refineid_card_ops::document::{
-    AuthenticationFile, AuthenticationProfile, AuthenticationReadError, LocalAuthentication,
+    AuthenticationFile, AuthenticationProfile, AuthenticationReadError, DocumentKind,
+    LocalAuthentication,
 };
 use refineid_cms::x509::OwnedCert;
 use refineid_pcsc::{PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderIdentity, ReaderInfo};
@@ -62,7 +63,10 @@ pub(crate) fn build_token_objects(
         .open_session(&reader.id, ReaderAccessCap::Read)
         .map_err(|_open_err| CKR_DEVICE_ERROR)?;
     let identity = card.reader_identity();
-    let objects = card
+    let kind = card.atr().map_or(DocumentKind::Unrecognized, |atr| {
+        DocumentKind::from_atr(&atr)
+    });
+    let mut objects = card
         .read_document(|mut tx| {
             let mut objects =
                 build_token_objects_from_card(&mut tx, load_eu_trusted_list_cas, profile)?;
@@ -74,6 +78,9 @@ pub(crate) fn build_token_objects(
             Ok::<_, CkRv>(objects)
         })
         .map_err(|_| CKR_DEVICE_ERROR)??;
+    if matches!(objects.leaf, TokenLeaf::Local { .. } | TokenLeaf::Eager(_)) {
+        objects.kind = kind;
+    }
     Ok((objects, identity))
 }
 
@@ -84,7 +91,7 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
     load_anchors: impl FnOnce() -> Vec<OwnedCert>,
     profile: &mut Option<AuthenticationProfile>,
 ) -> Result<TokenObjects, CkRv> {
-    let (leaf, directory_profile, token_serial) =
+    let (leaf, directory_profile, token_serial, kind) =
         match LocalAuthentication::read(card, AuthenticationFile::Primary) {
             Ok(cert) => return fineid_objects(card, cert, profile, load_anchors),
             Err(
@@ -140,6 +147,7 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
                             OwnedCert::from_der(cert.as_bytes()).map_err(|_| CKR_DEVICE_ERROR)?,
                             profile,
                             serial,
+                            DocumentKind::from_estonian_directory(discovered.auth_cert_path()),
                         )
                     }
                     Err(
@@ -160,6 +168,7 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
 
     let mut objects = TokenObjects::from_cert(leaf, KeyGate::Login)?;
     objects.set_directory_profile(directory_profile);
+    objects.kind = kind;
     let anchors = load_anchors();
     let chain = ca_chain_for_leaf(objects.auth_cert(), &anchors);
     attach_ca_chain(&mut objects, chain, &anchors);
@@ -198,9 +207,8 @@ fn fineid_objects<T: CardTransport>(
         Ok(objects)
     } else {
         let anchors = load_anchors();
-        let bundle = offer.into_bundle(card, &anchors);
-        let mut objects =
-            TokenObjects::from_leaf(TokenLeaf::Resolved(bundle.leaf().clone()), KeyGate::Login)?;
+        let bundle = offer.clone().into_bundle(card, &anchors);
+        let mut objects = TokenObjects::from_leaf(TokenLeaf::Eager(offer), KeyGate::Login)?;
         attach_ca_chain(
             &mut objects,
             bundle.path().certificates().to_vec(),
@@ -211,10 +219,24 @@ fn fineid_objects<T: CardTransport>(
 }
 
 impl TokenObjects {
+    pub(crate) fn register_local(
+        &self,
+        registry: &mut refineid_card_ops::document::DocumentRegistry,
+        scan: refineid_card_ops::document::LocalScan,
+    ) {
+        match &self.leaf {
+            TokenLeaf::Local { offer, .. } | TokenLeaf::Eager(offer) => {
+                registry.record_offer(scan, self.kind, offer)
+            }
+            TokenLeaf::Resolved(leaf) => registry.record_directory(scan, self.kind, leaf),
+            TokenLeaf::Phone(_) => {}
+        }
+    }
+
     pub(crate) const fn chip(&self) -> Option<&refineid_pkcs15::ChipSerial> {
         match &self.leaf {
             TokenLeaf::Local { chip, .. } => Some(chip),
-            TokenLeaf::Resolved(_) | TokenLeaf::Phone(_) => None,
+            TokenLeaf::Eager(_) | TokenLeaf::Resolved(_) | TokenLeaf::Phone(_) => None,
         }
     }
 

@@ -15,6 +15,8 @@ doctest = false
 workspace = true
 
 [dependencies]
+hex.workspace = true
+refineid-remote.workspace = true
 refineid-apdu.workspace = true
 refineid-atr.workspace = true
 refineid-auth.workspace = true

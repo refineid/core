@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Local discovery of eID documents and contactless passports.
+//! Discovery of local eID documents, contactless passports and RAPP offers.
 //!
 //! The platform owns the reader and calls [`LocalDocumentReader::refresh`]
 //! on startup and reader changes. Discovery establishes which authentication
@@ -13,6 +13,13 @@ mod bundle;
 mod capabilities;
 mod discovery;
 mod kind;
+mod offer;
+mod registry;
+pub use registry::{DocumentRegistry, LocalScan};
+mod remote;
+pub use offer::{PAIR_ID_SIZE, RemoteOffer, RemoteSlotId, RemoteSlotIdError, SessionCertificate};
+pub use remote::{RemoteKey, RemoteScan, RemoteSource};
+
 pub use authentication::{
     AuthenticationCertificate, AuthenticationFile, AuthenticationLeaf, AuthenticationProfile,
     AuthenticationReadError, AuthenticationReadiness, LocalAuthentication,
@@ -27,9 +34,7 @@ pub use kind::DocumentKind;
 
 use crate::CardSessionTransport;
 use refineid_cms::x509::OwnedCert;
-use refineid_pcsc::{
-    CardInsertion, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo, SmartCardAdapter,
-};
+use refineid_pcsc::{CardInsertion, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo};
 
 /// One document observation. A second source for the same leaf does not
 /// inherit this insertion's readiness.
@@ -93,12 +98,20 @@ impl LocalSource {
     }
 }
 
-/// A document observed through one or more live local insertions. Exact
-/// authentication certificate equality and matching kind group sources.
+/// RAPP §5.2 of the transport hierarchy gives local presence priority
+/// across the entire catalog. An effective document cannot mix both routes.
+pub enum DocumentSources {
+    /// All current insertions with the same document kind and parsed leaf.
+    Local(Vec<LocalSource>),
+    /// The one offer confirmed by the phone, without any local credentials.
+    Remote(RemoteSource),
+}
+
+/// A certificate-bearing document with one or more live sources.
 pub struct IdentityDocument {
     authentication: AuthenticationLeaf,
     capabilities: DocumentCapabilities,
-    sources: Vec<LocalSource>,
+    sources: DocumentSources,
 }
 
 impl IdentityDocument {
@@ -126,153 +139,27 @@ impl IdentityDocument {
         &self.capabilities
     }
 
-    /// The insertions that independently supplied this certificate.
+    /// The effective source family. Select an insertion or a phone offer
+    /// explicitly, even when the certificate also appeared on another route.
     #[must_use]
-    pub fn sources(&self) -> &[LocalSource] {
+    pub const fn origins(&self) -> &DocumentSources {
         &self.sources
     }
-}
 
-/// In-memory catalog of distinct local documents. A snapshot borrows the
-/// reader so it cannot outlive a refresh. A selection can retain a
-/// [`CardInsertion`] and look it up again after the refresh.
-#[derive(Default)]
-pub struct DocumentRegistry {
-    documents: Vec<IdentityDocument>,
-    passports: Vec<PassportSource>,
-    unresolved: Vec<CardInsertion>,
-    ambiguous: bool,
-}
-
-impl DocumentRegistry {
-    /// Recognized travel-only insertions, separate from certificate publication.
+    /// The local insertions that supplied this certificate. A local
+    /// certificate publisher sees no insertions on a remote document.
     #[must_use]
-    pub fn passports(&self) -> &[PassportSource] {
-        &self.passports
-    }
-
-    fn has_passport(&self, source: &CardInsertion) -> bool {
-        self.passports
-            .iter()
-            .any(|passport| passport.insertion() == source)
-    }
-
-    /// Certificate-bearing documents with a live source.
-    #[must_use]
-    pub fn documents(&self) -> &[IdentityDocument] {
-        &self.documents
-    }
-
-    /// Occupied slots without a confirmed document, including unrelated
-    /// tokens, busy cards and insertions observed during a read. An empty
-    /// document list alone does not establish that the readers are empty.
-    #[must_use]
-    pub fn unresolved(&self) -> &[CardInsertion] {
-        &self.unresolved
-    }
-
-    /// Duplicate slot names cannot be safely assigned an insertion. If
-    /// true, even an empty snapshot is insufficient evidence of absence.
-    #[must_use]
-    pub const fn has_ambiguous_slots(&self) -> bool {
-        self.ambiguous
-    }
-
-    /// Resolve only the original insertion, even when the same document
-    /// remains present through another reader.
-    #[must_use]
-    pub fn resolve(&self, source: &CardInsertion) -> Option<&IdentityDocument> {
-        self.documents
-            .iter()
-            .find(|doc| doc.sources.iter().any(|entry| entry.insertion() == source))
-    }
-
-    /// Only offer a certificate through the insertion that proved readiness.
-    #[must_use]
-    pub fn eligible_authentication(&self, source: &CardInsertion) -> Option<&OwnedCert> {
-        let document = self.resolve(source)?;
-        document.sources.iter().find(|entry| {
-            entry.insertion() == source && entry.authentication() == AuthenticationReadiness::Ready
-        })?;
-        Some(document.authentication_certificate())
-    }
-
-    /// Path material belongs to this insertion only. A second source with
-    /// the same leaf cannot confer readiness or supply a missing issuer.
-    #[must_use]
-    pub fn eligible_bundle(&self, source: &CardInsertion) -> Option<&CertBundle> {
-        let entry = self
-            .resolve(source)?
-            .sources
-            .iter()
-            .find(|entry| entry.insertion() == source)?;
-        match &entry.readiness {
-            DocumentReadiness::Bundled(bundle) => Some(bundle),
-            DocumentReadiness::Directory | DocumentReadiness::Fineid { .. } => None,
+    pub fn sources(&self) -> &[LocalSource] {
+        match &self.sources {
+            DocumentSources::Local(local) => local,
+            DocumentSources::Remote(_) => &[],
         }
     }
 
-    fn source_mut(&mut self, insertion: &CardInsertion) -> Option<&mut LocalSource> {
-        self.documents
-            .iter_mut()
-            .flat_map(|doc| &mut doc.sources)
-            .find(|entry| entry.insertion() == insertion)
-    }
-
-    fn retain_current(&mut self, adapter: &SmartCardAdapter) {
-        self.passports
-            .retain(|passport| adapter.is_current(passport.insertion()));
-        self.documents.retain_mut(|doc| {
-            doc.sources
-                .retain(|source| adapter.is_current(source.insertion()));
-            !doc.sources.is_empty()
-        });
-    }
-
-    fn register(&mut self, insertion: CardInsertion, observation: Discovery) {
-        let (kind, certificate, readiness) = match observation {
-            Discovery::Passport => {
-                self.passports.push(PassportSource::new(insertion));
-                return;
-            }
-            Discovery::Fineid(kind, auth) => {
-                let profile = auth.profile();
-                (
-                    kind,
-                    auth.certificate,
-                    DocumentReadiness::Fineid {
-                        profile,
-                        authentication: auth.readiness,
-                    },
-                )
-            }
-            Discovery::Directory(kind, cert) => (
-                kind,
-                AuthenticationLeaf::from_certificate(cert),
-                DocumentReadiness::Directory,
-            ),
-            Discovery::Ready(kind, bundle) => (
-                kind,
-                bundle.leaf().clone(),
-                DocumentReadiness::Bundled(bundle),
-            ),
-        };
-        let source = LocalSource {
-            insertion,
-            readiness,
-        };
-        if let Some(document) = self
-            .documents
-            .iter_mut()
-            .find(|doc| doc.kind() == kind && doc.authentication == certificate)
-        {
-            document.sources.push(source);
-        } else {
-            self.documents.push(IdentityDocument {
-                capabilities: DocumentCapabilities::from_leaf(kind, &certificate),
-                authentication: certificate,
-                sources: vec![source],
-            });
+    fn local_mut(&mut self) -> Option<&mut Vec<LocalSource>> {
+        match &mut self.sources {
+            DocumentSources::Local(local) => Some(local),
+            DocumentSources::Remote(_) => None,
         }
     }
 }
@@ -281,7 +168,6 @@ impl DocumentRegistry {
 /// sessions. A selection is bound to the insertion, never to an open handle.
 pub struct LocalDocumentReader<B> {
     backend: B,
-    adapter: SmartCardAdapter,
     registry: DocumentRegistry,
 }
 
@@ -291,7 +177,6 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
     pub fn new(backend: B) -> Self {
         Self {
             backend,
-            adapter: SmartCardAdapter::default(),
             registry: DocumentRegistry::default(),
         }
     }
@@ -300,10 +185,33 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
     /// Use this for a slot-specific notification even if the backend has
     /// no event counter. A generic wake-up or busy reader is insufficient.
     pub fn retire_slot(&mut self, reader: &ReaderId) {
-        if let Some(source) = self.adapter.retire_slot(reader) {
-            self.registry.retain_current(&self.adapter);
-            self.registry.unresolved.retain(|entry| entry != &source);
-        }
+        self.registry.retire_slot(reader);
+    }
+
+    /// The current snapshot. After an inventory error there is no evidence
+    /// of absence and phone discovery is suspended.
+    #[must_use]
+    pub const fn registry(&self) -> &DocumentRegistry {
+        &self.registry
+    }
+
+    /// Start a phone read only after a clear inventory.
+    pub fn begin_remote(&mut self) -> Option<RemoteScan> {
+        self.registry.begin_remote()
+    }
+
+    /// Check for physical changes during host I/O before publishing.
+    /// A superseded observation returns `Ok(false)`.
+    ///
+    /// # Errors
+    /// An inventory failure invalidates all selections.
+    pub fn finish_remote(
+        &mut self,
+        scan: RemoteScan,
+        offer: Option<&RemoteOffer>,
+    ) -> Result<bool, B::Error> {
+        self.inventory()?;
+        Ok(self.registry.finish_remote(scan, offer))
     }
 
     /// Reconcile all slots before probing new insertions and again after
@@ -349,7 +257,7 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
     where
         B::Transport: refineid_pcsc::DocumentSession + CardSessionTransport,
     {
-        self.registry = DocumentRegistry::default();
+        self.registry.clear_local_documents();
         self.refresh_observations(
             |backend, source| {
                 if !registered(source.reader()) {
@@ -390,64 +298,44 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
             AuthenticationProfile,
         ) -> Option<AuthenticationReadiness>,
     ) -> Result<&DocumentRegistry, B::Error> {
-        let mut readers = self.inventory()?;
+        let readers = self.inventory()?;
         let mut probed = false;
         for reader in &readers {
-            let Some(source) = self.adapter.insertion(&reader.id) else {
+            let Some(source) = self.registry.insertion(&reader.id).cloned() else {
                 continue;
             };
-            if let Some(entry) = self.registry.source_mut(source) {
+            if let Some(entry) = self.registry.source_mut(&source) {
                 if !reader.card_mute
                     && let Some(profile) = entry.profile()
                 {
                     probed = true;
                     entry.recheck(
-                        recheck(&self.backend, source, profile)
+                        recheck(&self.backend, &source, profile)
                             .unwrap_or(AuthenticationReadiness::Unavailable),
                     );
                 }
                 continue;
             }
-            if reader.card_mute || self.registry.has_passport(source) {
+            if reader.card_mute || self.registry.has_passport(&source) {
                 continue;
             }
             probed = true;
-            if let Some(cert) = read(&self.backend, source) {
-                self.registry.register(source.clone(), cert);
+            if let Some(cert) = read(&self.backend, &source) {
+                self.registry.register(source, cert);
             }
         }
         // No result escapes until the insertion that supplied it is rechecked.
         if probed {
-            readers = self.inventory()?;
+            self.inventory()?;
         }
-        self.registry.unresolved = readers
-            .iter()
-            .filter_map(|reader| self.adapter.insertion(&reader.id))
-            .filter(|source| {
-                self.registry.resolve(source).is_none() && !self.registry.has_passport(source)
-            })
-            .cloned()
-            .collect();
         Ok(&self.registry)
     }
 
     fn inventory(&mut self) -> Result<Vec<ReaderInfo>, B::Error> {
         let readers = self.backend.enumerate().inspect_err(|_| {
             self.registry = DocumentRegistry::default();
-            self.adapter = SmartCardAdapter::default();
         })?;
-        self.adapter.observe(&readers);
-        self.registry.ambiguous = self.adapter.has_ambiguous_slots();
-        self.registry.retain_current(&self.adapter);
-        // A final inventory can preserve the insertion but report that the
-        // card stopped responding during discovery. Retain identity only.
-        for reader in readers.iter().filter(|reader| reader.card_mute) {
-            if let Some(source) = self.adapter.insertion(&reader.id)
-                && let Some(entry) = self.registry.source_mut(source)
-            {
-                entry.recheck(AuthenticationReadiness::Unavailable);
-            }
-        }
+        self.registry.observe(&readers);
         Ok(readers)
     }
 }

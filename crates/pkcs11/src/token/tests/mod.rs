@@ -385,3 +385,20 @@ fn probe_ref_wire(reference: u8) -> Vec<u8> {
     .as_bytes()
     .to_vec()
 }
+
+fn phone_token(
+    pairing: &crate::slot_kind::RemoteSlotId,
+    certificate: &crate::remote::SessionCertificate,
+) -> Result<super::TokenObjects, crate::ck::CkRv> {
+    let mut registry = refineid_card_ops::document::DocumentRegistry::default();
+    registry.observe(&[]);
+    let offer = crate::remote::RemoteOffer::new(
+        *pairing,
+        "Phone".to_owned(),
+        refineid_remote::DisplayText::new("desk".to_owned()).expect("context"),
+        Some(certificate.clone()),
+    );
+    let scan = registry.begin_remote().expect("clear");
+    assert!(registry.finish_remote(scan, Some(&offer)));
+    super::phone_objects(registry.documents().first().ok_or(CKR_DEVICE_ERROR)?)
+}

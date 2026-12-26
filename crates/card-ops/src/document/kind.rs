@@ -68,7 +68,8 @@ impl DocumentKind {
     /// Only after discovery through the Estonian eID application. GED24035_015
     /// section 8.5 places the authentication leaf under ADF1. Other paths do
     /// not establish which (if any) legacy application was selected.
-    pub(crate) fn from_estonian_directory(path: &Pkcs15Path) -> Self {
+    #[must_use]
+    pub fn from_estonian_directory(path: &Pkcs15Path) -> Self {
         let relative = path
             .steps()
             .strip_prefix(&[FileId::MF])

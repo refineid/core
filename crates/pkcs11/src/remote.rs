@@ -10,7 +10,8 @@
 //! authentication certificate, and a way to hand that phone a
 //! [`SignatureRequest`] and get the signature bytes back. A host
 //! installs one [`RemoteTokenSource`] before the function list is
-//! handed out; the module reads the offer from it at every call that
+//! handed out. Only a clear local inventory permits reading the offer
+//! from it. The module checks the offer at every permitted call that
 //! can tell a caller whether the phone's token is there or what it
 //! holds, and dispatches `C_Sign` to it for a remote slot.
 //!
@@ -37,7 +38,8 @@
 //!
 //! A token is offered on a certificate whose fingerprint the phone
 //! confirmed on a session, and the module follows the offer: the token
-//! exists while the offer carries a certificate. The host keeps
+//! exists for the uninterrupted eligible offer. Local presence or an
+//! inconclusive inventory suspends publication. The host keeps
 //! offering it between sessions as RAPP v26.11.8 section 8.4 item 3
 //! says, until the phone has been out of reach or has reported no card
 //! for the grace that section fixes (`IDENTITY_OFFER_GRACE_MS` in
@@ -94,8 +96,7 @@ pub const REMOTE_WAKE_MEMO: Duration = Duration::from_secs(5);
 /// card.
 pub const REMOTE_WAKE_QUIET: Duration = Duration::from_secs(30);
 
-mod offer;
-pub use offer::{RemoteOffer, SessionCertificate};
+pub use refineid_card_ops::document::{RemoteOffer, SessionCertificate};
 
 /// Why a remote signature did not come back.
 ///
@@ -371,9 +372,14 @@ impl WakeGate {
 
     /// Forgets the last granted wait.
     pub(crate) fn reset(&self) {
-        if let Ok(mut last) = self.last.lock() {
-            *last = None;
-        }
+        // The host can panic while holding the grant. Reset replaces
+        // the entire state, so no poisoned observation survives a reset.
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *last = None;
+        self.last.clear_poison();
     }
 }
 
