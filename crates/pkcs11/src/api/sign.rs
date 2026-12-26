@@ -221,6 +221,10 @@ pub(super) unsafe extern "C" fn c_set_pin(
         if old_pin.is_null() || new_pin.is_null() {
             return CKR_ARGUMENTS_BAD;
         }
+        let entry = match refineid_card_ops::pin::MaintenanceEntry::start() {
+            Ok(entry) => entry,
+            Err(_) => return CKR_DEVICE_ERROR,
+        };
         // SAFETY: old_pin is non-null (checked above) and the caller
         // guarantees it points to `old_len` octets; `caller_pin` reads at
         // most `PIN_READ_LIMIT` octets straight into zeroizing `UnvalidatedSecret`
@@ -270,7 +274,7 @@ pub(super) unsafe extern "C" fn c_set_pin(
         // (rather than replacing it with the new value) forces a fresh
         // C_Login with the new PIN, so the module never *assumes* a PIN
         // it has not seen the card accept via a real VERIFY.
-        let prompt = match refineid_card_ops::pin::MaintenancePrompt::capture(&reader) {
+        let prompt = match entry.bind(&reader) {
             Ok(prompt) => prompt,
             Err(_) => return crate::ck::CKR_DEVICE_REMOVED,
         };

@@ -278,6 +278,25 @@ struct Activation {
 impl Maintenance for Activation {
     type Selection = ActivationCardContext;
     type Output = ActivateReport;
+
+    fn confirmed_activation(
+        result: &Result<ActivateReport, CardPinError>,
+    ) -> Option<ActivationTarget> {
+        use refineid_auth::ManageOutcome::Ok as Set;
+        match result {
+            Ok(report) => match (report.pin1_outcome, report.pin2_outcome) {
+                (Some(Set), Some(Set)) => Some(ActivationTarget::Both),
+                (Some(Set), _) => Some(ActivationTarget::One(PinManageSlot::Pin1)),
+                (_, Some(Set)) => Some(ActivationTarget::One(PinManageSlot::Pin2)),
+                _ => None,
+            },
+            Err(CardPinError::PartialActivation { .. }) => {
+                Some(ActivationTarget::One(PinManageSlot::Pin1))
+            }
+            Err(_) => None,
+        }
+    }
+
     fn apply<E: core::fmt::Debug + core::fmt::Display + refineid_apdu::TransportErrorExt>(
         self,
         ctx: &Self::Selection,

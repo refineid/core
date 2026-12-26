@@ -35,15 +35,19 @@ pub(crate) struct ScriptedBackend {
 
 impl ScriptedBackend {
     pub(crate) fn serving(algorithm: KeyAlgorithm) -> Self {
+        const SIGNER_SERIAL: u8 = 1;
+        Self::with_serial(algorithm, SIGNER_SERIAL)
+    }
+
+    pub(crate) fn with_serial(algorithm: KeyAlgorithm, serial: u8) -> Self {
         const FIRST_DAY: u8 = 1;
         const LAST_DAY: u8 = 20;
         let key = match algorithm {
             KeyAlgorithm::Rsa => TestKey::rsa_2048(),
             KeyAlgorithm::Ecdsa => TestKey::derive(TestCurve::P384, b"scs platform reader"),
         };
-        const SIGNER_SERIAL: u8 = 1;
         let spec = CertificateSpec {
-            serial: SIGNER_SERIAL,
+            serial,
             subject: "scs-test",
             issuer: "scs-test",
             not_before: testkit::day(FIRST_DAY),

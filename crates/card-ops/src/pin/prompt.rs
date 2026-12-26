@@ -12,7 +12,48 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-static PROMPTS: Mutex<Vec<Weak<Generation>>> = Mutex::new(Vec::new());
+struct Registry {
+    groups: Vec<Weak<Generation>>,
+    unresolved: Option<Arc<()>>,
+}
+
+static PROMPTS: Mutex<Registry> = Mutex::new(Registry {
+    groups: Vec::new(),
+    unresolved: None,
+});
+
+/// Admission for a platform call that already carries credentials before
+/// the session lock reveals its reader. No secret or reader is retained.
+pub struct MaintenanceEntry(Arc<()>);
+
+impl MaintenanceEntry {
+    /// Start before copying caller credentials or waiting for the module lock.
+    ///
+    /// # Errors
+    /// The prompt registry is unavailable.
+    pub fn start() -> Result<Self, CardPinError> {
+        let mut registry = PROMPTS.lock().map_err(|_| revoked())?;
+        let epoch = registry.unresolved.get_or_insert_with(|| Arc::new(()));
+        Ok(Self(Arc::clone(epoch)))
+    }
+
+    /// Bind an incoming request once the reader is known.
+    ///
+    /// # Errors
+    /// Reject changes completed while the reader was unknown, and changes
+    /// still in progress on the selected reader.
+    pub fn bind(self, reader: &ReaderId) -> Result<Prompt, CardPinError> {
+        let mut registry = PROMPTS.lock().map_err(|_| revoked())?;
+        if !registry
+            .unresolved
+            .as_ref()
+            .is_some_and(|epoch| Arc::ptr_eq(epoch, &self.0))
+        {
+            return Err(revoked());
+        }
+        Prompt::join(reader, &mut registry.groups)
+    }
+}
 
 #[derive(Debug)]
 struct Generation {
@@ -20,8 +61,8 @@ struct Generation {
     dispatched: AtomicBool,
 }
 
-#[derive(Clone, Debug)]
 /// Single generation of pending credential changes for a local reader.
+#[derive(Clone, Debug)]
 pub struct Prompt(Arc<Generation>);
 
 fn revoked() -> CardPinError {
@@ -36,7 +77,11 @@ impl Prompt {
     /// # Errors
     /// A mutation is in flight or the registry is unavailable.
     pub fn capture(reader: &ReaderId) -> Result<Self, CardPinError> {
-        let mut prompts = PROMPTS.lock().map_err(|_| revoked())?;
+        let mut registry = PROMPTS.lock().map_err(|_| revoked())?;
+        Self::join(reader, &mut registry.groups)
+    }
+
+    fn join(reader: &ReaderId, prompts: &mut Vec<Weak<Generation>>) -> Result<Self, CardPinError> {
         prompts.retain(|entry| entry.strong_count() != 0);
         if let Some(group) = prompts
             .iter()
@@ -87,8 +132,10 @@ pub(super) struct Dispatch<'a>(&'a Arc<Generation>);
 impl Drop for Dispatch<'_> {
     fn drop(&mut self) {
         let retired = Arc::downgrade(self.0);
-        if let Ok(mut prompts) = PROMPTS.lock() {
-            prompts.retain(|entry| !entry.ptr_eq(&retired));
+        if let Ok(mut registry) = PROMPTS.lock() {
+            // Callers without a reader yet cannot exclude this dispatch.
+            registry.unresolved = None;
+            registry.groups.retain(|entry| !entry.ptr_eq(&retired));
         }
     }
 }

@@ -434,10 +434,13 @@ through both requested slots. Both entries must fit before the first
 write. A failed first write stops the batch. The second slot requires
 fresh insertion, chip and activation evidence. `PartialActivation` reports
 a confirmed PIN 1 change when the second check or command fails.
-No reader retries an uncertain write.
+If the final reset fails, `ActivationCleanup` preserves only the slots
+the card confirmed. No reader retries an uncertain write.
 
 The optional PKCS#11 PIN change reader requires the insertion that
-published the token. It joins the same prompt generation, drops held login
+published the token. An entry captured before reading either PIN becomes
+stale if another change finishes before session lookup resolves the reader.
+It joins the same prompt generation, drops held login
 state before dispatch, clears any intervening login inside the reader lane and
 checks the event count and chip or certificate inside the card transaction.
 The default build keeps PIN change disabled.

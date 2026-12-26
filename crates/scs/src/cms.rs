@@ -88,10 +88,7 @@ impl DetachedCms {
             .bind(crate::reader::Operation::Cms { plan: &self })
             .run()
             .map_err(TransactionError::wrapping)?;
-        self.encode_signed_data(verified.as_bytes())
-    }
-
-    fn encode_signed_data(self, signature: &[u8]) -> Result<Vec<u8>, TransactionError> {
+        let signature = verified.as_bytes();
         let fail = || TransactionError::internal_error("assemble CMS SignedData");
         let signature = if self.key_algorithm == KeyAlgorithm::Ecdsa {
             crate::codec::ecdsa_signature_der(signature).map_err(|()| fail())?

@@ -63,6 +63,11 @@ impl Selected for ContactlessSource {
 pub(super) trait Maintenance: Sized {
     type Selection: Selected;
     type Output;
+    fn confirmed_activation(
+        _result: &Result<Self::Output, CardPinError>,
+    ) -> Option<super::ActivationTarget> {
+        None
+    }
     fn apply<E: Debug + Display + TransportErrorExt>(
         self,
         ctx: &Self::Selection,
@@ -91,14 +96,28 @@ impl<B: CardOpsBackend, M: Maintenance> DocumentReader for MaintenanceReader<'_,
             .ok_or_else(|| CardPinError::CardSessionRevoked {
                 reason: "connection already consumed".to_owned(),
             })?;
+        // The transaction must withhold its result on a failed reset.
+        // Preserve only which activation writes the card acknowledged.
+        let mut confirmed = None;
         self.backend
             .run_pin_sequence(channel, |tx| {
                 // Check after acquiring the exclusive transaction. Never retry
                 // or turn a completed mutation into a stale-selection error.
                 confirm(self.backend, insertion)?;
-                command.apply(self.selected, tx, || confirm(self.backend, insertion))
+                let result = command.apply(self.selected, tx, || confirm(self.backend, insertion));
+                confirmed = M::confirmed_activation(&result);
+                result
             })
-            .map_err(B::map_error)?
+            .map_err(|error| {
+                let cause = B::map_error(error);
+                match confirmed {
+                    Some(slots) => CardPinError::ActivationCleanup {
+                        confirmed: slots,
+                        cause: Box::new(cause),
+                    },
+                    None => cause,
+                }
+            })?
     }
 }
 

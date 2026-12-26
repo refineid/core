@@ -86,8 +86,14 @@ fn same_card_inserted_again_cannot_receive_a_pending_command() {
 fn second_activation_requires_the_same_card_and_a_successful_first_command() {
     use super::helpers::pin2;
     use super::{CHANGE_REFERENCE_DATA_INS, StatusWord, classify_card_for_activation};
-    for (swap, reinsert) in [(true, false), (false, true), (false, false)] {
+    for (swap, reinsert, fail_reset) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, false),
+        (false, true, true),
+    ] {
         let mut state = CardState::citizen(POST_CUTOVER_YEAR, POST_CUTOVER_MONTH);
+        state.fail_reset = fail_reset;
         state.pin1_changed = Some(false);
         state.pin2_changed = Some(false);
         if swap {
@@ -110,7 +116,11 @@ fn second_activation_requires_the_same_card_and_a_successful_first_command() {
                 mode: ActivationMode::AllAwaiting,
             },
         );
-        if swap || reinsert {
+        if fail_reset {
+            assert!(matches!(answer, Err(CardPinError::ActivationCleanup {
+                confirmed: crate::pin::ActivationTarget::One(PinManageSlot::Pin1), cause
+            }) if matches!(*cause, CardPinError::Transport(_))));
+        } else if swap || reinsert {
             assert!(
                 matches!(answer, Err(CardPinError::PartialActivation { cause })
                 if matches!(*cause, CardPinError::CardSessionRevoked { .. }))
@@ -172,6 +182,7 @@ fn failed_platform_dispatch_retires_competitors_and_excludes_late_entries() {
     let reader = refineid_pcsc::ReaderId::new("Platform fixture".to_owned());
     let first = MaintenancePrompt::capture(&reader).expect("first");
     let other = MaintenancePrompt::capture(&reader).expect("second");
+    let incoming = crate::pin::MaintenanceEntry::start().expect("call before module lock");
     let outcome = first
         .run(|| {
             assert!(MaintenancePrompt::capture(&reader).is_err());
@@ -180,6 +191,7 @@ fn failed_platform_dispatch_retires_competitors_and_excludes_late_entries() {
         .expect("dispatched");
     assert!(outcome.is_err());
     let fresh = MaintenancePrompt::capture(&reader).expect("new generation");
+    assert!(incoming.bind(&reader).is_err());
     assert!(other.run(|| ()).is_err());
     assert!(fresh.run(|| ()).is_ok());
 }

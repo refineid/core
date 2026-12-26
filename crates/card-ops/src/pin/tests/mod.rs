@@ -76,6 +76,7 @@ struct CardState {
     credential_ins_sent: Vec<u8>,
     pin_sequences_run: usize,
     swap_serial_on_tx: Option<Vec<u8>>,
+    fail_reset: bool,
     reinsert_after_command: bool,
     swap_after_command: Option<Vec<u8>>,
 }
@@ -102,6 +103,7 @@ impl CardState {
             credential_ins_sent: Vec::new(),
             pin_sequences_run: 0,
             swap_serial_on_tx: None,
+            fail_reset: false,
             reinsert_after_command: false,
             swap_after_command: None,
         }
@@ -124,6 +126,7 @@ impl CardState {
             credential_ins_sent: Vec::new(),
             pin_sequences_run: 0,
             swap_serial_on_tx: None,
+            fail_reset: false,
             reinsert_after_command: false,
             swap_after_command: None,
         }
@@ -301,6 +304,9 @@ impl CardSessionTransport for OwnedMockCard {
 
     fn reset(&mut self) -> Result<(), Self::Error> {
         self.selected = SelectedFile::None;
+        if self.state.borrow().fail_reset {
+            return Err("reset failed".to_owned());
+        }
         Ok(())
     }
 }
