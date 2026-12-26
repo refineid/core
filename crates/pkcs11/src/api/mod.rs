@@ -7,7 +7,7 @@
 //! Every one of the 68 v2.40 functions has a slot in
 //! [`FUNCTION_LIST`]; the implemented subset (initialise, slot /
 //! token enumeration, session and login lifecycle, object find /
-//! attribute read, and single-part sign) does real work, and the
+//! attribute read, local PIN1 change and single-part sign) does real work, and the
 //! remainder return [`crate::ck::CKR_FUNCTION_NOT_SUPPORTED`]. Only
 //! [`c_get_function_list`] is re-exported under the C name
 //! `C_GetFunctionList` (see `crate::lib`); callers reach every other
@@ -29,7 +29,7 @@ mod verify;
 pub use abi::catch_ffi_panic;
 pub use lifecycle::{c_get_function_list, retire_local_slot};
 
-#[cfg(all(test, feature = "pin-change"))]
+#[cfg(test)]
 use crate::state::PIN1_MIN_DIGITS;
 #[cfg(test)]
 use crate::token::KeyGate;
@@ -44,10 +44,9 @@ use objects::describe_template;
 #[cfg(test)]
 use sign::c_sign;
 #[cfg(test)]
-use slots::{
-    TOKEN_LABEL_IDENTIFY, TOKEN_LABEL_PHONE, TOKEN_MODEL_ESTONIAN, token_info_value,
-    user_pin_status_flags,
-};
+pub(crate) use slots::token_info_value;
+#[cfg(test)]
+use slots::{TOKEN_LABEL_IDENTIFY, TOKEN_LABEL_PHONE, TOKEN_MODEL_ESTONIAN, user_pin_status_flags};
 
 use crate::ck::CkFunctionList;
 use abi::CRYPTOKI_VERSION;

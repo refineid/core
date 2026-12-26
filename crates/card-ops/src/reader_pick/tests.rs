@@ -11,7 +11,7 @@ use refineid_apdu::{
     StatusWord, TransportOutcome,
 };
 use refineid_ber::{BerEncoder, BerTag, Integer, OctetString, Oid, Sequence, Set};
-use refineid_pace::{EF_CARD_ACCESS_FID, PaceDomain};
+use refineid_pace::PaceDomain;
 use refineid_pcsc::{
     ReaderAccessCap, ReaderBackend, ReaderFilter, ReaderId, ReaderInfo, ReaderPickError,
 };
@@ -134,7 +134,7 @@ impl CardTransport for MockTransport {
         }
         .into_apdu();
         let select_card_access = SelectEfNoFci {
-            fid: FileId::new(EF_CARD_ACCESS_FID.to_be_bytes()),
+            fid: FileId::CARD_ACCESS,
         }
         .into_apdu();
 
@@ -324,4 +324,15 @@ fn mute_cards_surface_card_mute_instead_of_no_fineid_card() {
         single_err,
         ReaderPickError::CardMute { ref available } if available == &["ACS ACR39U ICC Reader"]
     ));
+}
+
+#[test]
+fn valid_card_access_from_a_different_insertion_does_not_identify_a_reader() {
+    let backend = MockBackend {
+        readers: vec![("NFC".to_owned(), true, ScriptedKind::Contactless)],
+    };
+    let mut info = backend.enumerate().expect("reader").remove(0);
+    assert!(super::probe_card_access(&backend, &info));
+    info.card_events = info.card_events.wrapping_add(1);
+    assert!(!super::probe_card_access(&backend, &info));
 }

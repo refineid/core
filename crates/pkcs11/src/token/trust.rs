@@ -6,7 +6,7 @@
 use refineid_cms::x509::{DateTime, OwnedCert};
 use refineid_doc_sign::verification::trusted_list::cache::{IssuerRegistry, ListCache};
 
-use super::objects::TokenObjects;
+use super::objects::{TokenLeaf, TokenObjects};
 
 pub(super) use refineid_card_ops::document::MAX_CA_CERTS;
 
@@ -144,4 +144,20 @@ pub(super) fn attach_ca_chain(
 /// Select linked issuers for a non-FINEID or remote leaf.
 pub(super) fn ca_chain_for_leaf(leaf: &OwnedCert, candidates: &[OwnedCert]) -> Vec<OwnedCert> {
     refineid_card_ops::document::IssuerPath::select(leaf, candidates).into_certificates()
+}
+
+impl TokenObjects {
+    /// Phone and directory leaves have no on-card issuer lookup.
+    pub(crate) fn resolve_offline(&mut self, issuers: &[OwnedCert]) {
+        if let TokenLeaf::Directory(leaf) | TokenLeaf::Phone(leaf) = &self.leaf {
+            let chain = ca_chain_for_leaf(self.auth_cert(), issuers);
+            // The cache may be temporarily absent, stale or still being
+            // populated. Keep discovery retryable until a path exists.
+            if chain.is_empty() {
+                return;
+            }
+            self.leaf = TokenLeaf::Resolved(leaf.clone());
+            attach_ca_chain(self, chain, issuers);
+        }
+    }
 }

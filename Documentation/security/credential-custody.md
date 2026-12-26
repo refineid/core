@@ -42,6 +42,22 @@ is transmitted on refusal. On a real unactivated card use read-only probes
 and compare both counters before and after discovery. Never test refusal
 by submitting a real or invented PIN to that card.
 
+## Reader selection and mutation hazards
+
+The [reader model](../architecture/document-sources.md#activation-and-pin-maintenance)
+separates the evidence used to prompt from authority to write. A pending
+prompt may outlive the card or a previous operation. Changes use only the
+local selection that opened the workflow. The table records the control
+actions and feedback for these hazards.
+
+| Unsafe control action | Loss scenario | Constraint and feedback |
+|---|---|---|
+| Use a prompt after a card event | A replacement card receives an unrelated credential and loses a retry | Refuse a changed event counter in the transaction. Recheck contact serials. Keep phone offers outside maintenance dispatch. |
+| Reuse a competing prompt after a PIN change | A stale credential consumes a retry | Capture before entry. Retire sibling prompts on dispatch in the same card-ops process. |
+| Continue a failed activation | A second command spends another attempt or updates a different card | Check both entries and targeted floors first. Require success and confirm the card again before the second write. Surface the first refusal or confirmed partial change. |
+| Retry a PIN change after losing the reply | A successful write makes the original credential stale | Dispatch once. Drop the PKCS#11 login before the write and leave the outcome uncertain on transport failure. |
+| Publish a signature with a replacement certificate | The response attributes a signature to the wrong key | Bind consent and the selected certificate to the platform request. Verify the signed message under that certificate before assembly. |
+
 ## Retry floor (never spend the last try)
 
 The floor applies to operations admitted by the activation check.
@@ -149,3 +165,37 @@ against contactless radio-range attackers:
   formatting.
 - UI uses OS secure text fields; CLI reads echo-off from a terminal,
   never argv or env.
+
+## PKCS#11 PIN1 changes
+
+Local FINEID organizational cards and two activated citizen profiles
+support `C_SetPIN` in a read/write session by default.
+
+| Citizen document | Authentication key | Issuance scheme |
+| --- | --- | --- |
+| S4-1 v3.1 | RSA | Activation code is the PUK |
+| S4-1 v4.0 | P-384 | Preset activation PIN |
+
+Discovery combines document kind and key type with Core's issuance policy
+from the validated authentication certificate. Cards can share an ATR.
+Unknown or mismatched combinations stay write-protected by default.
+For Estonian 2025 cards, discovery follows EF.DIR and the authentication
+key and certificate files. Default PIN1 changes require the recognized
+authentication file path, a P-384 key and the tested PIN1 reference,
+lengths and padding from EF.AOD. The selected reader rechecks EF.AOD
+before sending either PIN. Other directory profiles remain opt-in.
+
+The module reads the directory leaf inside the card transaction. An
+issuer request verifies the offline trusted list outside the transaction
+and module lock. Publication rechecks the insertion and trust grants.
+The browser PIN change uses the current and new PIN1 only.
+
+The selected reader confirms the insertion, chip or authentication
+certificate, and live PIN numbering before the PIN change. The wider
+`pin-change` build option remains necessary for other local profiles.
+The phone token is always write-protected.
+
+A PIN1 change drops the cached login for the slot, including sessions
+other than the caller. A subsequent operation requires a fresh login.
+The module never tries the old value to infer the result of a lost
+response. PIN2 management, recovery and activation remain separate.

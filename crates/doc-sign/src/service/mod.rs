@@ -28,8 +28,7 @@ pub mod reader;
 mod report;
 mod request;
 mod tsa;
-mod verified;
-pub(crate) use verified::VerifiedSignature;
+pub(crate) use refineid_cms::VerifiedSignature;
 
 pub use self::error::{MaterialPath, SignErrorKind};
 pub use self::level::{BaselineLevel, BelowRequestedLevel, SigningBuild};

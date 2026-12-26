@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 enum Source {
     Phone,
+    Directory(CardInsertion),
     Card(CardInsertion, AuthenticationProfile),
 }
 
@@ -41,6 +42,10 @@ impl ModuleState {
         let candidate = self.ensure_token(id)?;
         let source = if candidate.pending_phone() {
             Source::Phone
+        } else if candidate.pending_directory() {
+            let source = candidate.insertion().cloned().ok_or(CKR_DEVICE_REMOVED)?;
+            self.check_insertion(&PcscProber, &source)?;
+            Source::Directory(source)
         } else if candidate.awaits_issuers() {
             let reader = self
                 .slot_kind(id)
@@ -79,8 +84,8 @@ impl IssuerRead {
     /// The caller holds neither the registry nor the module lock here.
     pub(crate) fn read(mut self) -> CompletedRead {
         let result = match &self.source {
-            Source::Phone => {
-                self.candidate.resolve_phone(&self.grants);
+            Source::Phone | Source::Directory(_) => {
+                self.candidate.resolve_offline(&self.grants);
                 Ok(())
             }
             Source::Card(source, profile) => {
@@ -112,7 +117,7 @@ impl CompletedRead {
         if current.handle(ObjectKind::Certificate) != candidate.handle(ObjectKind::Certificate) {
             return Err(CKR_DEVICE_REMOVED);
         }
-        if let Source::Card(source, _) = source {
+        if let Source::Card(source, _) | Source::Directory(source) = source {
             module.finish_read(&PcscProber, &source, self.result)?;
         } else {
             self.result?;

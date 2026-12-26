@@ -11,7 +11,7 @@ use refineid_apdu::continuation::ResponseChain;
 #[cfg(test)]
 pub(super) use refineid_apdu::continuation::{MAX_GET_RESPONSE_CHUNKS, SW1_BYTES_AVAILABLE};
 use refineid_apdu::{
-    CardTransport, CommandApdu, CredentialCommand, ResponseApdu, TransportOutcome,
+    CardTransport, CommandApdu, CredentialCommand, ResponseApdu, StatusWord, TransportOutcome,
 };
 
 use crate::card::{PcscCard, PcscError};
@@ -199,18 +199,53 @@ pub(super) fn exchange_credential<T: T0Transmitter>(
     })
 }
 
+/// Only a single, bodyless response can be a cold SELECT refusal.
+/// A terminal status from GET RESPONSE or a length correction belongs
+/// to that later command, even when the completed body is empty.
+struct Standalone<'a, T> {
+    inner: &'a mut T,
+    sends: usize,
+}
+
+impl<T: T0Transmitter> T0Transmitter for Standalone<'_, T> {
+    fn transmit<'buf>(
+        &mut self,
+        apdu: &[u8],
+        buf: &'buf mut [u8],
+    ) -> Result<&'buf [u8], TransmitBreak> {
+        self.sends += 1;
+        self.inner.transmit(apdu, buf)
+    }
+}
+
+pub(super) fn exchange_standalone<T: T0Transmitter>(
+    inner: &mut T,
+    protocol: Protocol,
+    command: &CommandApdu,
+) -> Result<(TransportOutcome, Option<StatusWord>), PcscError> {
+    let mut tx = Standalone { inner, sends: 0 };
+    let outcome = exchange_plain(&mut tx, protocol, command)?;
+    let direct = match &outcome {
+        TransportOutcome::Response(reply) if tx.sends == 1 && reply.body.is_empty() => {
+            Some(reply.status_word())
+        }
+        _ => None,
+    };
+    Ok((outcome, direct))
+}
+
 impl PcscCard {
     pub(crate) fn transmit_once(
         &mut self,
         command: &CommandApdu,
-    ) -> Result<TransportOutcome, PcscError> {
+    ) -> Result<(TransportOutcome, Option<StatusWord>), PcscError> {
         let tx = match begin_transaction(&mut self.card) {
             Ok(tx) => tx,
-            Err(TransmitBreak::Outcome(outcome)) => return Ok(outcome),
+            Err(TransmitBreak::Outcome(outcome)) => return Ok((outcome, None)),
             Err(TransmitBreak::Error(e)) => return Err(e),
         };
         let mut transmitter = PcscTransmitter(&tx);
-        exchange_plain(&mut transmitter, self.protocol, command)
+        exchange_standalone(&mut transmitter, self.protocol, command)
     }
 }
 
@@ -221,7 +256,7 @@ impl CardTransport for PcscCard {
         #[cfg(windows)]
         return self.transmit_first_or_next(command);
         #[cfg(not(windows))]
-        self.transmit_once(command)
+        self.transmit_once(command).map(|(outcome, _)| outcome)
     }
 
     /// Refused: a credential travels only inside

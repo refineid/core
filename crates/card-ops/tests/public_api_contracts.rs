@@ -11,3 +11,9 @@ fn issuer_path_discovery_rejects_raw_file_ids_and_raw_leaf_bytes() {
     let cases = trybuild::TestCases::new();
     cases.compile_fail("tests/ui/no_*.rs");
 }
+
+#[cfg(all(not(miri), feature = "pcsc"))]
+#[test]
+fn bound_activation_rejects_retargeting() {
+    trybuild::TestCases::new().compile_fail("tests/ui/pcsc_no_*.rs");
+}

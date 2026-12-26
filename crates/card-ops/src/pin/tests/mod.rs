@@ -76,6 +76,9 @@ struct CardState {
     credential_ins_sent: Vec<u8>,
     pin_sequences_run: usize,
     swap_serial_on_tx: Option<Vec<u8>>,
+    fail_reset: bool,
+    reinsert_after_command: bool,
+    swap_after_command: Option<Vec<u8>>,
 }
 
 impl CardState {
@@ -100,6 +103,9 @@ impl CardState {
             credential_ins_sent: Vec::new(),
             pin_sequences_run: 0,
             swap_serial_on_tx: None,
+            fail_reset: false,
+            reinsert_after_command: false,
+            swap_after_command: None,
         }
     }
 
@@ -120,6 +126,9 @@ impl CardState {
             credential_ins_sent: Vec::new(),
             pin_sequences_run: 0,
             swap_serial_on_tx: None,
+            fail_reset: false,
+            reinsert_after_command: false,
+            swap_after_command: None,
         }
     }
 }
@@ -275,6 +284,9 @@ impl CardTransport for MockCard<'_> {
         });
         let mut st = self.state.borrow_mut();
         st.credential_ins_sent.push(ins);
+        if let Some(serial) = st.swap_after_command.take() {
+            st.serial = serial;
+        }
         Ok(status_sw(st.modify_reply))
     }
 }
@@ -292,6 +304,9 @@ impl CardSessionTransport for OwnedMockCard {
 
     fn reset(&mut self) -> Result<(), Self::Error> {
         self.selected = SelectedFile::None;
+        if self.state.borrow().fail_reset {
+            return Err("reset failed".to_owned());
+        }
         Ok(())
     }
 }
@@ -328,6 +343,7 @@ impl CardTransport for OwnedMockCard {
 }
 
 struct OwnedMockBackend {
+    events: std::cell::Cell<u32>,
     reader: String,
     state: std::rc::Rc<RefCell<CardState>>,
 }
@@ -335,7 +351,8 @@ struct OwnedMockBackend {
 impl OwnedMockBackend {
     fn new(state: CardState) -> Self {
         Self {
-            reader: "Mock Reader 0".to_owned(),
+            reader: format!("Mock Reader {:?}", std::thread::current().id()),
+            events: std::cell::Cell::new(INITIAL_EVENTS),
             state: std::rc::Rc::new(RefCell::new(state)),
         }
     }
@@ -350,12 +367,17 @@ impl ReaderBackend for OwnedMockBackend {
             id: ReaderId::new(self.reader.clone()),
             card_present: true,
             card_mute: false,
-            card_events: INITIAL_EVENTS,
+            card_events: self.events.get(),
         }])
     }
 
     fn card_events(&self, _reader: &ReaderId) -> Result<u32, Self::Error> {
-        Ok(INITIAL_EVENTS)
+        let state = self.state.borrow();
+        const REMOVE_INSERT: u32 = 2;
+        if state.reinsert_after_command && !state.credential_ins_sent.is_empty() {
+            return Ok(self.events.get() + REMOVE_INSERT);
+        }
+        Ok(self.events.get())
     }
 
     fn open_exclusive(
@@ -377,12 +399,9 @@ impl ReaderBackend for OwnedMockBackend {
 impl CardOpsBackend for OwnedMockBackend {
     fn run_pin_sequence<R>(
         &self,
-        reader: &ReaderId,
+        mut card: Self::Transport,
         body: impl FnOnce(&mut PinSequenceTransport<'_, Self::Error>) -> R,
     ) -> Result<R, Self::Error> {
-        if reader.as_str() != self.reader {
-            return Err("unknown reader".to_owned());
-        }
         {
             let mut st = self.state.borrow_mut();
             st.pin_sequences_run += 1;
@@ -390,14 +409,12 @@ impl CardOpsBackend for OwnedMockBackend {
                 st.serial = swapped;
             }
         }
-        let mut card = OwnedMockCard {
-            state: std::rc::Rc::clone(&self.state),
-            allow_credentials: true,
-            selected: SelectedFile::None,
-        };
+        card.allow_credentials = true;
         let mut wrapped = PinSequenceTransport::new(&mut card);
         let out = body(&mut wrapped);
         card.reset()?;
         Ok(out)
     }
 }
+
+mod continuity;

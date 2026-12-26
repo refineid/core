@@ -369,6 +369,15 @@ document verification and assembly path.
 flowchart TD
     Bind["Bind request to selected reader"] --> Auth["Browser authentication"]
     Bind --> Doc["Document signing"]
+    Bind --> Maintenance["Local maintenance"]
+    Maintenance --> Select["Check selected insertion inside transaction"]
+    Select --> Contact["Contact · match chip serial"]
+    Select --> NFC["NFC · establish selected PACE channel"]
+    Contact --> Change["Check activation state, card lengths and retry floors"]
+    NFC --> Change
+    Change --> End["Apply selected changes and reset"]
+    Bind --> SCS["SCS · select certificate and role once"]
+    SCS --> Verify
     Auth --> Guard["Check source, session and key"]
     Guard --> IO["Release lock and dispatch once"]
     IO --> Recheck{"Same selection?"}
@@ -388,7 +397,7 @@ failed source check ends the operation without retrying on another reader.
 For document signing the local reader rechecks the card in the PIN
 transaction. The phone reader accepts a nonempty batch and keeps each
 answer with the document it verified. No output is written before all
-answers verify. [VerifiedSignature](../../crates/doc-sign/src/service/verified.rs)
+answers verify. [VerifiedSignature](../../crates/cms/src/verified.rs)
 retains its certificate and algorithm-specific signature value through
 assembly. Signer and timestamp paths start with parsed certificates.
 
@@ -396,7 +405,46 @@ The [SCS reader](../../crates/scs/src/reader.rs) binds a direct request,
 handshake, transaction signature or detached CMS plan to the platform
 backend. Transaction requests take their purpose, origin and leaf
 fingerprint from the agreement. The CMS plan supplies the same typed
-digest for the signed attributes and holder consent.
+digest for the signed attributes and holder consent. The selected leaf
+determines the key algorithm. The backend receives a borrowed signing
+message, role, origin and parsed leaf. It must confirm that leaf in the
+transaction before spending a credential. The reader verifies each raw
+response against that key and message before encoding a response.
+
+### Activation and PIN maintenance
+
+The [maintenance reader](../../crates/card-ops/src/pin/reader.rs)
+takes only local selections. Contact discovery retains an immutable
+snapshot and the original insertion. A read-only gate checks the
+insertion and chip serial before prompting. A mutation checks the event
+count again inside one exclusive transaction. The contact path checks
+the full chip serial before changes. NFC selection retains its original
+insertion and uses the selected CAN or organizational PACE path.
+Call `select_contactless` before collecting credentials. The selection holds
+a shared connection across entry and consumes it for the transaction.
+A reader reconnect cannot substitute a new handle with a recycled count. Displayed contact
+operations use the original snapshot. They never rediscover a card by serial.
+Within a card-ops process, dispatch retires all pending maintenance prompts
+for the reader, even if the outcome is uncertain. Start a new selection
+before collecting another entry. This does not coordinate other processes.
+
+An activation entry moves from `UnvalidatedSecret` to `ActivationInput`
+and then to the card's `ActivationCode`. One transaction owns the code
+through both requested slots. Both entries must fit before the first
+write. A failed first write stops the batch. The second slot requires
+fresh insertion, chip and activation evidence. `PartialActivation` reports
+a confirmed PIN 1 change when the second check or command fails.
+If the final reset fails, `ActivationCleanup` preserves only the slots
+the card confirmed. No reader retries an uncertain write.
+
+The optional PKCS#11 PIN change reader requires the insertion that
+published the token. An entry captured before reading either PIN becomes
+stale if another change finishes before session lookup resolves the reader.
+It joins the same prompt generation, drops held login
+state before dispatch, clears any intervening login inside the reader lane and
+checks the event count and chip or certificate inside the card transaction.
+The default build keeps PIN change disabled.
+
 
 ### Browser authentication in PKCS#11
 

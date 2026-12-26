@@ -11,7 +11,7 @@ pub(super) use crate::http::Request;
 
 pub(super) use crate::purpose::{KeyAlgorithm, SignPurpose};
 
-pub(super) use crate::test_support::{ScriptedBackend, mint_certificate};
+pub(super) use crate::test_support::ScriptedBackend;
 
 pub(super) use crate::transaction::TransactionManager;
 
@@ -59,14 +59,9 @@ fn reason(code: u16) -> Option<u64> {
     Some(u64::from(code))
 }
 
-/// A backend answering a fixed signature for the minted chain.
+/// A backend signing with the selected synthetic key.
 fn backend() -> ScriptedBackend {
-    let minted = mint_certificate();
-    ScriptedBackend::answering(
-        [minted.der].into(),
-        KeyAlgorithm::Rsa,
-        b"card-signature".to_vec(),
-    )
+    ScriptedBackend::serving(KeyAlgorithm::Rsa)
 }
 
 /// The response body as text.

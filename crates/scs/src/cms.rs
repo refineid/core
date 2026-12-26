@@ -24,31 +24,71 @@ const CMS_VERSION: u8 = 1;
 
 /// Minimal detached CMS SignedData under construction.
 ///
-/// The parsed leaf supplies both issuer and serial. The exact DER SET
-/// sent to the card is reused for assembly.
+/// The parsed leaf supplies both issuer and serial. The same typed
+/// values produce the DER SET for signing and assembly.
 pub struct DetachedCms {
     leaf: OwnedCert,
     issuers: Vec<OwnedCert>,
     digest: Digest,
     key_algorithm: KeyAlgorithm,
-    signed_attributes: Vec<u8>,
+    signed_time: spki::der::asn1::UtcTime,
+    certificate_digest: Digest,
 }
 
 impl DetachedCms {
+    pub(crate) const fn leaf(&self) -> &OwnedCert {
+        &self.leaf
+    }
+
     pub(crate) const fn consent_digest(&self) -> Digest {
         self.digest
     }
 
     /// The DER SET of signed attributes: the exact bytes the card
     /// signs.
-    #[must_use]
-    pub fn signed_attributes(&self) -> &[u8] {
-        &self.signed_attributes
+    pub fn signed_attributes(&self) -> Result<Vec<u8>, TransactionError> {
+        let signed_time =
+            crate::time::encode_utc_time(self.signed_time).map_err(|_| attributes_failure())?;
+        let attributes = der::set(&[
+            &attribute(
+                known::CONTENT_TYPE.as_bytes(),
+                &der::oid(known::DATA.as_bytes()).map_err(|()| attributes_failure())?,
+            )
+            .map_err(|()| attributes_failure())?,
+            &attribute(
+                known::MESSAGE_DIGEST.as_bytes(),
+                &der::octet_string(self.digest.as_bytes()).map_err(|()| attributes_failure())?,
+            )
+            .map_err(|()| attributes_failure())?,
+            &attribute(
+                known::SIGNING_TIME.as_bytes(),
+                &der::tagged(crate::time::UTC_TIME_TAG, &signed_time)
+                    .map_err(|()| attributes_failure())?,
+            )
+            .map_err(|()| attributes_failure())?,
+            &attribute(
+                known::SIGNING_CERTIFICATE_V2.as_bytes(),
+                &signing_certificate_v2(self.certificate_digest)
+                    .map_err(|()| attributes_failure())?,
+            )
+            .map_err(|()| attributes_failure())?,
+        ])
+        .map_err(|()| attributes_failure())?;
+        Ok(attributes)
     }
 
     /// Assemble the finished SignedData around the card's signature
     /// over [`signed_attributes`](Self::signed_attributes).
-    pub fn signed_data(self, signature: &[u8]) -> Result<Vec<u8>, TransactionError> {
+    pub(crate) fn signed_data(
+        self,
+        reader: &crate::reader::ScsReader<'_>,
+    ) -> Result<Vec<u8>, TransactionError> {
+        use refineid_remote::DocumentReader as _;
+        let verified = reader
+            .bind(crate::reader::Operation::Cms { plan: &self })
+            .run()
+            .map_err(TransactionError::wrapping)?;
+        let signature = verified.as_bytes();
         let fail = || TransactionError::internal_error("assemble CMS SignedData");
         let signature = if self.key_algorithm == KeyAlgorithm::Ecdsa {
             crate::codec::ecdsa_signature_der(signature).map_err(|()| fail())?
@@ -72,7 +112,7 @@ impl DetachedCms {
             &der::integer(CMS_VERSION).map_err(|()| fail())?,
             &signer_identifier,
             &der::sequence(&[&der::oid(digest_oid).map_err(|()| fail())?]).map_err(|()| fail())?,
-            &der::retag(der::TAG_CONTEXT_ZERO, &self.signed_attributes).map_err(|()| fail())?,
+            &der::retag(der::TAG_CONTEXT_ZERO, &self.signed_attributes()?).map_err(|()| fail())?,
             &signature_algorithm(hash, self.key_algorithm)?,
             &der::octet_string(&signature).map_err(|()| fail())?,
         ])
@@ -131,7 +171,22 @@ pub(crate) fn decode_digest(hash: HashAlg, input: &[u8]) -> Result<Digest, Trans
 /// Prepare a detached signature from one checked or locally computed digest.
 pub(crate) fn prepare_typed(
     digest: Digest,
-    certificates: &[Vec<u8>],
+    reader: &crate::reader::ScsReader<'_>,
+    signed_at_unix: i64,
+) -> Result<DetachedCms, TransactionError> {
+    prepare_parts(
+        digest,
+        reader.leaf(),
+        reader.issuers(),
+        reader.algorithm(),
+        signed_at_unix,
+    )
+}
+
+fn prepare_parts(
+    digest: Digest,
+    leaf: &OwnedCert,
+    issuers: &[OwnedCert],
     key_algorithm: KeyAlgorithm,
     signed_at_unix: i64,
 ) -> Result<DetachedCms, TransactionError> {
@@ -141,54 +196,24 @@ pub(crate) fn prepare_typed(
             "unsupported hash algorithm SHA1",
         ));
     }
-    let missing = || TransactionError::bad_request("leaf certificate is not DER X.509");
-    let (leaf, rest) = certificates.split_first().ok_or_else(missing)?;
-    let leaf_certificate = OwnedCert::from_der(leaf)
-        .ok()
-        .filter(|cert| {
-            spki::der::asn1::UintRef::new(cert.view().serial_der.as_bytes())
-                .is_ok_and(|serial| !serial.as_bytes().is_empty() && serial.as_bytes() != [0])
-        })
-        .ok_or_else(missing)?;
-    let issuers = rest
-        .iter()
-        .map(|der| {
-            OwnedCert::from_der(der)
-                .map_err(|_| TransactionError::bad_request("issuer certificate is not DER X.509"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let signed_time = crate::time::format_utc_time(signed_at_unix)
-        .map_err(|_| TransactionError::internal_error("assemble CMS attributes"))?;
-    let attributes = der::set(&[
-        &attribute(
-            known::CONTENT_TYPE.as_bytes(),
-            &der::oid(known::DATA.as_bytes()).map_err(|()| attributes_failure())?,
-        )
-        .map_err(|()| attributes_failure())?,
-        &attribute(
-            known::MESSAGE_DIGEST.as_bytes(),
-            &der::octet_string(digest.as_bytes()).map_err(|()| attributes_failure())?,
-        )
-        .map_err(|()| attributes_failure())?,
-        &attribute(
-            known::SIGNING_TIME.as_bytes(),
-            &der::tagged(crate::time::UTC_TIME_TAG, &signed_time)
-                .map_err(|()| attributes_failure())?,
-        )
-        .map_err(|()| attributes_failure())?,
-        &attribute(
-            known::SIGNING_CERTIFICATE_V2.as_bytes(),
-            &signing_certificate_v2(leaf, hash).map_err(|()| attributes_failure())?,
-        )
-        .map_err(|()| attributes_failure())?,
-    ])
-    .map_err(|()| attributes_failure())?;
+    if !spki::der::asn1::UintRef::new(leaf.view().serial_der.as_bytes())
+        .is_ok_and(|serial| !serial.as_bytes().is_empty() && serial.as_bytes() != [0])
+    {
+        return Err(TransactionError::bad_request(
+            "invalid signing certificate serial",
+        ));
+    }
+    let seconds = u64::try_from(signed_at_unix).map_err(|_| attributes_failure())?;
+    let signed_time =
+        spki::der::asn1::UtcTime::from_unix_duration(core::time::Duration::from_secs(seconds))
+            .map_err(|_| attributes_failure())?;
     Ok(DetachedCms {
-        leaf: leaf_certificate,
-        issuers,
+        leaf: leaf.clone(),
+        issuers: issuers.to_vec(),
         digest,
         key_algorithm,
-        signed_attributes: attributes,
+        signed_time,
+        certificate_digest: hash.digest(&leaf.to_der()),
     })
 }
 
@@ -210,8 +235,8 @@ fn attribute(oid: &[u8], value_der: &[u8]) -> Result<Vec<u8>, ()> {
 /// `issuerSerial` is omitted: it is OPTIONAL, and the certificate
 /// hash already pins the leaf uniquely. The hash-algorithm default
 /// (SHA-256) is omitted when it is the value, per DER.
-fn signing_certificate_v2(leaf: &[u8], hash: HashAlg) -> Result<Vec<u8>, ()> {
-    let cert_hash = hash.digest(leaf);
+fn signing_certificate_v2(cert_hash: Digest) -> Result<Vec<u8>, ()> {
+    let hash = cert_hash.alg();
     let mut cert_id = Vec::new();
     if hash != HashAlg::Sha256 {
         let oid = match hash {

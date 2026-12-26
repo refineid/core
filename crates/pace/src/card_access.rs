@@ -25,7 +25,7 @@ use crate::handshake::PaceError;
 
 /// File identifier of EF.CardAccess in the master file (BSI TR-03110-3
 /// table 2).
-pub const EF_CARD_ACCESS_FID: u16 = 0x011C;
+pub const EF_CARD_ACCESS_FID: u16 = u16::from_be_bytes(*FileId::CARD_ACCESS.as_bytes());
 
 /// Length of a PACE protocol object-identifier body, in bytes.
 const PACE_PROTOCOL_OID_LEN: usize = 10;
@@ -361,7 +361,7 @@ pub fn read_card_access<T: CardTransport>(
     transport: &mut T,
 ) -> Result<CardAccess, PaceError<T::Error>> {
     transport
-        .select_ef(FileId::from_u16(EF_CARD_ACCESS_FID))
+        .select_ef(FileId::CARD_ACCESS)
         .map_err(PaceError::CardAccessRead)?;
     let bytes = transport
         .read_binary_der_object("EF.CardAccess")

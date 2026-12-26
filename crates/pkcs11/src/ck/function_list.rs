@@ -59,7 +59,7 @@ pub struct CkFunctionList {
     pub C_InitToken: unsafe extern "C" fn(CkSlotId, CkUtf8CharPtr, CkUlong, CkUtf8CharPtr) -> CkRv,
     /// `C_InitPIN` slot (unsupported).
     pub C_InitPIN: unsafe extern "C" fn(CkSessionHandle, CkUtf8CharPtr, CkUlong) -> CkRv,
-    /// `C_SetPIN` slot (unsupported).
+    /// `C_SetPIN` for eligible local PIN1 profiles.
     pub C_SetPIN: unsafe extern "C" fn(
         CkSessionHandle,
         CkUtf8CharPtr,

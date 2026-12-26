@@ -1,132 +1,213 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Translate a bound SCS operation into the platform backend request
-//! exactly once. Transaction keys stay in the transaction manager.
+//! One platform key, consent and response chain per SCS operation.
 
-use crate::backend::{BackendFailure, SignOperation, SignRequest, SigningBackend};
+use crate::TransactionError;
+use crate::backend::{BackendFailure, Consent, SignOperation, SignRequest, SigningBackend};
 use crate::cms::DetachedCms;
-use crate::purpose::SignPurpose;
+use crate::purpose::{KeyAlgorithm, SignPurpose};
 use crate::transaction::AgreedTransaction;
-use refineid_cms::x509::SignedMessage;
-use refineid_digest::{HashAlg, SHA256_LEN};
+use refineid_cms::VerifiedSignature;
+use refineid_cms::x509::{
+    EcCurve, MessageSignatureAlgorithm as Algorithm, OwnedCert, PublicKeyAlgorithm, SignedMessage,
+};
+use refineid_digest::{HashAlg, Sha256};
 use refineid_remote::DocumentReader;
-
-/// Only public transaction facts cross the reader boundary.
-pub(crate) struct Agreement<'a> {
-    origin: &'a str,
-    purpose: SignPurpose,
-    leaf: [u8; SHA256_LEN],
-}
-
-impl<'a> From<&'a AgreedTransaction> for Agreement<'a> {
-    fn from(state: &'a AgreedTransaction) -> Self {
-        Self {
-            origin: &state.origin,
-            purpose: state.purpose,
-            leaf: state.leaf_cert_sha256,
-        }
-    }
-}
 
 pub(crate) enum Operation<'a> {
     Direct {
-        purpose: SignPurpose,
-        origin: Option<&'a str>,
         message: SignedMessage<'a>,
         hash: HashAlg,
     },
     Begin {
-        agreement: Agreement<'a>,
         input: &'a str,
         hash: HashAlg,
     },
     Execute {
-        agreement: Agreement<'a>,
         message: SignedMessage<'a>,
         hash: HashAlg,
     },
     Cms {
-        agreement: Agreement<'a>,
         plan: &'a DetachedCms,
     },
 }
 
-pub(crate) struct ScsReader<'a>(pub(crate) &'a dyn SigningBackend);
+enum Session<'a> {
+    Direct(Option<&'a str>),
+    Begin(&'a str),
+    Resumed(&'a AgreedTransaction),
+}
 
-const fn kind(purpose: SignPurpose) -> SignOperation {
-    match purpose {
-        SignPurpose::Authentication => SignOperation::AuthenticationChallenge,
-        SignPurpose::Qualified => SignOperation::Document,
+pub(crate) struct ScsReader<'a> {
+    backend: &'a dyn SigningBackend,
+    purpose: SignPurpose,
+    leaf: OwnedCert,
+    issuers: Vec<OwnedCert>,
+    algorithm: KeyAlgorithm,
+    session: Session<'a>,
+}
+
+impl<'a> ScsReader<'a> {
+    pub(crate) fn select(
+        backend: &'a dyn SigningBackend,
+        purpose: SignPurpose,
+        origin: Option<&'a str>,
+    ) -> Result<Self, TransactionError> {
+        Self::open(backend, purpose, Session::Direct(origin))
+    }
+
+    fn open(
+        backend: &'a dyn SigningBackend,
+        purpose: SignPurpose,
+        session: Session<'a>,
+    ) -> Result<Self, TransactionError> {
+        let mut chain = backend.certificate_chain(purpose).into_iter();
+        let leaf = chain.next().ok_or_else(|| {
+            TransactionError::internal_error("signing backend returned no end-user certificate")
+        })?;
+        if let Session::Resumed(state) = &session
+            && Sha256::of(&leaf.to_der()) != state.leaf_cert_sha256
+        {
+            return Err(TransactionError::forbidden(
+                "signing certificate changed during transaction",
+            ));
+        }
+        let key = leaf.view().spki.algorithm();
+        if !VerifiedSignature::supports_key(key) {
+            return Err(TransactionError::not_implemented("unsupported signing key"));
+        }
+        let algorithm = match key {
+            PublicKeyAlgorithm::Rsa { .. } => KeyAlgorithm::Rsa,
+            PublicKeyAlgorithm::Ec(EcCurve::Secp384r1) => KeyAlgorithm::Ecdsa,
+            _ => return Err(TransactionError::not_implemented("unsupported signing key")),
+        };
+        Ok(Self {
+            backend,
+            purpose,
+            leaf,
+            issuers: chain.collect(),
+            algorithm,
+            session,
+        })
+    }
+
+    pub(crate) fn begin(
+        backend: &'a dyn SigningBackend,
+        purpose: SignPurpose,
+        origin: &'a str,
+    ) -> Result<Self, TransactionError> {
+        Self::open(backend, purpose, Session::Begin(origin))
+    }
+
+    pub(crate) fn resume(
+        backend: &'a dyn SigningBackend,
+        state: &'a AgreedTransaction,
+    ) -> Result<Self, TransactionError> {
+        Self::open(backend, state.purpose, Session::Resumed(state))
+    }
+
+    pub(crate) const fn algorithm(&self) -> KeyAlgorithm {
+        self.algorithm
+    }
+    pub(crate) fn fingerprint(&self) -> Sha256 {
+        Sha256::of(&self.leaf.to_der())
+    }
+    pub(crate) fn chain(&self) -> impl Iterator<Item = &OwnedCert> {
+        core::iter::once(&self.leaf).chain(&self.issuers)
+    }
+    pub(crate) fn encoded_chain(&self) -> Vec<String> {
+        self.chain()
+            .map(|cert| crate::base64::encode(&cert.to_der()))
+            .collect()
+    }
+    pub(crate) const fn leaf(&self) -> &OwnedCert {
+        &self.leaf
+    }
+    pub(crate) fn issuers(&self) -> &[OwnedCert] {
+        &self.issuers
     }
 }
 
-impl<'a> DocumentReader for ScsReader<'a> {
+fn signature_algorithm(key: KeyAlgorithm, hash: HashAlg) -> Result<Algorithm, BackendFailure> {
+    Ok(match (key, hash) {
+        (KeyAlgorithm::Rsa, HashAlg::Sha256) => Algorithm::RsaPkcs1Sha256,
+        (KeyAlgorithm::Rsa, HashAlg::Sha384) => Algorithm::RsaPkcs1Sha384,
+        (KeyAlgorithm::Rsa, HashAlg::Sha512) => Algorithm::RsaPkcs1Sha512,
+        (KeyAlgorithm::Ecdsa, HashAlg::Sha256) => Algorithm::EcdsaSha256Raw,
+        (KeyAlgorithm::Ecdsa, HashAlg::Sha384) => Algorithm::EcdsaSha384Raw,
+        (KeyAlgorithm::Ecdsa, HashAlg::Sha512) => Algorithm::EcdsaSha512Raw,
+        (_, HashAlg::Sha1) => {
+            return Err(BackendFailure::SigningUnavailable(
+                "unsupported hash".into(),
+            ));
+        }
+    })
+}
+
+impl<'a> DocumentReader for &'a ScsReader<'_> {
     type Request = Operation<'a>;
-    type Output = Vec<u8>;
+    type Output = VerifiedSignature;
     type Error = BackendFailure;
 
-    fn execute(&mut self, request: Self::Request) -> Result<Self::Output, Self::Error> {
-        let (agreement, data, hash, operation, consent) = match request {
-            Operation::Direct {
-                purpose,
-                origin,
-                message,
-                hash,
-            } => {
-                return self.0.sign(SignRequest {
-                    purpose,
-                    hash,
-                    data: message.as_bytes().to_vec(),
-                    origin: origin.map(str::to_owned),
-                    operation: kind(purpose),
-                    consent_digest: None,
-                    expected_leaf_cert_sha256: None,
-                });
+    fn execute(&mut self, operation: Operation<'a>) -> Result<Self::Output, Self::Error> {
+        let origin = match (&self.session, &operation) {
+            (Session::Direct(origin), Operation::Direct { .. }) => *origin,
+            (Session::Begin(origin), Operation::Begin { .. }) => Some(*origin),
+            (Session::Resumed(state), Operation::Execute { .. } | Operation::Cms { .. }) => {
+                Some(state.origin.as_str())
             }
-            Operation::Begin {
-                agreement,
-                input,
-                hash,
-            } => (
-                agreement,
-                input.as_bytes(),
-                hash,
+            _ => {
+                return Err(BackendFailure::SigningUnavailable(
+                    "operation does not match the selected transaction".into(),
+                ));
+            }
+        };
+        let kind = match self.purpose {
+            SignPurpose::Authentication => SignOperation::AuthenticationChallenge,
+            SignPurpose::Qualified => SignOperation::Document,
+        };
+        let attributes;
+        let (operation, message, digest) = match operation {
+            Operation::Direct { message, hash } | Operation::Execute { message, hash } => {
+                (kind, message, Consent::Message(hash))
+            }
+            Operation::Begin { input, hash } => (
                 SignOperation::BeginHandshake,
-                None,
+                SignedMessage::new(input.as_bytes()),
+                Consent::Message(hash),
             ),
-            Operation::Execute {
-                agreement,
-                message,
-                hash,
-            } => {
-                let operation = kind(agreement.purpose);
-                (agreement, message.as_bytes(), hash, operation, None)
-            }
-            Operation::Cms { agreement, plan } => {
-                if agreement.purpose != SignPurpose::Qualified {
+            Operation::Cms { plan } => {
+                if self.purpose != SignPurpose::Qualified || plan.leaf() != &self.leaf {
                     return Err(BackendFailure::SigningUnavailable(
-                        "CMS requires the qualified key".to_owned(),
+                        "CMS signing identity mismatch".into(),
                     ));
                 }
-                let digest = plan.consent_digest();
+                attributes = plan.signed_attributes().map_err(|_| {
+                    BackendFailure::SigningUnavailable("CMS attributes unavailable".into())
+                })?;
                 (
-                    agreement,
-                    plan.signed_attributes(),
-                    digest.alg(),
                     SignOperation::CmsPades,
-                    Some(digest),
+                    SignedMessage::new(&attributes),
+                    Consent::Document(plan.consent_digest()),
                 )
             }
         };
-        self.0.sign(SignRequest {
-            purpose: agreement.purpose,
-            hash,
-            data: data.to_vec(),
-            origin: Some(agreement.origin.to_owned()),
+        let request = SignRequest {
+            purpose: self.purpose,
+            message,
+            origin,
+            algorithm: signature_algorithm(
+                self.algorithm,
+                match digest {
+                    Consent::Message(hash) => hash,
+                    Consent::Document(digest) => digest.alg(),
+                },
+            )?,
             operation,
-            consent_digest: consent.map(|digest| digest.as_bytes().to_vec()),
-            expected_leaf_cert_sha256: Some(agreement.leaf),
-        })
+            digest,
+            leaf: &self.leaf,
+        };
+        self.backend.sign(&request)?.finish(&request)
     }
 }

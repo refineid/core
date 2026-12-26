@@ -27,6 +27,56 @@ use crate::verify::PinSlot;
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct RejectedPinFingerprint([u8; CACHE_FINGERPRINT_LEN]);
 
+/// Single-use update for a specific card and replacement PIN1. Dropping
+/// this value on an unsuccessful or ambiguous change preserves every refusal.
+#[must_use]
+pub struct PendingPin1Change {
+    current: RejectedPinFingerprint,
+    replacement: RejectedPinFingerprint,
+}
+
+impl PendingPin1Change {
+    /// Only a card-reported wrong current credential creates a new refusal.
+    /// No state changes after local validation errors or ambiguous I/O.
+    pub fn settle(self, cache: &mut PinSafetyCache, outcome: crate::ManageOutcome) {
+        match outcome {
+            crate::ManageOutcome::Ok => self.confirmed(cache),
+            crate::ManageOutcome::WrongCredential { .. } => {
+                cache.rejected_pin1.insert(self.current)
+            }
+            crate::ManageOutcome::Locked | crate::ManageOutcome::Other(_) => {}
+        }
+    }
+
+    /// Retire the obsolete refusal only after the card confirms the change.
+    /// This grants no login and does not retain the replacement PIN.
+    fn confirmed(self, cache: &mut PinSafetyCache) {
+        let ring = &mut cache.rejected_pin1;
+        // Scan every retained mark. Close the gap in FIFO order so a
+        // subsequent insert cannot evict an unrelated refusal early.
+        let capacity = ring.entries.len();
+        let oldest = (ring.next + capacity - ring.len) % capacity;
+        let mut gap = None;
+        for offset in 0..ring.len {
+            let index = (oldest + offset) % capacity;
+            let matched = ring.entries[index]
+                .as_ref()
+                .is_some_and(|known| bool::from(known.0.ct_eq(&self.replacement.0)));
+            if let Some(empty) = gap {
+                ring.entries.swap(empty, index);
+                gap = Some(index);
+            } else if matched {
+                ring.entries[index] = None;
+                gap = Some(index);
+            }
+        }
+        if let Some(index) = gap {
+            ring.next = index;
+            ring.len -= 1;
+        }
+    }
+}
+
 /// Maximum rejected-PIN fingerprints retained per PIN slot before
 /// oldest-first eviction.
 const MAX_REJECTED_FINGERPRINTS_PER_SLOT: usize = 64;
@@ -132,6 +182,25 @@ impl PinSafetyCache {
         })
     }
 
+    /// Prepare a card-scoped update before the operation consumes both PINs.
+    /// A known wrong current PIN is refused without spending another attempt.
+    #[must_use]
+    pub fn prepare_pin1_change(
+        &self,
+        serial: &ChipSerial,
+        current: &Pin1,
+        replacement: &Pin1,
+    ) -> Option<PendingPin1Change> {
+        let current = self.fingerprint(serial, current);
+        if self.rejected_pin1.contains(&current) {
+            return None;
+        }
+        Some(PendingPin1Change {
+            current,
+            replacement: self.fingerprint(serial, replacement),
+        })
+    }
+
     /// Whether `pin` has already been rejected as PIN1 by the card identified
     /// by `serial`. The comparison runs in constant time.
     #[must_use]
@@ -147,7 +216,7 @@ impl PinSafetyCache {
     }
 
     /// Remember a card-side wrong-PIN1 response for the rest of this process,
-    /// so the same value is never offered again for this card and PIN1. A value
+    /// unless a confirmed change installs that exact value as PIN1. A value
     /// already remembered is not stored twice.
     pub fn record_rejected_pin1(&mut self, serial: &ChipSerial, pin: &Pin1) {
         self.record_rejected(serial, pin);
@@ -180,8 +249,8 @@ impl PinSafetyCache {
 
     /// The keyed mark for `pin` on the card identified by `serial`. Computed
     /// inside this crate as an HMAC-SHA-256 over a domain-separated preimage,
-    /// so no two `(serial, slot, pin)` triples share a mark and no fingerprint
-    /// crosses a crate boundary.
+    /// so no two `(serial, slot, pin)` triples share a mark and only this module
+    /// can inspect or apply a fingerprint.
     fn fingerprint(&self, serial: &ChipSerial, pin: &impl CachedPin) -> RejectedPinFingerprint {
         RejectedPinFingerprint(
             pin.keyed_fingerprint(serial.as_str().as_bytes(), &self.fingerprint_key),

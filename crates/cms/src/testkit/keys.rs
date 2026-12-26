@@ -209,9 +209,15 @@ impl TestKey {
     /// PKCS#1 value for RSA.
     #[must_use]
     pub fn sign_raw(&self, message: &[u8]) -> Vec<u8> {
+        self.sign_raw_with(self.hash(), message)
+    }
+
+    /// Raw card response with the digest negotiated by the caller.
+    #[must_use]
+    pub fn sign_raw_with(&self, hash: HashAlgorithm, message: &[u8]) -> Vec<u8> {
         match &self.material {
-            KeyMaterial::Ecdsa { key, .. } => key.sign_raw(self.hash(), message),
-            KeyMaterial::Rsa(key) => key.sign_pkcs1v15(self.hash(), message),
+            KeyMaterial::Ecdsa { key, .. } => key.sign_raw(hash, message),
+            KeyMaterial::Rsa(key) => key.sign_pkcs1v15(hash, message),
         }
     }
 

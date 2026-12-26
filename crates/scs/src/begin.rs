@@ -99,22 +99,10 @@ pub(crate) fn agreed(
 ) -> Result<Outcome, TransactionError> {
     let payload = &verified.payload;
     let purpose = codec::purpose_of_selector(payload.selector.as_ref())?;
-    let raw_chain = backend.certificate_chain(purpose);
-    let Some(leaf_der) = raw_chain.first().filter(|der| !der.is_empty()) else {
-        return Err(TransactionError::internal_error(
-            "signing backend returned no end-user certificate",
-        ));
-    };
-    let leaf_cert_sha256: [u8; refineid_digest::SHA256_LEN] = refineid_digest::HashAlg::Sha256
-        .digest(leaf_der)
-        .as_bytes()
-        .try_into()
-        .map_err(|_| TransactionError::internal_error("unexpected digest length"))?;
-    let chain: Vec<String> = raw_chain
-        .iter()
-        .map(|certificate| base64::encode(certificate))
-        .collect();
-    if let Some(refusal) = codec::selector_refusal(payload, backend.key_algorithm(purpose)) {
+    let reader = ScsReader::begin(backend, purpose, origin)?;
+    let leaf_cert_sha256 = reader.fingerprint();
+    let chain = reader.encoded_chain();
+    if let Some(refusal) = codec::selector_refusal(payload, reader.algorithm()) {
         return Err(refusal);
     }
     let server_public = server_key(payload)?;
@@ -138,7 +126,7 @@ pub(crate) fn agreed(
         payload.server_key.clone(),
         leaf_cert_sha256,
     );
-    signed(&response, backend, state)
+    signed(&response, &reader, state)
 }
 
 /// The service's P-256 agreement key, parsed from its DER SPKI.
@@ -192,10 +180,10 @@ fn public_key_der(public: &p256::PublicKey) -> Result<Vec<u8>, TransactionError>
 /// `r || s` card signature is already the ES384 JWS form).
 fn signed(
     response: &BeginResponseDocument,
-    backend: &dyn SigningBackend,
+    reader: &ScsReader<'_>,
     state: AgreedTransaction,
 ) -> Result<Outcome, TransactionError> {
-    let (algorithm, hash) = match backend.key_algorithm(state.purpose) {
+    let (algorithm, hash) = match reader.algorithm() {
         KeyAlgorithm::Ecdsa => ("ES384", HashAlg::Sha384),
         KeyAlgorithm::Rsa => ("RS256", HashAlg::Sha256),
     };
@@ -207,16 +195,15 @@ fn signed(
     let encoded_header = codec::encode_segment(&header.encode())?;
     let encoded_payload = codec::encode_segment(&response.encode())?;
     let signing_input = encoded_header + "." + &encoded_payload;
-    let signature = ScsReader(backend)
+    let signature = reader
         .bind(Operation::Begin {
-            agreement: (&state).into(),
             input: &signing_input,
             hash,
         })
         .run()
         .map_err(TransactionError::wrapping)?;
     Ok(Outcome {
-        response: signing_input + "." + &base64::encode_url(&signature),
+        response: signing_input + "." + &base64::encode_url(signature.as_bytes()),
         state,
     })
 }
