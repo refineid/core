@@ -207,7 +207,16 @@ fn fineid_objects<T: CardTransport>(
         Ok(objects)
     } else {
         let anchors = load_anchors();
-        let bundle = offer.clone().into_bundle(card, &anchors);
+        let bundle = offer
+            .clone()
+            .into_bundle(card, &anchors)
+            .map_err(|error| match error {
+                Pkcs15Error::Outcome(
+                    TransportOutcome::NoCard | TransportOutcome::ReaderRemoved,
+                ) => crate::ck::CKR_DEVICE_REMOVED,
+                Pkcs15Error::Transport(error) => reader_error(error),
+                _ => CKR_DEVICE_ERROR,
+            })?;
         let mut objects = TokenObjects::from_leaf(TokenLeaf::Eager(offer), KeyGate::Login)?;
         attach_ca_chain(
             &mut objects,
@@ -310,7 +319,9 @@ impl TokenObjects {
             return;
         }
         let anchors = load_anchors();
-        let bundle = offer.clone().into_bundle(card, &anchors);
+        let Ok(bundle) = offer.clone().into_bundle(card, &anchors) else {
+            return;
+        };
         *issuers = IssuerState::Resolved;
         attach_ca_chain(self, bundle.path().certificates().to_vec(), &anchors);
     }

@@ -76,10 +76,8 @@ impl Discovery {
                 if auth.readiness() != AuthenticationReadiness::Ready {
                     return Some(Self::Fineid(kind, auth));
                 }
-                Some(Self::Ready(
-                    kind,
-                    auth.into_offer()?.into_bundle(&mut channel, &[]),
-                ))
+                let bundle = auth.into_offer()?.into_bundle(&mut channel, &[]).ok()?;
+                Some(Self::Ready(kind, bundle))
             })
             .ok()?
     }

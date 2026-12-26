@@ -36,9 +36,10 @@ pub use card_access::{
     UnvalidatedCardAccess, read_card_access,
 };
 pub use handshake::{
-    OpenedByCan, OpenedByMrz, OpenedByPin1, OpenedByPin2, OpenedByPuk, PASSWORD_REF_CAN,
-    PASSWORD_REF_MRZ, PaceError, PacePassword, PaceSession, Pin2PresentationSpent, Ssc,
-    check_org_recovery, run_pace,
+    OpenedByCan, OpenedByMrz, OpenedByPin1, OpenedByPin2, OpenedByPuk, OrganizationalPasswordSlot,
+    PASSWORD_REF_CAN, PASSWORD_REF_MRZ, PaceError, PacePassword, PaceSession,
+    Pin2PresentationSpent, Ssc, check_org_recovery, classify_contactless_card,
+    probe_organizational_password_status, run_pace,
 };
 pub use mrz::{
     MRZ_DATE_LEN, MRZ_DOC_NUMBER_MAX_LEN, MRZ_DOC_NUMBER_MIN_PADDED_LEN, MRZ_INFO_MAX_LEN,

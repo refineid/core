@@ -1,0 +1,32 @@
+error[E0308]: mismatched types
+  --> tests/ui/no_unvalidated_card_access_probe.rs:11:50
+   |
+11 |     let _ = classify_contactless_card(transport, raw_access);
+   |             -------------------------            ^^^^^^^^^^ expected `&CardAccess`, found `&UnvalidatedCardAccess`
+   |             |
+   |             arguments to this function are incorrect
+   |
+   = note: expected reference `&refineid_pace::CardAccess`
+              found reference `&UnvalidatedCardAccess`
+note: function defined here
+  --> src/handshake/probe.rs
+   |
+   | pub fn classify_contactless_card<T: CardTransport>(
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/no_unvalidated_card_access_probe.rs:14:9
+   |
+12 |     let _ = probe_organizational_password_status(
+   |             ------------------------------------ arguments to this function are incorrect
+13 |         transport,
+14 |         raw_access,
+   |         ^^^^^^^^^^ expected `&CardAccess`, found `&UnvalidatedCardAccess`
+   |
+   = note: expected reference `&refineid_pace::CardAccess`
+              found reference `&UnvalidatedCardAccess`
+note: function defined here
+  --> src/handshake/probe.rs
+   |
+   | pub fn probe_organizational_password_status<T: CardTransport>(
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

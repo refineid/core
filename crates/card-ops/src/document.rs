@@ -1,44 +1,71 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Discovery of local eID documents, contactless passports and RAPP offers.
+//! Discovery of local eID documents, contactless passports, RAPP offers, and
+//! transport-agnostic on-card issuer paths.
 //!
-//! The platform owns the reader and calls [`LocalDocumentReader::refresh`]
-//! on startup and reader changes. Discovery establishes which authentication
-//! certificate was read through which insertion. It grants no operation,
-//! reports local authentication readiness and writes no OS certificate store.
+//! With the default `pcsc` feature enabled, the platform owns the reader and
+//! calls `LocalDocumentReader::refresh` on startup and reader changes.
+//! Discovery establishes which authentication certificate was read through
+//! which insertion. It grants no operation, reports local authentication
+//! readiness and writes no OS certificate store.
+//!
+//! With `--no-default-features`, [`IssuerPath`], [`LeafSlot`], and
+//! [`MAX_CA_CERTS`] remain available over any `refineid_apdu::CardTransport`.
 
+#[cfg(feature = "pcsc")]
 mod authentication;
 mod bundle;
+#[cfg(feature = "pcsc")]
 mod capabilities;
+#[cfg(feature = "pcsc")]
 mod discovery;
+#[cfg(feature = "pcsc")]
 mod kind;
+#[cfg(feature = "pcsc")]
 mod offer;
+#[cfg(feature = "pcsc")]
 mod registry;
+#[cfg(feature = "pcsc")]
 pub use refineid_remote::{DocumentReader, ReaderOperation};
+#[cfg(feature = "pcsc")]
 pub use registry::{DocumentRegistry, LocalScan};
+#[cfg(feature = "pcsc")]
 mod remote;
+#[cfg(feature = "pcsc")]
 pub use offer::{PAIR_ID_SIZE, RemoteOffer, RemoteSlotId, RemoteSlotIdError, SessionCertificate};
+#[cfg(feature = "pcsc")]
 pub use remote::{RemoteKey, RemoteScan, RemoteSource};
 
+#[cfg(feature = "pcsc")]
 pub use authentication::{
     AuthenticationCertificate, AuthenticationFile, AuthenticationLeaf, AuthenticationProfile,
     AuthenticationReadError, AuthenticationReadiness, LocalAuthentication,
 };
-pub use bundle::{CertBundle, IssuerPath, MAX_CA_CERTS};
+#[cfg(feature = "pcsc")]
+pub use bundle::CertBundle;
+pub use bundle::{IssuerPath, LeafSlot, MAX_CA_CERTS};
+#[cfg(feature = "pcsc")]
 pub use capabilities::{
     AuthenticationKey, DocumentCapabilities, NamedCurvePoint, TravelAccess, UnsealCredentialKind,
 };
+#[cfg(feature = "pcsc")]
 use discovery::Discovery;
+#[cfg(feature = "pcsc")]
 pub use discovery::PassportSource;
+#[cfg(feature = "pcsc")]
 pub use kind::DocumentKind;
 
+#[cfg(feature = "pcsc")]
 use crate::CardSessionTransport;
+#[cfg(feature = "pcsc")]
 use refineid_cms::x509::OwnedCert;
+#[cfg(feature = "pcsc")]
 use refineid_pcsc::{CardInsertion, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo};
 
 /// One document observation. A second source for the same leaf does not
 /// inherit this insertion's readiness.
+#[cfg(feature = "pcsc")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalSource {
     insertion: CardInsertion,
@@ -48,6 +75,7 @@ pub struct LocalSource {
 /// Evidence for this insertion only. Directory discovery supplies neither
 /// FINEID activation evidence nor an issuer bundle. Only a ready observation
 /// can hold a bundle for publication.
+#[cfg(feature = "pcsc")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DocumentReadiness {
     Directory,
@@ -58,6 +86,7 @@ enum DocumentReadiness {
     Bundled(CertBundle),
 }
 
+#[cfg(feature = "pcsc")]
 impl LocalSource {
     /// Retain the insertion to resolve the selection after a refresh.
     #[must_use]
@@ -101,6 +130,7 @@ impl LocalSource {
 
 /// RAPP §5.2 of the transport hierarchy gives local presence priority
 /// across the entire catalog. An effective document cannot mix both routes.
+#[cfg(feature = "pcsc")]
 pub enum DocumentSources {
     /// All current insertions with the same document kind and parsed leaf.
     Local(Vec<LocalSource>),
@@ -109,12 +139,14 @@ pub enum DocumentSources {
 }
 
 /// A certificate-bearing document with one or more live sources.
+#[cfg(feature = "pcsc")]
 pub struct IdentityDocument {
     authentication: AuthenticationLeaf,
     capabilities: DocumentCapabilities,
     sources: DocumentSources,
 }
 
+#[cfg(feature = "pcsc")]
 impl IdentityDocument {
     /// Document profile shared by the sources of this certificate.
     #[must_use]
@@ -167,11 +199,13 @@ impl IdentityDocument {
 
 /// A local reader over a PC/SC inventory. Channels are short-lived read-only
 /// sessions. A selection is bound to the insertion, never to an open handle.
+#[cfg(feature = "pcsc")]
 pub struct LocalDocumentReader<B> {
     backend: B,
     registry: DocumentRegistry,
 }
 
+#[cfg(feature = "pcsc")]
 impl<B: ReaderBackend> LocalDocumentReader<B> {
     /// Start with an empty registry for this backend.
     #[must_use]
@@ -341,5 +375,6 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
     }
 }
 
+#[cfg(feature = "pcsc")]
 #[cfg(test)]
 mod tests;

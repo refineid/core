@@ -23,13 +23,15 @@ class PushScopeTests(unittest.TestCase):
             "crates/emrtd": "refineid-emrtd",
             "crates/rapp": "refineid-rapp",
             "crates/pkcs11": "refineid-pkcs11",
+            "crates/card-ops": "refineid-card-ops",
             "crates/doc-sign": "refineid-doc-sign",
             "tools/xtask": "xtask",
         }
         self.rev_deps = {
-            "refineid-apdu": {"refineid-emrtd", "refineid-pkcs11", "refineid-doc-sign"},
+            "refineid-apdu": {"refineid-emrtd", "refineid-card-ops", "refineid-pkcs11", "refineid-doc-sign"},
             "refineid-emrtd": set(),
             "refineid-rapp": {"refineid-doc-sign"},
+            "refineid-card-ops": {"refineid-pkcs11"},
             "refineid-pkcs11": set(),
             "refineid-doc-sign": set(),
             "xtask": set(),
@@ -58,6 +60,7 @@ class PushScopeTests(unittest.TestCase):
         self.assertTrue(scope["RUN_RUST"])
         self.assertFalse(scope["RUN_RAPP_BINDINGS"])
         self.assertFalse(scope["RUN_PKCS11_PIN_CHANGE"])
+        self.assertFalse(scope["RUN_CARD_OPS_NO_DEFAULT"])
         self.assertFalse(scope["RUN_DSS_GATE"])
         self.assertFalse(scope["RUN_AUDIT"])
 
@@ -66,10 +69,17 @@ class PushScopeTests(unittest.TestCase):
         self.assertEqual(scope["SCOPE_MODE"], "scoped")
         self.assertEqual(
             scope["AFFECTED_PACKAGES"],
-            ["refineid-apdu", "refineid-doc-sign", "refineid-emrtd", "refineid-pkcs11"],
+            [
+                "refineid-apdu",
+                "refineid-card-ops",
+                "refineid-doc-sign",
+                "refineid-emrtd",
+                "refineid-pkcs11",
+            ],
         )
         self.assertFalse(scope["RUN_RAPP_BINDINGS"])
         self.assertTrue(scope["RUN_PKCS11_PIN_CHANGE"])
+        self.assertTrue(scope["RUN_CARD_OPS_NO_DEFAULT"])
         self.assertTrue(scope["RUN_DOC_SIGN_NO_DEFAULT"])
         self.assertTrue(scope["RUN_DSS_GATE"])
 
