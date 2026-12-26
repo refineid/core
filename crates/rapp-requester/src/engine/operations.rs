@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use refineid_rapp::{
-    CardPresence, OperationRequest, OperationViolation, PingChallenge, ProfileName,
-    RappSigningAvailability, RequesterDispatch, RequesterEngineError, RuntimePoll, RuntimeReceive,
+    OperationRequest, OperationViolation, PingChallenge, ProfileName, RequesterDispatch,
+    RequesterEngineError, RuntimePoll, RuntimeReceive,
 };
 
 use crate::ids::{OperationId, RandomIdExt};
@@ -112,20 +112,6 @@ impl<Store: PairingStore> Requester<Store> {
         if signing && self.await_card_report(session, LIVENESS_TICK).is_err() {
             return Ok(OperationOutcome::Lost);
         }
-        let card = session.card_status().map(|status| status.card);
-        let selecting = signing && matches!(operation, CardOperation::ReadCertificate { .. });
-        if signing {
-            let Some(CardPresence::Present(fingerprint, RappSigningAvailability::Available)) = card
-            else {
-                return Ok(OperationOutcome::Rejected(ResultError::CardError));
-            };
-            if selecting {
-                session.signing_leaf = None;
-            } else if session.signing_leaf != Some(fingerprint) {
-                return Ok(OperationOutcome::Rejected(ResultError::CardError));
-            }
-        }
-        let mut withdrawn = false;
         let operation_id = OperationId::random().map_err(|_| AdmissionError::RandomUnavailable)?;
         let request = OperationRequest::reconstruct(
             operation_id,
@@ -135,6 +121,9 @@ impl<Store: PairingStore> Requester<Store> {
             operation.clone(),
         )
         .map_err(AdmissionError::Operation)?;
+        let Some(binding) = session.card.begin(&request) else {
+            return Ok(OperationOutcome::Rejected(ResultError::CardError));
+        };
         let message = session
             .operations
             .begin(request)
@@ -151,12 +140,9 @@ impl<Store: PairingStore> Requester<Store> {
         loop {
             match self.pump(session, LIVENESS_TICK) {
                 Ok(Some(RequesterDispatch::Completed { result, .. })) => {
-                    if withdrawn {
+                    if !session.card.complete(binding) {
                         // A command may have run. Never imply that retrying is safe.
                         return Ok(OperationOutcome::Lost);
-                    }
-                    if selecting && let Some(CardPresence::Present(fingerprint, _)) = card {
-                        session.signing_leaf = Some(fingerprint);
                     }
                     return Ok(OperationOutcome::Completed(result));
                 }
@@ -169,10 +155,7 @@ impl<Store: PairingStore> Requester<Store> {
                     RequesterDispatch::Ended { error, .. }
                     | RequesterDispatch::Refused { error, .. },
                 )) => return Ok(OperationOutcome::Rejected(error)),
-                Ok(_) => {
-                    // Drain this operation, but never accept a result after the offer lapsed.
-                    withdrawn |= signing && card != session.card_status().map(|status| status.card);
-                }
+                Ok(_) => {}
                 Err(SessionError::Violation) => return Ok(OperationOutcome::Refused),
                 Err(_) => return Ok(OperationOutcome::Lost),
             }
@@ -280,10 +263,7 @@ impl<Store: PairingStore> Requester<Store> {
     ) -> Result<Option<RequesterDispatch>, SessionError> {
         match session.operations.receive(message) {
             Ok(RequesterDispatch::CardStatus(status)) => {
-                if session.card.map(|old| old.card) != Some(status.card) {
-                    session.signing_leaf = None;
-                }
-                session.card = Some(status);
+                session.card.report(status);
                 Ok(None)
             }
             Ok(RequesterDispatch::Ignored(_) | RequesterDispatch::PeerError(_)) => Ok(None),

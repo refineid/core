@@ -35,6 +35,7 @@ mod pairing_attempts;
 mod pairing_candidates;
 mod pairing_flow;
 mod proxy_engine;
+mod requester_card;
 mod requester_engine;
 mod result;
 mod routing;
@@ -123,6 +124,7 @@ pub use proxy_engine::{
     MAX_SEEN_OPERATION_IDS, ProxyDispatch, ProxyEngineError, ProxyOperationEngine,
     ProxySessionCloseAction, ProxyViolation,
 };
+pub use requester_card::{CardBinding, RequesterCard};
 pub use requester_engine::{
     RequesterDispatch, RequesterEngineError, RequesterOperationEngine, RequesterViolation,
 };

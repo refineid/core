@@ -105,8 +105,7 @@ impl<Store: PairingStore> Requester<Store> {
             granted_profiles,
             started,
             end: None,
-            card: None,
-            signing_leaf: None,
+            card: refineid_rapp::RequesterCard::default(),
         })
     }
 
