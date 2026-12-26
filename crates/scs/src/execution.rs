@@ -182,12 +182,7 @@ fn signature(ctx: &ExecuteSignContext<'_>) -> Result<Vec<u8>, TransactionError> 
         ctx.key_algorithm,
         ctx.now_unix,
     )?;
-    let card_signature = ctx
-        .reader
-        .bind(Operation::Cms { plan: &prepared })
-        .run()
-        .map_err(TransactionError::wrapping)?;
-    prepared.signed_data(card_signature.as_bytes())
+    prepared.signed_data(ctx.reader)
 }
 
 /// The transaction form of the origin-bound challenge: the caller

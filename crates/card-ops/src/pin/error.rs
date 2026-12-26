@@ -48,6 +48,11 @@ pub enum CardPinError {
         /// Human-readable detail naming where the serial was missing.
         description: String,
     },
+    /// PIN 1 was set, but completion of PIN 2 is unconfirmed.
+    PartialActivation {
+        /// Failure after the first successful activation.
+        cause: Box<CardPinError>,
+    },
     /// The bound card session was invalidated between session open and the
     /// operation (card swap, removal, or reader change).
     CardSessionRevoked {
@@ -84,6 +89,7 @@ pub enum CardPinError {
 impl fmt::Display for CardPinError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::PartialActivation { cause } => write!(f, "PIN 1 set, PIN 2 unconfirmed: {cause}"),
             Self::ReaderPick(e) => write!(f, "{e}"),
             Self::Pcsc(e) => write!(f, "PC/SC: {e}"),
             Self::PinInput(r) => write!(f, "PIN / PUK rejected locally: {r}"),

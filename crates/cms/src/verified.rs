@@ -21,12 +21,28 @@ enum Value {
 }
 
 /// A signature checked against the selected leaf and the exact message.
+///
+/// ```compile_fail
+/// use refineid_cms::VerifiedSignature;
+/// let unchecked = VerifiedSignature::from(b"unverified card reply".as_slice());
+/// ```
 pub struct VerifiedSignature {
     certificate: OwnedCert,
     value: Value,
 }
 
 impl VerifiedSignature {
+    /// Whether this card key has a supported signature representation.
+    #[must_use]
+    pub const fn supports_key(key: PublicKeyAlgorithm) -> bool {
+        matches!(
+            key,
+            PublicKeyAlgorithm::Rsa {
+                modulus_bits: RSA_2048_BITS | RSA_3072_BITS
+            } | PublicKeyAlgorithm::Ec(EcCurve::Secp384r1)
+        )
+    }
+
     /// Verify a supported card signature and retain its typed representation.
     ///
     /// # Errors

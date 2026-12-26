@@ -23,6 +23,25 @@ use crate::reader_pick::pick_contactless_insertion;
 use super::error::{CardPinError, auth_to_card_pin};
 use super::manage::{ChangePinCredentials, ChangePinReport, UnblockPinReport, UnblockPinTarget};
 
+/// Single-use local NFC selection. Capture before collecting any credentials.
+pub struct ContactlessSelection {
+    pub(super) insertion: refineid_pcsc::CardInsertion,
+    pub(super) prompt: super::prompt::Prompt,
+}
+
+/// Select the insertion that owns the next contactless maintenance prompt.
+///
+/// # Errors
+/// Returns selection failures or a conflicting maintenance dispatch.
+pub fn select_contactless<B: CardOpsBackend>(
+    backend: &B,
+    reader_filter: Option<&ReaderFilter>,
+) -> Result<ContactlessSelection, CardPinError> {
+    let insertion = pick_contactless_insertion(backend, reader_filter)?;
+    let prompt = super::prompt::Prompt::capture(insertion.reader())?;
+    Ok(ContactlessSelection { insertion, prompt })
+}
+
 fn read_contactless_serial<T: CardTransport>(transport: &mut T) -> String {
     transport
         .read_token_info()
@@ -75,17 +94,16 @@ fn map_pin2_change_error<E: fmt::Display>(error: Pin2ChangeError<E>) -> CardPinE
 /// are enforced before `RESET RETRY COUNTER` is transmitted.
 ///
 /// # Errors
-/// Returns reader-pick, CAN PACE, PUK retry-floor, length-policy, PKCS#15,
+/// Returns stale-selection, CAN PACE, PUK retry-floor, length-policy, PKCS#15,
 /// or transport failures.
 pub fn unblock_pin_contactless_with_can<B: CardOpsBackend>(
     backend: &B,
-    reader_filter: Option<&ReaderFilter>,
+    source: ContactlessSelection,
     can: &Can,
     puk: Puk,
     target: UnblockPinTarget,
 ) -> Result<UnblockPinReport, CardPinError> {
-    let source = pick_contactless_insertion(backend, reader_filter)?;
-    let reader_name = source.reader().as_str().to_owned();
+    let reader_name = source.insertion.reader().as_str().to_owned();
     let manage_slot = target.slot();
 
     let (card_serial, outcome) = perform(backend, &source, CanRecovery { can, puk, target })?;
@@ -106,16 +124,15 @@ pub fn unblock_pin_contactless_with_can<B: CardOpsBackend>(
 /// PIN-length bounds and retry floor before `CHANGE REFERENCE DATA` is sent.
 ///
 /// # Errors
-/// Returns reader-pick, CAN PACE, retry-floor, length-policy, PKCS#15, or
+/// Returns stale-selection, CAN PACE, retry-floor, length-policy, PKCS#15, or
 /// transport failures.
 pub fn change_pin_contactless_with_can<B: CardOpsBackend>(
     backend: &B,
-    reader_filter: Option<&ReaderFilter>,
+    source: ContactlessSelection,
     can: &Can,
     credentials: ChangePinCredentials,
 ) -> Result<ChangePinReport, CardPinError> {
-    let source = pick_contactless_insertion(backend, reader_filter)?;
-    let reader_name = source.reader().as_str().to_owned();
+    let reader_name = source.insertion.reader().as_str().to_owned();
     let manage_slot = credentials.slot();
 
     let (card_serial, outcome) = perform(backend, &source, CanChange { can, credentials })?;
@@ -134,17 +151,16 @@ pub fn change_pin_contactless_with_can<B: CardOpsBackend>(
 /// `PaceHandshake` `RESET RETRY COUNTER` inside one `PinSequence`.
 ///
 /// # Errors
-/// Returns reader-pick, PUK retry-floor, length-policy, PKCS#15 / `DF.ESIGN`
+/// Returns stale-selection, PUK retry-floor, length-policy, PKCS#15 / `DF.ESIGN`
 /// selection, or transport failures. A wrong PUK surfaces as
 /// [`ManageOutcome::WrongCredential`] or [`ManageOutcome::Locked`] inside `Ok`.
 pub fn unblock_org_pin_contactless<B: CardOpsBackend>(
     backend: &B,
-    reader_filter: Option<&ReaderFilter>,
+    source: ContactlessSelection,
     puk: Puk,
     target: UnblockPinTarget,
 ) -> Result<UnblockPinReport, CardPinError> {
-    let source = pick_contactless_insertion(backend, reader_filter)?;
-    let reader_name = source.reader().as_str().to_owned();
+    let reader_name = source.insertion.reader().as_str().to_owned();
     let manage_slot = target.slot();
 
     let (card_serial, outcome) = perform(backend, &source, OrgRecovery { puk, target })?;
@@ -163,16 +179,15 @@ pub fn unblock_org_pin_contactless<B: CardOpsBackend>(
 /// `CHANGE REFERENCE DATA` (`PresentAgain`) inside one `PinSequence`.
 ///
 /// # Errors
-/// Returns reader-pick, retry-floor, length-policy, PKCS#15 / `DF.ESIGN`
+/// Returns stale-selection, retry-floor, length-policy, PKCS#15 / `DF.ESIGN`
 /// selection, or transport failures. A wrong current PIN surfaces as
 /// [`ManageOutcome::WrongCredential`] or [`ManageOutcome::Locked`] inside `Ok`.
 pub fn change_org_pin_contactless<B: CardOpsBackend>(
     backend: &B,
-    reader_filter: Option<&ReaderFilter>,
+    source: ContactlessSelection,
     credentials: ChangePinCredentials,
 ) -> Result<ChangePinReport, CardPinError> {
-    let source = pick_contactless_insertion(backend, reader_filter)?;
-    let reader_name = source.reader().as_str().to_owned();
+    let reader_name = source.insertion.reader().as_str().to_owned();
     let manage_slot = credentials.slot();
 
     let (card_serial, outcome) = perform(backend, &source, OrgChange { credentials })?;
@@ -192,12 +207,13 @@ struct CanRecovery<'a> {
     target: UnblockPinTarget,
 }
 impl Maintenance for CanRecovery<'_> {
-    type Selection = refineid_pcsc::CardInsertion;
+    type Selection = ContactlessSelection;
     type Output = (String, ManageOutcome);
     fn apply<E: core::fmt::Debug + core::fmt::Display + refineid_apdu::TransportErrorExt>(
         self,
         _source: &Self::Selection,
         tx: &mut crate::backend::PinSequenceTransport<'_, E>,
+        _: impl Fn() -> Result<(), CardPinError>,
     ) -> Result<Self::Output, CardPinError> {
         let Self { can, puk, target } = self;
         let _mf = tx.select_mf();
@@ -236,12 +252,13 @@ struct CanChange<'a> {
     credentials: ChangePinCredentials,
 }
 impl Maintenance for CanChange<'_> {
-    type Selection = refineid_pcsc::CardInsertion;
+    type Selection = ContactlessSelection;
     type Output = (String, ManageOutcome);
     fn apply<E: core::fmt::Debug + core::fmt::Display + refineid_apdu::TransportErrorExt>(
         self,
         _source: &Self::Selection,
         tx: &mut crate::backend::PinSequenceTransport<'_, E>,
+        _: impl Fn() -> Result<(), CardPinError>,
     ) -> Result<Self::Output, CardPinError> {
         let Self { can, credentials } = self;
         let _mf = tx.select_mf();
@@ -280,12 +297,13 @@ struct OrgRecovery {
     target: UnblockPinTarget,
 }
 impl Maintenance for OrgRecovery {
-    type Selection = refineid_pcsc::CardInsertion;
+    type Selection = ContactlessSelection;
     type Output = (String, ManageOutcome);
     fn apply<E: core::fmt::Debug + core::fmt::Display + refineid_apdu::TransportErrorExt>(
         self,
         _source: &Self::Selection,
         tx: &mut crate::backend::PinSequenceTransport<'_, E>,
+        _: impl Fn() -> Result<(), CardPinError>,
     ) -> Result<Self::Output, CardPinError> {
         let Self { puk, target } = self;
         let _mf = tx.select_mf();
@@ -329,12 +347,13 @@ struct OrgChange {
     credentials: ChangePinCredentials,
 }
 impl Maintenance for OrgChange {
-    type Selection = refineid_pcsc::CardInsertion;
+    type Selection = ContactlessSelection;
     type Output = (String, ManageOutcome);
     fn apply<E: core::fmt::Debug + core::fmt::Display + refineid_apdu::TransportErrorExt>(
         self,
         _source: &Self::Selection,
         tx: &mut crate::backend::PinSequenceTransport<'_, E>,
+        _: impl Fn() -> Result<(), CardPinError>,
     ) -> Result<Self::Output, CardPinError> {
         let Self { credentials } = self;
         let _mf = tx.select_mf();

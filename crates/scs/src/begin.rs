@@ -99,7 +99,7 @@ pub(crate) fn agreed(
 ) -> Result<Outcome, TransactionError> {
     let payload = &verified.payload;
     let purpose = codec::purpose_of_selector(payload.selector.as_ref())?;
-    let reader = ScsReader::select(backend, purpose, Some(origin))?;
+    let reader = ScsReader::begin(backend, purpose, origin)?;
     let leaf_cert_sha256 = reader.fingerprint();
     let chain = reader.encoded_chain();
     if let Some(refusal) = codec::selector_refusal(payload, reader.algorithm()) {

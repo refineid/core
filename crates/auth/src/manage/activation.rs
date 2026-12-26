@@ -139,7 +139,7 @@ pub(super) fn activate_card<T: CardTransport, E: From<AuthError<T::Error>>>(
     code: ActivationCode,
     new_pin1: Option<Pin1>,
     new_pin2: Option<Pin2>,
-    confirm_second: Option<impl FnOnce(&mut T) -> Result<(), E>>,
+    confirm_second: impl FnOnce(&mut T) -> Result<(), E>,
 ) -> Result<ActivationReport, E> {
     let ref_scheme = lengths.numbering();
     if ref_scheme == PinReferenceScheme::Estonian {
@@ -194,10 +194,8 @@ pub(super) fn activate_card<T: CardTransport, E: From<AuthError<T::Error>>>(
     }
 
     if let Some(fresh_pin2) = new_pin2 {
-        if report.pin1.is_some()
-            && let Some(confirm) = confirm_second
-        {
-            confirm(transport)?;
+        if report.pin1.is_some() {
+            confirm_second(transport)?;
             check_targets(transport, scheme, ref_scheme, false, true)?;
         }
         let outcome = match scheme {

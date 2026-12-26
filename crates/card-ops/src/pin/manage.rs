@@ -381,6 +381,7 @@ impl Maintenance for ChangePinCredentials {
         self,
         ctx: &Self::Selection,
         tx: &mut crate::backend::PinSequenceTransport<'_, E>,
+        _: impl Fn() -> Result<(), CardPinError>,
     ) -> Result<Self::Output, CardPinError> {
         let credentials = self;
         let manage_slot = credentials.slot();
@@ -420,6 +421,7 @@ impl Maintenance for Recovery {
         self,
         ctx: &Self::Selection,
         tx: &mut crate::backend::PinSequenceTransport<'_, E>,
+        _: impl Fn() -> Result<(), CardPinError>,
     ) -> Result<Self::Output, CardPinError> {
         let Recovery {
             puk,

@@ -281,6 +281,7 @@ impl Maintenance for Activation {
         self,
         ctx: &Self::Selection,
         tx: &mut crate::backend::PinSequenceTransport<'_, E>,
+        recheck: impl Fn() -> Result<(), CardPinError>,
     ) -> Result<Self::Output, CardPinError> {
         let Self {
             activation_code,
@@ -347,9 +348,23 @@ impl Maintenance for Activation {
         )?;
         check_activation_retry_floors(tx, ctx.numbering, scheme, target, pin1_status, pin2_status)?;
 
-        let outcomes =
-            tx.activate_bound(&lengths, activation_code, new_pin1, new_pin2, |channel| {
+        recheck()?;
+        re_verify_session(tx, &ctx.bound_serial)?;
+        let mut pin1_set = false;
+        let outcomes = tx
+            .activate_bound(&lengths, activation_code, new_pin1, new_pin2, |channel| {
+                pin1_set = true;
+                recheck()?;
                 re_verify_session(channel, &ctx.bound_serial)
+            })
+            .map_err(|cause| {
+                if pin1_set {
+                    CardPinError::PartialActivation {
+                        cause: Box::new(cause),
+                    }
+                } else {
+                    cause
+                }
             })?;
         Ok(ActivateReport {
             reader: reader_label,

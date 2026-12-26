@@ -386,7 +386,7 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
     let backend = OwnedMockBackend::new(st);
 
     let snapshot = crate::inspect::inspect(&backend, None).expect("contact inspect ok");
-    assert_eq!(snapshot.reader, "Mock Reader 0");
+    assert_eq!(snapshot.reader, backend.reader);
     assert_eq!(snapshot.numbering, PinReferenceScheme::Citizen);
     assert_eq!(snapshot.scheme, Some(ActivationScheme::PresetActivationPin));
     assert_eq!(snapshot.activation_code_length, Some(SEVEN_DIGITS));
@@ -399,11 +399,11 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
     assert!(!snapshot.model_label().is_empty());
 
     // Displayed-serial mismatch is refused before any PIN-sequence runs.
-    let wrong_serial = ChipSerial::new("wrong-serial".to_owned());
+    let mut wrong = snapshot.clone();
+    wrong.serial = ChipSerial::new("wrong-serial".to_owned());
     let err = crate::inspect::change_pin_displayed(
         &backend,
-        &wrong_serial,
-        None,
+        &wrong,
         ChangePinCredentials::Pin2 {
             current: pin2(INITIAL_PIN2_DIGITS),
             new: pin2(UPDATED_PIN2_DIGITS),
@@ -416,8 +416,7 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
     // Matching serial and configured PIN 2 are insufficient while PIN 1 is at issuance.
     let result = crate::inspect::change_pin_displayed(
         &backend,
-        &snapshot.serial,
-        None,
+        &snapshot,
         ChangePinCredentials::Pin2 {
             current: pin2(INITIAL_PIN2_DIGITS),
             new: pin2(UPDATED_PIN2_DIGITS),
@@ -430,11 +429,11 @@ fn contact_inspect_and_displayed_serial_binding_work_end_to_end() {
     assert!(backend.state.borrow().credential_ins_sent.is_empty());
 
     backend.state.borrow_mut().pin1_changed = Some(true);
+    let snapshot = crate::inspect::inspect(&backend, None).expect("refresh prompt");
     let previous_sequences = backend.state.borrow().pin_sequences_run;
     let report = crate::inspect::change_pin_displayed(
         &backend,
-        &snapshot.serial,
-        None,
+        &snapshot,
         ChangePinCredentials::Pin2 {
             current: pin2(INITIAL_PIN2_DIGITS),
             new: pin2(UPDATED_PIN2_DIGITS),

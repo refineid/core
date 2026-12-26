@@ -420,12 +420,19 @@ insertion and chip serial before prompting. A mutation checks the event
 count again inside one exclusive transaction. The contact path checks
 the full chip serial before changes. NFC selection retains its original
 insertion and uses the selected CAN or organizational PACE path.
+Call `select_contactless` before collecting credentials. Displayed contact
+operations use the original snapshot. They never rediscover a card by serial.
+Within a card-ops process, dispatch retires all pending maintenance prompts
+for the reader, even if the outcome is uncertain. Start a new selection
+before collecting another entry. This does not coordinate other processes.
 
 An activation entry moves from `UnvalidatedSecret` to `ActivationInput`
 and then to the card's `ActivationCode`. One transaction owns the code
 through both requested slots. Both entries must fit before the first
 write. A failed first write stops the batch. The second slot requires
-fresh card and activation evidence. No reader retries an uncertain write.
+fresh insertion, chip and activation evidence. `PartialActivation` reports
+a confirmed PIN 1 change when the second check or command fails.
+No reader retries an uncertain write.
 
 The optional PKCS#11 PIN change reader requires the insertion that
 published the token. It drops held login state before dispatch, then

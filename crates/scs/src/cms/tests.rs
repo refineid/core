@@ -77,7 +77,9 @@ fn happy_path_builds_signed_data() {
     )
     .expect("prepares");
     assert!(!prepared.signed_attributes().expect("attributes").is_empty());
-    let signed = prepared.signed_data(b"card-signature").expect("assembles");
+    let signed = prepared
+        .encode_signed_data(b"card-signature")
+        .expect("assembles");
     // The finished value parses as CMS SignedData.
     refineid_cms::signed_data::SignedData::parse(&signed).expect("parses as SignedData");
     assert!(
@@ -107,7 +109,7 @@ fn ecdsa_signs_der_rsa_signs_raw() {
         .key
         .sign(&prepared.signed_attributes().expect("attributes"));
     let signed = prepared
-        .signed_data(signature.to_bytes().as_slice())
+        .encode_signed_data(signature.to_bytes().as_slice())
         .expect("assembles");
     let parsed_cms =
         refineid_cms::signed_data::SignedData::parse(&signed).expect("parses as SignedData");
@@ -128,7 +130,7 @@ fn ecdsa_signs_der_rsa_signs_raw() {
         .key
         .sign(&high_prepared.signed_attributes().expect("attributes"));
     let high_signed = high_prepared
-        .signed_data(high_sig.to_bytes().as_slice())
+        .encode_signed_data(high_sig.to_bytes().as_slice())
         .expect("assembles high-bit serial SignedData");
     let high_leaf =
         refineid_cms::x509::Certificate::from_der(&high_serial.der).expect("leaf parses");
@@ -146,7 +148,9 @@ fn ecdsa_signs_der_rsa_signs_raw() {
         SIGNED_AT,
     )
     .expect("prepares");
-    let signed = prepared.signed_data(b"card-signature").expect("assembles");
+    let signed = prepared
+        .encode_signed_data(b"card-signature")
+        .expect("assembles");
     assert!(
         signed
             .windows(b"card-signature".len())

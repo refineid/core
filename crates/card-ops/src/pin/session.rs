@@ -44,6 +44,7 @@ pub enum QualifiedApplication {
 /// [`ActivationCardContext`] (for `activate`).
 #[derive(Debug, Clone)]
 pub struct BoundCardSession {
+    pub(super) prompt: super::prompt::Prompt,
     insertion: refineid_pcsc::CardInsertion,
     details: CardDetails,
 }
@@ -109,7 +110,7 @@ impl BoundCardSession {
 /// typestate.
 #[derive(Debug, Clone)]
 pub struct PinManagementCardContext {
-    session: BoundCardSession,
+    pub(super) session: BoundCardSession,
 }
 
 impl PinManagementCardContext {
@@ -170,7 +171,7 @@ impl PinManagementCardContext {
 /// [`super::probe_activation_gate`].
 #[derive(Debug, Clone)]
 pub struct ActivationCardContext {
-    session: BoundCardSession,
+    pub(super) session: BoundCardSession,
 }
 
 impl core::ops::Deref for ActivationCardContext {
@@ -181,8 +182,8 @@ impl core::ops::Deref for ActivationCardContext {
 }
 
 impl ActivationCardContext {
-    pub(crate) fn into_details(self) -> CardDetails {
-        self.session.details
+    pub(crate) fn into_session(self) -> BoundCardSession {
+        self.session
     }
 
     pub(super) const fn insertion(&self) -> &refineid_pcsc::CardInsertion {
@@ -290,6 +291,7 @@ pub fn establish_card_session<B: CardOpsBackend>(
 
     super::reader::confirm(backend, &insertion)?;
     Ok(BoundCardSession {
+        prompt: super::prompt::Prompt::capture(&reader_id)?,
         insertion,
         details: CardDetails {
             reader_id,

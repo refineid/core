@@ -9,7 +9,10 @@
 //! drives a card session; tests supply canned material so the whole
 //! protocol surface is exercised without hardware.
 
-use refineid_cms::x509::{OwnedCert, SignedMessage};
+use refineid_cms::{
+    VerifiedSignature,
+    x509::{MessageSignatureAlgorithm, OwnedCert, SignedMessage, UnvalidatedSignature},
+};
 use refineid_digest::{Digest, HashAlg};
 
 use crate::purpose::SignPurpose;
@@ -48,6 +51,7 @@ pub struct SignRequest<'a> {
     pub(crate) operation: SignOperation,
     pub(crate) digest: Consent,
     pub(crate) leaf: &'a OwnedCert,
+    pub(crate) algorithm: MessageSignatureAlgorithm,
 }
 
 pub(crate) enum Consent {
@@ -55,7 +59,49 @@ pub(crate) enum Consent {
     Document(Digest),
 }
 
+/// A verified response borrowed from the exact outstanding request.
+/// A backend cannot return a reply from another operation.
+pub struct VerifiedReply<'a> {
+    request: &'a SignRequest<'a>,
+    signature: VerifiedSignature,
+}
+
+impl VerifiedReply<'_> {
+    pub(crate) fn finish(
+        self,
+        expected: &SignRequest<'_>,
+    ) -> Result<VerifiedSignature, BackendFailure> {
+        if core::ptr::eq(self.request, expected) {
+            Ok(self.signature)
+        } else {
+            Err(BackendFailure::SigningUnavailable(
+                "wrong signing request".into(),
+            ))
+        }
+    }
+}
+
 impl<'a> SignRequest<'a> {
+    /// Verify the card response at ingress against this request's key and message.
+    ///
+    /// # Errors
+    /// Reject mismatched keys, messages, algorithms and unsupported formats.
+    pub fn verify(
+        &'a self,
+        raw: UnvalidatedSignature<'_>,
+    ) -> Result<VerifiedReply<'a>, BackendFailure> {
+        let signature = VerifiedSignature::verify(self.leaf, self.algorithm, self.message, raw)
+            .map_err(|_| {
+                BackendFailure::SigningUnavailable(
+                    "signature does not match the selected certificate and message".into(),
+                )
+            })?;
+        Ok(VerifiedReply {
+            request: self,
+            signature,
+        })
+    }
+
     /// Key role selected by the protocol.
     #[must_use]
     pub const fn purpose(&self) -> SignPurpose {
@@ -147,13 +193,9 @@ pub trait SigningBackend: Send + Sync {
 
     /// Sign `request` with the `purpose` key after hashing its data.
     ///
-    /// The returned bytes are the card's raw signature: RSA as the
-    /// card emits it, ECDSA as raw `r || s`. The SCS converts ECDSA
-    /// to X9.62 DER at the response edges (`signature`, CMS), where
-    /// the specification requires it (v1.3 sec.2.6.1).
-    /// Confirm the selected leaf inside the card transaction before
-    /// presenting a credential. The reader verifies the raw reply immediately.
-    fn sign(&self, request: SignRequest<'_>) -> Result<Vec<u8>, BackendFailure>;
+    /// Confirm the selected leaf in the card transaction before presenting
+    /// a credential. Pass raw RSA or P-384 r || s to SignRequest::verify.
+    fn sign<'a>(&self, request: &'a SignRequest<'a>) -> Result<VerifiedReply<'a>, BackendFailure>;
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 error[E0594]: cannot assign to data in dereference of `ActivationCardContext`
- --> tests/ui/no_redirect_activation.rs:5:5
+ --> tests/ui/pcsc_no_redirect_activation.rs:5:5
   |
 5 |     ctx.scheme = None;
   |     ^^^^^^^^^^^^^^^^^ cannot assign

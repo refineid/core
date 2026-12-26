@@ -21,6 +21,7 @@ mod activate_types;
 mod contactless;
 mod error;
 mod manage;
+mod prompt;
 mod reader;
 mod session;
 mod types;
@@ -31,8 +32,8 @@ pub use activate_types::{
     ActivationTarget,
 };
 pub use contactless::{
-    change_org_pin_contactless, change_pin_contactless_with_can, unblock_org_pin_contactless,
-    unblock_pin_contactless_with_can,
+    ContactlessSelection, change_org_pin_contactless, change_pin_contactless_with_can,
+    select_contactless, unblock_org_pin_contactless, unblock_pin_contactless_with_can,
 };
 pub use error::CardPinError;
 pub(crate) use error::auth_to_card_pin;

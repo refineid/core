@@ -79,7 +79,19 @@ impl DetachedCms {
 
     /// Assemble the finished SignedData around the card's signature
     /// over [`signed_attributes`](Self::signed_attributes).
-    pub fn signed_data(self, signature: &[u8]) -> Result<Vec<u8>, TransactionError> {
+    pub(crate) fn signed_data(
+        self,
+        reader: &crate::reader::ScsReader<'_>,
+    ) -> Result<Vec<u8>, TransactionError> {
+        use refineid_remote::DocumentReader as _;
+        let verified = reader
+            .bind(crate::reader::Operation::Cms { plan: &self })
+            .run()
+            .map_err(TransactionError::wrapping)?;
+        self.encode_signed_data(verified.as_bytes())
+    }
+
+    fn encode_signed_data(self, signature: &[u8]) -> Result<Vec<u8>, TransactionError> {
         let fail = || TransactionError::internal_error("assemble CMS SignedData");
         let signature = if self.key_algorithm == KeyAlgorithm::Ecdsa {
             crate::codec::ecdsa_signature_der(signature).map_err(|()| fail())?

@@ -11,7 +11,6 @@ use crate::transaction::AgreedTransaction;
 use refineid_cms::VerifiedSignature;
 use refineid_cms::x509::{
     EcCurve, MessageSignatureAlgorithm as Algorithm, OwnedCert, PublicKeyAlgorithm, SignedMessage,
-    UnvalidatedSignature,
 };
 use refineid_digest::{HashAlg, Sha256};
 use refineid_remote::DocumentReader;
@@ -34,13 +33,19 @@ pub(crate) enum Operation<'a> {
     },
 }
 
+enum Session<'a> {
+    Direct(Option<&'a str>),
+    Begin(&'a str),
+    Resumed(&'a AgreedTransaction),
+}
+
 pub(crate) struct ScsReader<'a> {
     backend: &'a dyn SigningBackend,
     purpose: SignPurpose,
     leaf: OwnedCert,
     issuers: Vec<OwnedCert>,
     algorithm: KeyAlgorithm,
-    origin: Option<&'a str>,
+    session: Session<'a>,
 }
 
 impl<'a> ScsReader<'a> {
@@ -53,10 +58,12 @@ impl<'a> ScsReader<'a> {
         let leaf = chain.next().ok_or_else(|| {
             TransactionError::internal_error("signing backend returned no end-user certificate")
         })?;
-        let algorithm = match leaf.view().spki.algorithm() {
-            PublicKeyAlgorithm::Rsa {
-                modulus_bits: RSA_SMALL | RSA_LARGE,
-            } => KeyAlgorithm::Rsa,
+        let key = leaf.view().spki.algorithm();
+        if !VerifiedSignature::supports_key(key) {
+            return Err(TransactionError::not_implemented("unsupported signing key"));
+        }
+        let algorithm = match key {
+            PublicKeyAlgorithm::Rsa { .. } => KeyAlgorithm::Rsa,
             PublicKeyAlgorithm::Ec(EcCurve::Secp384r1) => KeyAlgorithm::Ecdsa,
             _ => return Err(TransactionError::not_implemented("unsupported signing key")),
         };
@@ -66,20 +73,31 @@ impl<'a> ScsReader<'a> {
             leaf,
             issuers: chain.collect(),
             algorithm,
-            origin,
+            session: Session::Direct(origin),
         })
+    }
+
+    pub(crate) fn begin(
+        backend: &'a dyn SigningBackend,
+        purpose: SignPurpose,
+        origin: &'a str,
+    ) -> Result<Self, TransactionError> {
+        let mut selected = Self::select(backend, purpose, Some(origin))?;
+        selected.session = Session::Begin(origin);
+        Ok(selected)
     }
 
     pub(crate) fn resume(
         backend: &'a dyn SigningBackend,
         state: &'a AgreedTransaction,
     ) -> Result<Self, TransactionError> {
-        let selected = Self::select(backend, state.purpose, Some(&state.origin))?;
+        let mut selected = Self::select(backend, state.purpose, Some(&state.origin))?;
         if selected.fingerprint() != state.leaf_cert_sha256 {
             return Err(TransactionError::forbidden(
                 "signing certificate changed during transaction",
             ));
         }
+        selected.session = Session::Resumed(state);
         Ok(selected)
     }
 
@@ -105,9 +123,6 @@ impl<'a> ScsReader<'a> {
     }
 }
 
-const RSA_SMALL: usize = 2048;
-const RSA_LARGE: usize = 3072;
-
 fn signature_algorithm(key: KeyAlgorithm, hash: HashAlg) -> Result<Algorithm, BackendFailure> {
     Ok(match (key, hash) {
         (KeyAlgorithm::Rsa, HashAlg::Sha256) => Algorithm::RsaPkcs1Sha256,
@@ -130,6 +145,18 @@ impl<'a> DocumentReader for &'a ScsReader<'_> {
     type Error = BackendFailure;
 
     fn execute(&mut self, operation: Operation<'a>) -> Result<Self::Output, Self::Error> {
+        let origin = match (&self.session, &operation) {
+            (Session::Direct(origin), Operation::Direct { .. }) => *origin,
+            (Session::Begin(origin), Operation::Begin { .. }) => Some(*origin),
+            (Session::Resumed(state), Operation::Execute { .. } | Operation::Cms { .. }) => {
+                Some(state.origin.as_str())
+            }
+            _ => {
+                return Err(BackendFailure::SigningUnavailable(
+                    "operation does not match the selected transaction".into(),
+                ));
+            }
+        };
         let kind = match self.purpose {
             SignPurpose::Authentication => SignOperation::AuthenticationChallenge,
             SignPurpose::Qualified => SignOperation::Document,
@@ -163,23 +190,18 @@ impl<'a> DocumentReader for &'a ScsReader<'_> {
         let request = SignRequest {
             purpose: self.purpose,
             message,
-            origin: self.origin,
+            origin,
+            algorithm: signature_algorithm(
+                self.algorithm,
+                match digest {
+                    Consent::Message(hash) => hash,
+                    Consent::Document(digest) => digest.alg(),
+                },
+            )?,
             operation,
             digest,
             leaf: &self.leaf,
         };
-        let algorithm = signature_algorithm(self.algorithm, request.hash())?;
-        let raw = self.backend.sign(request)?;
-        VerifiedSignature::verify(
-            &self.leaf,
-            algorithm,
-            message,
-            UnvalidatedSignature::new(&raw),
-        )
-        .map_err(|_| {
-            BackendFailure::SigningUnavailable(
-                "signature does not match the selected certificate and message".into(),
-            )
-        })
+        self.backend.sign(&request)?.finish(&request)
     }
 }

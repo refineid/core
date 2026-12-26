@@ -41,8 +41,9 @@ impl ScriptedBackend {
             KeyAlgorithm::Rsa => TestKey::rsa_2048(),
             KeyAlgorithm::Ecdsa => TestKey::derive(TestCurve::P384, b"scs platform reader"),
         };
+        const SIGNER_SERIAL: u8 = 1;
         let spec = CertificateSpec {
-            serial: 1,
+            serial: SIGNER_SERIAL,
             subject: "scs-test",
             issuer: "scs-test",
             not_before: testkit::day(FIRST_DAY),
@@ -55,6 +56,13 @@ impl ScriptedBackend {
             key,
             refusal: None,
             signed: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn mismatched_key() -> Self {
+        Self {
+            key: TestKey::derive(TestCurve::P384, b"unrelated signer"),
+            ..Self::serving(KeyAlgorithm::Ecdsa)
         }
     }
 
@@ -81,7 +89,10 @@ impl SigningBackend for ScriptedBackend {
         self.chain.clone()
     }
 
-    fn sign(&self, request: SignRequest<'_>) -> Result<Vec<u8>, BackendFailure> {
+    fn sign<'a>(
+        &self,
+        request: &'a SignRequest<'a>,
+    ) -> Result<crate::VerifiedReply<'a>, BackendFailure> {
         if let Some(refusal) = &self.refusal {
             return Err(refusal.clone());
         }
@@ -105,7 +116,7 @@ impl SigningBackend for ScriptedBackend {
             consent_digest,
             signature: signature.clone(),
         });
-        Ok(signature)
+        request.verify(refineid_cms::x509::UnvalidatedSignature::new(&signature))
     }
 }
 

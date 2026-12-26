@@ -196,6 +196,7 @@ impl CardTransport for ContactlessCard {
 }
 
 struct ContactlessBackend {
+    events: u32,
     reader: String,
     answers: Vec<ResponseApdu>,
     resets: Rc<RefCell<usize>>,
@@ -215,7 +216,7 @@ impl ReaderBackend for ContactlessBackend {
     }
 
     fn card_events(&self, _reader: &ReaderId) -> Result<u32, Self::Error> {
-        Ok(INITIAL_EVENTS)
+        Ok(self.events)
     }
 
     fn open_exclusive(
@@ -312,6 +313,7 @@ fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
     ];
     let resets = Rc::new(RefCell::new(0_usize));
     let backend = ContactlessBackend {
+        events: INITIAL_EVENTS,
         reader: "NFC Reader 0".to_owned(),
         answers,
         resets: Rc::clone(&resets),
@@ -410,10 +412,12 @@ fn contactless_unblock_with_can_runs_inside_pin_sequence_and_resets_card() {
     ];
     let resets = Rc::new(RefCell::new(0_usize));
     let backend = ContactlessBackend {
+        events: INITIAL_EVENTS,
         reader: "NFC Reader 0".to_owned(),
         answers,
         resets: Rc::clone(&resets),
     };
+    let selected = crate::pin::select_contactless(&backend, None).expect("select");
     /// Synthetic 8-digit test PUK for mock contactless unblock.
     const TEST_PUK_DIGITS: &str = "12345678";
     /// Synthetic 4-digit replacement PIN 1 for mock contactless unblock.
@@ -432,7 +436,7 @@ fn contactless_unblock_with_can_runs_inside_pin_sequence_and_resets_card() {
 
     let report = unblock_pin_contactless_with_can(
         &backend,
-        None,
+        selected,
         &can,
         puk,
         UnblockPinTarget::Pin1(new_pin1),
@@ -441,4 +445,38 @@ fn contactless_unblock_with_can_runs_inside_pin_sequence_and_resets_card() {
     assert_eq!(report.outcome, ManageOutcome::Ok);
     assert_eq!(report.reader, "NFC Reader 0");
     assert_eq!(*resets.borrow(), 1);
+}
+
+#[test]
+fn contactless_replacement_after_selection_stops_before_pace() {
+    use crate::pin::{
+        CardPinError, ChangePinCredentials, change_org_pin_contactless, select_contactless,
+    };
+    use refineid_auth::{Pin1, UnvalidatedSecret};
+    let mut backend = ContactlessBackend {
+        events: INITIAL_EVENTS,
+        reader: "NFC replacement reader".to_owned(),
+        answers: Vec::new(),
+        resets: Rc::new(RefCell::new(0)),
+    };
+    let selected = select_contactless(&backend, None).expect("select");
+    const REMOVE_INSERT: u32 = 2;
+    backend.events += REMOVE_INSERT;
+    const OLD: &[u8] = b"123456";
+    const NEW: &[u8] = b"654321";
+    let pin = |digits: &[u8]| {
+        Pin1::reconstruct(UnvalidatedSecret::from_owned_bytes(digits.to_vec())).expect("fixture")
+    };
+    let result = change_org_pin_contactless(
+        &backend,
+        selected,
+        ChangePinCredentials::Pin1 {
+            current: pin(OLD),
+            new: pin(NEW),
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
 }

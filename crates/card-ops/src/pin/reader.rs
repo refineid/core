@@ -4,7 +4,10 @@
 //! Local maintenance binds a command to the original insertion. A phone
 //! offer is never a maintenance source, even for the same certificate.
 
-use super::{ActivationCardContext, CardPinError, PinManagementCardContext, re_verify_session};
+use super::{
+    ActivationCardContext, CardPinError, ContactlessSelection, PinManagementCardContext,
+    prompt::Prompt, re_verify_session,
+};
 use crate::backend::{CardOpsBackend, PinSequenceTransport};
 use core::fmt::{Debug, Display};
 use refineid_apdu::TransportErrorExt;
@@ -27,11 +30,15 @@ pub(super) fn confirm<B: CardOpsBackend>(
 
 pub(super) trait Selected {
     fn source(&self) -> &CardInsertion;
+    fn prompt(&self) -> &Prompt;
 }
 
 impl Selected for PinManagementCardContext {
     fn source(&self) -> &CardInsertion {
         self.insertion()
+    }
+    fn prompt(&self) -> &Prompt {
+        &self.session.prompt
     }
 }
 
@@ -39,11 +46,17 @@ impl Selected for ActivationCardContext {
     fn source(&self) -> &CardInsertion {
         self.insertion()
     }
+    fn prompt(&self) -> &Prompt {
+        &self.session.prompt
+    }
 }
 
-impl Selected for CardInsertion {
+impl Selected for ContactlessSelection {
+    fn prompt(&self) -> &Prompt {
+        &self.prompt
+    }
     fn source(&self) -> &CardInsertion {
-        self
+        &self.insertion
     }
 }
 
@@ -54,6 +67,7 @@ pub(super) trait Maintenance: Sized {
         self,
         ctx: &Self::Selection,
         tx: &mut PinSequenceTransport<'_, E>,
+        recheck: impl Fn() -> Result<(), CardPinError>,
     ) -> Result<Self::Output, CardPinError>;
 }
 
@@ -69,12 +83,13 @@ impl<B: CardOpsBackend, M: Maintenance> DocumentReader for MaintenanceReader<'_,
 
     fn execute(&mut self, command: M) -> Result<Self::Output, Self::Error> {
         let insertion = self.selected.source();
+        let _dispatch = self.selected.prompt().dispatch()?;
         self.backend
             .run_pin_sequence(insertion.reader(), |tx| {
                 // Check after acquiring the exclusive transaction. Never retry
                 // or turn a completed mutation into a stale-selection error.
                 confirm(self.backend, insertion)?;
-                command.apply(self.selected, tx)
+                command.apply(self.selected, tx, || confirm(self.backend, insertion))
             })
             .map_err(B::map_error)?
     }

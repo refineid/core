@@ -76,6 +76,7 @@ struct CardState {
     credential_ins_sent: Vec<u8>,
     pin_sequences_run: usize,
     swap_serial_on_tx: Option<Vec<u8>>,
+    reinsert_after_command: bool,
     swap_after_command: Option<Vec<u8>>,
 }
 
@@ -101,6 +102,7 @@ impl CardState {
             credential_ins_sent: Vec::new(),
             pin_sequences_run: 0,
             swap_serial_on_tx: None,
+            reinsert_after_command: false,
             swap_after_command: None,
         }
     }
@@ -122,6 +124,7 @@ impl CardState {
             credential_ins_sent: Vec::new(),
             pin_sequences_run: 0,
             swap_serial_on_tx: None,
+            reinsert_after_command: false,
             swap_after_command: None,
         }
     }
@@ -342,7 +345,7 @@ struct OwnedMockBackend {
 impl OwnedMockBackend {
     fn new(state: CardState) -> Self {
         Self {
-            reader: "Mock Reader 0".to_owned(),
+            reader: format!("Mock Reader {:?}", std::thread::current().id()),
             events: std::cell::Cell::new(INITIAL_EVENTS),
             state: std::rc::Rc::new(RefCell::new(state)),
         }
@@ -363,6 +366,11 @@ impl ReaderBackend for OwnedMockBackend {
     }
 
     fn card_events(&self, _reader: &ReaderId) -> Result<u32, Self::Error> {
+        let state = self.state.borrow();
+        const REMOVE_INSERT: u32 = 2;
+        if state.reinsert_after_command && !state.credential_ins_sent.is_empty() {
+            return Ok(self.events.get() + REMOVE_INSERT);
+        }
         Ok(self.events.get())
     }
 

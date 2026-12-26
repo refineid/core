@@ -74,12 +74,14 @@ fn same_card_inserted_again_cannot_receive_a_pending_command() {
 fn second_activation_requires_the_same_card_and_a_successful_first_command() {
     use super::helpers::pin2;
     use super::{CHANGE_REFERENCE_DATA_INS, StatusWord, classify_card_for_activation};
-    for swap in [true, false] {
+    for (swap, reinsert) in [(true, false), (false, true), (false, false)] {
         let mut state = CardState::citizen(POST_CUTOVER_YEAR, POST_CUTOVER_MONTH);
         state.pin1_changed = Some(false);
         state.pin2_changed = Some(false);
         if swap {
             state.swap_after_command = Some(SWAPPED_CARD_SERIAL.to_vec());
+        } else if reinsert {
+            state.reinsert_after_command = true;
         } else {
             state.modify_reply = StatusWord::SecurityNotSatisfied;
         }
@@ -96,11 +98,11 @@ fn second_activation_requires_the_same_card_and_a_successful_first_command() {
                 mode: ActivationMode::AllAwaiting,
             },
         );
-        if swap {
-            assert!(matches!(
-                answer,
-                Err(CardPinError::CardSessionRevoked { .. })
-            ));
+        if swap || reinsert {
+            assert!(
+                matches!(answer, Err(CardPinError::PartialActivation { cause })
+                if matches!(*cause, CardPinError::CardSessionRevoked { .. }))
+            );
         } else {
             let report = answer.expect("card refusal");
             assert!(report.pin1_outcome.is_some());
@@ -111,4 +113,39 @@ fn second_activation_requires_the_same_card_and_a_successful_first_command() {
             [CHANGE_REFERENCE_DATA_INS]
         );
     }
+}
+
+#[test]
+fn dispatch_invalidates_independently_opened_prompts_for_the_same_reader() {
+    let mut state = CardState::citizen(POST_CUTOVER_YEAR, POST_CUTOVER_MONTH);
+    state.pin1_changed = Some(true);
+    state.pin2_changed = Some(true);
+    let backend = OwnedMockBackend::new(state);
+    let open = || {
+        establish_card_session(&backend, None)
+            .expect("bound")
+            .into_pin_management_context()
+    };
+    let first = open();
+    let competing = open();
+    let submit = |ctx| {
+        change_pin(
+            &backend,
+            ctx,
+            ChangePinCredentials::Pin1 {
+                current: pin1(INITIAL_PIN1_DIGITS),
+                new: pin1(UPDATED_PIN1_DIGITS),
+            },
+        )
+    };
+    let report = submit(first).expect("first change");
+    assert_eq!(report.outcome, refineid_auth::ManageOutcome::Ok);
+    assert!(matches!(
+        submit(competing),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    assert_eq!(
+        backend.state.borrow().credential_ins_sent,
+        [super::CHANGE_REFERENCE_DATA_INS]
+    );
 }
