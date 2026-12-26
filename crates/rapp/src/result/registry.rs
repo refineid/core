@@ -74,7 +74,7 @@ pub enum ResultError {
     UnsupportedParameter,
     /// The holder declined on the screen.
     UserCancelled,
-    /// The card reports two or one remaining attempts for the PIN, or its
+    /// The card reports one remaining attempt for the PIN, or its
     /// counter cannot be read, and no verification was sent; or the PIN has
     /// no tries left or is blocked.
     RetryFloor,

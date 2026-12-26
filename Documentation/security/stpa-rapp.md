@@ -48,7 +48,7 @@ others can hear.
   and Bob each prove to the other that they know Carol's code without
   saying it; later, Victor checks a signature before anyone relies on
   it.
-- **Ivan**, the card issuer. The card's last two PIN tries are his.
+- **Ivan**, the card issuer. The last PIN attempt is reserved for the issuer.
 - **Olivia**, the oracle: the phone's or computer's operating system,
   whose answers come out of a black box.
 

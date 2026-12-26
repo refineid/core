@@ -54,7 +54,7 @@ constants:
   live_operations_per_session: 1
   card_commands_per_operation: 1
   pairing_candidates_max: 8
-  minimum_remaining_attempts: 3
+  minimum_remaining_attempts: 2
   offer_ttl_ms: 300000
   liveness_ping_after_silence_ms: 5000
   session_silence_limit_ms: 30000
