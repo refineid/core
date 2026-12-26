@@ -403,3 +403,60 @@ fn cross_signed_ca_pair_selects_the_ca_that_signed_the_leaf() {
     assert_eq!(chain[0].to_der(), ca_b.to_der());
     assert_eq!(chain[1].to_der(), root_b.to_der());
 }
+
+#[test]
+fn rsa_citizen_discovery_advertises_pin_change_only_for_accepted_issuance() {
+    use crate::ck::{CKF_LOGIN_REQUIRED, CKF_WRITE_PROTECTED};
+    use refineid_card_ops::document::DocumentKind;
+    use refineid_cms::testkit::{self, CertificateSpec, TestKey};
+    use refineid_cms::x509::DateTime;
+    // FINEID S1 sections 4.6.1 and 4.6.2. The issuance boundary is 13 January 2026.
+    const YEAR: u16 = 2026;
+    const JANUARY: u8 = 1;
+    const LAST_PUK_DAY: u8 = 12;
+    const FIRST_PRESET_DAY: u8 = 13;
+    const EXPIRY_YEAR: u16 = 2036;
+    const SERIAL: u8 = 1;
+    let date = |year, day| DateTime::new(year, JANUARY, day, 0, 0, 0).expect("fixture date");
+    let rsa = TestKey::rsa_2048();
+    for day in [LAST_PUK_DAY, FIRST_PRESET_DAY] {
+        let auth_cert = testkit::certificate(
+            &CertificateSpec {
+                serial: SERIAL,
+                subject: "Synthetic citizen",
+                issuer: "Synthetic citizen",
+                not_before: date(YEAR, day),
+                not_after: date(EXPIRY_YEAR, 1),
+                extensions: Vec::new(),
+            },
+            &rsa,
+            &rsa,
+        );
+        let mut card = FileCard {
+            info: super::helpers::token_info_der_fixture(),
+            directory: true,
+            auth_cert,
+            issuing_ca: Vec::new(),
+            root_ca: Vec::new(),
+            selected_fid: None,
+            ca_slot_reads: 0,
+            leaf_selections: 0,
+            changed: true,
+        };
+        let mut objects =
+            super::super::build_token_objects_from_card(&mut card, Vec::new, &mut None)
+                .expect("activated RSA card");
+        objects.bind_fineid_kind(DocumentKind::FinnishCitizenV31);
+        let token = crate::api::token_info_value(
+            "TEST",
+            super::PinStatus::Verified,
+            objects.key_gate(),
+            objects.session_profile(),
+        );
+        assert!(token.flags & CKF_LOGIN_REQUIRED != 0);
+        #[cfg(not(feature = "pin-change"))]
+        assert_eq!(token.flags & CKF_WRITE_PROTECTED == 0, day == LAST_PUK_DAY);
+        #[cfg(feature = "pin-change")]
+        assert_eq!(token.flags & CKF_WRITE_PROTECTED, 0);
+    }
+}

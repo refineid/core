@@ -78,6 +78,11 @@ impl DirectoryAuthProfile {
     }
 }
 
+/// Live numbering required by a hardware-accepted local profile.
+/// Only this module can construct the evidence used by PIN change dispatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AcceptedFineid(PinReferenceScheme);
+
 /// How a local card session selects its application, resolves PIN1
 /// parameters, and addresses its authentication private key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,13 +90,10 @@ pub(crate) enum CardSessionProfile {
     /// FINEID citizen or organizational card: standard PKCS#15 AID,
     /// counter-safe scheme probe, and FINEID key reference.
     Fineid,
-    /// Local FINEID S1 v5.0 organizational profile.
-    FineidOrganizational,
     /// Known citizen numbering without evidence for default PIN changes.
     FineidCitizen,
-    /// Local FINEID S4-1 v4.0 with a P-384 authentication key and
-    /// the preset activation PIN issuance scheme.
-    FineidPresetCitizen,
+    /// Discovery matched one of the tested FINEID profiles.
+    Accepted(AcceptedFineid),
     /// ISO/IEC 7816-15 directory-discovered card (such as Estonian eID):
     /// card-published AID, EF.AOD path and PIN1 parameters re-confirmed
     /// live before every credential APDU, and EF.PrKDF key reference.
@@ -99,20 +101,56 @@ pub(crate) enum CardSessionProfile {
 }
 
 impl CardSessionProfile {
+    /// A usable local offer supplies the key and issuance evidence together.
+    pub(super) fn from_offer(
+        kind: refineid_card_ops::document::DocumentKind,
+        token: &super::TokenObjects,
+    ) -> Option<Self> {
+        use super::objects::TokenLeaf;
+        let offer = match &token.leaf {
+            TokenLeaf::Local { offer, .. } | TokenLeaf::Eager(offer) => offer,
+            TokenLeaf::Resolved(_) | TokenLeaf::Phone(_) => return None,
+        };
+        Some(Self::classify(
+            kind,
+            token.mechanism(),
+            offer
+                .leaf()
+                .profile()
+                .activation_scheme(PinReferenceScheme::Citizen),
+        ))
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn fineid(
+        kind: refineid_card_ops::document::DocumentKind,
+        mechanism: crate::sign::Mechanism,
+        citizen_scheme: Option<refineid_auth::ActivationScheme>,
+    ) -> Self {
+        Self::classify(kind, mechanism, citizen_scheme)
+    }
+
     /// The ATR alone cannot distinguish the two citizen issuance schemes.
-    pub(super) const fn fineid(
+    const fn classify(
         kind: refineid_card_ops::document::DocumentKind,
         mechanism: crate::sign::Mechanism,
         citizen_scheme: Option<refineid_auth::ActivationScheme>,
     ) -> Self {
         use refineid_card_ops::document::DocumentKind;
         match (kind, mechanism, citizen_scheme) {
-            (DocumentKind::FinnishOrganizationV50, _, _) => Self::FineidOrganizational,
+            (DocumentKind::FinnishOrganizationV50, _, _) => {
+                Self::Accepted(AcceptedFineid(PinReferenceScheme::Organizational))
+            }
             (
+                DocumentKind::FinnishCitizenV31,
+                crate::sign::Mechanism::RsaPkcs,
+                Some(refineid_auth::ActivationScheme::ActivationCodeIsPuk),
+            )
+            | (
                 DocumentKind::FinnishCitizenV40,
                 crate::sign::Mechanism::Ecdsa,
                 Some(refineid_auth::ActivationScheme::PresetActivationPin),
-            ) => Self::FineidPresetCitizen,
+            ) => Self::Accepted(AcceptedFineid(PinReferenceScheme::Citizen)),
             (DocumentKind::FinnishCitizenV31 | DocumentKind::FinnishCitizenV40, _, _) => {
                 Self::FineidCitizen
             }
@@ -124,8 +162,8 @@ impl CardSessionProfile {
     pub(crate) const fn pin_scheme(&self) -> Option<PinReferenceScheme> {
         match self {
             Self::Fineid => None,
-            Self::FineidOrganizational => Some(PinReferenceScheme::Organizational),
-            Self::FineidCitizen | Self::FineidPresetCitizen => Some(PinReferenceScheme::Citizen),
+            Self::Accepted(profile) => Some(profile.0),
+            Self::FineidCitizen => Some(PinReferenceScheme::Citizen),
             Self::Directory(profile) => Some(profile.pin1().scheme()),
         }
     }
@@ -134,10 +172,7 @@ impl CardSessionProfile {
     /// read EF.AOD.
     pub(crate) const fn pin1_length_range(&self) -> Option<PasswordLengthRange> {
         match self {
-            Self::Fineid
-            | Self::FineidCitizen
-            | Self::FineidOrganizational
-            | Self::FineidPresetCitizen => None,
+            Self::Fineid | Self::FineidCitizen | Self::Accepted(_) => None,
             Self::Directory(profile) => Some(profile.pin1().lengths()),
         }
     }
@@ -202,8 +237,7 @@ pub(crate) fn card_pin1_status_with_profile(
     match profile {
         CardSessionProfile::Fineid
         | CardSessionProfile::FineidCitizen
-        | CardSessionProfile::FineidOrganizational
-        | CardSessionProfile::FineidPresetCitizen => {
+        | CardSessionProfile::Accepted(_) => {
             card.select_pkcs15_application()
                 .map_err(|_select_err| CKR_DEVICE_ERROR)?;
             card.pin_status(PinSlot::Pin1)

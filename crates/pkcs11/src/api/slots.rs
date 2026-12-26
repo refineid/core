@@ -229,7 +229,7 @@ pub(super) const TOKEN_MODEL_ESTONIAN: &str = "ESTeID";
 ///
 /// The login flags follow the token's [`KeyGate`], the same value
 /// that sets the private key's `CKA_PRIVATE`.
-pub(super) fn token_info_value(
+pub(crate) fn token_info_value(
     serial: &str,
     pin1_status: PinStatus,
     key_gate: KeyGate,

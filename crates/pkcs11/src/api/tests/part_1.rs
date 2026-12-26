@@ -136,11 +136,17 @@ fn the_token_flags_follow_the_key_gate() {
             .expect("test retry count fits the status-word nibble"),
     );
     use crate::token::CardSessionProfile;
+    use refineid_card_ops::document::DocumentKind::FinnishOrganizationV50;
+    let org = CardSessionProfile::fineid(
+        FinnishOrganizationV50,
+        crate::sign::Mechanism::RsaPkcs,
+        None,
+    );
     let phone = token_info_value(
         "REMOTE-a5a5a5a5",
         PinStatus::Verified,
         KeyGate::Device,
-        &CardSessionProfile::FineidPresetCitizen,
+        &org,
     );
     let phone_flags = phone.flags;
     assert_eq!(
@@ -161,14 +167,9 @@ fn the_token_flags_follow_the_key_gate() {
     assert_eq!(card.flags & CKF_WRITE_PROTECTED, 0);
     #[cfg(not(feature = "pin-change"))]
     assert!(card.flags & CKF_WRITE_PROTECTED != 0);
-    for profile in [
-        CardSessionProfile::FineidOrganizational,
-        CardSessionProfile::FineidPresetCitizen,
-    ] {
-        let token = local(profile);
-        assert_eq!(token.flags & CKF_WRITE_PROTECTED, 0);
-        assert!(token.flags & CKF_LOGIN_REQUIRED != 0);
-    }
+    let token = local(org);
+    assert_eq!(token.flags & CKF_WRITE_PROTECTED, 0);
+    assert!(token.flags & CKF_LOGIN_REQUIRED != 0);
 
     let estonian_limit = refineid_auth::PinReferenceScheme::Estonian.pin_retry_limit();
     let estonian_pin = PinStatus::Remaining(

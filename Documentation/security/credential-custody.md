@@ -168,12 +168,19 @@ against contactless radio-range attackers:
 
 ## PKCS#11 PIN1 changes
 
-Local FINEID organizational cards and activated S4-1 v4.0 citizen cards
-with a P-384 authentication key and preset activation PIN issuance
-support `C_SetPIN` in a read/write session by default. Citizen discovery
-combines document kind and key type with Core's issuance policy from
-the validated authentication certificate. Older citizen cards can share
-the same ATR. An unknown issuance scheme leaves changes disabled by default.
+Local FINEID organizational cards and two activated citizen profiles
+support `C_SetPIN` in a read/write session by default.
+
+| Citizen document | Authentication key | Issuance scheme |
+| --- | --- | --- |
+| S4-1 v3.1 | RSA | Activation code is the PUK |
+| S4-1 v4.0 | P-384 | Preset activation PIN |
+
+Discovery combines document kind and key type with Core's issuance policy
+from the validated authentication certificate. Cards can share an ATR.
+Unknown or mismatched combinations stay write-protected by default.
+The browser PIN change uses the current and new PIN1 only.
+
 The selected reader confirms the insertion, chip or authentication
 certificate, and live PIN numbering before the PIN change. The wider
 `pin-change` build option remains necessary for other local profiles.

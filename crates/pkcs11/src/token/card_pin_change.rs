@@ -21,11 +21,7 @@ use super::card_session::{
 /// Only hardware-accepted local profiles are writable by default.
 /// Phone slots always require the separate device gate.
 pub(crate) const fn supports_pin_change(profile: &CardSessionProfile) -> bool {
-    cfg!(feature = "pin-change")
-        || matches!(
-            profile,
-            CardSessionProfile::FineidOrganizational | CardSessionProfile::FineidPresetCitizen
-        )
+    cfg!(feature = "pin-change") || matches!(profile, CardSessionProfile::Accepted(_))
 }
 
 pub(crate) struct ChangeReader {
@@ -102,8 +98,7 @@ pub(super) fn run_card_change_pin1_with_profile<T: CardTransport>(
     let outcome = match profile {
         CardSessionProfile::Fineid
         | CardSessionProfile::FineidCitizen
-        | CardSessionProfile::FineidOrganizational
-        | CardSessionProfile::FineidPresetCitizen => {
+        | CardSessionProfile::Accepted(_) => {
             card.select_pkcs15_application()
                 .map_err(|_select_err| CKR_DEVICE_ERROR)?;
             // The empty-body VERIFY probe consumes no retry and resolves the

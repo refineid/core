@@ -3,7 +3,6 @@
 
 //! Token key material, gating, and cached [`TokenObjects`].
 
-use refineid_auth::PinReferenceScheme;
 use refineid_card_ops::document::{AuthenticationKey, AuthenticationLeaf, NamedCurvePoint};
 use refineid_cms::rsa::RsaPublicKey;
 use refineid_cms::x509::{EcCurve, OwnedCert};
@@ -270,16 +269,9 @@ impl TokenObjects {
 
     /// Only locally discovered FINEID offers carry evidence for this policy.
     pub(super) fn bind_fineid_kind(&mut self, kind: refineid_card_ops::document::DocumentKind) {
-        if matches!(self.leaf, TokenLeaf::Local { .. } | TokenLeaf::Eager(_)) {
+        if let Some(profile) = CardSessionProfile::from_offer(kind, self) {
             self.kind = kind;
-            self.session_profile = CardSessionProfile::fineid(
-                kind,
-                self.mechanism(),
-                self.leaf
-                    .facts()
-                    .profile()
-                    .activation_scheme(PinReferenceScheme::Citizen),
-            );
+            self.session_profile = profile;
         }
     }
 

@@ -204,8 +204,7 @@ where
     let (live_directory, resolved_scheme, pin1_status) = match profile {
         CardSessionProfile::Fineid
         | CardSessionProfile::FineidCitizen
-        | CardSessionProfile::FineidOrganizational
-        | CardSessionProfile::FineidPresetCitizen => {
+        | CardSessionProfile::Accepted(_) => {
             if card.select_pkcs15_application().is_err() {
                 clear_positive(pin_cache);
                 return Err(CKR_DEVICE_ERROR);
