@@ -285,13 +285,6 @@ impl ModuleState {
             .is_some_and(|cache| cache.lock().is_ok_and(|cache| cache.holds_pin1()))
     }
 
-    pub(crate) fn existing_pin_cache(
-        &self,
-        slot_id: CkSlotId,
-    ) -> Option<Arc<Mutex<PinSafetyCache>>> {
-        self.pin_caches.get(&slot_id).cloned()
-    }
-
     pub(crate) fn clear_all_positive_pins(&self) {
         for cache in self.pin_caches.values() {
             cache

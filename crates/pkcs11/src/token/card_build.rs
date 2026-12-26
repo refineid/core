@@ -125,18 +125,13 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
                         let cert = card
                             .read_certificate_at(discovered.auth_cert_path())
                             .map_err(|_cert_err| CKR_DEVICE_ERROR)?;
-                        let document_number = card.read_document_number().ok();
-                        let serial = if let Some(number) = document_number {
-                            Some(number.as_str().to_owned())
-                        } else {
-                            token_info_serial(
-                                card.read_token_info_in_application(discovered.application_aid())
-                                    .ok(),
-                            )
-                        };
+                        let document = card.read_document_number().map_err(|_| CKR_DEVICE_ERROR)?;
+                        let serial = document.as_str().to_owned();
                         let profile = DirectoryAuthProfile::new(
                             discovered.application_aid().clone(),
                             discovered.auth_key_reference(),
+                            document,
+                            discovered.auth_cert_path().clone(),
                             discovered.aod_path().clone(),
                             discovered.pin1_auth_id().clone(),
                             pin1,
@@ -172,9 +167,7 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
     )?;
     objects.kind = kind;
     objects.set_directory_profile(directory_profile);
-    if let Some(serial) = token_serial {
-        objects.set_token_serial(serial);
-    }
+    objects.set_token_serial(token_serial);
     Ok(objects)
 }
 

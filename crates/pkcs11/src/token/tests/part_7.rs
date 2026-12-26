@@ -3,13 +3,12 @@
 
 use super::helpers::{
     LOGIN_READER_EVENTS, TOKEN_INFO_READ_CHUNK, apdu_response, der_tlv, login_cache,
-    read_test_cert, read_token_info_wire, retries, select_pkcs15_wire, select_token_info_wire,
-    token_info_der_fixture,
+    read_test_cert, retries, select_pkcs15_wire,
 };
 use super::{
     DER_TAG_INTEGER, DER_TAG_OCTET_STRING, ScriptedLoginCard, StatusWord, build_aod_record,
-    probe_ref_wire, read_binary_wire, select_abs_path_no_fci_wire, select_aid_wire,
-    select_any_fid_wire, select_ef_wire, select_mf_wire,
+    probe_ref_wire, read_binary_wire, select_abs_path_no_fci_wire, select_aid_wire, select_ef_wire,
+    select_mf_wire,
 };
 
 #[test]
@@ -153,22 +152,7 @@ fn exercise_directory(fixture: DirectoryFixture) {
         ),
     };
 
-    let token_info = token_info_der_fixture();
-
-    // 1. Token discovery via `build_token_objects_from_card`.
-    let doc_path = refineid_apdu::iso7816::AbsolutePath::new(vec![
-        refineid_pkcs15::DF_ESTONIAN_PERSONAL_DATA_FID,
-        refineid_pkcs15::EF_ESTONIAN_DOCUMENT_NUMBER_FID,
-    ])
-    .expect("DF.DD / EF.5007 absolute path is valid");
-    let select_doc_wire = refineid_apdu::iso7816::SelectFile {
-        class: refineid_apdu::ApduClass::Plain,
-        target: refineid_apdu::iso7816::SelectFileTarget::AbsolutePath(doc_path),
-        response_mode: refineid_apdu::iso7816::SelectFileResponseMode::Fcp,
-    }
-    .into_apdu()
-    .as_bytes()
-    .to_vec();
+    // 1. Discover the directory and the document identity.
     let mut discovery_steps: Vec<(Vec<u8>, Result<refineid_apdu::ResponseApdu, String>)> = vec![
         // FINEID probe fails (card does not publish standard PKCS15_AID).
         (
@@ -255,35 +239,7 @@ fn exercise_directory(fixture: DirectoryFixture) {
         ));
         cert_offset = chunk_end;
     }
-    // Document number absent (DF.DD/5007 + legacy MF/D003) -> fallback to EF.TokenInfo under custom AID.
-    discovery_steps.push((
-        select_doc_wire,
-        Ok(apdu_response(&[], StatusWord::FileNotFound)),
-    ));
-    discovery_steps.push((
-        select_mf_wire(),
-        Ok(apdu_response(&[], StatusWord::Success)),
-    ));
-    discovery_steps.push((
-        select_ef_wire(refineid_pkcs15::EF_ESTONIAN_DOCUMENT_NUMBER_LEGACY_FID),
-        Ok(apdu_response(&[], StatusWord::FileNotFound)),
-    ));
-    discovery_steps.push((
-        select_any_fid_wire(refineid_pkcs15::EF_ESTONIAN_DOCUMENT_NUMBER_LEGACY_FID),
-        Ok(apdu_response(&[], StatusWord::FileNotFound)),
-    ));
-    discovery_steps.push((
-        select_aid_wire(CUSTOM_AID),
-        Ok(apdu_response(&[], StatusWord::Success)),
-    ));
-    discovery_steps.push((
-        select_token_info_wire(),
-        Ok(apdu_response(&[], StatusWord::Success)),
-    ));
-    discovery_steps.push((
-        read_token_info_wire(),
-        Ok(apdu_response(&token_info, StatusWord::Success)),
-    ));
+    discovery_steps.extend(super::part_8::document_steps());
 
     let mut discovery_card = ScriptedLoginCard::new(discovery_steps, None);
     let mut loaded = false;
@@ -340,7 +296,7 @@ fn exercise_directory(fixture: DirectoryFixture) {
             retries: retries(pristine),
         },
     ));
-    let login_steps = vec![
+    let mut login_steps = vec![
         (
             select_abs_path_no_fci_wire(&[CUSTOM_AOD_EF]),
             Ok(apdu_response(&[], StatusWord::Success)),
@@ -354,20 +310,15 @@ fn exercise_directory(fixture: DirectoryFixture) {
             Ok(apdu_response(&[], StatusWord::Success)),
         ),
         (probe_ref_wire(CUSTOM_PIN1_REF), probe_ok.clone()),
+    ];
+    login_steps.extend(super::part_8::document_steps());
+    login_steps.extend([
         (
             select_aid_wire(CUSTOM_AID),
             Ok(apdu_response(&[], StatusWord::Success)),
         ),
-        (
-            select_token_info_wire(),
-            Ok(apdu_response(&[], StatusWord::Success)),
-        ),
-        (
-            read_token_info_wire(),
-            Ok(apdu_response(&token_info, StatusWord::Success)),
-        ),
         (probe_ref_wire(CUSTOM_PIN1_REF), probe_ok.clone()),
-    ];
+    ]);
     let mut login_card = ScriptedLoginCard::new(login_steps, Some(Ok(StatusWord::Success)));
     let pin_cache = std::sync::Arc::new(std::sync::Mutex::new(login_cache()));
     let pin =
@@ -419,7 +370,7 @@ fn exercise_directory(fixture: DirectoryFixture) {
         .into_apdu(cds_le)
         .as_bytes()
         .to_vec();
-    let sign_steps = vec![
+    let mut sign_steps = vec![
         (
             select_abs_path_no_fci_wire(&[CUSTOM_AOD_EF]),
             Ok(apdu_response(&[], StatusWord::Success)),
@@ -433,23 +384,18 @@ fn exercise_directory(fixture: DirectoryFixture) {
             Ok(apdu_response(&[], StatusWord::Success)),
         ),
         (probe_ref_wire(CUSTOM_PIN1_REF), probe_ok.clone()),
+    ];
+    sign_steps.extend(super::part_8::document_steps());
+    sign_steps.extend([
         (
             select_aid_wire(CUSTOM_AID),
             Ok(apdu_response(&[], StatusWord::Success)),
-        ),
-        (
-            select_token_info_wire(),
-            Ok(apdu_response(&[], StatusWord::Success)),
-        ),
-        (
-            read_token_info_wire(),
-            Ok(apdu_response(&token_info, StatusWord::Success)),
         ),
         (probe_ref_wire(CUSTOM_PIN1_REF), probe_ok),
         (mse_wire, Ok(apdu_response(&[], StatusWord::Success))),
         (hash_wire, Ok(apdu_response(&[], StatusWord::Success))),
         (cds_wire, Ok(apdu_response(&signature, StatusWord::Success))),
-    ];
+    ]);
     let mut sign_card = ScriptedLoginCard::new(sign_steps, Some(Ok(StatusWord::Success)));
     let request =
         crate::sign::CardSignInput::parse(crate::sign::UnvalidatedPkcs11Input::for_mechanism(

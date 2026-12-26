@@ -31,22 +31,48 @@ struct RejectedPinFingerprint([u8; CACHE_FINGERPRINT_LEN]);
 /// this value on an unsuccessful or ambiguous change preserves every refusal.
 #[must_use]
 pub struct PendingPin1Change {
+    current: RejectedPinFingerprint,
     replacement: RejectedPinFingerprint,
 }
 
 impl PendingPin1Change {
+    /// Only a card-reported wrong current credential creates a new refusal.
+    /// No state changes after local validation errors or ambiguous I/O.
+    pub fn settle(self, cache: &mut PinSafetyCache, outcome: crate::ManageOutcome) {
+        match outcome {
+            crate::ManageOutcome::Ok => self.confirmed(cache),
+            crate::ManageOutcome::WrongCredential { .. } => {
+                cache.rejected_pin1.insert(self.current)
+            }
+            crate::ManageOutcome::Locked | crate::ManageOutcome::Other(_) => {}
+        }
+    }
+
     /// Retire the obsolete refusal only after the card confirms the change.
     /// This grants no login and does not retain the replacement PIN.
-    pub fn confirmed(self, cache: &mut PinSafetyCache) {
+    fn confirmed(self, cache: &mut PinSafetyCache) {
         let ring = &mut cache.rejected_pin1;
-        for slot in ring.entries.iter_mut() {
-            if slot
+        // Scan every retained mark. Close the gap in FIFO order so a
+        // subsequent insert cannot evict an unrelated refusal early.
+        let capacity = ring.entries.len();
+        let oldest = (ring.next + capacity - ring.len) % capacity;
+        let mut gap = None;
+        for offset in 0..ring.len {
+            let index = (oldest + offset) % capacity;
+            let matched = ring.entries[index]
                 .as_ref()
-                .is_some_and(|known| bool::from(known.0.ct_eq(&self.replacement.0)))
-            {
-                *slot = None;
-                ring.len -= 1;
+                .is_some_and(|known| bool::from(known.0.ct_eq(&self.replacement.0)));
+            if let Some(empty) = gap {
+                ring.entries.swap(empty, index);
+                gap = Some(index);
+            } else if matched {
+                ring.entries[index] = None;
+                gap = Some(index);
             }
+        }
+        if let Some(index) = gap {
+            ring.next = index;
+            ring.len -= 1;
         }
     }
 }
@@ -156,21 +182,23 @@ impl PinSafetyCache {
         })
     }
 
-    /// Whether a change needs to reconcile any prior wrong-PIN1 response.
+    /// Prepare a card-scoped update before the operation consumes both PINs.
+    /// A known wrong current PIN is refused without spending another attempt.
     #[must_use]
-    pub const fn has_rejected_pin1(&self) -> bool {
-        self.rejected_pin1.len() != 0
-    }
-
-    /// Prepare a card-scoped update before the card operation consumes PIN1.
     pub fn prepare_pin1_change(
         &self,
         serial: &ChipSerial,
+        current: &Pin1,
         replacement: &Pin1,
-    ) -> PendingPin1Change {
-        PendingPin1Change {
-            replacement: self.fingerprint(serial, replacement),
+    ) -> Option<PendingPin1Change> {
+        let current = self.fingerprint(serial, current);
+        if self.rejected_pin1.contains(&current) {
+            return None;
         }
+        Some(PendingPin1Change {
+            current,
+            replacement: self.fingerprint(serial, replacement),
+        })
     }
 
     /// Whether `pin` has already been rejected as PIN1 by the card identified

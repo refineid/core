@@ -30,8 +30,16 @@ rules and commands.
 - **Present-tense docs and comments:** code comments and design docs
   describe current behavior only, never past mistakes or history.
 - **Specs and hardware truth:** verify claims against primary specs (cite
-  sources). Hardware acceptance blocks merge for card-mutating or
-  retry-consuming changes — never merge first and file a follow-up.
+  sources). Match hardware testing to the behavior that changes. Reuse
+  recorded evidence for an established card operation when the command,
+  credential role, retry handling and card profile still match. For reader
+  routing and refactoring, test the changed decisions with scripted cards
+  and use read-only hardware checks where they can settle the question.
+  A one-time activation need not be repeated to prove unchanged behavior.
+  For a new write or a change that can spend an additional retry, verify
+  the new behavior on suitable hardware before enabling it by default.
+  Record what ran, what evidence was reused and what remains untested in
+  the PR. Never claim a simulated result as a hardware observation.
 - **Disagreement is feedback:** if a request conflicts with a spec or
   invariant, say so before coding. Good design leads (update the spec
   first). Usable beats strict; no privacy theatre beyond protocol

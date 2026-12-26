@@ -154,20 +154,74 @@ fn only_a_confirmed_change_retires_the_matching_card_and_pin1_refusal() {
     let mut cache = cache();
     let digits = random_digits();
     let replacement = pin1_with_digits(digits.clone());
+    const REMAINING: u8 = 2;
+    let other_digits = digits.clone();
     let other_role = pin2_with_digits(digits);
     let card = serial(CARD_A_SERIAL);
     let other = serial(CARD_B_SERIAL);
-    assert!(!cache.has_rejected_pin1());
+    let current = loop {
+        let candidate = random_digits();
+        if candidate != other_digits {
+            break pin1_with_digits(candidate);
+        }
+    };
     cache.record_rejected_pin1(&card, &replacement);
     cache.record_rejected_pin1(&other, &replacement);
     cache.record_rejected_pin2(&card, &other_role);
-    drop(cache.prepare_pin1_change(&card, &replacement));
+    drop(
+        cache
+            .prepare_pin1_change(&card, &current, &replacement)
+            .expect("fresh current"),
+    );
     assert!(cache.is_rejected_pin1(&card, &replacement));
     cache
-        .prepare_pin1_change(&card, &replacement)
-        .confirmed(&mut cache);
+        .prepare_pin1_change(&card, &current, &replacement)
+        .expect("fresh current")
+        .settle(&mut cache, crate::ManageOutcome::Ok);
     assert!(!cache.is_rejected_pin1(&card, &replacement));
-    assert!(cache.has_rejected_pin1());
+    assert!(!cache.is_rejected_pin1(&card, &current));
+    cache
+        .prepare_pin1_change(&card, &current, &replacement)
+        .expect("fresh current")
+        .settle(
+            &mut cache,
+            crate::ManageOutcome::WrongCredential {
+                retries_left: refineid_apdu::PinRetries::from_nibble(REMAINING)
+                    .expect("valid count"),
+            },
+        );
+    assert!(
+        cache
+            .prepare_pin1_change(&card, &current, &replacement)
+            .is_none()
+    );
+    assert!(cache.is_rejected_pin1(&card, &current));
+    assert!(!cache.is_rejected_pin1(&card, &replacement));
     assert!(cache.is_rejected_pin1(&other, &replacement));
     assert!(cache.is_rejected_pin2(&card, &other_role));
+}
+
+#[test]
+fn replacing_a_rejected_pin_reuses_its_space_before_evicting_any_other() {
+    const CAP: usize = super::MAX_REJECTED_FINGERPRINTS_PER_SLOT;
+    const HALF: usize = CAP / 2;
+    let card = serial(CARD_A_SERIAL);
+    let pin = |index: usize| pin1_with_digits(format!("{index:04}").into_bytes());
+    for removed in [HALF, CAP - 1] {
+        let mut cache = cache();
+        for index in 0..CAP {
+            cache.record_rejected_pin1(&card, &pin(index));
+        }
+        cache
+            .prepare_pin1_change(&card, &pin(CAP), &pin(removed))
+            .expect("fresh current")
+            .settle(&mut cache, crate::ManageOutcome::Ok);
+        cache.record_rejected_pin1(&card, &pin(CAP));
+        for index in 0..=CAP {
+            assert_eq!(cache.is_rejected_pin1(&card, &pin(index)), index != removed);
+        }
+        cache.record_rejected_pin1(&card, &pin(CAP + 1));
+        assert!(!cache.is_rejected_pin1(&card, &pin(0)));
+        assert!(cache.is_rejected_pin1(&card, &pin(1)));
+    }
 }

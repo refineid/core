@@ -46,37 +46,31 @@ impl ChangeReader {
     fn prepare_replacement<T: CardTransport>(
         &self,
         card: &mut T,
-        replacement: &Pin1,
-    ) -> Result<Option<refineid_auth::pin_cache::PendingPin1Change>, CkRv> {
-        if !self
-            .cache
-            .lock()
-            .map_err(|_| CKR_DEVICE_ERROR)?
-            .rejections()
-            .has_rejected_pin1()
-        {
-            return Ok(None);
-        }
+        change: &PinChange,
+    ) -> Result<refineid_auth::pin_cache::PendingPin1Change, CkRv> {
         // Match login's full binding. The display serial may be shortened.
         let serial = if let Some(chip) = &self.chip {
             refineid_pkcs15::render_chip_serial(chip.clone())
         } else {
-            let aid = match &self.profile {
-                CardSessionProfile::Directory(directory) => Some(directory.application_aid()),
+            let directory = match &self.profile {
+                CardSessionProfile::Directory(directory) => Some(directory),
                 _ => None,
             };
-            super::card_session::live_token_serial_in_application(
-                card,
-                aid,
-                self.profile
-                    .pin_scheme()
-                    .unwrap_or(refineid_auth::PinReferenceScheme::Citizen),
-            )?
+            let scheme = if let Some(scheme) = self.profile.pin_scheme() {
+                scheme
+            } else {
+                card.select_pkcs15_application()
+                    .map_err(|_| CKR_DEVICE_ERROR)?;
+                card.resolve_pin_reference_scheme()
+                    .map_err(|_| CKR_DEVICE_ERROR)?
+            };
+            super::card_session::live_token_serial_in_application(card, directory, scheme)?
         };
         let mut cache = self.cache.lock().map_err(|_| CKR_DEVICE_ERROR)?;
-        Ok(Some(
-            cache.rejections().prepare_pin1_change(&serial, replacement),
-        ))
+        cache
+            .rejections()
+            .prepare_pin1_change(&serial, &change.current, &change.new)
+            .ok_or(CKR_PIN_INCORRECT)
     }
 }
 
@@ -121,21 +115,14 @@ impl DocumentReader for ChangeReader {
                 )?;
                 confirm_rediscovery(&self.profile, &self.leaf, &live)?;
             }
-            let pending = self.prepare_replacement(&mut card, &change.new)?;
-            run_card_change_pin1_with_profile(
-                &mut card,
-                change.current,
-                change.new,
-                &self.profile,
-            )?;
-            if let Some(update) = pending {
-                let mut cache = self
-                    .cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                update.confirmed(cache.rejections());
-            }
-            Ok(())
+            let pending = self.prepare_replacement(&mut card, &change)?;
+            let outcome = dispatch_change(&mut card, change.current, change.new, &self.profile)?;
+            let mut cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending.settle(cache.rejections(), outcome);
+            change_result(outcome)
         })
         .map_err(|_transaction_err| CKR_DEVICE_ERROR)?
     }
@@ -159,16 +146,26 @@ pub(super) fn confirm_rediscovery(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn run_card_change_pin1_with_profile<T: CardTransport>(
     card: &mut T,
     curr_pin: Pin1,
     new_pin: Pin1,
     profile: &CardSessionProfile,
 ) -> Result<(), CkRv> {
+    dispatch_change(card, curr_pin, new_pin, profile).and_then(change_result)
+}
+
+fn dispatch_change<T: CardTransport>(
+    card: &mut T,
+    curr_pin: Pin1,
+    new_pin: Pin1,
+    profile: &CardSessionProfile,
+) -> Result<refineid_auth::ManageOutcome, CkRv> {
     if !supports_pin_change(profile) {
         return Err(crate::ck::CKR_FUNCTION_NOT_SUPPORTED);
     }
-    let outcome = match profile {
+    match profile {
         CardSessionProfile::Fineid
         | CardSessionProfile::FineidCitizen
         | CardSessionProfile::Accepted(_) => {
@@ -228,7 +225,10 @@ pub(super) fn run_card_change_pin1_with_profile<T: CardTransport>(
         | AuthError::ActivationChannelRefused
         | AuthError::ActivationUnconfirmed
         | AuthError::PinNotAwaitingActivation(_) => CKR_DEVICE_ERROR,
-    })?;
+    })
+}
+
+fn change_result(outcome: refineid_auth::ManageOutcome) -> Result<(), CkRv> {
     match outcome {
         refineid_auth::ManageOutcome::Ok => Ok(()),
         refineid_auth::ManageOutcome::WrongCredential { .. } => Err(CKR_PIN_INCORRECT),

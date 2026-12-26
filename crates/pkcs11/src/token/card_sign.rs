@@ -246,7 +246,7 @@ where
     }
     let serial = match live_token_serial_in_application(
         card,
-        live_directory.map(|(dir, _)| dir.application_aid()),
+        live_directory.map(|(dir, _)| dir),
         resolved_scheme,
     ) {
         Ok(serial) => serial,

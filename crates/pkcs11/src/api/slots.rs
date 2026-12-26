@@ -164,18 +164,17 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
                     return error;
                 }
             };
-            let cache = module.existing_pin_cache(slot_id);
+            let cache = if kind.is_remote() {
+                None
+            } else {
+                match module.pin_cache(slot_id) {
+                    Ok(cache) => Some(cache),
+                    Err(error) => return error,
+                }
+            };
             drop(guard);
-            let probe = crate::token::card_pin1_status_with_profile(&kind, &profile);
-            if let Some(cache) = cache {
-                cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .observe_pin1(
-                        probe.ok(),
-                        profile.pin_scheme().unwrap_or(PinReferenceScheme::Citizen),
-                    );
-            }
+            let probe =
+                crate::token::card_pin1_status_with_profile(&kind, &profile, cache.as_ref());
             let pin1_status = match probe {
                 Ok(status) => status,
                 Err(error) => {

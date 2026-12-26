@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::helpers::{
-    LOGIN_READER_EVENTS, apdu_response, held_login_cache, login_cache, random_pin,
-    read_token_info_wire, retries, select_pkcs15_wire, select_token_info_wire,
+    LOGIN_READER_EVENTS, apdu_response, held_login_cache, login_cache, random_pin, retries,
+    select_pkcs15_wire,
 };
 #[cfg(feature = "pin-change")]
 use super::select_aid_wire;
@@ -12,27 +12,30 @@ use super::{
     parsed_directory_profile, probe_ref_wire, read_binary_wire, select_abs_path_no_fci_wire,
 };
 
-#[test]
-fn estonian_auto_detected_login_falls_back_to_document_number_when_token_info_is_absent() {
-    const DOC_NUMBER_TEXT: &str = "AA0000000";
-    let scheme = refineid_auth::PinReferenceScheme::Estonian;
-    let pristine = scheme.pin_retry_limit();
-    let probe_for = |target: refineid_auth::PinReferenceScheme| {
-        probe_ref_wire(target.reference(refineid_auth::PinSlot::Pin1))
-    };
+pub(super) const DOC_NUMBER_TEXT: &str = "AA0000000";
+fn select_document() -> Vec<u8> {
     let doc_path = refineid_apdu::iso7816::AbsolutePath::new(vec![
         refineid_pkcs15::DF_ESTONIAN_PERSONAL_DATA_FID,
         refineid_pkcs15::EF_ESTONIAN_DOCUMENT_NUMBER_FID,
     ])
     .expect("DF.DD / EF.5007 absolute path is valid");
-    let select_doc_wire = refineid_apdu::iso7816::SelectFile {
+    refineid_apdu::iso7816::SelectFile {
         class: refineid_apdu::ApduClass::Plain,
         target: refineid_apdu::iso7816::SelectFileTarget::AbsolutePath(doc_path),
         response_mode: refineid_apdu::iso7816::SelectFileResponseMode::Fcp,
     }
     .into_apdu()
     .as_bytes()
-    .to_vec();
+    .to_vec()
+}
+
+type Step = (Vec<u8>, Result<refineid_apdu::ResponseApdu, String>);
+pub(super) fn document_steps() -> Vec<Step> {
+    document_read(DOC_NUMBER_TEXT)
+}
+
+fn document_read(text: &str) -> Vec<Step> {
+    let select_doc_wire = select_document();
     let probe_cap = u8::try_from(refineid_pkcs15::DOCUMENT_NUMBER_CHARS + 1)
         .expect("document-number probe cap fits u8");
     let read_doc_wire = refineid_apdu::iso7816::ReadBinary {
@@ -45,8 +48,7 @@ fn estonian_auto_detected_login_falls_back_to_document_number_when_token_info_is
     .into_apdu()
     .as_bytes()
     .to_vec();
-    let doc_len_u16 =
-        u16::try_from(DOC_NUMBER_TEXT.len()).expect("document number length fits u16");
+    let doc_len_u16 = u16::try_from(text.len()).expect("document number length fits u16");
     let confirm_eof_one_wire = refineid_apdu::iso7816::ReadBinary {
         class: refineid_apdu::ApduClass::Plain,
         offset: refineid_apdu::iso7816::ReadBinaryOffset::Direct(
@@ -69,13 +71,65 @@ fn estonian_auto_detected_login_falls_back_to_document_number_when_token_info_is
     .into_apdu()
     .as_bytes()
     .to_vec();
+    vec![
+        (select_doc_wire, Ok(apdu_response(&[], StatusWord::Success))),
+        (
+            read_doc_wire,
+            Ok(apdu_response(text.as_bytes(), StatusWord::Success)),
+        ),
+        (
+            confirm_eof_one_wire,
+            Ok(apdu_response(&[], StatusWord::EndOfFile)),
+        ),
+        (
+            confirm_eof_full_wire,
+            Ok(apdu_response(&[], StatusWord::EndOfFile)),
+        ),
+    ]
+}
+
+#[test]
+fn directory_binding_refuses_a_different_document_before_any_credential() {
+    use super::directory_fixture::{CUSTOM_AID, CUSTOM_AOD_EF, CUSTOM_AUTH_ID, CUSTOM_KEY_REF};
+    const OTHER: &str = "BB0000000";
+    const AUTH: u8 = 0x81;
+    const MIN: u8 = 4;
+    const BLOCK: u8 = 12;
+    const PAD: u8 = 0;
+    let record = build_aod_record(CUSTOM_AUTH_ID, AUTH, MIN, BLOCK, BLOCK, Some(PAD));
+    let selected = parsed_directory_profile(
+        CUSTOM_AID,
+        CUSTOM_AOD_EF,
+        CUSTOM_KEY_REF,
+        CUSTOM_AUTH_ID,
+        &record,
+        AUTH,
+    );
+    let mut card = ScriptedLoginCard::new(document_read(OTHER), None);
+    let result = super::super::card_session::live_token_serial_in_application(
+        &mut card,
+        Some(&selected),
+        refineid_auth::PinReferenceScheme::Estonian,
+    );
+    assert_eq!(result, Err(crate::ck::CKR_DEVICE_REMOVED));
+    card.assert_drained();
+    assert_eq!(card.credentials_sent, 0);
+}
+
+#[test]
+fn estonian_login_uses_the_document_number_without_reading_token_info() {
+    let scheme = refineid_auth::PinReferenceScheme::Estonian;
+    let pristine = scheme.pin_retry_limit();
+    let probe_for = |target: refineid_auth::PinReferenceScheme| {
+        probe_ref_wire(target.reference(refineid_auth::PinSlot::Pin1))
+    };
     let probe_ok = Ok(apdu_response(
         &[],
         StatusWord::PinIncorrect {
             retries: retries(pristine),
         },
     ));
-    let steps = vec![
+    let mut steps = vec![
         (
             select_pkcs15_wire(),
             Ok(apdu_response(&[], StatusWord::Success)),
@@ -89,40 +143,15 @@ fn estonian_auto_detected_login_falls_back_to_document_number_when_token_info_is
             Ok(apdu_response(&[], StatusWord::ReferenceDataNotFound)),
         ),
         (probe_for(scheme), probe_ok.clone()),
-        (
-            select_pkcs15_wire(),
-            Ok(apdu_response(&[], StatusWord::Success)),
-        ),
-        (
-            select_token_info_wire(),
-            Ok(apdu_response(&[], StatusWord::Success)),
-        ),
-        (
-            read_token_info_wire(),
-            Ok(apdu_response(&[], StatusWord::FileNotFound)),
-        ),
-        (select_doc_wire, Ok(apdu_response(&[], StatusWord::Success))),
-        (
-            read_doc_wire,
-            Ok(apdu_response(
-                DOC_NUMBER_TEXT.as_bytes(),
-                StatusWord::Success,
-            )),
-        ),
-        (
-            confirm_eof_one_wire,
-            Ok(apdu_response(&[], StatusWord::EndOfFile)),
-        ),
-        (
-            confirm_eof_full_wire,
-            Ok(apdu_response(&[], StatusWord::EndOfFile)),
-        ),
+    ];
+    steps.extend(document_steps());
+    steps.extend([
         (
             select_pkcs15_wire(),
             Ok(apdu_response(&[], StatusWord::Success)),
         ),
         (probe_for(scheme), probe_ok),
-    ];
+    ]);
     let mut card = ScriptedLoginCard::new(steps, Some(Ok(StatusWord::Success)));
     let pin_cache = std::sync::Arc::new(std::sync::Mutex::new(login_cache()));
     super::super::run_card_login_with_profile(
@@ -132,9 +161,7 @@ fn estonian_auto_detected_login_falls_back_to_document_number_when_token_info_is
         random_pin(),
         &super::super::CardSessionProfile::Fineid,
     )
-    .expect(
-        "auto-detected Estonian login falls back to document number when EF.TokenInfo is absent",
-    );
+    .expect("Estonian login binds to the document number");
     card.assert_drained();
     let mut guard = pin_cache.lock().expect("cache mutex is unpoisoned");
     let expected_serial = refineid_pkcs15::ChipSerial::new(DOC_NUMBER_TEXT.to_owned());
@@ -147,12 +174,12 @@ fn estonian_auto_detected_login_falls_back_to_document_number_when_token_info_is
                 PinStatus::Remaining(retries(pristine)),
             )
             .is_some(),
-        "held PIN1 must bind to the fallback document number and Estonian scheme"
+        "held PIN1 must bind to the document number and Estonian scheme"
     );
 }
 
 #[test]
-fn estonian_login_does_not_fall_back_to_document_number_on_token_info_transport_error() {
+fn estonian_login_stops_before_verify_on_document_read_error() {
     let scheme = refineid_auth::PinReferenceScheme::Estonian;
     let pristine = scheme.pin_retry_limit();
     let probe_for = |target: refineid_auth::PinReferenceScheme| {
@@ -181,12 +208,8 @@ fn estonian_login_does_not_fall_back_to_document_number_on_token_info_transport_
             )),
         ),
         (
-            select_pkcs15_wire(),
-            Ok(apdu_response(&[], StatusWord::Success)),
-        ),
-        (
-            select_token_info_wire(),
-            Err("token info transport fault".to_owned()),
+            select_document(),
+            Err("document transport fault".to_owned()),
         ),
     ];
     let mut card = ScriptedLoginCard::new(steps, None);
