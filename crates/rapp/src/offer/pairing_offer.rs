@@ -19,7 +19,7 @@ use super::wire::{
 };
 
 /// Upper bound on an encoded offer: the 509-byte ATT value capacity at the
-/// minimum ATT MTU of 512 (RAPP v26.11.8 §4.2).
+/// minimum ATT MTU of 512 (RAPP v26.12.25 §4.2).
 pub const MAX_OFFER_SIZE: usize = 509;
 
 /// Fields of the `pairing-offer` schema.
@@ -33,7 +33,7 @@ const OFFER_FIELDS: [&str; 7] = [
     "offer_ttl_ms",
 ];
 
-/// Validated `pairing-offer` per RAPP v26.11.8 §4.2.
+/// Validated `pairing-offer` per RAPP v26.12.25 §4.2.
 ///
 /// Every transport entry is the registered entry of its profile, the entries
 /// are sorted by profile with no duplicates, and `offer_id` is random.
@@ -207,7 +207,7 @@ impl PairingOffer {
         Ok(self)
     }
 
-    /// Hash the deterministic offer per RAPP v26.11.8 §4.2.
+    /// Hash the deterministic offer per RAPP v26.12.25 §4.2.
     ///
     /// # Errors
     /// [`PairingOfferError`] when deterministic encoding fails.

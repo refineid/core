@@ -83,6 +83,6 @@ fn decode_hex(value: &str) -> Vec<u8> {
 
 fn load_corpus() -> Corpus {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../Documentation/protocols/vectors/rapp-v26.11.8.json");
+        .join("../../Documentation/protocols/vectors/rapp-v26.12.25.json");
     serde_json::from_slice(&fs::read(path).expect("read RAPP corpus")).expect("decode RAPP corpus")
 }

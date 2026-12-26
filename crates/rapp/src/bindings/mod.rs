@@ -116,7 +116,7 @@ pub struct RappPairMetadata {
     pub peer_display_name: String,
     /// Pair-record creation time supplied by the platform wall clock.
     pub created_at_ms: u64,
-    /// Whether the peer confirmed storing its record (RAPP v26.11.8 §4.3
+    /// Whether the peer confirmed storing its record (RAPP v26.12.25 §4.3
     /// item 4). A record loaded unconfirmed survived a crash inside the
     /// confirmation window: it opens no session, routes nothing, and the
     /// caller revokes it.
@@ -137,7 +137,7 @@ pub enum RappBindingError {
     WrongPhase,
     /// The one-use pairing offer reached its monotonic deadline.
     OfferExpired,
-    /// The peer never confirmed that it stored the pairing (RAPP v26.11.8
+    /// The peer never confirmed that it stored the pairing (RAPP v26.12.25
     /// §4.3 item 4): the post-PAKE deadline passed in the storage phase, or
     /// a record loaded from the vault is unconfirmed. Such a record opens
     /// no session, routes nothing and is announced nowhere; the caller
@@ -152,9 +152,9 @@ pub enum RappBindingError {
     /// Referenced operation was not found in the active session.
     UnknownOperation,
     /// A pre-authentication attempt came within 500 ms of the previous one
-    /// (RAPP v26.11.8 §3.3 item 6); the caller refuses it and changes nothing.
+    /// (RAPP v26.12.25 §3.3 item 6); the caller refuses it and changes nothing.
     RateLimited,
-    /// The custodian answered `pairing-busy` (RAPP v26.11.8 §4.2, "Busy
+    /// The custodian answered `pairing-busy` (RAPP v26.12.25 §4.2, "Busy
     /// Refusal"): it cannot admit an attempt now. The answer's wait is read
     /// with [`rapp_pairing_busy_retry_after_ms`] and reported to
     /// [`RappPairingCandidates::busy`].

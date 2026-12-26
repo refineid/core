@@ -61,8 +61,10 @@ jobs:
           import tomllib
 
           allowed = {"supply-chain/imports.lock"}
+          # git status -z terminates each path with NUL.
+          GIT_PATH_TERMINATOR = bytes([0])
           st = subprocess.run(["git", "status", "--porcelain", "-z"], capture_output=True, check=True)
-          entries = [e for e in st.stdout.split(b"\x00") if e]
+          entries = [e for e in st.stdout.split(GIT_PATH_TERMINATOR) if e]
           changed: list[str] = []
           for raw in entries:
               text = raw.decode("utf-8", errors="strict")
@@ -214,8 +216,10 @@ jobs:
           import subprocess
           import sys
 
+          # git status -z terminates each path with NUL.
+          GIT_PATH_TERMINATOR = bytes([0])
           st = subprocess.run(["git", "status", "--porcelain", "-z"], capture_output=True, check=True)
-          for raw in [e for e in st.stdout.split(b"\x00") if e]:
+          for raw in [e for e in st.stdout.split(GIT_PATH_TERMINATOR) if e]:
               text = raw.decode("utf-8", errors="strict")
               if text != "M  supply-chain/imports.lock":
                   print(f"::error::Unexpected staged state in update-main: {text!r}", file=sys.stderr)

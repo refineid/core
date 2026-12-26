@@ -1,12 +1,17 @@
-# RAPP v26.11.8 state machine
+# RAPP v26.12.25 state machine
 
 **Status:** Stamped, reviewed by the owner\
-**Applies to:** [RAPP v26.11.8](rapp-v26.11.8.md), the
+**Applies to:** [RAPP v26.12.25](rapp-v26.12.25.md), the
 [transport and discovery hierarchy](rapp-transport-and-discovery-hierarchy.md),
-the [formal state machine](rapp-state-machine-v26.11.8.yaml) and the
-[lifecycle scenarios](vectors/rapp-lifecycle-v26.11.8.json)
+the [formal state machine](rapp-state-machine-v26.12.25.yaml) and the
+[lifecycle scenarios](vectors/rapp-lifecycle-v26.12.25.json)
 
 ---
+
+
+For `web_eid_authenticate` the consent transition always prompts for
+PIN 1 on the unlocked phone. Only `browser_authenticate` may use a
+held PIN 1. The Web eID entry expires with its operation (§9.2).
 
 ## 1. Purpose
 

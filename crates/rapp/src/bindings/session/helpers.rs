@@ -75,7 +75,7 @@ pub fn rapp_pairing_preamble(profile_name: String) -> Result<Vec<u8>, RappBindin
 }
 
 /// The wait a custodian's `pairing-busy` asks for, in milliseconds (RAPP
-/// v26.11.8 §4.2, "PairingBusy Schema"): read from the bootstrap answer
+/// v26.12.25 §4.2, "PairingBusy Schema"): read from the bootstrap answer
 /// or the frame in place of CPace step 2 after a call returned
 /// [`RappBindingError::CustodianBusy`], for
 /// [`RappPairingCandidates::busy`](crate::bindings::RappPairingCandidates::busy).
@@ -102,7 +102,7 @@ pub fn rapp_stream_profile_name() -> String {
 }
 
 /// How long a requester that quits waits for its `service_withdrawn` closes
-/// to leave before it exits (RAPP v26.11.8 section 4.5 item 8), and one
+/// to leave before it exits (RAPP v26.12.25 section 4.5 item 8), and one
 /// whose user forgot a pairing waits for the echo of its `pairing_revoked`
 /// close (section 4.6 item 6).
 #[uniffi::export]
@@ -113,7 +113,7 @@ pub const fn rapp_quit_withdrawal_bound_ms() -> u64 {
 
 /// How long a requester redials after a loss of the session, counted from
 /// the loss or from the first failed dial since the custodian last
-/// appeared (RAPP v26.11.8 section 8.3 item 3). It equals the identity
+/// appeared (RAPP v26.12.25 section 8.3 item 3). It equals the identity
 /// offer grace of section 8.4 item 3.
 #[uniffi::export]
 #[must_use]
@@ -122,7 +122,7 @@ pub const fn rapp_redial_window_ms() -> u64 {
 }
 
 /// Most UTF-8 bytes a display name or platform description carries (RAPP
-/// v26.11.8 section 7.1).
+/// v26.12.25 section 7.1).
 #[uniffi::export]
 #[must_use]
 pub const fn rapp_display_name_max_bytes() -> u64 {
@@ -134,7 +134,7 @@ pub const fn rapp_display_name_max_bytes() -> u64 {
 /// (hierarchy specification section 4.2): turning remote access on, a
 /// launch with it on, the operating system restoring the listener, and the
 /// re-announcement once a card is back after `card_unavailable` closes
-/// (RAPP v26.11.8 section 8.4 item 5).
+/// (RAPP v26.12.25 section 8.4 item 5).
 ///
 /// # Errors
 /// [`RappBindingError::LocalStateFailure`] when the random source fails.

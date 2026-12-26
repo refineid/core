@@ -153,8 +153,10 @@ jobs:
           allowed_imports = {"supply-chain/imports.lock"}
 
           def inspect_workspace() -> list[str]:
+              # git status -z terminates each path with NUL.
+              GIT_PATH_TERMINATOR = bytes([0])
               st = subprocess.run(["git", "status", "--porcelain", "-z"], capture_output=True, check=True)
-              entries = [e for e in st.stdout.split(b"\x00") if e]
+              entries = [e for e in st.stdout.split(GIT_PATH_TERMINATOR) if e]
               changed_imports: list[str] = []
               for raw in entries:
                   text = raw.decode("utf-8", errors="strict")

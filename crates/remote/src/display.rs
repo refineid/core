@@ -5,7 +5,7 @@ use core::ops::RangeInclusive;
 
 use crate::error::RemoteOperationError;
 
-/// Maximum UTF-8 bytes of one consent display text (RAPP v26.11.8
+/// Maximum UTF-8 bytes of one consent display text (RAPP v26.12.25
 /// sections 9.2, 9.3, and 11 item 1).
 pub const DISPLAY_TEXT_MAX: usize = 256;
 
@@ -44,7 +44,7 @@ const HALFWIDTH_HANGUL_FILLER: char = '\u{FFA0}';
 /// Unicode `Cf` deprecated tag characters.
 const TAG_CHARACTERS: RangeInclusive<char> = '\u{E0000}'..='\u{E007F}';
 
-/// Bounded, single-line, non-blank consent display text (RAPP v26.11.8
+/// Bounded, single-line, non-blank consent display text (RAPP v26.12.25
 /// sections 9.2, 9.3, and 11 item 1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayText(String);

@@ -3,11 +3,11 @@
  *)
 
 
-(* Symbolic model of RAPP v26.11.8 operational sessions and operations
- * (Documentation/protocols/rapp-v26.11.8.md, "the spec": §2.2.1, §4.3 item 5,
+(* Symbolic model of RAPP v26.12.25 operational sessions and operations
+ * (Documentation/protocols/rapp-v26.12.25.md, "the spec": §2.2.1, §4.3 item 5,
  * §6.3, §7, §8, §9, §11) for ProVerif, one of three session files that
  * each check one group of properties. A stored pairing is taken as given:
- * rapp-pairing-secrecy-v26.11.8.pv and rapp-pairing-agreement-v26.11.8.pv
+ * rapp-pairing-secrecy-v26.12.25.pv and rapp-pairing-agreement-v26.12.25.pv
  * check that a pairing made with the code establishes secret
  * pair-specific static keys on which both ends agree.
  * README.md in this directory states the abstraction, the attacker model
@@ -21,11 +21,9 @@
  * static key and holds its secret, as a computer that received Carol's
  * code does) and serves any number of sessions.
  *
- * This file checks secrecy of the PINs, the CAN and the session keys,
- * session authentication, card commands only on active pairings and only
- * as commanded, and card presence. One operation per session: a further
- * operation reuses the same PINs and adds nothing an earlier one did not
- * give the attacker. *)
+ * This file checks consent for qualified signatures and the authenticity
+ * of results and close reasons. One operation per session: each signature
+ * is its own operation, and every operation ends its session's work. *)
 
 (* ------------------------------------------------------------------ *)
 (* Channels and secrets                                               *)
@@ -187,33 +185,27 @@ event RequesterAcceptsClose(bitstring, bitstring, bitstring).
 (* Queries                                                            *)
 (* ------------------------------------------------------------------ *)
 
-(* Secrecy. PIN 1, PIN 2 and the CAN never reach the wire, with honest and
- * compromised computers paired at once (spec §11 item 4, AGENTS.md rule 1;
- * STPA L-1, L-2, L-4, H-1, CC-66; state machine INV-09). The session keys
- * of an honest pairing stay secret (spec §6.3; STPA H-1, H-6). *)
-query attacker(pin1); attacker(pin2); attacker(can);
-      attacker(sec_sess_r); attacker(sec_sess_c).
+(* Consent: every qualified signature runs under one PIN 2 entry by Carol
+ * on the phone, made on a prompt that named the paired computer by its
+ * stored display name and showed that request's document name and
+ * digest. Spec §8.2 item 3, §11 items 1 and 2; STPA H-1, L-1, L-5,
+ * CC-66, CC-75, CC-85, UCA-1, UCA-73. *)
+query k: bitstring, pid: bitstring, ssid: bitstring, op: bitstring, nm: bitstring,
+      cx: bitstring, d: bitstring;
+  inj-event(CustodianCommandsCard(k, pid, ssid, op, nm, prof_docsign, act_sign_document, cx, d))
+    ==> inj-event(HolderConsents(nm, cx, d)).
 
-(* Authentication.
- * A session Bob holds ready is one Alice opened for the same pairing
- *   (spec §6.3, §7.1 items 5 and 6; STPA CC-4, UCA-102).
- * Every card command, on any computer's session, belongs to an active
- *   pairing (spec §4.3 item 4, §8.2 item 1; state machine X-03, INV-01;
- *   STPA CC-1, UCA-8); the card signs only what the phone commanded
- *   (spec §11 item 4; STPA H-1).
- * Card presence comes from Alice on the authenticated session (spec §8.4
- *   items 1 to 4; STPA H-3, CC-4, CC-60, UCA-16, UCA-63). *)
-query k: bitstring, pid: bitstring, gh: bitstring, pkc: xpub, pkr: xpub,
-      nm: bitstring, ssid: bitstring, op: bitstring, pr: bitstring, ac: bitstring,
-      cx: bitstring, d: bitstring, fp: bitstring;
-  event(RequesterSessionReady(pid, ssid))
-    ==> event(CustodianSessionReady(honest, pid, ssid));
-  event(CustodianCommandsCard(k, pid, ssid, op, nm, pr, ac, cx, d))
-    ==> event(CustodianPairingActive(k, pid, gh, pkc, pkr, nm));
-  event(CardSigns(ac, d))
-    ==> event(CustodianCommandsCard(k, pid, ssid, op, nm, pr, ac, cx, d));
-  event(RequesterAcceptsCardStatus(pid, ssid, fp))
-    ==> event(CustodianSentCardStatus(honest, pid, ssid, fp)).
+(* A signature Bob accepts is one Alice returned for that request on that
+ *   session (spec §8.2 item 5; STPA H-3).
+ * A close reason Bob acts on (pairing_revoked, service_withdrawn,
+ *   card_unavailable and the rest) is one Alice sent on that session
+ *   (spec §4.5 item 6, §4.6 item 4, §7.1 item 7; STPA CC-2, CC-22,
+ *   CC-114, H-4, H-7). *)
+query pid: bitstring, ssid: bitstring, op: bitstring, s: bitstring, r: bitstring;
+  event(RequesterGetsResult(pid, ssid, op, s))
+    ==> event(CustodianSentResult(honest, pid, ssid, op, s));
+  event(RequesterAcceptsClose(pid, ssid, r))
+    ==> event(CustodianSentClose(honest, pid, ssid, r)).
 
 (* ------------------------------------------------------------------ *)
 (* The card and the cardholder                                          *)
@@ -310,14 +302,18 @@ let CustodianSession(kind: bitstring, pid: bitstring, gh: bitstring, granted: bi
     in(rc1, s1: bitstring);
     event CustodianSentResult(kind, pid, ssid, op1, s1);
     out(pub, aead(kcr, n2, empty, (wire_version, ssid, n2, t_op_result, (op1, st_completed, s1))));
-    0 )
+    in(pub, reason: bitstring);
+    event CustodianSentClose(kind, pid, ssid, reason);
+    out(pub, aead(kcr, n3, empty, (wire_version, ssid, n3, t_session_close, reason))) )
   else if pr1 = prof_auth && ac1 = act_browser_auth && g_auth = prof_auth then
   ( event CustodianCommandsCard(kind, pid, ssid, op1, nm, pr1, ac1, cx1, d1);
     out(nfc, (can, pin1, ac1, d1, rc1));
     in(rc1, s1: bitstring);
     event CustodianSentResult(kind, pid, ssid, op1, s1);
     out(pub, aead(kcr, n2, empty, (wire_version, ssid, n2, t_op_result, (op1, st_completed, s1))));
-    0 )
+    in(pub, reason: bitstring);
+    event CustodianSentClose(kind, pid, ssid, reason);
+    out(pub, aead(kcr, n3, empty, (wire_version, ssid, n3, t_session_close, reason))) )
  ) ).
 
 (* ------------------------------------------------------------------ *)
@@ -376,7 +372,12 @@ let RequesterSession(pid: bitstring, gh: bitstring, skr: xsec, pkr: xpub, pkc: x
   in(pub, mr1: bitstring);
   let (=wire_version, =ssid, =n2, =t_op_result, (=op1, st1: bitstring, s1: bitstring))
       = aead_open(kcr, n2, empty, mr1) in
-  event RequesterGetsResult(pid, ssid, op1, s1).
+  event RequesterGetsResult(pid, ssid, op1, s1);
+  (* The close and its reason (spec §7.1 item 7). *)
+  in(pub, mc: bitstring);
+  let (=wire_version, =ssid, =n3, =t_session_close, reason: bitstring)
+      = aead_open(kcr, n3, empty, mc) in
+  event RequesterAcceptsClose(pid, ssid, reason).
 
 (* ------------------------------------------------------------------ *)
 (* Stored pairings                                                      *)

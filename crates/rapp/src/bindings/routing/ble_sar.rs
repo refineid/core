@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use crate::bindings::RappBindingError;
 
 /// The BLE segmentation and reassembly receiver for one connection and one
-/// direction (RAPP v26.11.8 §5.3).
+/// direction (RAPP v26.12.25 §5.3).
 ///
 /// Any refused fragment zeroizes the partial frame; the caller then drops
 /// the connection.
@@ -75,7 +75,7 @@ impl RappBleSarReassembler {
 }
 
 /// The uniform SAR fragment payload capacity for a negotiated ATT MTU and
-/// any smaller value limit the platform reports (RAPP v26.11.8 §5.3).
+/// any smaller value limit the platform reports (RAPP v26.12.25 §5.3).
 ///
 /// # Errors
 /// [`RappBindingError::InvalidInput`] below an MTU of 512 or when the limit

@@ -9,7 +9,7 @@
 //! [`RemoteSigner::sign`] is one `sign_document` for a batch of one --
 //! a single document, or a package carrying the names of the files it
 //! holds -- or one `batch_sign_documents` for several single documents
-//! (RAPP v26.11.8 section 9.3). The phone shows the document names, and
+//! (RAPP v26.12.25 section 9.3). The phone shows the document names, and
 //! under a package's name every file it holds, asks for PIN 2 once on
 //! its own screen, and its card signs each digest; no PIN reaches this
 //! computer, and no document byte reaches the phone.

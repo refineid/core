@@ -117,6 +117,48 @@ impl RappOperationBridge {
         )
     }
 
+    /// Begin a fresh Web eID authentication over an already-hashed challenge.
+    ///
+    /// # Errors
+    /// [`RappBindingError`] on invalid input, an ungranted profile, or the
+    /// wrong protocol phase.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the closed action schema fixes every request field"
+    )]
+    pub fn begin_web_eid_authentication(
+        &self,
+        operation_id: Vec<u8>,
+        origin: String,
+        certificate_fingerprint: Vec<u8>,
+        nonce_hash: Vec<u8>,
+        key_profile: RappCardKeyProfile,
+        algorithm: RappSignatureAlgorithm,
+        digest: Vec<u8>,
+        local_start_ms: u64,
+        expires_after_ms: u64,
+    ) -> Result<RappBridgeAction, RappBindingError> {
+        let origin =
+            DisplayText::reconstruct(origin).map_err(|_| RappBindingError::InvalidInput)?;
+        self.begin_operation(
+            &operation_id,
+            local_start_ms,
+            expires_after_ms,
+            CardOperation::WebEidAuthenticate {
+                origin,
+                certificate_fingerprint: crate::CertificateFingerprint::from_array(
+                    certificate_fingerprint
+                        .try_into()
+                        .map_err(|_| RappBindingError::InvalidInput)?,
+                ),
+                nonce_hash,
+                key_profile: key_profile.into(),
+                algorithm: algorithm.into(),
+                digest,
+            },
+        )
+    }
+
     /// Begin a document signature over a document digest. A package names
     /// the files it holds in `contained_files`, in container order; a
     /// single document passes `None` (section 9.3).

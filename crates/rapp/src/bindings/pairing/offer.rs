@@ -14,7 +14,7 @@ use crate::bindings::{
 
 #[uniffi::export]
 impl RappPairingBridge {
-    /// Create the custodian's offer (RAPP v26.11.8 §4.2) from a fresh
+    /// Create the custodian's offer (RAPP v26.12.25 §4.2) from a fresh
     /// platform-CSPRNG `offer_id`, the offered credential profiles, and the
     /// transport profiles the offer is served on.
     ///
@@ -48,7 +48,7 @@ impl RappPairingBridge {
     }
 
     /// Accept the offer bootstrap the requester received over the
-    /// transport `transport_profile` (RAPP v26.11.8 §4.2): the Bootstrap
+    /// transport `transport_profile` (RAPP v26.12.25 §4.2): the Bootstrap
     /// Characteristic value on BLE, or the custodian's first frame after the
     /// pairing preamble on the stream transport.
     ///
@@ -80,7 +80,7 @@ impl RappPairingBridge {
     }
 
     /// The custodian's bootstrap answer while its offer is live (RAPP
-    /// v26.11.8 §4.2, Bootstrap Read Flow): the offer,
+    /// v26.12.25 §4.2, Bootstrap Read Flow): the offer,
     /// `encode_deterministic_cbor(pairing-offer)`, while it can admit an
     /// attempt, and `encode_deterministic_cbor(pairing-busy)` while it
     /// cannot, because an attempt holds the offer or the 500 ms spacing has
@@ -117,7 +117,7 @@ impl RappPairingBridge {
 
     /// The `pairing-busy` the custodian sends on a pairing connection it
     /// refused while its offer is live, before closing the connection
-    /// (RAPP v26.11.8 §4.2, "Busy Refusal"). It carries the time until the
+    /// (RAPP v26.12.25 §4.2, "Busy Refusal"). It carries the time until the
     /// custodian can admit an attempt: the larger of the time left on the
     /// active attempt, the time left of this bridge's spacing, and
     /// `spacing_wait_ms`, held between 1 and 5000 ms. The platform calls it

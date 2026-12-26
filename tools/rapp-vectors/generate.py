@@ -28,9 +28,9 @@ from primitives import (  # noqa: E402
 )
 
 # The wire version triple: bumped whenever the wire vocabulary changes
-# (RAPP v26.11.8 section 10.1 item 4). The corpora keep the document's name.
-VERSION = [26, 11, 8]
-DOCUMENT = "26.11.8"
+# (RAPP v26.12.25 section 10.1 item 4). The corpora keep the document's name.
+VERSION = [26, 12, 25]
+DOCUMENT = "26.12.25"
 OFFER_TTL_MS = 300000
 BUSY_RETRY_AFTER_MIN_MS = 1
 BUSY_RETRY_AFTER_MAX_MS = 5000
@@ -477,6 +477,13 @@ def operation_corpus(d):
                 "certificate_fingerprint": certificate_fingerprint}
 
     fingerprint = sha256(h(f["certificate_der"]))
+    nonce_hash = sha256(b"synthetic-web-eid-nonce")
+
+    def web_payload(origin=f["origin"], nonce_hash=nonce_hash):
+        return {"certificate_fingerprint": fingerprint, "nonce_hash": nonce_hash,
+                "digest": sha256(sha256(origin.encode()) + nonce_hash),
+                "algorithm": "rsa_pkcs1_sha256", "key_profile": "rsa_3072"}
+
     vectors = [
         ("request-inspect-card", "OperationRequest", request(card, "inspect_card", {}, {})),
         ("request-read-identity", "OperationRequest", request(card, "read_identity", {}, {})),
@@ -487,6 +494,9 @@ def operation_corpus(d):
         ("request-browser-authenticate", "OperationRequest",
          request(auth, "browser_authenticate", {"origin": f["origin"]},
                  {"digest": h(f["digest_sha256"]), "algorithm": "rsa_pkcs1_sha256", "key_profile": "rsa_3072"})),
+        ("request-web-eid-authenticate", "OperationRequest",
+         request(auth, "web_eid_authenticate", {"origin": f["origin"]},
+                 web_payload())),
         ("request-sign-document", "OperationRequest",
          request(sign, "sign_document", {"document_name": f["document_name"]},
                  {"digest": h(f["digest_sha384"]), "algorithm": "ecdsa_sha384", "key_profile": "ecdsa_p384"})),
@@ -574,6 +584,32 @@ def operation_corpus(d):
     d["rejected"] = [{"name": n, "message_type": m, "body_hex": cbor(b).hex()} for n, m, b in rejected]
     # Well-formed requests the custodian answers with a rejected result rather than a closed session.
     refused = [
+        ("request-web-eid-missing-origin", "OperationRequest",
+         request(auth, "web_eid_authenticate", {},
+                 web_payload())),
+        ("request-web-eid-insecure", "OperationRequest",
+         request(auth, "web_eid_authenticate", {"origin": "http://example.test"},
+                 web_payload("http://example.test"))),
+        ("request-web-eid-path", "OperationRequest",
+         request(auth, "web_eid_authenticate", {"origin": "https://example.test/login"},
+                 web_payload("https://example.test/login"))),
+        ("request-web-eid-credentials", "OperationRequest",
+         request(auth, "web_eid_authenticate", {"origin": "https://test@example.test"},
+                 web_payload("https://test@example.test"))),
+        ("request-web-eid-port", "OperationRequest",
+         request(auth, "web_eid_authenticate", {"origin": "https://example.test:65536"},
+                 web_payload("https://example.test:65536"))),
+        ("request-web-eid-substituted-origin", "OperationRequest",
+         request(auth, "web_eid_authenticate", {"origin": "https://other.example"}, web_payload())),
+        ("request-web-eid-absent-card", "OperationRequest",
+         request(auth, "web_eid_authenticate", {"origin": f["origin"]},
+                 dict(web_payload(), certificate_fingerprint=bytes(len(fingerprint))))),
+        ("request-web-eid-short-nonce-hash", "OperationRequest",
+         request(auth, "web_eid_authenticate", {"origin": f["origin"]},
+                 web_payload(nonce_hash=nonce_hash[:-1]))),
+        ("request-web-eid-extra", "OperationRequest",
+         request(auth, "web_eid_authenticate", {"origin": f["origin"], "reuse": True},
+                 web_payload())),
         ("request-sign-document-package-without-entries", "OperationRequest",
          request(sign, "sign_document", package_context(f["package_name"], []), package_payload)),
         ("request-sign-document-package-repeated-entry", "OperationRequest",
@@ -640,12 +676,12 @@ def package_over_one_frame(e, request):
 
 
 CORPORA = {
-    "rapp-v26.11.8.json": main_corpus,
-    "rapp-routing-v26.11.8.json": routing_corpus,
-    "rapp-withdrawal-v26.11.8.json": withdrawal_corpus,
-    "rapp-ble-sar-v26.11.8.json": ble_sar_corpus,
-    "rapp-operation-v26.11.8.json": operation_corpus,
-    "rapp-lifecycle-v26.11.8.json": lifecycle_corpus,
+    "rapp-v26.12.25.json": main_corpus,
+    "rapp-routing-v26.12.25.json": routing_corpus,
+    "rapp-withdrawal-v26.12.25.json": withdrawal_corpus,
+    "rapp-ble-sar-v26.12.25.json": ble_sar_corpus,
+    "rapp-operation-v26.12.25.json": operation_corpus,
+    "rapp-lifecycle-v26.12.25.json": lifecycle_corpus,
 }
 
 

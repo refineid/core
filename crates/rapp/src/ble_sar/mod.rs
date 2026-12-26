@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! The RAPP BLE segmentation and reassembly framing (RAPP v26.11.8 §5.3).
+//! The RAPP BLE segmentation and reassembly framing (RAPP v26.12.25 §5.3).
 //!
 //! Every message on the Channel Characteristic travels as one or more
 //! fragments, each a 6-byte header (total length, chunk sequence, flags,

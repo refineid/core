@@ -1,6 +1,8 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
+use super::web_eid::{valid_web_origin, validate_web_digest};
+use crate::CertificateFingerprint;
 use std::collections::BTreeMap;
 
 use super::super::{
@@ -29,7 +31,7 @@ pub enum CardOperation {
     /// Authenticate a browser challenge after local authorizer consent.
     BrowserAuthenticate {
         /// The requester's own label for what is asking, such as
-        /// `<program> on <host>`. No requester can know the site, so it
+        /// `<program> on <host>`. A TLS token cannot know the site, so it
         /// names none, and the authorizer does not show it (section 11
         /// item 1).
         origin: DisplayText,
@@ -38,6 +40,21 @@ pub enum CardOperation {
         /// Exact signature algorithm.
         algorithm: SignatureAlgorithm,
         /// Already-hashed challenge; never an arbitrary APDU.
+        digest: Vec<u8>,
+    },
+    /// Web eID login with a fresh PIN 1 on the custodian (section 9.2).
+    WebEidAuthenticate {
+        /// The browser-supplied HTTPS origin bound into the digest.
+        origin: DisplayText,
+        /// Selected authentication leaf, checked before PIN use.
+        certificate_fingerprint: CertificateFingerprint,
+        /// Hash of the UTF-8 Web eID challenge nonce.
+        nonce_hash: Vec<u8>,
+        /// Expected authentication key.
+        key_profile: CardKeyProfile,
+        /// Signature algorithm selected for this challenge.
+        algorithm: SignatureAlgorithm,
+        /// Already-hashed challenge.
         digest: Vec<u8>,
     },
     /// Sign a document digest after local authorizer consent.
@@ -131,6 +148,7 @@ impl CardOperation {
         matches!(
             self,
             Self::BrowserAuthenticate { .. }
+                | Self::WebEidAuthenticate { .. }
                 | Self::SignDocument { .. }
                 | Self::BatchSignDocuments { .. }
         )
@@ -153,7 +171,8 @@ impl CardOperation {
             Self::ReadCertificate {
                 kind: CertificateKind::Authentication,
             }
-            | Self::BrowserAuthenticate { .. } => ProfileName::Authentication,
+            | Self::BrowserAuthenticate { .. }
+            | Self::WebEidAuthenticate { .. } => ProfileName::Authentication,
             Self::ReadCertificate {
                 kind: CertificateKind::Signature,
             }
@@ -164,6 +183,29 @@ impl CardOperation {
 
     pub(super) fn validate(&self) -> Result<(), CardOperationError> {
         match self {
+            Self::WebEidAuthenticate {
+                origin,
+                certificate_fingerprint,
+                nonce_hash,
+                key_profile,
+                algorithm,
+                digest,
+            } => {
+                if !valid_web_origin(origin.as_str()) {
+                    return Err(CardOperationError::InvalidDisplayContext);
+                }
+                validate_named_digest(*key_profile, *algorithm, digest)?;
+                if certificate_fingerprint.as_bytes().iter().all(|&b| b == 0) {
+                    return Err(CardOperationError::InvalidField("certificate_fingerprint"));
+                }
+                validate_web_digest(
+                    origin.as_str(),
+                    *key_profile,
+                    *algorithm,
+                    nonce_hash,
+                    digest,
+                )
+            }
             Self::BrowserAuthenticate {
                 origin: _,
                 key_profile,
@@ -211,7 +253,15 @@ impl CardOperation {
                 payload.insert("kind".into(), WireValue::Text(kind.wire_name().into()));
                 ("read_certificate", context, payload)
             }
-            Self::BrowserAuthenticate {
+            Self::WebEidAuthenticate {
+                origin,
+                certificate_fingerprint: _,
+                nonce_hash: _,
+                key_profile,
+                algorithm,
+                digest,
+            }
+            | Self::BrowserAuthenticate {
                 origin,
                 key_profile,
                 algorithm,
@@ -227,7 +277,25 @@ impl CardOperation {
                     WireValue::Text(algorithm.wire_name().into()),
                 );
                 payload.insert("digest".into(), WireValue::Bytes(digest.clone()));
-                ("browser_authenticate", context, payload)
+                (
+                    if let Self::WebEidAuthenticate {
+                        certificate_fingerprint,
+                        nonce_hash,
+                        ..
+                    } = self
+                    {
+                        payload.insert(
+                            "certificate_fingerprint".into(),
+                            WireValue::Bytes(certificate_fingerprint.as_bytes().to_vec()),
+                        );
+                        payload.insert("nonce_hash".into(), WireValue::Bytes(nonce_hash.clone()));
+                        "web_eid_authenticate"
+                    } else {
+                        "browser_authenticate"
+                    },
+                    context,
+                    payload,
+                )
             }
             Self::SignDocument {
                 document_name,
@@ -303,6 +371,19 @@ impl CardOperation {
                 kind: CertificateKind::parse(&take_text(&mut payload, "kind")?)?,
             },
             "browser_authenticate" => Self::BrowserAuthenticate {
+                origin: DisplayText::reconstruct(take_text(&mut context, "origin")?)
+                    .map_err(|_| CardOperationError::InvalidDisplayContext)?,
+                key_profile: CardKeyProfile::parse(&take_text(&mut payload, "key_profile")?)?,
+                algorithm: SignatureAlgorithm::parse(&take_text(&mut payload, "algorithm")?)?,
+                digest: take_bytes(&mut payload, "digest")?,
+            },
+            "web_eid_authenticate" => Self::WebEidAuthenticate {
+                certificate_fingerprint: CertificateFingerprint::from_array(
+                    take_bytes(&mut payload, "certificate_fingerprint")?
+                        .try_into()
+                        .map_err(|_| CardOperationError::InvalidField("certificate_fingerprint"))?,
+                ),
+                nonce_hash: take_bytes(&mut payload, "nonce_hash")?,
                 origin: DisplayText::reconstruct(take_text(&mut context, "origin")?)
                     .map_err(|_| CardOperationError::InvalidDisplayContext)?,
                 key_profile: CardKeyProfile::parse(&take_text(&mut payload, "key_profile")?)?,

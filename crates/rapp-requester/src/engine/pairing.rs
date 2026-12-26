@@ -29,7 +29,7 @@ use super::{PhaseDeadline, Requester};
 const OFFER_AFTER_REFUSAL_WAIT_MS: u64 = 0;
 
 /// Uniform bytes drawn for the `CPace` initiator's scalar (RAPP
-/// v26.11.8 section 6.1.1: 64 uniform bytes reduced modulo the group
+/// v26.12.25 section 6.1.1: 64 uniform bytes reduced modulo the group
 /// order).
 const CPACE_SCALAR_ENTROPY_BYTES: usize = 64;
 
@@ -40,7 +40,7 @@ const CPACE_STEP_TWO_WAIT: Duration = Duration::from_millis(refineid_rapp::CPACE
 
 impl<Store: PairingStore> Requester<Store> {
     /// Pairs with the custodian showing `code`, trying in turn each
-    /// custodian `source` finds in pairing mode (RAPP v26.11.8 sections 3,
+    /// custodian `source` finds in pairing mode (RAPP v26.12.25 sections 3,
     /// 4.2 and 6), and returns the pairing with the endpoint it was made
     /// on.
     ///

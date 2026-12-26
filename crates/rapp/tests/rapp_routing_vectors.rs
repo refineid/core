@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Discovery hints and session routing (RAPP v26.11.8 §2.2.1 and §4.3)
+//! Discovery hints and session routing (RAPP v26.12.25 §2.2.1 and §4.3)
 //! against their corpus.
 
 #![expect(
@@ -19,7 +19,7 @@ use refineid_rapp::{
 };
 use serde::Deserialize;
 
-const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-routing-v26.11.8.json";
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-routing-v26.12.25.json";
 
 #[derive(Deserialize)]
 struct Corpus {
@@ -166,7 +166,7 @@ fn custodian_routing_key(keys: &Endpoints, pair: PairId) -> RoutingKey {
 fn corpus_names_its_version() {
     let corpus = corpus();
     assert_eq!(corpus.format, "fi.refineid.rapp.routing-vectors");
-    assert_eq!(corpus.protocol_document_version, "26.11.8");
+    assert_eq!(corpus.protocol_document_version, "26.12.25");
 }
 
 #[test]

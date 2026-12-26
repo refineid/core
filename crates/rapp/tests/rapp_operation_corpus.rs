@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Byte-exact replay of the RAPP v26.11.8 operation-message corpus.
+//! Byte-exact replay of the RAPP v26.12.25 operation-message corpus.
 //!
 //! Every body decodes into its typed message and re-encodes to the identical
 //! bytes, so an independently written peer and this crate put the same bytes
@@ -24,7 +24,7 @@ use refineid_rapp::{
 };
 use serde::Deserialize;
 
-const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-operation-v26.11.8.json";
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-operation-v26.12.25.json";
 const SESSION_ID: SessionId = SessionId::from_array([0xbb; SESSION_ID_SIZE]);
 
 #[derive(Deserialize)]
@@ -182,7 +182,7 @@ fn expect_pairing_hello(message: TypedMessage) -> refineid_rapp::PairingHelloMes
 fn corpus_names_this_protocol_version() {
     let corpus = corpus();
     assert_eq!(corpus.format, "fi.refineid.rapp.operation-vectors");
-    assert_eq!(corpus.protocol_document_version, "26.11.8");
+    assert_eq!(corpus.protocol_document_version, "26.12.25");
 }
 
 #[test]
@@ -208,6 +208,23 @@ fn every_rejected_body_is_refused() {
             vector.name
         );
     }
+}
+
+#[test]
+fn web_eid_keeps_a_distinct_consequential_action() {
+    let corpus = corpus();
+    let web = expect_request(find(&corpus, "request-web-eid-authenticate"));
+    let tls = expect_request(find(&corpus, "request-browser-authenticate"));
+    assert_eq!(web.profile, tls.profile);
+    assert!(matches!(
+        web.operation,
+        CardOperation::WebEidAuthenticate { .. }
+    ));
+    assert!(web.operation.is_consequential());
+    assert!(matches!(
+        tls.operation,
+        CardOperation::BrowserAuthenticate { .. }
+    ));
 }
 
 #[test]

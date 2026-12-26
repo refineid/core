@@ -16,7 +16,7 @@ impl RappPairingBridge {
     ///
     /// The code is parsed before anything else in the offer is touched: a
     /// code that is not six symbols of the pairing-code alphabet (RAPP
-    /// v26.11.8 section 3.1) is refused locally, the offer stays as it was,
+    /// v26.12.25 section 3.1) is refused locally, the offer stays as it was,
     /// and no attempt is admitted (section 3.3).
     ///
     /// # Errors

@@ -5,7 +5,7 @@ use refineid_digest::{SHA224_LEN, SHA256_LEN, SHA384_LEN, SHA512_LEN};
 
 use crate::error::RemoteOperationError;
 
-/// The closed public-key profile registry (RAPP v26.11.8 section 9.2).
+/// The closed public-key profile registry (RAPP v26.12.25 section 9.2).
 ///
 /// The requester asserts the profile it expects; the phone independently
 /// resolves the card certificate and refuses a mismatch before any PIN or
@@ -50,7 +50,7 @@ impl RemoteKeyProfile {
     }
 }
 
-/// The closed signature-algorithm registry (RAPP v26.11.8 section 13.2.1). A digest
+/// The closed signature-algorithm registry (RAPP v26.12.25 section 13.2.1). A digest
 /// family alone is insufficient: PKCS #1, PSS, and ECDSA are distinct card
 /// commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

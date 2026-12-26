@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Announced service withdrawal (RAPP v26.11.8 §4.5).
+//! Announced service withdrawal (RAPP v26.12.25 §4.5).
 //!
 //! A custodian that deliberately stops serving replaces its stream discovery
 //! record with a `mode=withdrawn` record. Each of its eight entries is either
@@ -53,7 +53,7 @@ pub enum WithdrawalError {
     /// The static agreement is the identity point.
     DegenerateAgreement,
     /// The peer never confirmed that it stored the pairing, so it is not
-    /// announced (RAPP v26.11.8 section 4.3 item 4).
+    /// announced (RAPP v26.12.25 section 4.3 item 4).
     StorageUnconfirmed,
     /// The service instance name is empty, longer than 63 octets, or a
     /// full service name rather than its instance portion.

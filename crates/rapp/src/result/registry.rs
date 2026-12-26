@@ -6,7 +6,7 @@ use core::fmt;
 
 use crate::CardOperationError;
 
-/// `operation-status-val` (RAPP v26.11.8 section 7.1).
+/// `operation-status-val` (RAPP v26.12.25 section 7.1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResultStatus {
     /// The operation completed and carries its response.
@@ -56,7 +56,7 @@ impl core::str::FromStr for ResultStatus {
     }
 }
 
-/// An `error_name` of RAPP v26.11.8 section 10.3, carried by an `error`
+/// An `error_name` of RAPP v26.12.25 section 10.3, carried by an `error`
 /// message or by the `error` field of an `operation.result`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResultError {

@@ -5,7 +5,7 @@
 //!
 //! A pairing record is the engine's [`PairRecord`] -- the pair keys,
 //! `pair_id`, the granted profiles and their `grants_hash`, whether the
-//! peer confirmed its storage (RAPP v26.11.8 section 4.3 item 4), and the
+//! peer confirmed its storage (RAPP v26.12.25 section 4.3 item 4), and the
 //! phone's display name (section 4.3 item 4) -- with what this computer keeps
 //! beside it: the phone's platform label.
 //! Operations leave nothing here: an operation lives and ends inside its
@@ -92,7 +92,7 @@ impl PairingRecord {
     }
 
     /// Where the stored pairing stands in the pairing machine of RAPP
-    /// v26.11.8: awaiting the peer's storage confirmation
+    /// v26.12.25: awaiting the peer's storage confirmation
     /// ([`PairingState::StorageConfirming`]), or usable
     /// ([`PairingState::PairedDisconnected`]).
     #[must_use]
