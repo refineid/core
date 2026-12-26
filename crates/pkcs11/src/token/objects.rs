@@ -109,7 +109,7 @@ pub(super) enum TokenLeaf {
     },
     Eager(refineid_card_ops::document::AuthenticationCertificate),
     /// Directory-discovered local leaf awaiting an offline issuer lookup.
-    Directory(AuthenticationLeaf),
+    Directory(Box<refineid_card_ops::document::DirectoryAuthentication>),
     Phone(AuthenticationLeaf),
     Resolved(AuthenticationLeaf),
 }
@@ -128,9 +128,8 @@ impl TokenLeaf {
     const fn facts(&self) -> &AuthenticationLeaf {
         match self {
             Self::Local { offer, .. } | Self::Eager(offer) => offer.leaf(),
-            Self::Directory(certificate)
-            | Self::Resolved(certificate)
-            | Self::Phone(certificate) => certificate,
+            Self::Directory(admission) => admission.leaf(),
+            Self::Resolved(certificate) | Self::Phone(certificate) => certificate,
         }
     }
 }

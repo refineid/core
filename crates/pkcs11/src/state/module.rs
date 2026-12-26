@@ -118,8 +118,8 @@ impl ModuleState {
     pub(super) fn cache_token(
         &mut self,
         slot_id: CkSlotId,
-        mut objects: TokenObjects,
-    ) -> TokenObjects {
+        objects: TokenObjects,
+    ) -> Option<TokenObjects> {
         let source = match self.slot_kind(slot_id) {
             Some(SlotKind::Local { reader }) => self
                 .registry
@@ -132,6 +132,19 @@ impl ModuleState {
                 .publish_remote_key(pair_id, context, objects.auth_cert()),
             None => None,
         };
+        let Some(source) = source else {
+            self.withdraw_token(slot_id);
+            return None;
+        };
+        Some(self.store_token(slot_id, objects, Some(source)))
+    }
+
+    fn store_token(
+        &mut self,
+        slot_id: CkSlotId,
+        mut objects: TokenObjects,
+        source: Option<refineid_card_ops::document::PublishedSource>,
+    ) -> TokenObjects {
         objects.publish(self.next_token_generation, source);
         self.next_token_generation = self.next_token_generation.saturating_add(1);
         self.token_cache.insert(slot_id, objects.clone());
@@ -353,7 +366,7 @@ impl ModuleState {
         assert!(self.registry.finish_remote(scan, Some(&offer)));
         let doc = self.registry.documents().first().expect("offered");
         let objects = phone_objects(doc).expect("a FINEID certificate");
-        self.cache_token(slot_id, objects)
+        self.cache_token(slot_id, objects).expect("published")
     }
 
     /// Raise a token built elsewhere on a slot, as the slot refresh
@@ -365,7 +378,7 @@ impl ModuleState {
         slot_id: CkSlotId,
         objects: TokenObjects,
     ) -> TokenObjects {
-        self.cache_token(slot_id, objects)
+        self.store_token(slot_id, objects, None)
     }
 
     /// Test-only constructor that injects a fixed slot table so the

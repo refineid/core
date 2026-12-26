@@ -176,3 +176,26 @@ impl refineid_apdu::CardTransport for FileCard {
         Err("credentials not used in token discovery test".to_owned())
     }
 }
+
+pub(crate) fn admitted_token(
+    cert: refineid_cms::x509::OwnedCert,
+) -> Result<crate::token::TokenObjects, crate::ck::CkRv> {
+    use crate::token::objects::{KeyGate, TokenLeaf};
+    use refineid_card_ops::document::{AuthenticationFile, LocalAuthentication};
+    let mut card = FileCard {
+        info: super::super::helpers::token_info_der_fixture(),
+        directory: true,
+        auth_cert: cert.to_der(),
+        issuing_ca: Vec::new(),
+        root_ca: Vec::new(),
+        selected_fid: None,
+        ca_slot_reads: 0,
+        leaf_selections: 0,
+        changed: true,
+    };
+    let offer = LocalAuthentication::read(&mut card, AuthenticationFile::Primary)
+        .ok()
+        .and_then(LocalAuthentication::into_offer)
+        .ok_or(crate::ck::CKR_DEVICE_ERROR)?;
+    crate::token::TokenObjects::from_leaf(TokenLeaf::Eager(offer), KeyGate::Login)
+}

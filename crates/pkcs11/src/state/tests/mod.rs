@@ -186,8 +186,7 @@ impl super::SlotProber for CountingProber {
             .certificate
             .clone()
             .ok_or(crate::ck::CKR_DEVICE_ERROR)?;
-        crate::token::TokenObjects::from_cert(cert, crate::token::KeyGate::Login)
-            .map(|objects| (objects, ReaderIdentity::default()))
+        crate::token::admitted_token(cert).map(|objects| (objects, ReaderIdentity::default()))
     }
 }
 

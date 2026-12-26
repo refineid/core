@@ -306,3 +306,18 @@ fn same_card_reinserted_during_signing_prompt_cannot_receive_pin() -> TestResult
         "no credential after insertion change",
     )
 }
+
+#[test]
+fn removal_after_the_signature_discards_the_response_without_a_retry() -> TestResult {
+    let card = SyntheticCard::estonian_signing(true)?;
+    let mut backend = SyntheticBackend::one_reader(true, card.clone());
+    backend.remove_after_credential = true;
+    let (mut pin, asked) = counting(|| ());
+    let result = sign_on(&backend, SignSlot::Qualified, &mut pin)?;
+    check(&asked.get(), &1, "one prompt")?;
+    check(&card.credential_references().len(), &1, "one credential")?;
+    check_true(
+        matches!(result, Err(ReaderSignError::DisplayedCard(_))),
+        "stale result discarded",
+    )
+}

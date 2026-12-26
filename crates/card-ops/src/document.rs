@@ -44,7 +44,7 @@ pub use remote::{RemoteKey, RemoteScan, RemoteSource};
 #[cfg(feature = "pcsc")]
 pub use authentication::{
     AuthenticationCertificate, AuthenticationFile, AuthenticationLeaf, AuthenticationProfile,
-    AuthenticationReadError, AuthenticationReadiness, LocalAuthentication,
+    AuthenticationReadError, AuthenticationReadiness, DirectoryAuthentication, LocalAuthentication,
 };
 #[cfg(feature = "pcsc")]
 pub use bundle::CertBundle;

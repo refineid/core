@@ -278,18 +278,18 @@ impl DocumentRegistry {
         }
     }
 
-    /// Record a directory observation without conferring FINEID readiness.
+    /// Admit only a directory-discovered credential. A bare certificate
+    /// identifies a document but supplies no evidence for a key operation.
     pub fn record_directory(
         &mut self,
         scan: LocalScan,
-        kind: super::DocumentKind,
-        leaf: &AuthenticationLeaf,
+        admission: &super::DirectoryAuthentication,
     ) {
         if self.accepts(&scan) {
             self.attach(
                 scan.insertion,
-                kind,
-                leaf.clone(),
+                admission.kind(),
+                admission.leaf().clone(),
                 DocumentReadiness::DirectoryToken,
             );
         }

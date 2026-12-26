@@ -223,8 +223,10 @@ where
         let input_sha256 = Sha256::of(&input_bytes);
         let slot = options.slot;
 
-        let mut transport = backend.open_session(reader_id, ReaderAccessCap::PinSequence)?;
-        confirm()?;
+        let mut transport = backend
+            .open_session(reader_id, ReaderAccessCap::PinSequence)
+            .inspect_err(|_| pin.forget())?;
+        confirm().inspect_err(|_| pin.forget())?;
 
         // SELECT the FINEID PKCS#15 application first: the slot's cert
         // lives under it, and the card needs it active before the cert can
@@ -293,7 +295,7 @@ where
                 // EF.CardAccess names the domain parameter PACE runs over.
                 let card_access =
                     read_card_access(&mut transport).map_err(|e| pace_err_to_kind(&e))?;
-                confirm()?;
+                confirm().inspect_err(|_| pin.forget())?;
                 let session = run_pace(&mut transport, &card_access, &can)
                     .map_err(|e| pace_err_to_kind(&e))?;
                 drop(can);
@@ -345,7 +347,10 @@ where
                 });
             }
         };
+        confirm().inspect_err(|_| pin.forget())?;
         let chain = finish_signature(&options, on_card)?;
+        // Verification and timestamp retrieval may outlive the insertion.
+        confirm().inspect_err(|_| pin.forget())?;
 
         let signature_len = chain.signature.as_bytes().len();
         let output_len = chain.output_bytes.len();

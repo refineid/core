@@ -107,6 +107,61 @@ impl core::fmt::Debug for AuthenticationLeaf {
     }
 }
 
+/// A live Estonian directory credential. Only directory discovery can
+/// associate its certificate path, PIN1 parameters and authentication key.
+#[derive(Clone, Debug)]
+pub struct DirectoryAuthentication {
+    leaf: AuthenticationLeaf,
+    pin: refineid_auth::CardPinParameters,
+    kind: super::DocumentKind,
+}
+
+impl DirectoryAuthentication {
+    /// Read the directory-selected certificate and its PIN1 interpretation.
+    /// Caller enforces its supported key types and PIN entry bounds.
+    ///
+    /// # Errors
+    /// The application, directory, credential or leaf was missing or malformed.
+    pub fn read<T: CardTransport>(
+        card: &mut T,
+        aid: &refineid_apdu::Aid,
+    ) -> Result<(Self, refineid_pkcs15::DiscoveredAuthenticationProfile), Pkcs15Error<T::Error>>
+    {
+        let profile = card.discover_authentication_profile(aid)?;
+        let pin = refineid_auth::CardPinParameters::from_aod(
+            refineid_auth::PinReferenceScheme::Estonian,
+            profile.pin1(),
+        )
+        .map_err(|_| Pkcs15Error::InvalidData("directory PIN1"))?;
+        let file = card.read_certificate_at(profile.auth_cert_path())?;
+        let certificate = OwnedCert::from_der(file.as_bytes())
+            .map_err(|_| Pkcs15Error::InvalidData("directory certificate"))?;
+        let leaf = AuthenticationLeaf::from_certificate(certificate);
+        leaf.key()
+            .ok_or(Pkcs15Error::InvalidData("directory public key"))?;
+        let kind = super::DocumentKind::from_estonian_directory(profile.auth_cert_path());
+        Ok((Self { leaf, pin, kind }, profile))
+    }
+
+    /// The validated authentication credential.
+    #[must_use]
+    pub const fn leaf(&self) -> &AuthenticationLeaf {
+        &self.leaf
+    }
+
+    /// The PIN1 parameters for this directory key.
+    #[must_use]
+    pub const fn pin(&self) -> refineid_auth::CardPinParameters {
+        self.pin
+    }
+
+    /// Document family derived from the authentication certificate path.
+    #[must_use]
+    pub const fn kind(&self) -> super::DocumentKind {
+        self.kind
+    }
+}
+
 /// A certificate and its readiness from the same live card channel.
 /// Its fields cannot be assembled from independent sources.
 #[derive(Debug)]

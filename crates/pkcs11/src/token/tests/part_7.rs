@@ -27,7 +27,11 @@ enum DirectoryFixture {
     Estonian2025,
 }
 
-fn exercise_directory(fixture: DirectoryFixture) {
+pub(super) fn estonian_token() -> super::super::TokenObjects {
+    exercise_directory(DirectoryFixture::Estonian2025)
+}
+
+fn exercise_directory(fixture: DirectoryFixture) -> super::super::TokenObjects {
     const CUSTOM_AID: &[u8] = &[0xD2, 0x33, 0x00, 0x00, 0x00, 0x45, 0x45, 0x32];
     const CUSTOM_CERT_DF: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0xDF22);
     const CUSTOM_CERT_EF: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0x4411);
@@ -260,7 +264,7 @@ fn exercise_directory(fixture: DirectoryFixture) {
             refineid_card_ops::document::DocumentKind::EstonianId2025
         );
         assert!(super::super::supports_pin_change(objects.session_profile()));
-        return;
+        return objects;
     }
     assert!(objects.pending_directory());
     assert!(objects.awaits_issuers());
@@ -420,4 +424,5 @@ fn exercise_directory(fixture: DirectoryFixture) {
             .expect("cache mutex is unpoisoned")
             .holds_pin1()
     );
+    objects
 }

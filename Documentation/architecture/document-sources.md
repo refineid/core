@@ -372,13 +372,21 @@ the reader before the platform collects a credential or dispatches I/O.
 | Use an OS key again | `authenticate_published` | Same publication and parsed key certificate |
 | Change a token PIN | `pin_change` | Same eligible local publication |
 | Activate, change or recover a PIN | `open_maintenance` or `open_contactless_maintenance` | Local insertion and operation-specific prompt, including setup-only cards |
-| Native UI returning the reader and chip serial | `open_displayed_maintenance` | Exact reader and chip match, then a fresh bound session |
-| Sign a file on a local card | `local_signing` | Insertion observed during selection, checked before the prompt and inside the PIN transaction |
+| Native UI returning the reader and chip serial | `open_displayed_maintenance` | Original maintenance prompt, exact reader and chip match |
+| Sign a file on a local card | `local_signing` | Insertion observed during selection and checked through return of the signature |
 
 A platform registering a key calls `publish_local_key` or `publish_remote_key`.
 The resulting `PublishedSource` constrains future operations. Withdrawing
 a key ends its publication even if the same chip stays inserted. A directory
-token needs its own admission after a mute. A RAPP request cannot spend
+token needs a new `DirectoryAuthentication` after a mute. Its constructor
+reads the directory, PIN1 parameters and authentication certificate from
+the selected application. A parsed certificate alone cannot publish a
+directory key.
+
+A native UI that already knows the reader captures `MaintenancePrompt`
+before copying credentials or queuing a worker. Passing that original
+prompt through selection prevents an old request from joining a newer
+session after another PIN change. A RAPP request cannot spend
 a cached local PIN. The reader retains the selected route throughout the
 request and discards stale results where the platform can observe a change.
 A new request can select a different eligible route.

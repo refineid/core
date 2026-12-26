@@ -102,6 +102,10 @@ impl Prompt {
         Ok(Self(group))
     }
 
+    pub(super) fn reader(&self) -> &ReaderId {
+        &self.0.reader
+    }
+
     pub(super) fn check(&self) -> Result<(), CardPinError> {
         if self.0.dispatched.load(Ordering::Acquire) {
             Err(revoked())

@@ -232,17 +232,23 @@ impl crate::document::DocumentRegistry {
     pub fn open_displayed_maintenance<B: CardOpsBackend>(
         &mut self,
         backend: &B,
-        reader: &ReaderId,
+        prompt: super::MaintenancePrompt,
         serial: &ChipSerial,
     ) -> Result<BoundCardSession, CardPinError> {
+        prompt.check()?;
+        let reader = prompt.reader();
         let filter = ReaderFilter::new(reader.as_str());
-        let session = self.open_maintenance(backend, Some(&filter))?;
+        let mut session = self.open_maintenance(backend, Some(&filter))?;
         if reader.as_str().is_empty() || &session.reader_id != reader {
             return Err(CardPinError::CardSessionRevoked {
                 reason: "the displayed reader changed".into(),
             });
         }
         ensure_serial(serial, &session.bound_serial)?;
+        // A competing dispatch could have ended during discovery. Never
+        // adopt a newer prompt for credentials already held by the caller.
+        prompt.check()?;
+        session.prompt = prompt;
         Ok(session)
     }
 

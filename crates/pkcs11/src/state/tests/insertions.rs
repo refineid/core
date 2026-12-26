@@ -9,7 +9,7 @@ use super::{
 };
 use crate::ck::{CKR_DEVICE_ERROR, CkRv};
 use crate::state::SlotProber;
-use crate::token::{KeyGate, TokenObjects};
+use crate::token::TokenObjects;
 use refineid_apdu::TransportErrorKind;
 use refineid_pcsc::ReaderInfo;
 
@@ -101,7 +101,7 @@ impl SlotProber for TwoReaders {
             return Err(CKR_DEVICE_ERROR);
         }
         self.replaced.set(true);
-        TokenObjects::from_cert(offered_cert().certificate().clone(), KeyGate::Login)
+        crate::token::admitted_token(offered_cert().certificate().clone())
             .map(|objects| (objects, ReaderIdentity::default()))
     }
 }
@@ -277,4 +277,15 @@ fn same_leaf_in_the_same_reader_still_requires_a_new_selection() {
     assert!(state.pin_change(&token).is_none());
     let replacement = state.pin_change(&returned).expect("new selection");
     assert!(selected != replacement);
+}
+
+#[test]
+fn failed_publication_never_raises_a_token() {
+    let mut state = state_with_slots(&[FIRST]);
+    let objects =
+        crate::token::admitted_token(offered_cert().certificate().clone()).expect("fixture");
+
+    assert!(state.cache_token(1, objects).is_none());
+    assert!(!state.slot(1).expect("slot").card_present);
+    assert!(state.token_ref(1).is_err());
 }

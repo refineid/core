@@ -4,7 +4,7 @@
 mod file_card;
 use super::helpers::apdu_response;
 use super::{ObjectKind, OwnedCert, StatusWord};
-use file_card::FileCard;
+pub(crate) use file_card::admitted_token;
 
 #[test]
 fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps_cka_trusted_false()
@@ -119,7 +119,7 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
 
     // EU TL list holds only the superseded CA (same DN, old key).
     // The card carries the reissued CA (new key) and the root.
-    let mut card = FileCard {
+    let mut card = file_card::FileCard {
         info: super::helpers::token_info_der_fixture(),
         directory: true,
         auth_cert: leaf_der.clone(),
@@ -245,7 +245,7 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
     // When `new_ca` is present in the verified EU Trusted List, `new_ca`
     // receives client_auth + email_protection delegator trust while the
     // on-card root above it stays MustVerifyTrust.
-    let mut eu_card = FileCard {
+    let mut eu_card = file_card::FileCard {
         info: super::helpers::token_info_der_fixture(),
         directory: false,
         auth_cert: leaf_der,
@@ -445,7 +445,7 @@ fn rsa_citizen_discovery_advertises_pin_change_only_for_accepted_issuance() {
             &rsa,
             &rsa,
         );
-        let mut card = FileCard {
+        let mut card = file_card::FileCard {
             info: super::helpers::token_info_der_fixture(),
             directory: true,
             auth_cert,

@@ -308,8 +308,24 @@ fn mute_cancels_directory_admission_until_the_next_token_probe() {
     registry.observe(std::slice::from_ref(&reader));
     let card = registry.insertion(&reader.id).expect("inserted").clone();
     let leaf = crate::document::AuthenticationLeaf::from_certificate(auth(CARD_A));
-    let scan = registry.begin_local(&card).expect("check");
-    registry.record_directory(scan, DocumentKind::EstonianId2025, &leaf);
+    let admit = |registry: &mut DocumentRegistry| {
+        registry.register(
+            card.clone(),
+            crate::document::Discovery::Directory(
+                DocumentKind::EstonianId2025,
+                leaf.certificate().clone(),
+            ),
+        );
+        assert!(
+            registry
+                .publish_local_key(&card, leaf.certificate())
+                .is_none()
+        );
+        // Model the completed directory probe. Production uses record_directory.
+        registry.source_mut(&card).expect("observed").readiness =
+            crate::document::DocumentReadiness::DirectoryToken;
+    };
+    admit(&mut registry);
     let old = registry
         .publish_local_key(&card, leaf.certificate())
         .expect("published");
@@ -327,8 +343,7 @@ fn mute_cancels_directory_admission_until_the_next_token_probe() {
             .publish_local_key(&card, leaf.certificate())
             .is_none()
     );
-    let scan = registry.begin_local(&card).expect("recheck");
-    registry.record_directory(scan, DocumentKind::EstonianId2025, &leaf);
+    admit(&mut registry);
     assert!(
         registry
             .publish_local_key(&card, leaf.certificate())

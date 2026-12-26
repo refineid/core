@@ -133,7 +133,9 @@ impl ModuleState {
                 && let Some(objects) = self.token_cache.remove(&id)
             {
                 objects.register_local(&mut self.registry, scan);
-                self.cache_token(id, objects);
+                if self.cache_token(id, objects).is_none() {
+                    continue;
+                }
                 if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
                     slot.card_present = true;
                 }
@@ -172,7 +174,7 @@ impl ModuleState {
                 id
             };
             objects.register_local(&mut self.registry, scan);
-            self.cache_token(id, objects);
+            let _published = self.cache_token(id, objects);
         }
         // Probing one reader may take long enough for an already admitted
         // card in another to change. Recheck even the cached or busy slots
@@ -361,7 +363,9 @@ impl ModuleState {
             self.withdraw_token(id);
             return;
         };
-        self.cache_token(id, objects);
+        if self.cache_token(id, objects).is_none() {
+            return;
+        }
         if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
             slot.card_present = true;
         }
