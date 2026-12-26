@@ -19,8 +19,11 @@
 mod activate;
 mod activate_types;
 mod contactless;
+mod continuity;
 mod error;
 mod manage;
+/// Preflight for callers already holding a local card transaction.
+pub mod preflight;
 mod prompt;
 pub use prompt::{MaintenanceEntry, Prompt as MaintenancePrompt};
 mod reader;
@@ -36,6 +39,7 @@ pub use contactless::{
     ContactlessSelection, change_org_pin_contactless, change_pin_contactless_with_can,
     select_contactless, unblock_org_pin_contactless, unblock_pin_contactless_with_can,
 };
+pub use continuity::{ensure_serial, live_chip_serial, re_verify_session};
 pub use error::CardPinError;
 pub(crate) use error::auth_to_card_pin;
 pub use manage::{
@@ -44,8 +48,7 @@ pub use manage::{
 };
 pub use session::{
     ActivationCardContext, BoundCardSession, CardDetails, PinManagementCardContext,
-    QualifiedApplication, classify_card_for_activation, ensure_serial, establish_card_session,
-    re_verify_session,
+    QualifiedApplication, classify_card_for_activation, establish_card_session,
 };
 pub(crate) use session::{
     restore_pkcs15_after_qualified_application, select_qualified_application_for_pin2,

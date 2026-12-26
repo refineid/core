@@ -276,7 +276,10 @@ pub(super) unsafe extern "C" fn c_set_pin(
             Ok(token) => token,
             Err(error) => return error,
         };
-        let Some(insertion) = module.authentication_insertion(&reader, token).cloned() else {
+        let Some(insertion) = module
+            .pin_change(token)
+            .filter(|card| card.reader() == &reader)
+        else {
             return crate::ck::CKR_DEVICE_REMOVED;
         };
         let profile = token.session_profile().clone();

@@ -406,3 +406,27 @@ fn credential_body_error_format_does_not_leak_candidate_length() {
     );
     assert_eq!(format!("{wire_too_long:?}"), "WireTooLong");
 }
+
+#[test]
+fn t0_uses_builder_evidence_and_never_removes_case_two_le() {
+    let payload = b"data";
+    let case3 = CommandApdu::case_3(header(), payload).expect("data");
+    let case4 = CommandApdu::case_4(header(), payload, TEST_LE).expect("data");
+    assert_eq!(case4.as_t0_bytes(), case3.as_bytes());
+    assert_eq!(case4.as_t0_bytes().as_ptr(), case4.as_bytes().as_ptr());
+    for command in [
+        CommandApdu::case_1(header()),
+        CommandApdu::case_2(header(), TEST_LE),
+        case3,
+    ] {
+        assert_eq!(command.as_t0_bytes(), command.as_bytes());
+    }
+    let protected = CommandHeader {
+        class: header().class.with_secure_messaging(),
+        ..header()
+    };
+    let command =
+        CredentialCommand::from_protected_parts(protected, payload, TEST_LE).expect("protected");
+    let expected = CommandApdu::case_3(protected, payload).expect("public fixture");
+    command.expose_t0_wire(|wire| assert_eq!(wire, expected.as_bytes()));
+}

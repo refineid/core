@@ -4,7 +4,6 @@
 use super::{
     PcscError, ReaderAccessCap, SW1_WRONG_LE, T0Transmitter, TransmitBreak, TransportOutcome,
     exchange_credential, exchange_plain, pin_sequence_permitted, run_t0_exchange,
-    t0_case3_from_short_case4,
 };
 use pcsc::Protocol;
 use refineid_apdu::iso7816::GetResponse;
@@ -32,7 +31,8 @@ const CHAIN_REMAINING_BYTES: u8 = 0x02;
 /// Expected number of APDUs sent in a two-step exchange (`61xx` or `6Cxx`).
 const TWO_APDU_EXCHANGES: usize = 2;
 /// Short case-4 `PSO` APDU (`00 2A 90 A0 02 AA BB 00`) and its T=0 case-3 form.
-const SHORT_CASE4_APDU: &[u8] = &[0x00, 0x2A, 0x90, 0xA0, 0x02, 0xAA, 0xBB, 0x00];
+const SHORT_PSO_LENGTH: usize = 8;
+const SHORT_CASE4_APDU: &[u8; SHORT_PSO_LENGTH] = &[0x00, 0x2A, 0x90, 0xA0, 0x02, 0xAA, 0xBB, 0x00];
 const SHORT_CASE3_APDU: &[u8] = &[0x00, 0x2A, 0x90, 0xA0, 0x02, 0xAA, 0xBB];
 
 /// Le the scripted card asks for in its `6Cxx` answer.
@@ -151,8 +151,25 @@ fn stalled_61xx_chain_fails() {
 
 #[test]
 fn short_case4_to_case3_conversion() {
-    let case3 = t0_case3_from_short_case4(SHORT_CASE4_APDU).expect("valid short case 4 APDU");
-    assert_eq!(case3, SHORT_CASE3_APDU);
+    let [_, instruction, p1, p2, _, first, second, le] = *SHORT_CASE4_APDU;
+    let command = refineid_apdu::CommandApdu::case_4(
+        CommandHeader {
+            class: ApduClass::Plain,
+            instruction,
+            p1,
+            p2,
+        },
+        &[first, second],
+        le,
+    )
+    .expect("valid case 4");
+    let mut card = ScriptedCard::new(vec![
+        Step::Reply(success_bytes()),
+        Step::Reply(success_bytes()),
+    ]);
+    exchange_plain(&mut card, Protocol::T0, &command).expect("T=0");
+    exchange_plain(&mut card, Protocol::T1, &command).expect("T=1");
+    assert_eq!(card.sent, [SHORT_CASE3_APDU, SHORT_CASE4_APDU]);
 }
 
 fn success_bytes() -> Vec<u8> {

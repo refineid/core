@@ -25,7 +25,7 @@ pub struct LocalScan {
 /// Re-resolve a source after each change. Observations grant no operation.
 pub struct DocumentRegistry {
     adapter: SmartCardAdapter,
-    probes: BTreeMap<ReaderId, Weak<()>>,
+    pub(super) probes: BTreeMap<ReaderId, Weak<()>>,
     pub(super) phone: super::remote::PhoneDiscovery,
     pub(super) documents: Vec<IdentityDocument>,
     passports: Vec<PassportSource>,
@@ -117,7 +117,9 @@ impl DocumentRegistry {
             .find(|entry| entry.insertion() == source)?;
         match &entry.readiness {
             DocumentReadiness::Bundled(bundle) => Some(bundle),
-            DocumentReadiness::Directory | DocumentReadiness::Fineid { .. } => None,
+            DocumentReadiness::Directory
+            | DocumentReadiness::DirectoryToken
+            | DocumentReadiness::Fineid { .. } => None,
         }
     }
 
@@ -288,7 +290,7 @@ impl DocumentRegistry {
                 scan.insertion,
                 kind,
                 leaf.clone(),
-                DocumentReadiness::Directory,
+                DocumentReadiness::DirectoryToken,
             );
         }
     }
@@ -333,6 +335,7 @@ impl DocumentRegistry {
         self.unresolved.retain(|other| other != &insertion);
         let source = LocalSource {
             insertion,
+            presentation: Arc::new(()),
             readiness,
         };
         if let Some(document) = self

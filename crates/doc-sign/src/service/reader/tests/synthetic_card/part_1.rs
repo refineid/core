@@ -41,6 +41,7 @@ fn incomplete_activation_stops_before_requesting_either_pin() -> TestResult {
 #[test]
 fn no_reader_fails_before_the_pin_is_asked() -> TestResult {
     let backend = SyntheticBackend {
+        events: Default::default(),
         readers: Vec::new(),
         card: SyntheticCard::served()?,
     };

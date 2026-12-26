@@ -141,6 +141,20 @@ impl ContainedFiles {
 }
 
 impl CardOperation {
+    /// Wire action for the operation, without constructing its payload.
+    #[must_use]
+    pub const fn action_name(&self) -> &'static str {
+        match self {
+            Self::InspectCard => "inspect_card",
+            Self::ReadIdentity => "read_identity",
+            Self::ReadCertificate { .. } => "read_certificate",
+            Self::BrowserAuthenticate { .. } => "browser_authenticate",
+            Self::WebEidAuthenticate { .. } => "web_eid_authenticate",
+            Self::SignDocument { .. } => "sign_document",
+            Self::BatchSignDocuments { .. } => "batch_sign_documents",
+        }
+    }
+
     /// Whether this action commands a private key behind a PIN, and so needs
     /// the holder's consent (section 8.2 item 3).
     #[must_use]
@@ -247,11 +261,9 @@ impl CardOperation {
         let mut context = BTreeMap::new();
         let mut payload = BTreeMap::new();
         match self {
-            Self::InspectCard => ("inspect_card", context, payload),
-            Self::ReadIdentity => ("read_identity", context, payload),
+            Self::InspectCard | Self::ReadIdentity => {}
             Self::ReadCertificate { kind } => {
                 payload.insert("kind".into(), WireValue::Text(kind.wire_name().into()));
-                ("read_certificate", context, payload)
             }
             Self::WebEidAuthenticate {
                 origin,
@@ -277,25 +289,18 @@ impl CardOperation {
                     WireValue::Text(algorithm.wire_name().into()),
                 );
                 payload.insert("digest".into(), WireValue::Bytes(digest.clone()));
-                (
-                    if let Self::WebEidAuthenticate {
-                        certificate_fingerprint,
-                        nonce_hash,
-                        ..
-                    } = self
-                    {
-                        payload.insert(
-                            "certificate_fingerprint".into(),
-                            WireValue::Bytes(certificate_fingerprint.as_bytes().to_vec()),
-                        );
-                        payload.insert("nonce_hash".into(), WireValue::Bytes(nonce_hash.clone()));
-                        "web_eid_authenticate"
-                    } else {
-                        "browser_authenticate"
-                    },
-                    context,
-                    payload,
-                )
+                if let Self::WebEidAuthenticate {
+                    certificate_fingerprint,
+                    nonce_hash,
+                    ..
+                } = self
+                {
+                    payload.insert(
+                        "certificate_fingerprint".into(),
+                        WireValue::Bytes(certificate_fingerprint.as_bytes().to_vec()),
+                    );
+                    payload.insert("nonce_hash".into(), WireValue::Bytes(nonce_hash.clone()));
+                }
             }
             Self::SignDocument {
                 document_name,
@@ -325,7 +330,6 @@ impl CardOperation {
                     WireValue::Text(algorithm.wire_name().into()),
                 );
                 payload.insert("digest".into(), WireValue::Bytes(digest.clone()));
-                ("sign_document", context, payload)
             }
             Self::BatchSignDocuments {
                 document_names,
@@ -354,9 +358,9 @@ impl CardOperation {
                     "digests".into(),
                     WireValue::Array(digests.iter().cloned().map(WireValue::Bytes).collect()),
                 );
-                ("batch_sign_documents", context, payload)
             }
         }
+        (self.action_name(), context, payload)
     }
 
     pub(super) fn from_wire_parts(

@@ -36,7 +36,32 @@ pub enum LeafSlot {
     SignatureAlt,
 }
 
+/// Distinguish a file lookup failure from a malformed certificate.
+/// Failure to validate a returned certificate must never select another key.
+#[derive(Debug)]
+pub enum LeafReadError<E> {
+    /// The file could not be read.
+    File(Pkcs15Error<E>),
+    /// The returned object is not a supported X.509 certificate.
+    InvalidCertificate,
+}
+
 impl LeafSlot {
+    /// Read and refine exactly this certificate on an existing transaction.
+    /// No role fallback, credential probe or second connection.
+    ///
+    /// # Errors
+    /// Returns the file failure or rejects a malformed certificate.
+    pub fn read<T: CardTransport>(
+        self,
+        card: &mut T,
+    ) -> Result<OwnedCert, LeafReadError<T::Error>> {
+        let file = card
+            .read_certificate(self.cert_slot())
+            .map_err(LeafReadError::File)?;
+        OwnedCert::from_der(file.as_bytes()).map_err(|_| LeafReadError::InvalidCertificate)
+    }
+
     /// Underlying PKCS#15 certificate slot for this leaf file.
     #[must_use]
     pub const fn cert_slot(self) -> CertSlot {

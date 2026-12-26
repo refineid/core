@@ -360,6 +360,29 @@ The protocol engine sees typed commands regardless of the physical
 interface. A RAPP request describes an operation rather than forwarding
 card commands.
 
+### Operation entry points
+
+Start with the [registry](../../crates/card-ops/src/document/operations.rs).
+An application requests an action on a document. The registry resolves
+the reader before the platform collects a credential or dispatches I/O.
+
+| Request | Selection | Evidence carried to the reader |
+| --- | --- | --- |
+| New browser authentication | `authenticate` | Current catalog member and a ready insertion or continuous phone offer |
+| Use an OS key again | `authenticate_published` | Same publication and parsed key certificate |
+| Change a token PIN | `pin_change` | Same eligible local publication |
+| Activate, change or recover a PIN | `open_maintenance` or `open_contactless_maintenance` | Local insertion and operation-specific prompt, including setup-only cards |
+| Native UI returning the reader and chip serial | `open_displayed_maintenance` | Exact reader and chip match, then a fresh bound session |
+| Sign a file on a local card | `local_signing` | Insertion observed during selection, checked before the prompt and inside the PIN transaction |
+
+A platform registering a key calls `publish_local_key` or `publish_remote_key`.
+The resulting `PublishedSource` constrains future operations. Withdrawing
+a key ends its publication even if the same chip stays inserted. A directory
+token needs its own admission after a mute. A RAPP request cannot spend
+a cached local PIN. The reader retains the selected route throughout the
+request and discards stale results where the platform can observe a change.
+A new request can select a different eligible route.
+
 ### One reader per operation
 
 [DocumentReader](../../crates/remote/src/reader.rs) binds a reader to its
@@ -369,7 +392,8 @@ document verification and assembly path.
 
 ```mermaid
 flowchart TD
-    Bind["Bind request to selected reader"] --> Auth["Browser authentication"]
+    Registry["DocumentRegistry · resolve action and evidence"] --> Bind["Bind request to selected reader"]
+    Bind --> Auth["Browser authentication"]
     Bind --> Doc["Document signing"]
     Bind --> Maintenance["Local maintenance"]
     Maintenance --> Select["Check selected insertion inside transaction"]
@@ -378,8 +402,8 @@ flowchart TD
     Contact --> Change["Check activation state, card lengths and retry floors"]
     NFC --> Change
     Change --> End["Apply selected changes and reset"]
-    Bind --> SCS["SCS · select certificate and role once"]
-    SCS --> Verify
+    SCS["SCS · platform supplies its bound backend"] --> Backend["Check agreement and selected leaf"]
+    Backend --> Verify
     Auth --> Guard["Check source, session and key"]
     Guard --> IO["Release lock and dispatch once"]
     IO --> Recheck{"Same selection?"}
@@ -439,20 +463,23 @@ a confirmed PIN 1 change when the second check or command fails.
 If the final reset fails, `ActivationCleanup` preserves only the slots
 the card confirmed. No reader retries an uncertain write.
 
-The optional PKCS#11 PIN change reader requires the insertion that
+The PKCS#11 PIN change reader requires the insertion that
 published the token. An entry captured before reading either PIN becomes
 stale if another change finishes before session lookup resolves the reader.
 It joins the same prompt generation, drops held login
 state before dispatch, clears any intervening login inside the reader lane and
 checks the event count and chip or certificate inside the card transaction.
-The default build keeps PIN change disabled.
+The default build enables accepted local profiles. The `pin-change` feature
+widens admission for testing. A phone publication cannot enter this path.
 
 
 ### Browser authentication in PKCS#11
 
 ```mermaid
 flowchart LR
-    Init["C_SignInit · key and mechanism"] --> Sign["C_Sign · select reader"]
+    Init["C_SignInit · key and mechanism"] --> Use["C_Sign · resolve published key"]
+    Use --> Sign["DocumentRegistry · authenticate_published"]
+    Sign -->|stale| Retire["Refuse before dispatch"]
     Sign --> Local["PC/SC · CardSignInput"]
     Sign --> Phone["RAPP · SignatureRequest"]
     Cache["PIN1 cache per ReaderId"] --> Local

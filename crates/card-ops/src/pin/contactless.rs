@@ -18,7 +18,6 @@ use refineid_pkcs15::{Pkcs15Ops as _, derive_printed_serial, render_chip_serial}
 
 use super::reader::{Maintenance, perform_on};
 use crate::backend::CardOpsBackend;
-use crate::reader_pick::pick_contactless_insertion;
 
 use super::error::{CardPinError, auth_to_card_pin};
 use super::manage::{ChangePinCredentials, ChangePinReport, UnblockPinReport, UnblockPinTarget};
@@ -51,22 +50,37 @@ pub fn select_contactless<'a, B: CardOpsBackend>(
     backend: &'a B,
     reader_filter: Option<&ReaderFilter>,
 ) -> Result<ContactlessSelection<'a, B>, CardPinError> {
-    let insertion = pick_contactless_insertion(backend, reader_filter)?;
-    let prompt = super::prompt::Prompt::capture(insertion.reader())?;
-    // Keep a shared handle, never a transaction, across entry. Reader
-    // reconnection can recycle the event counter but invalidates the handle.
-    let channel = backend
-        .open_exclusive(
-            insertion.reader(),
-            refineid_pcsc::ReaderAccessCap::PinSequence,
-        )
-        .map_err(B::map_error)?;
-    super::reader::confirm(backend, &insertion)?;
-    Ok(ContactlessSelection {
-        backend,
-        channel,
-        source: ContactlessSource { insertion, prompt },
-    })
+    crate::document::DocumentRegistry::default()
+        .open_contactless_maintenance(backend, reader_filter)
+}
+
+impl crate::document::DocumentRegistry {
+    /// Bind a PACE maintenance prompt to one local contactless insertion.
+    ///
+    /// # Errors
+    /// Return selection or connection failure before collecting a credential.
+    pub fn open_contactless_maintenance<'a, B: CardOpsBackend>(
+        &mut self,
+        backend: &'a B,
+        reader_filter: Option<&ReaderFilter>,
+    ) -> Result<ContactlessSelection<'a, B>, CardPinError> {
+        let insertion = self.pick_contactless_insertion(backend, reader_filter)?;
+        let prompt = super::prompt::Prompt::capture(insertion.reader())?;
+        // Keep a shared handle, never a transaction, across entry. Reader
+        // reconnection can recycle the event counter but invalidates the handle.
+        let channel = backend
+            .open_exclusive(
+                insertion.reader(),
+                refineid_pcsc::ReaderAccessCap::PinSequence,
+            )
+            .map_err(B::map_error)?;
+        super::reader::confirm(backend, &insertion)?;
+        Ok(ContactlessSelection {
+            backend,
+            channel,
+            source: ContactlessSource { insertion, prompt },
+        })
+    }
 }
 
 fn read_contactless_serial<T: CardTransport>(transport: &mut T) -> String {

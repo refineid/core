@@ -239,3 +239,104 @@ fn operation_confirmation_can_withdraw_but_never_replace_the_phone() {
     assert!(registry.documents().is_empty());
     assert!(publish(&mut registry, &offered) != source);
 }
+
+#[test]
+fn bound_phone_operation_cannot_change_pins_or_follow_a_renewed_offer() {
+    let mut registry = DocumentRegistry::default();
+    registry.observe(&[]);
+    let offer = paired(CARD_A);
+    let phone = publish(&mut registry, &offer);
+    let doc = registry.resolve_remote(&phone).expect("current document");
+    let selection = registry.authenticate(doc).expect("offered").publication();
+    assert!(
+        registry
+            .pin_change(&selection, doc.authentication_certificate())
+            .is_none()
+    );
+    assert!(
+        registry
+            .authenticate_published(&selection, &auth(CARD_B))
+            .is_none()
+    );
+    let bound = registry
+        .authenticate_published(&selection, doc.authentication_certificate())
+        .expect("same key");
+    assert_eq!(bound.bind(|_| None, Some), Some(phone));
+    let scan = registry.begin_remote().expect("allowed");
+    assert!(registry.finish_remote(scan, None));
+    publish(&mut registry, &offer);
+    assert!(
+        registry
+            .authenticate_published(&selection, &auth(CARD_A))
+            .is_none()
+    );
+}
+
+#[test]
+fn withdrawing_one_local_publication_retires_its_handles_even_without_a_slot_event() {
+    let mut registry = DocumentRegistry::default();
+    let reader = occupied("Contact", FIRST);
+    registry.observe(std::slice::from_ref(&reader));
+    let card = registry.insertion(&reader.id).expect("inserted").clone();
+    let offer = ready(CARD_A).into_offer().expect("ready");
+    let scan = registry.begin_local(&card).expect("check");
+    registry.record_offer(scan, DocumentKind::FinnishCitizenV40, &offer);
+    let old = registry
+        .publish_local_key(&card, offer.certificate())
+        .expect("published");
+    assert_eq!(
+        registry.pin_change(&old, offer.certificate()),
+        Some(card.clone())
+    );
+    let scan = registry.begin_local(&card).expect("check");
+    registry.withdraw_local(scan);
+    let scan = registry.begin_local(&card).expect("check");
+    registry.record_offer(scan, DocumentKind::FinnishCitizenV40, &offer);
+    assert!(
+        registry
+            .authenticate_published(&old, offer.certificate())
+            .is_none()
+    );
+    assert!(registry.pin_change(&old, offer.certificate()).is_none());
+    assert!(registry.authenticate(&registry.documents()[0]).is_some());
+}
+
+#[test]
+fn mute_cancels_directory_admission_until_the_next_token_probe() {
+    let mut registry = DocumentRegistry::default();
+    let mut reader = occupied("Contact", FIRST);
+    registry.observe(std::slice::from_ref(&reader));
+    let card = registry.insertion(&reader.id).expect("inserted").clone();
+    let leaf = crate::document::AuthenticationLeaf::from_certificate(auth(CARD_A));
+    let scan = registry.begin_local(&card).expect("check");
+    registry.record_directory(scan, DocumentKind::EstonianId2025, &leaf);
+    let old = registry
+        .publish_local_key(&card, leaf.certificate())
+        .expect("published");
+    reader.card_mute = true;
+    registry.observe(std::slice::from_ref(&reader));
+    reader.card_mute = false;
+    registry.observe(&[reader]);
+    assert!(
+        registry
+            .authenticate_published(&old, leaf.certificate())
+            .is_none()
+    );
+    assert!(
+        registry
+            .publish_local_key(&card, leaf.certificate())
+            .is_none()
+    );
+    let scan = registry.begin_local(&card).expect("recheck");
+    registry.record_directory(scan, DocumentKind::EstonianId2025, &leaf);
+    assert!(
+        registry
+            .publish_local_key(&card, leaf.certificate())
+            .is_some()
+    );
+    assert!(
+        registry
+            .authenticate_published(&old, leaf.certificate())
+            .is_none()
+    );
+}

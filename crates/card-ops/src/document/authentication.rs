@@ -8,9 +8,9 @@ use refineid_auth::{
     AuthError, FlooredCredential, PinOps as _, PinSlot, PinStatus, check_retry_floor_with_scheme,
 };
 use refineid_cms::x509::OwnedCert;
-use refineid_pkcs15::{CertSlot, Pkcs15Error, Pkcs15Ops as _};
+use refineid_pkcs15::{Pkcs15Error, Pkcs15Ops as _};
 
-use super::AuthenticationKey;
+use super::{AuthenticationKey, LeafReadError, LeafSlot};
 use crate::pin::activation_scheme_for_card;
 
 /// Only authentication files can supply a local browser identity.
@@ -23,10 +23,10 @@ pub enum AuthenticationFile {
 }
 
 impl AuthenticationFile {
-    pub(super) const fn slot(self) -> CertSlot {
+    pub(super) const fn slot(self) -> LeafSlot {
         match self {
-            Self::Primary => CertSlot::Authentication,
-            Self::Alternate => CertSlot::AuthenticationAlt,
+            Self::Primary => LeafSlot::Authentication,
+            Self::Alternate => LeafSlot::AuthenticationAlt,
         }
     }
 }
@@ -109,6 +109,7 @@ impl core::fmt::Debug for AuthenticationLeaf {
 
 /// A certificate and its readiness from the same live card channel.
 /// Its fields cannot be assembled from independent sources.
+#[derive(Debug)]
 pub struct LocalAuthentication {
     pub(super) certificate: AuthenticationLeaf,
     pub(super) file: AuthenticationFile,
@@ -125,12 +126,10 @@ impl LocalAuthentication {
         card: &mut T,
         file: AuthenticationFile,
     ) -> Result<Self, AuthenticationReadError<T::Error>> {
-        let slot = file.slot();
-        let raw = card
-            .read_certificate(slot)
-            .map_err(AuthenticationReadError::File)?;
-        let certificate = OwnedCert::from_der(raw.as_bytes())
-            .map_err(|_| AuthenticationReadError::Interrupted)?;
+        let certificate = file.slot().read(card).map_err(|error| match error {
+            LeafReadError::File(e) => AuthenticationReadError::File(e),
+            LeafReadError::InvalidCertificate => AuthenticationReadError::Interrupted,
+        })?;
         let certificate = AuthenticationLeaf::from_certificate(certificate);
         let readiness = certificate
             .profile()
@@ -159,6 +158,38 @@ impl LocalAuthentication {
     #[must_use]
     pub const fn readiness(&self) -> AuthenticationReadiness {
         self.readiness
+    }
+
+    /// Compare document identity across native handles. A match permits
+    /// retaining public metadata only. It never renews a login or an insertion.
+    #[must_use]
+    pub fn same_document(&self, other: &Self) -> bool {
+        self.certificate == other.certificate
+    }
+
+    /// The public key offer of the current native observation.
+    #[must_use]
+    pub fn offer(&self) -> Option<AuthenticationCertificate> {
+        (self.readiness == AuthenticationReadiness::Ready).then(|| AuthenticationCertificate {
+            certificate: self.certificate.clone(),
+            file: self.file,
+        })
+    }
+
+    /// Read the qualified leaf on this channel only when the platform requests
+    /// its containers. Setup has no publishable keys. A blocked PIN1 alone
+    /// does not disable a separate signing credential.
+    ///
+    /// # Errors
+    /// Report a missing or invalid signature file separately from setup.
+    pub fn read_qualified<T: CardTransport>(
+        &self,
+        card: &mut T,
+    ) -> Result<Option<OwnedCert>, LeafReadError<T::Error>> {
+        if self.readiness == AuthenticationReadiness::AwaitingActivation {
+            return Ok(None);
+        }
+        LeafSlot::Signature.read(card).map(Some)
     }
 
     /// Only a usable observation can become a browser certificate.

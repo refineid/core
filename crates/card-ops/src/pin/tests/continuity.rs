@@ -195,3 +195,24 @@ fn failed_platform_dispatch_retires_competitors_and_excludes_late_entries() {
     assert!(other.run(|| ()).is_err());
     assert!(fresh.run(|| ()).is_ok());
 }
+
+#[test]
+fn management_requires_the_exact_reader_and_chip_shown_by_the_platform() {
+    let backend = OwnedMockBackend::new(CardState::citizen(POST_CUTOVER_YEAR, POST_CUTOVER_MONTH));
+    let mut registry = crate::document::DocumentRegistry::default();
+    let shown = registry.open_maintenance(&backend, None).expect("bound");
+    let prefix = refineid_pcsc::ReaderId::new("Mock Reader".into());
+    let other = refineid_pkcs15::ChipSerial::new("different".to_owned());
+    assert!(matches!(
+        registry.open_displayed_maintenance(&backend, &prefix, &shown.bound_serial),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    assert!(matches!(
+        registry.open_displayed_maintenance(&backend, &shown.reader_id, &other),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    let operation = registry
+        .open_displayed_maintenance(&backend, &shown.reader_id, &shown.bound_serial)
+        .expect("same reader");
+    assert_eq!(operation.insertion(), shown.insertion());
+}
