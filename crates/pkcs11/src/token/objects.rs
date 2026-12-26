@@ -272,6 +272,12 @@ impl TokenObjects {
         &self.session_profile
     }
 
+    /// A change needs the same full cache binding used for login.
+    pub(crate) fn permits_pin_change(&self) -> bool {
+        (self.chip().is_some() || matches!(self.session_profile, CardSessionProfile::Directory(_)))
+            && super::supports_pin_change(&self.session_profile)
+    }
+
     /// Only locally discovered FINEID offers carry evidence for this policy.
     pub(super) fn bind_fineid_kind(&mut self, kind: refineid_card_ops::document::DocumentKind) {
         if let Some(profile) = CardSessionProfile::from_offer(kind, self) {

@@ -153,11 +153,12 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
         };
         let rv = if slot.card_present() {
             let kind = slot.kind().clone();
-            let (serial, key_gate, profile) = match module.ensure_token(slot_id) {
+            let (serial, key_gate, profile, writable) = match module.ensure_token(slot_id) {
                 Ok(objects) => (
                     objects.token_serial().to_owned(),
                     objects.key_gate(),
                     objects.session_profile().clone(),
+                    objects.permits_pin_change(),
                 ),
                 Err(error) => {
                     diag!("C_GetTokenInfo slot={slot_id} ensure_token error={error:#06x}");
@@ -175,7 +176,7 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
             drop(guard);
             let probe =
                 crate::token::card_pin1_status_with_profile(&kind, &profile, cache.as_ref());
-            let pin1_status = match probe {
+            let (numbering, pin1_status) = match probe {
                 Ok(status) => status,
                 Err(error) => {
                     diag!("C_GetTokenInfo slot={slot_id} auth_status error={error:#06x}");
@@ -184,7 +185,14 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
             };
             // SAFETY: caller guarantees info is a writable CK_TOKEN_INFO.
             unsafe {
-                info.write(token_info_value(&serial, pin1_status, key_gate, &profile));
+                info.write(live_token_info(
+                    &serial,
+                    pin1_status,
+                    key_gate,
+                    &profile,
+                    numbering,
+                    writable,
+                ));
             }
             CKR_OK
         } else {
@@ -239,18 +247,36 @@ pub(super) const TOKEN_MODEL_ESTONIAN: &str = "ESTeID";
 ///
 /// The login flags follow the token's [`KeyGate`], the same value
 /// that sets the private key's `CKA_PRIVATE`.
+#[cfg(test)]
 pub(crate) fn token_info_value(
     serial: &str,
     pin1_status: PinStatus,
     key_gate: KeyGate,
     profile: &crate::token::CardSessionProfile,
 ) -> CkTokenInfo {
-    let pin_scheme = profile.pin_scheme();
+    live_token_info(
+        serial,
+        pin1_status,
+        key_gate,
+        profile,
+        profile.pin_scheme(),
+        crate::token::supports_pin_change(profile),
+    )
+}
+
+fn live_token_info(
+    serial: &str,
+    pin1_status: PinStatus,
+    key_gate: KeyGate,
+    profile: &crate::token::CardSessionProfile,
+    pin_scheme: Option<PinReferenceScheme>,
+    writable: bool,
+) -> CkTokenInfo {
     let pin_lengths = profile.pin1_length_range();
     // NSS uses the token flag to offer Change Password. Object writes
     // remain unsupported, and phone slots always use the device gate.
     let mut base_flags = CKF_LOGIN_REQUIRED | CKF_USER_PIN_INITIALIZED | CKF_TOKEN_INITIALIZED;
-    if !crate::token::supports_pin_change(profile) {
+    if !writable {
         base_flags |= CKF_WRITE_PROTECTED;
     }
     let (flags, label) = match key_gate {

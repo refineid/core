@@ -247,7 +247,7 @@ pub(super) fn confirm_live_directory_pin1<T: CardTransport>(
 /// Probe the live PIN1 retry state without consuming a retry.
 #[cfg(test)]
 pub(super) fn card_pin1_status(kind: &SlotKind) -> Result<PinStatus, CkRv> {
-    card_pin1_status_with_profile(kind, &CardSessionProfile::Fineid, None)
+    card_pin1_status_with_profile(kind, &CardSessionProfile::Fineid, None).map(|(_, status)| status)
 }
 
 /// Probe the live PIN1 retry state under `profile`.
@@ -255,12 +255,12 @@ pub(crate) fn card_pin1_status_with_profile(
     kind: &SlotKind,
     profile: &CardSessionProfile,
     cache: Option<&Arc<Mutex<PinSafetyCache>>>,
-) -> Result<PinStatus, CkRv> {
+) -> Result<(Option<PinReferenceScheme>, PinStatus), CkRv> {
     // A remote reader reports its own PIN1 state over an authenticated
     // pairing, and this computer has no card to ask. Reaching this arm
     // requires a host-admitted pairing, not a reader name.
     let Some(reader) = kind.local_reader() else {
-        return Ok(PinStatus::Verified);
+        return Ok((None, PinStatus::Verified));
     };
     // Serialize the probe and its invalidation with login, signing and change.
     // A later login must never be destroyed by an earlier probe.
@@ -276,18 +276,21 @@ pub(crate) fn card_pin1_status_with_profile(
         .inspect_err(clear)?;
     let result = read_pin1_status(reader, profile);
     if let Some(cache) = cache {
-        cache
+        let mut cache = cache
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .observe_pin1(
-                result.ok(),
-                profile.pin_scheme().unwrap_or(PinReferenceScheme::Citizen),
-            );
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match result {
+            Ok((scheme, status)) => cache.observe_pin1(Some(status), scheme),
+            Err(_) => cache.clear_positive(),
+        }
     }
-    result
+    result.map(|(scheme, status)| (Some(scheme), status))
 }
 
-fn read_pin1_status(reader: &ReaderId, profile: &CardSessionProfile) -> Result<PinStatus, CkRv> {
+fn read_pin1_status(
+    reader: &ReaderId,
+    profile: &CardSessionProfile,
+) -> Result<(PinReferenceScheme, PinStatus), CkRv> {
     let backend = PcscBackend;
     let mut card = backend
         .open_session(reader, ReaderAccessCap::Read)
@@ -298,12 +301,13 @@ fn read_pin1_status(reader: &ReaderId, profile: &CardSessionProfile) -> Result<P
         | CardSessionProfile::Accepted(_) => {
             card.select_pkcs15_application()
                 .map_err(|_select_err| CKR_DEVICE_ERROR)?;
-            card.pin_status(PinSlot::Pin1)
+            card.pin1_status_and_scheme()
                 .map_err(|_status_err| CKR_DEVICE_ERROR)
         }
         CardSessionProfile::Directory(directory) => {
             let live = confirm_live_directory_pin1(&mut card, directory)?;
             card.pin_status_for_parameters(&live)
+                .map(|status| (live.scheme(), status))
                 .map_err(|_status_err| CKR_DEVICE_ERROR)
         }
     }

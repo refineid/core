@@ -461,6 +461,12 @@ fn rsa_citizen_discovery_advertises_pin_change_only_for_accepted_issuance() {
                 .expect("activated RSA card");
         assert_only_local_offers_can_bind(objects.auth_cert());
         objects.bind_fineid_kind(DocumentKind::FinnishCitizenV31);
+        let mut missing = objects.clone();
+        assert!(objects.chip().is_some());
+        if let super::super::objects::TokenLeaf::Local { offer, .. } = &objects.leaf {
+            missing.leaf = super::super::objects::TokenLeaf::Eager(offer.clone());
+        }
+        assert!(!missing.permits_pin_change());
         let token = crate::api::token_info_value(
             "TEST",
             super::PinStatus::Verified,
