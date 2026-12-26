@@ -3,31 +3,25 @@
 
 //! PKCS#11 signing and PIN-change entry points (`C_SignInit`, `C_Sign`, `C_SetPIN`).
 
-#[cfg(feature = "pin-change")]
 use super::abi::caller_pin;
 use super::abi::{
     catch_ffi_panic, deliver_bytes, lock_module, read_phone_for_session, ulong_from_usize,
     usize_from_ulong,
 };
-#[cfg(not(feature = "pin-change"))]
-use crate::ck::CKR_FUNCTION_NOT_SUPPORTED;
 use crate::ck::{
     CKR_ARGUMENTS_BAD, CKR_BUFFER_TOO_SMALL, CKR_CRYPTOKI_NOT_INITIALIZED, CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID, CKR_MECHANISM_PARAM_INVALID, CKR_OK, CKR_OPERATION_ACTIVE,
     CKR_OPERATION_NOT_INITIALIZED, CKR_SESSION_HANDLE_INVALID, CkBytePtr, CkMechanismPtr,
     CkObjectHandle, CkRv, CkSessionHandle, CkUlong, CkUlongPtr, CkUtf8CharPtr,
 };
-#[cfg(feature = "pin-change")]
 use crate::ck::{CKR_DEVICE_ERROR, CKR_FUNCTION_NOT_SUPPORTED, CKR_PIN_LEN_RANGE};
 use crate::diag::diag;
 use crate::sign::{Mechanism, UnvalidatedPkcs11Input};
-#[cfg(feature = "pin-change")]
 use refineid_auth::{CredentialInputError, Pin1, UnvalidatedSecret};
 mod reader;
 use crate::state::{ModuleState, Session};
 use crate::token::ObjectKind;
 use reader::Authentication;
-#[cfg(feature = "pin-change")]
 use refineid_card_ops::document::DocumentReader as _;
 
 /// `C_SignInit`: select the sign mechanism for a session (v2.40
@@ -178,22 +172,6 @@ pub(super) unsafe extern "C" fn c_sign(
     })
 }
 
-/// `C_SetPIN` (login-only build): PIN change is gated off until the
-/// counter-safe path is hardware-proven on a 2026 ECC card. Matches
-/// the write-protected token flag NSS sees. Build with
-/// `--features pin-change` to enable the real implementation below.
-#[cfg(not(feature = "pin-change"))]
-pub(super) unsafe extern "C" fn c_set_pin(
-    _session: CkSessionHandle,
-    _old_pin: CkUtf8CharPtr,
-    _old_len: CkUlong,
-    _new_pin: CkUtf8CharPtr,
-    _new_len: CkUlong,
-) -> CkRv {
-    CKR_FUNCTION_NOT_SUPPORTED
-}
-
-#[cfg(feature = "pin-change")]
 const fn change_input_error(error: CredentialInputError) -> CkRv {
     match error {
         CredentialInputError::NonDigit { .. } => crate::ck::CKR_PIN_INVALID,
@@ -209,7 +187,6 @@ const fn change_input_error(error: CredentialInputError) -> CkRv {
 /// success the card has cleared its PIN presentation and reset the
 /// retry counter; the cached login PIN1 is invalidated so later
 /// signs verify a fresh `C_Login` rather than a dead value.
-#[cfg(feature = "pin-change")]
 pub(super) unsafe extern "C" fn c_set_pin(
     session: CkSessionHandle,
     old_pin: CkUtf8CharPtr,
@@ -264,6 +241,18 @@ pub(super) unsafe extern "C" fn c_set_pin(
         let Some(reader) = kind.local_reader().cloned() else {
             return CKR_FUNCTION_NOT_SUPPORTED;
         };
+        if session_ref.flags() & crate::ck::CKF_RW_SESSION == 0 {
+            return crate::ck::CKR_SESSION_READ_ONLY;
+        }
+        // A direct C caller can ignore the advertised token flags.
+        // Refuse an unsupported profile before disturbing a live login.
+        match module.token_ref(slot_id) {
+            Ok(token) if !crate::token::supports_pin_change(token.pin_scheme()) => {
+                return CKR_FUNCTION_NOT_SUPPORTED;
+            }
+            Err(error) => return error,
+            Ok(_) => {}
+        }
         // Invalidate the cached login PIN1 *before* the card round trip.
         // The module re-verifies the cached PIN inside every sign; once
         // CHANGE REFERENCE DATA runs, the old cached value is dead, so a

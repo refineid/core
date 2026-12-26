@@ -156,6 +156,19 @@ fn the_token_flags_follow_the_key_gate() {
     assert_eq!(card.flags & CKF_PROTECTED_AUTHENTICATION_PATH, 0);
     assert_eq!(card.label, padded_field(super::super::TOKEN_LABEL_IDENTIFY));
     assert_eq!(card.label, padded_field("PIN1"));
+    #[cfg(feature = "pin-change")]
+    assert_eq!(card.flags & CKF_WRITE_PROTECTED, 0);
+    #[cfg(not(feature = "pin-change"))]
+    assert!(card.flags & CKF_WRITE_PROTECTED != 0);
+    let org = token_info_value(
+        "TEST123",
+        pristine,
+        KeyGate::Login,
+        Some(refineid_auth::PinReferenceScheme::Organizational),
+        None,
+    );
+    assert_eq!(org.flags & CKF_WRITE_PROTECTED, 0);
+    assert!(org.flags & CKF_LOGIN_REQUIRED != 0);
 
     let estonian_limit = refineid_auth::PinReferenceScheme::Estonian.pin_retry_limit();
     let estonian_pin = PinStatus::Remaining(
@@ -177,6 +190,10 @@ fn the_token_flags_follow_the_key_gate() {
         padded_field(super::super::TOKEN_MODEL_ESTONIAN)
     );
     assert_eq!(estonian.flags & CKF_USER_PIN_COUNT_LOW, 0);
+    #[cfg(feature = "pin-change")]
+    assert_eq!(estonian.flags & CKF_WRITE_PROTECTED, 0);
+    #[cfg(not(feature = "pin-change"))]
+    assert!(estonian.flags & CKF_WRITE_PROTECTED != 0);
     let estonian_min_pin_len = estonian.ul_min_pin_len;
     let estonian_max_pin_len = estonian.ul_max_pin_len;
     assert_eq!(estonian_min_pin_len, CkUlong::from(CUSTOM_PIN_MIN_LEN));

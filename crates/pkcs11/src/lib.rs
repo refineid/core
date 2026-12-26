@@ -1,7 +1,12 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Minimal read-only, sign-only PKCS#11 v2.40 module for FINEID.
+//! PKCS#11 v2.40 authentication and local PIN1 management for FINEID.
+//!
+//! Local FINEID organizational cards support `C_SetPIN` by default.
+//! The `pin-change` feature opts additional local profiles into PIN1
+//! changes. Paired phones remain write-protected. PIN2, recovery and
+//! activation stay outside the browser module.
 //!
 //! Purpose: let Firefox / NSS (and later OpenSSL's pkcs11-provider,
 //! via p11-kit) do client-certificate TLS authentication with a

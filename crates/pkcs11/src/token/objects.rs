@@ -268,11 +268,17 @@ impl TokenObjects {
         &self.session_profile
     }
 
-    /// The credential numbering fixed by directory discovery, when present.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The document profile supplies the advertised numbering. PIN changes
+    /// check the live card again inside the selected reader transaction.
     #[must_use]
     pub(crate) const fn pin_scheme(&self) -> Option<PinReferenceScheme> {
-        self.session_profile.pin_scheme()
+        match (&self.session_profile, self.kind) {
+            (
+                CardSessionProfile::Fineid,
+                refineid_card_ops::document::DocumentKind::FinnishOrganizationV50,
+            ) => Some(PinReferenceScheme::Organizational),
+            _ => self.session_profile.pin_scheme(),
+        }
     }
 
     /// Card-published PIN1 digit-length bounds, when directory discovery

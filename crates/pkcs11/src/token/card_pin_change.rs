@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Local card PIN1 change (`C_SetPIN`, enabled under feature `pin-change`).
+//! Local card PIN1 change (`C_SetPIN`).
 
 use refineid_apdu::CardTransport;
 use refineid_auth::{AuthError, CredentialRole, PinManageOps as _, PinOps as _};
@@ -11,12 +11,19 @@ use refineid_pkcs15::Pkcs15Ops as _;
 use crate::ck::{
     CKR_DEVICE_ERROR, CKR_PIN_EXPIRED, CKR_PIN_INCORRECT, CKR_PIN_LEN_RANGE, CKR_PIN_LOCKED, CkRv,
 };
-use refineid_auth::Pin1;
+use refineid_auth::{Pin1, PinReferenceScheme};
 use refineid_card_ops::document::DocumentReader;
 
 use super::card_session::{
     CardSessionProfile, card_lane, confirm_live_directory_pin1, retry_floor_rv,
 };
+
+/// Only the local organizational profile is enabled by default. Other
+/// local profiles retain the explicit build-time opt-in. The remote
+/// device gate never accepts a PIN on this computer.
+pub(crate) const fn supports_pin_change(scheme: Option<PinReferenceScheme>) -> bool {
+    cfg!(feature = "pin-change") || matches!(scheme, Some(PinReferenceScheme::Organizational))
+}
 
 pub(crate) struct ChangeReader {
     pub(crate) cache: std::sync::Arc<std::sync::Mutex<crate::pin_cache::PinSafetyCache>>,
@@ -97,6 +104,9 @@ pub(super) fn run_card_change_pin1_with_profile<T: CardTransport>(
             let scheme = card
                 .resolve_pin_reference_scheme()
                 .map_err(|_probe_err| CKR_DEVICE_ERROR)?;
+            if !supports_pin_change(Some(scheme)) {
+                return Err(crate::ck::CKR_FUNCTION_NOT_SUPPORTED);
+            }
             // Reads only; no retry counter is touched.
             let lengths = card
                 .read_card_pin_lengths_with_scheme(scheme)
@@ -110,6 +120,9 @@ pub(super) fn run_card_change_pin1_with_profile<T: CardTransport>(
             card.change_pin1(&lengths, curr_pin, new_pin)
         }
         CardSessionProfile::Directory(directory) => {
+            if !cfg!(feature = "pin-change") {
+                return Err(crate::ck::CKR_FUNCTION_NOT_SUPPORTED);
+            }
             let live = confirm_live_directory_pin1(card, directory)?;
             if live
                 .check_length(CredentialRole::Pin1, curr_pin.digit_count())

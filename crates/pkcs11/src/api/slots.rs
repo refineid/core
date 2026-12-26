@@ -153,11 +153,12 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
         };
         let rv = if slot.card_present() {
             let kind = slot.kind().clone();
-            let (serial, key_gate, profile) = match module.ensure_token(slot_id) {
+            let (serial, key_gate, profile, scheme) = match module.ensure_token(slot_id) {
                 Ok(objects) => (
                     objects.token_serial().to_owned(),
                     objects.key_gate(),
                     objects.session_profile().clone(),
+                    objects.pin_scheme(),
                 ),
                 Err(error) => {
                     diag!("C_GetTokenInfo slot={slot_id} ensure_token error={error:#06x}");
@@ -178,7 +179,7 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
                     &serial,
                     pin1_status,
                     key_gate,
-                    profile.pin_scheme(),
+                    scheme,
                     profile.pin1_length_range(),
                 ));
             }
@@ -242,16 +243,12 @@ pub(super) fn token_info_value(
     pin_scheme: Option<PinReferenceScheme>,
     pin_lengths: Option<PasswordLengthRange>,
 ) -> CkTokenInfo {
-    // With `pin-change` enabled the token is not write-protected, so
-    // NSS offers "Change Password" -> C_SetPIN. In the default
-    // (login-only) build the token reports write-protected and NSS
-    // greys the change dialog out; object mutation is refused
-    // per-function (`C_CreateObject` and friends are stubs) either way.
-    #[cfg(feature = "pin-change")]
-    let base_flags = CKF_LOGIN_REQUIRED | CKF_USER_PIN_INITIALIZED | CKF_TOKEN_INITIALIZED;
-    #[cfg(not(feature = "pin-change"))]
-    let base_flags =
-        CKF_LOGIN_REQUIRED | CKF_USER_PIN_INITIALIZED | CKF_TOKEN_INITIALIZED | CKF_WRITE_PROTECTED;
+    // NSS uses the token flag to offer Change Password. Object writes
+    // remain unsupported, and phone slots always use the device gate.
+    let mut base_flags = CKF_LOGIN_REQUIRED | CKF_USER_PIN_INITIALIZED | CKF_TOKEN_INITIALIZED;
+    if !crate::token::supports_pin_change(pin_scheme) {
+        base_flags |= CKF_WRITE_PROTECTED;
+    }
     let (flags, label) = match key_gate {
         KeyGate::Login => (
             base_flags | user_pin_status_flags(pin1_status, pin_scheme),

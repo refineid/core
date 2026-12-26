@@ -165,3 +165,17 @@ against contactless radio-range attackers:
   formatting.
 - UI uses OS secure text fields; CLI reads echo-off from a terminal,
   never argv or env.
+
+## PKCS#11 organizational PIN1 changes
+
+The local organizational token offers `C_SetPIN` in a read/write
+session. Discovery uses the document kind to advertise this capability.
+The selected reader confirms the insertion, chip or authentication
+certificate, and live PIN numbering before the PIN change. The wider
+`pin-change` build option remains necessary for other local profiles.
+The phone token is always write-protected.
+
+A PIN1 change drops the cached login for the slot, including sessions
+other than the caller. A subsequent operation requires a fresh login.
+The module never tries the old value to infer the result of a lost
+response. PIN2 management, recovery and activation remain separate.
