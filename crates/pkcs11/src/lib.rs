@@ -6,6 +6,8 @@
 //! Local FINEID organizational cards and two citizen profiles support
 //! `C_SetPIN` by default. S4-1 v3.1 requires RSA and activation-code-as-PUK
 //! issuance. S4-1 v4.0 requires P-384 and preset activation PIN issuance.
+//! Estonian 2025 cards with the tested directory, P-384 key and standard
+//! PIN1 parameters also support changes with the standard Windows build.
 //! The `pin-change` feature opts additional local profiles into PIN1
 //! changes. Paired phones remain write-protected. PIN2, recovery and
 //! activation stay outside the browser module.

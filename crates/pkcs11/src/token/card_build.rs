@@ -8,8 +8,8 @@ use refineid_apdu::{
 };
 use refineid_auth::{CardPinParameters, PinReferenceScheme};
 use refineid_card_ops::document::{
-    AuthenticationFile, AuthenticationProfile, AuthenticationReadError, DocumentKind,
-    LocalAuthentication,
+    AuthenticationFile, AuthenticationLeaf, AuthenticationProfile, AuthenticationReadError,
+    DocumentKind, LocalAuthentication,
 };
 use refineid_cms::x509::OwnedCert;
 use refineid_pcsc::{PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderIdentity, ReaderInfo};
@@ -23,7 +23,7 @@ use crate::ck::{CKR_DEVICE_ERROR, CkRv};
 use super::card_session::DirectoryAuthProfile;
 
 use super::objects::{IssuerState, KeyGate, TokenLeaf, TokenObjects};
-use super::trust::{attach_ca_chain, ca_chain_for_leaf, load_eu_trusted_list_cas};
+use super::trust::{attach_ca_chain, load_eu_trusted_list_cas};
 
 /// Extract the plastic-printed or rendered chip serial from a parsed
 /// EF.TokenInfo, if present.
@@ -164,12 +164,14 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
             }
         };
 
-    let mut objects = TokenObjects::from_cert(leaf, KeyGate::Login)?;
-    objects.set_directory_profile(directory_profile);
+    // Directory issuers come entirely from the offline registry. Never
+    // verify signed XML with a live PC/SC transaction or module lock held.
+    let mut objects = TokenObjects::from_leaf(
+        TokenLeaf::Directory(AuthenticationLeaf::from_certificate(leaf)),
+        KeyGate::Login,
+    )?;
     objects.kind = kind;
-    let anchors = load_anchors();
-    let chain = ca_chain_for_leaf(objects.auth_cert(), &anchors);
-    attach_ca_chain(&mut objects, chain, &anchors);
+    objects.set_directory_profile(directory_profile);
     if let Some(serial) = token_serial {
         objects.set_token_serial(serial);
     }
@@ -235,7 +237,9 @@ impl TokenObjects {
             TokenLeaf::Local { offer, .. } | TokenLeaf::Eager(offer) => {
                 registry.record_offer(scan, self.kind, offer)
             }
-            TokenLeaf::Resolved(leaf) => registry.record_directory(scan, self.kind, leaf),
+            TokenLeaf::Directory(leaf) | TokenLeaf::Resolved(leaf) => {
+                registry.record_directory(scan, self.kind, leaf)
+            }
             TokenLeaf::Phone(_) => {}
         }
     }
@@ -243,18 +247,26 @@ impl TokenObjects {
     pub(crate) const fn chip(&self) -> Option<&refineid_pkcs15::ChipSerial> {
         match &self.leaf {
             TokenLeaf::Local { chip, .. } => Some(chip),
-            TokenLeaf::Eager(_) | TokenLeaf::Resolved(_) | TokenLeaf::Phone(_) => None,
+            TokenLeaf::Eager(_)
+            | TokenLeaf::Directory(_)
+            | TokenLeaf::Resolved(_)
+            | TokenLeaf::Phone(_) => None,
         }
     }
 
+    pub(crate) const fn pending_directory(&self) -> bool {
+        matches!(self.leaf, TokenLeaf::Directory(_))
+    }
+
     pub(crate) const fn awaits_issuers(&self) -> bool {
-        matches!(
-            self.leaf,
-            TokenLeaf::Local {
-                issuers: IssuerState::Pending,
-                ..
-            }
-        )
+        self.pending_directory()
+            || matches!(
+                self.leaf,
+                TokenLeaf::Local {
+                    issuers: IssuerState::Pending,
+                    ..
+                }
+            )
     }
 
     /// A hidden token carries no trust across suspension. Its next

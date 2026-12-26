@@ -21,7 +21,12 @@ use super::card_session::{
 /// Only hardware-accepted local profiles are writable by default.
 /// Phone slots always require the separate device gate.
 pub(crate) const fn supports_pin_change(profile: &CardSessionProfile) -> bool {
-    cfg!(feature = "pin-change") || matches!(profile, CardSessionProfile::Accepted(_))
+    cfg!(feature = "pin-change")
+        || match profile {
+            CardSessionProfile::Accepted(_) => true,
+            CardSessionProfile::Directory(directory) => directory.accepted_for_change(),
+            CardSessionProfile::Fineid | CardSessionProfile::FineidCitizen => false,
+        }
 }
 
 pub(crate) struct ChangeReader {

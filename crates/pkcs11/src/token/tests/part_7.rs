@@ -254,9 +254,32 @@ fn directory_discovery_login_and_sign_honor_custom_aid_path_key_ref_and_aod_para
     ));
 
     let mut discovery_card = ScriptedLoginCard::new(discovery_steps, None);
-    let objects =
-        super::super::build_token_objects_from_card(&mut discovery_card, Vec::new, &mut None)
-            .expect("directory-driven discovery builds Estonian TokenObjects");
+    let mut loaded = false;
+    let mut objects = super::super::build_token_objects_from_card(
+        &mut discovery_card,
+        || {
+            loaded = true;
+            Vec::new()
+        },
+        &mut None,
+    )
+    .expect("directory-driven discovery builds Estonian TokenObjects");
+    assert!(!loaded);
+    assert!(objects.pending_directory());
+    assert!(objects.awaits_issuers());
+    objects.resolve_offline(&[]);
+    assert!(objects.pending_directory());
+    let root = super::OwnedCert::from_der(&read_test_cert("dvv-gov-root-ca-g3-ecc.der"))
+        .expect("test root");
+    let handle = objects.handle(super::ObjectKind::Certificate);
+    objects.resolve_offline(core::slice::from_ref(&root));
+    assert!(!objects.awaits_issuers());
+    assert_eq!(objects.handle(super::ObjectKind::Certificate), handle);
+    assert!(objects.object_exists(super::ObjectKind::Ca(0)));
+    #[cfg(not(feature = "pin-change"))]
+    assert!(!super::super::supports_pin_change(
+        objects.session_profile()
+    ));
     discovery_card.assert_drained();
     assert_eq!(
         objects.session_profile().pin_scheme(),

@@ -30,6 +30,7 @@ pub(crate) struct DirectoryAuthProfile {
     aod_path: Pkcs15Path,
     pin1_auth_id: ObjectIdentifier,
     pin1: CardPinParameters,
+    accepted_for_change: bool,
 }
 
 impl DirectoryAuthProfile {
@@ -46,7 +47,30 @@ impl DirectoryAuthProfile {
             aod_path,
             pin1_auth_id,
             pin1,
+            accepted_for_change: false,
         }
+    }
+
+    /// Bind directory evidence once, before publishing a token. GED24035_015
+    /// sections 8.3 and 8.5 specify the PIN1 block and authentication file.
+    /// Custom directory profiles remain usable for login and signing.
+    pub(super) fn bind(mut self, token: &super::TokenObjects) -> CardSessionProfile {
+        use refineid_auth::{PinBlockEncoding, PinReferenceScheme::Estonian};
+        use refineid_card_ops::document::DocumentKind;
+        self.accepted_for_change = token.pending_directory()
+            && token.kind == DocumentKind::EstonianId2025
+            && token.mechanism() == crate::sign::Mechanism::Ecdsa
+            && self.pin1.scheme() == Estonian
+            && self.pin1.reference() == Estonian.reference(PinSlot::Pin1)
+            && self.pin1.lengths().min() == crate::state::PIN1_MIN_DIGITS
+            && self.pin1.lengths().max() == crate::state::PIN1_MAX_DIGITS
+            && matches!(self.pin1.encoding(), PinBlockEncoding::Padded { stored_length, pad }
+                if usize::from(stored_length) == refineid_auth::PIN_STORED_LENGTH && pad == Estonian.pad());
+        CardSessionProfile::Directory(self)
+    }
+
+    pub(super) const fn accepted_for_change(&self) -> bool {
+        self.accepted_for_change
     }
 
     /// Card-published application identifier selected for PIN and signing
@@ -109,7 +133,7 @@ impl CardSessionProfile {
         use super::objects::TokenLeaf;
         let offer = match &token.leaf {
             TokenLeaf::Local { offer, .. } | TokenLeaf::Eager(offer) => offer,
-            TokenLeaf::Resolved(_) | TokenLeaf::Phone(_) => return None,
+            TokenLeaf::Directory(_) | TokenLeaf::Resolved(_) | TokenLeaf::Phone(_) => return None,
         };
         Some(Self::classify(
             kind,

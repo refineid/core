@@ -108,7 +108,7 @@ pub(super) fn begin(session: CkSessionHandle, parsed: &[FindAttribute]) -> Resul
         .ok_or(CKR_SESSION_HANDLE_INVALID)?
         .slot_id();
     let token = module.token_ref(id)?;
-    if token.pending_phone()
+    if (token.pending_phone() || token.pending_directory())
         && matches!(
             parsed,
             [FindAttribute {

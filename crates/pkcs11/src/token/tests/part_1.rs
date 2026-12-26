@@ -409,16 +409,16 @@ fn remote_token_attaches_only_eu_trusted_ca_and_grants_delegator_trust() {
     assert!(verified.pending_phone());
     assert!(!verified.object_exists(ObjectKind::Ca(0)));
     let mut unverified = verified.clone();
-    unverified.resolve_phone(&[]);
+    unverified.resolve_offline(&[]);
     assert!(unverified.pending_phone());
     assert!(!unverified.object_exists(ObjectKind::Ca(0)));
 
-    unverified.resolve_phone(core::slice::from_ref(&root));
+    unverified.resolve_offline(core::slice::from_ref(&root));
     assert!(unverified.object_exists(ObjectKind::Ca(0)));
-    verified.resolve_phone(core::slice::from_ref(&root));
+    verified.resolve_offline(core::slice::from_ref(&root));
     assert!(!verified.pending_phone());
     assert_eq!(verified.handle(ObjectKind::Certificate), handle);
-    verified.resolve_phone(&[]);
+    verified.resolve_offline(&[]);
     assert!(verified.object_exists(ObjectKind::Ca(0)));
     assert_eq!(
         verified.attribute(ObjectKind::Trust(0), CKA_NSS_TRUST_CLIENT_AUTH),

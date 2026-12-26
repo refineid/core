@@ -108,6 +108,8 @@ pub(super) enum TokenLeaf {
         issuers: IssuerState,
     },
     Eager(refineid_card_ops::document::AuthenticationCertificate),
+    /// Directory-discovered local leaf awaiting an offline issuer lookup.
+    Directory(AuthenticationLeaf),
     Phone(AuthenticationLeaf),
     Resolved(AuthenticationLeaf),
 }
@@ -126,7 +128,9 @@ impl TokenLeaf {
     const fn facts(&self) -> &AuthenticationLeaf {
         match self {
             Self::Local { offer, .. } | Self::Eager(offer) => offer.leaf(),
-            Self::Resolved(certificate) | Self::Phone(certificate) => certificate,
+            Self::Directory(certificate)
+            | Self::Resolved(certificate)
+            | Self::Phone(certificate) => certificate,
         }
     }
 }
@@ -174,6 +178,7 @@ impl TokenObjects {
     /// # Errors
     /// [`CKR_DEVICE_ERROR`] if the key algorithm is neither RSA nor
     /// secp384r1 EC (the only two FINEID auth profiles).
+    #[cfg(test)]
     pub(crate) fn from_cert(auth_cert: OwnedCert, key_gate: KeyGate) -> Result<Self, CkRv> {
         Self::from_leaf(
             TokenLeaf::Resolved(AuthenticationLeaf::from_certificate(auth_cert)),
@@ -277,7 +282,7 @@ impl TokenObjects {
 
     /// Attach the card-published ISO/IEC 7816-15 directory profile.
     pub(crate) fn set_directory_profile(&mut self, profile: DirectoryAuthProfile) {
-        self.session_profile = CardSessionProfile::Directory(profile);
+        self.session_profile = profile.bind(self);
     }
 
     /// The rendered chip serial from EF.TokenInfo; empty when the

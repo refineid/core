@@ -179,6 +179,15 @@ support `C_SetPIN` in a read/write session by default.
 Discovery combines document kind and key type with Core's issuance policy
 from the validated authentication certificate. Cards can share an ATR.
 Unknown or mismatched combinations stay write-protected by default.
+For Estonian 2025 cards, discovery follows EF.DIR and the authentication
+key and certificate files. Default PIN1 changes require the recognized
+authentication file path, a P-384 key and the tested PIN1 reference,
+lengths and padding from EF.AOD. The selected reader rechecks EF.AOD
+before sending either PIN. Other directory profiles remain opt-in.
+
+The module reads the directory leaf inside the card transaction. An
+issuer request verifies the offline trusted list outside the transaction
+and module lock. Publication rechecks the insertion and trust grants.
 The browser PIN change uses the current and new PIN1 only.
 
 The selected reader confirms the insertion, chip or authentication
