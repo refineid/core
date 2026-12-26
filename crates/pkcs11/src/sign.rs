@@ -5,13 +5,15 @@
 //! then drive the FINEID card's pre-hashed PSO chain via
 //! `refineid-lib-core`'s [`SignOps`].
 //!
-//! Two mechanisms are supported, one per card profile:
+//! The authentication key determines the available mechanisms:
 //!
 //! - [`Mechanism::RsaPkcs`] ([`crate::ck::CKM_RSA_PKCS`]) for the
 //!   RSA-3072 card (S4-1 v3.1). NSS hands us a full PKCS#1 v1.5
 //!   `DigestInfo` DER; we accept exactly SHA-256, extract the
 //!   32-byte digest, and the card produces the 384-byte PKCS#1
 //!   signature.
+//! - RSA-PSS takes a bare SHA-256 digest. The ABI has already admitted
+//!   SHA-256, MGF1-SHA256 and digest-sized salt (RFC 8446 §4.2.3).
 //! - [`Mechanism::Ecdsa`] ([`crate::ck::CKM_ECDSA`]) for the ECC
 //!   P-384 card (v4.0). NSS hands us a precomputed digest whose hash
 //!   algorithm is not named by PKCS#11; we validate it as an
@@ -34,7 +36,8 @@ use refineid_remote::RsaPkcs1Digest;
 use refineid_sign::{P384PrehashInt, SignError, SignOps, SignScheme};
 
 use crate::ck::{
-    CKM_ECDSA, CKM_RSA_PKCS, CKR_DATA_INVALID, CKR_DATA_LEN_RANGE, CkMechanismType, CkRv, CkUlong,
+    CKM_ECDSA, CKM_RSA_PKCS, CKM_RSA_PKCS_PSS, CKR_DATA_INVALID, CKR_DATA_LEN_RANGE,
+    CkMechanismType, CkRv, CkUlong,
 };
 
 /// RSA-3072 modulus length in bits (FINEID S4-1 v3.1 auth key).
@@ -104,6 +107,8 @@ impl<'a> UnvalidatedDigestInfo<'a> {
 pub(crate) enum UnvalidatedPkcs11Input<'a> {
     /// DER-encoded PKCS#1 v1.5 `DigestInfo` for `CKM_RSA_PKCS`.
     RsaPkcs(UnvalidatedDigestInfo<'a>),
+    /// Bare digest of a PSS request with admitted SHA-256 parameters.
+    RsaPssSha256(UnvalidatedDigest<'a>),
     /// Bare precomputed digest octets for `CKM_ECDSA`.
     Ecdsa(UnvalidatedDigest<'a>),
 }
@@ -115,6 +120,7 @@ impl<'a> UnvalidatedPkcs11Input<'a> {
     pub(crate) const fn for_mechanism(mechanism: Mechanism, bytes: &'a [u8]) -> Self {
         match mechanism {
             Mechanism::RsaPkcs => Self::RsaPkcs(UnvalidatedDigestInfo::new(bytes)),
+            Mechanism::RsaPssSha256 => Self::RsaPssSha256(UnvalidatedDigest::new(bytes)),
             Mechanism::Ecdsa => Self::Ecdsa(UnvalidatedDigest::new(bytes)),
         }
     }
@@ -184,14 +190,31 @@ const fn slices_equal(left: &[u8], right: &[u8]) -> bool {
     true
 }
 
-/// The sign mechanism selected at `C_SignInit`, one per card
-/// profile.
+/// Public key family. PIN policy depends on the key, independently of padding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyProfile {
+    Rsa,
+    P384,
+}
+
+impl KeyProfile {
+    pub(crate) const fn mechanisms(self) -> &'static [Mechanism] {
+        match self {
+            Self::Rsa => &[Mechanism::RsaPkcs, Mechanism::RsaPssSha256],
+            Self::P384 => &[Mechanism::Ecdsa],
+        }
+    }
+}
+
+/// One operation selected by a validated Cryptoki mechanism descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mechanism {
     /// `CKM_RSA_PKCS`: input is a PKCS#1 v1.5 `DigestInfo`; the local
     /// card leg accepts SHA-256 and the remote leg accepts SHA-256,
     /// SHA-384, and SHA-512.
     RsaPkcs,
+    /// RSASSA-PSS, SHA-256, MGF1-SHA256, 32 octets of salt.
+    RsaPssSha256,
     /// `CKM_ECDSA`: input is a precomputed digest whose hash algorithm
     /// is not named by PKCS#11; validated as an [`EcdsaPrehash`] and
     /// reduced once to a [`P384PrehashInt`] before card access.
@@ -205,7 +228,7 @@ impl Mechanism {
     #[must_use]
     pub(crate) const fn signature_len(self) -> usize {
         match self {
-            Self::RsaPkcs => RSA3072_SIGNATURE_BYTES,
+            Self::RsaPkcs | Self::RsaPssSha256 => RSA3072_SIGNATURE_BYTES,
             Self::Ecdsa => ECDSA_P384_SIGNATURE_BYTES,
         }
     }
@@ -215,20 +238,28 @@ impl Mechanism {
     pub(crate) const fn ck_type(self) -> CkMechanismType {
         match self {
             Self::RsaPkcs => CKM_RSA_PKCS,
+            Self::RsaPssSha256 => CKM_RSA_PKCS_PSS,
             Self::Ecdsa => CKM_ECDSA,
         }
     }
+}
 
-    /// Map a PKCS#11 mechanism type to a supported [`Mechanism`], or
-    /// `None` when the type is not one this module signs with.
-    #[must_use]
-    pub(crate) const fn from_ck_type(mechanism: CkMechanismType) -> Option<Self> {
-        match mechanism {
-            CKM_RSA_PKCS => Some(Self::RsaPkcs),
-            CKM_ECDSA => Some(Self::Ecdsa),
-            _ => None,
-        }
+/// PKCS#11 Current Mechanisms, RSASSA-PSS without hashing. The descriptor
+/// supplies the algorithm. No DER framing or second hash is permitted.
+pub(crate) fn pss_digest(input: UnvalidatedDigest<'_>) -> Result<Sha256, CkRv> {
+    input
+        .as_bytes()
+        .try_into()
+        .map(Sha256::from_bytes)
+        .map_err(|_| CKR_DATA_LEN_RANGE)
+}
+
+/// Reject signing sentinels before any login checkout or reader operation.
+fn signing_digest(digest: Sha256) -> Result<Sha256, CkRv> {
+    if UnvalidatedDigest::new(digest.as_bytes()).is_degenerate() {
+        return Err(CKR_DATA_INVALID);
     }
+    Ok(digest)
 }
 
 /// Split one DER TLV off the front of `data`, returning
@@ -260,12 +291,7 @@ fn read_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
 )]
 pub(super) fn parse_sha256_digest_info(input: UnvalidatedDigestInfo<'_>) -> Result<Sha256, CkRv> {
     match parse_digest_info(input)?.0 {
-        RsaDigestInfoKind::Sha256(digest) => {
-            if UnvalidatedDigest::new(digest.as_bytes()).is_degenerate() {
-                return Err(CKR_DATA_INVALID);
-            }
-            Ok(digest)
-        }
+        RsaDigestInfoKind::Sha256(digest) => signing_digest(digest),
         RsaDigestInfoKind::Sha384(_) | RsaDigestInfoKind::Sha512(_) => Err(CKR_DATA_INVALID),
     }
 }
@@ -358,6 +384,8 @@ fn parse_digest_info_with_policy(
 enum CardSignInputKind {
     /// The non-degenerate SHA-256 digest a `CKM_RSA_PKCS` `DigestInfo` carries.
     RsaSha256(Sha256),
+    /// A non-degenerate SHA-256 prehash for the fixed PSS profile.
+    RsaPssSha256(Sha256),
     /// A validated unnamed `CKM_ECDSA` prehash reduced once to P-384's
     /// 48-byte subgroup-order integer width.
     EcdsaP384(P384PrehashInt),
@@ -374,13 +402,17 @@ enum CardSignInputKind {
 pub(super) struct CardSignInput(CardSignInputKind);
 
 impl CardSignInput {
-    /// Check `input` against its mechanism: a DER `DigestInfo` for RSA, or a
+    /// Check `input` against its mechanism: DER for PKCS#1 v1.5, SHA-256 for PSS, or a
     /// bare precomputed digest reduced once to [`P384PrehashInt`] for ECDSA.
     ///
     /// # Errors
     /// [`CKR_DATA_INVALID`] / [`CKR_DATA_LEN_RANGE`] on bad input.
     pub(super) fn parse(input: UnvalidatedPkcs11Input<'_>) -> Result<Self, CkRv> {
         match input {
+            UnvalidatedPkcs11Input::RsaPssSha256(input) => {
+                let digest = signing_digest(pss_digest(input)?)?;
+                Ok(Self(CardSignInputKind::RsaPssSha256(digest)))
+            }
             UnvalidatedPkcs11Input::RsaPkcs(digest_info) => parse_sha256_digest_info(digest_info)
                 .map(|digest| Self(CardSignInputKind::RsaSha256(digest))),
             UnvalidatedPkcs11Input::Ecdsa(digest) => {
@@ -424,6 +456,9 @@ pub(super) fn sign_with_card<T: CardTransport>(
         None => transport.authentication_key(scheme),
     };
     match input.0 {
+        CardSignInputKind::RsaPssSha256(digest) => key
+            .sign_prehashed_sha256_rsa_pss(digest)
+            .map(AuthenticationSignature::RsaPssSha256),
         CardSignInputKind::RsaSha256(digest) => key
             .sign_prehashed_sha256_rsa(digest)
             .map(AuthenticationSignature::RsaSha256),

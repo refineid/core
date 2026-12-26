@@ -9,7 +9,7 @@ use refineid_cms::x509::{EcCurve, OwnedCert};
 use refineid_digest::Sha1;
 
 use crate::ck::{CKK_EC, CKK_RSA, CKR_DEVICE_ERROR, CkObjectHandle, CkRv, CkUlong};
-use crate::sign::Mechanism;
+use crate::sign::KeyProfile;
 
 use super::ca::{CaObject, RefinedTrustStore};
 use super::card_session::{CardSessionProfile, DirectoryAuthProfile};
@@ -68,10 +68,10 @@ impl TokenKeyMaterial {
     }
 
     #[must_use]
-    pub(crate) const fn mechanism(&self) -> Mechanism {
+    pub(crate) const fn key_profile(&self) -> KeyProfile {
         match self {
-            Self::Rsa(_) => Mechanism::RsaPkcs,
-            Self::P384(_) => Mechanism::Ecdsa,
+            Self::Rsa(_) => KeyProfile::Rsa,
+            Self::P384(_) => KeyProfile::P384,
         }
     }
 }
@@ -257,10 +257,10 @@ impl TokenObjects {
         self.object_exists(kind).then_some(kind)
     }
 
-    /// The sign mechanism for this card profile.
+    /// The authentication key family shared by discovery and operation admission.
     #[must_use]
-    pub(crate) const fn mechanism(&self) -> Mechanism {
-        self.key_material.mechanism()
+    pub(crate) const fn key_profile(&self) -> KeyProfile {
+        self.key_material.key_profile()
     }
 
     /// What authenticates the holder before the key signs.

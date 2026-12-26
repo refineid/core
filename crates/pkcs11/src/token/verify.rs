@@ -3,8 +3,8 @@
 
 //! Host-side software signature verification for `C_Verify`.
 
-use refineid_cms::container::{EcdsaP384, RsaPkcs1Sha256, Signature};
-use refineid_cms::x509::{UnvalidatedSignature, extract_rsa_public_key};
+use refineid_cms::container::{EcdsaP384, RsaPkcs1Sha256, RsaPssSha256, Signature};
+use refineid_cms::x509::UnvalidatedSignature;
 use refineid_digest::{
     EcdsaVerifyPrehash, SHA1_LEN, SHA224_LEN, SHA256_LEN, SHA384_LEN, SHA512_LEN, UnvalidatedDigest,
 };
@@ -17,7 +17,7 @@ use crate::sign::{
     Mechanism, UnvalidatedDigestInfo, UnvalidatedPkcs11Input, parse_sha256_digest_info_strict_null,
 };
 
-use super::objects::TokenObjects;
+use super::objects::{TokenKeyMaterial, TokenObjects};
 
 impl TokenObjects {
     /// Software signature verification against the cached
@@ -26,6 +26,7 @@ impl TokenObjects {
     /// --verify` and libp11-style consumers work without the
     /// caller re-extracting the public key.
     ///
+    /// CKM_RSA_PKCS_PSS verifies a bare SHA-256 digest with digest-sized salt.
     /// `CKM_RSA_PKCS` requires canonical RFC 8017 section 9.2
     /// SHA-256 `DigestInfo` with explicit `NULL` parameters (whereas
     /// `C_Sign` also accepts legacy absent-parameter `DigestInfo`).
@@ -40,6 +41,7 @@ impl TokenObjects {
         signature: UnvalidatedSignature<'_>,
     ) -> CkRv {
         let mechanism = match input {
+            UnvalidatedPkcs11Input::RsaPssSha256(_) => Mechanism::RsaPssSha256,
             UnvalidatedPkcs11Input::RsaPkcs(_) => Mechanism::RsaPkcs,
             UnvalidatedPkcs11Input::Ecdsa(_) => Mechanism::Ecdsa,
         };
@@ -47,6 +49,20 @@ impl TokenObjects {
             return CKR_SIGNATURE_LEN_RANGE;
         }
         match input {
+            UnvalidatedPkcs11Input::RsaPssSha256(input) => {
+                let digest = match crate::sign::pss_digest(input) {
+                    Ok(digest) => digest,
+                    Err(error) => return error,
+                };
+                let TokenKeyMaterial::Rsa(key) = self.key_material() else {
+                    return CKR_DEVICE_ERROR;
+                };
+                let sig = Signature::<RsaPssSha256>::new(signature.as_bytes().to_vec());
+                match key.verify_pss_sha256_digest(digest, &sig) {
+                    Ok(()) => CKR_OK,
+                    Err(_) => CKR_SIGNATURE_INVALID,
+                }
+            }
             UnvalidatedPkcs11Input::RsaPkcs(digest_info) => {
                 self.verify_rsa_pkcs(digest_info, signature)
             }
@@ -67,7 +83,7 @@ impl TokenObjects {
             Ok(digest) => digest,
             Err(rv) => return rv,
         };
-        let Some(key) = extract_rsa_public_key(&self.auth_cert().view().spki.to_der()) else {
+        let TokenKeyMaterial::Rsa(key) = self.key_material() else {
             return CKR_DEVICE_ERROR;
         };
         let sig = Signature::<RsaPkcs1Sha256>::new(signature.as_bytes().to_vec());
@@ -91,7 +107,7 @@ impl TokenObjects {
         data: UnvalidatedDigest<'_>,
         signature: UnvalidatedSignature<'_>,
     ) -> CkRv {
-        let Some(point) = self.auth_cert().view().spki.ec_public_key_point() else {
+        let TokenKeyMaterial::P384(point) = self.key_material() else {
             return CKR_DEVICE_ERROR;
         };
         if !matches!(
@@ -104,7 +120,7 @@ impl TokenObjects {
             return CKR_DATA_LEN_RANGE;
         };
         let sig = Signature::<EcdsaP384>::new(signature.as_bytes().to_vec());
-        match point.verify_p384_prehash_raw(sig, prehash) {
+        match point.point().verify_p384_prehash_raw(sig, prehash) {
             Ok(()) => CKR_OK,
             Err(_mismatch) => CKR_SIGNATURE_INVALID,
         }

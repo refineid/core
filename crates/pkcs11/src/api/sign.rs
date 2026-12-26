@@ -10,13 +10,13 @@ use super::abi::{
 };
 use crate::ck::{
     CKR_ARGUMENTS_BAD, CKR_BUFFER_TOO_SMALL, CKR_CRYPTOKI_NOT_INITIALIZED, CKR_KEY_HANDLE_INVALID,
-    CKR_MECHANISM_INVALID, CKR_MECHANISM_PARAM_INVALID, CKR_OK, CKR_OPERATION_ACTIVE,
-    CKR_OPERATION_NOT_INITIALIZED, CKR_SESSION_HANDLE_INVALID, CkBytePtr, CkMechanismPtr,
-    CkObjectHandle, CkRv, CkSessionHandle, CkUlong, CkUlongPtr, CkUtf8CharPtr,
+    CKR_MECHANISM_INVALID, CKR_OK, CKR_OPERATION_ACTIVE, CKR_OPERATION_NOT_INITIALIZED,
+    CKR_SESSION_HANDLE_INVALID, CkBytePtr, CkMechanismPtr, CkObjectHandle, CkRv, CkSessionHandle,
+    CkUlong, CkUlongPtr, CkUtf8CharPtr,
 };
 use crate::ck::{CKR_DEVICE_ERROR, CKR_FUNCTION_NOT_SUPPORTED, CKR_PIN_LEN_RANGE};
 use crate::diag::diag;
-use crate::sign::{Mechanism, UnvalidatedPkcs11Input};
+use crate::sign::UnvalidatedPkcs11Input;
 use refineid_auth::{CredentialInputError, Pin1, UnvalidatedSecret};
 mod reader;
 use crate::state::{ModuleState, Session};
@@ -35,16 +35,12 @@ pub(super) unsafe extern "C" fn c_sign_init(
         if mechanism.is_null() {
             return CKR_ARGUMENTS_BAD;
         }
-        // SAFETY: caller guarantees mechanism is a valid CK_MECHANISM.
-        let mech = unsafe { mechanism.read() };
-        let requested = mech.mechanism;
-        diag!("C_SignInit session={session} mechanism={requested:#06x}");
-        let Some(requested_mechanism) = Mechanism::from_ck_type(requested) else {
-            return CKR_MECHANISM_INVALID;
-        };
-        if !mech.p_parameter.is_null() || mech.ul_parameter_len != 0 {
-            return CKR_MECHANISM_PARAM_INVALID;
-        }
+        // SAFETY: the Cryptoki caller supplies a readable descriptor and parameters.
+        let requested_mechanism =
+            match unsafe { super::mechanism::admit(mechanism.read_unaligned()) } {
+                Ok(validated) => validated,
+                Err(error) => return error,
+            };
         if let Err(err) = read_phone_for_session(session) {
             return err;
         }
@@ -71,7 +67,11 @@ pub(super) unsafe extern "C" fn c_sign_init(
         if token.kind_of(key) != Some(ObjectKind::PrivateKey) {
             return CKR_KEY_HANDLE_INVALID;
         }
-        if token.mechanism() != requested_mechanism {
+        if !token
+            .key_profile()
+            .mechanisms()
+            .contains(&requested_mechanism)
+        {
             return CKR_MECHANISM_INVALID;
         }
         let Some(session_mut) = module.session_mut(session) else {

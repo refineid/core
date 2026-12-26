@@ -221,7 +221,21 @@ pub struct CkAttribute {
     pub ul_value_len: CkUlong,
 }
 
-/// `CK_MECHANISM`: a mechanism plus its optional parameters.
+/// CK_RSA_PKCS_PSS_PARAMS, PKCS#11 v2.40 Current Mechanisms §2.1.9.
+/// Only the FFI adapter handles this untrusted native layout.
+#[repr(C)]
+#[cfg_attr(windows, repr(packed))]
+#[derive(Debug, Clone, Copy)]
+pub struct CkRsaPkcsPssParams {
+    /// Digest mechanism.
+    pub hash_alg: CkMechanismType,
+    /// Mask generation function.
+    pub mgf: CkUlong,
+    /// Salt size in octets.
+    pub salt_len: CkUlong,
+}
+
+/// CK_MECHANISM: a mechanism plus its optional parameters.
 #[repr(C)]
 #[cfg_attr(windows, repr(packed))]
 #[derive(Debug, Clone, Copy)]

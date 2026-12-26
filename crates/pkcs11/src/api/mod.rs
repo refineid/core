@@ -19,6 +19,7 @@
 
 mod abi;
 mod lifecycle;
+mod mechanism;
 mod objects;
 mod sessions;
 mod sign;

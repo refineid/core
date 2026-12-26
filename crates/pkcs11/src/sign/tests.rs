@@ -25,7 +25,7 @@ const NON_SENTINEL_HIGH_BYTE: u8 = 2;
 const SENTINEL_ONE_BYTE: u8 = 1;
 const DIGEST_INFO_OCTET_STRING_LEN_INDEX: usize = 18;
 
-const SHA256_DIGEST_INFO_PREFIX_WITH_NULL: &[u8] = &[
+pub(crate) const SHA256_DIGEST_INFO_PREFIX_WITH_NULL: &[u8] = &[
     0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
     0x00, 0x04, 0x20,
 ];

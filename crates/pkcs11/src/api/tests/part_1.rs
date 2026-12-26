@@ -137,11 +137,8 @@ fn the_token_flags_follow_the_key_gate() {
     );
     use crate::token::CardSessionProfile;
     use refineid_card_ops::document::DocumentKind::FinnishOrganizationV50;
-    let org = CardSessionProfile::fineid(
-        FinnishOrganizationV50,
-        crate::sign::Mechanism::RsaPkcs,
-        None,
-    );
+    let org =
+        CardSessionProfile::fineid(FinnishOrganizationV50, crate::sign::KeyProfile::Rsa, None);
     let phone = token_info_value(
         "REMOTE-a5a5a5a5",
         PinStatus::Verified,

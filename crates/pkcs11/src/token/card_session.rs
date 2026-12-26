@@ -66,7 +66,7 @@ impl DirectoryAuthProfile {
         self.accepted_for_change = token.pending_directory()
             && token.kind == DocumentKind::EstonianId2025
             && DocumentKind::from_estonian_directory(&self.auth_cert_path) == token.kind
-            && token.mechanism() == crate::sign::Mechanism::Ecdsa
+            && token.key_profile() == crate::sign::KeyProfile::P384
             && self.pin1.scheme() == Estonian
             && self.pin1.reference() == Estonian.reference(PinSlot::Pin1)
             && self.pin1.lengths().min() == crate::state::PIN1_MIN_DIGITS
@@ -144,7 +144,7 @@ impl CardSessionProfile {
         };
         Some(Self::classify(
             kind,
-            token.mechanism(),
+            token.key_profile(),
             offer
                 .leaf()
                 .profile()
@@ -155,31 +155,31 @@ impl CardSessionProfile {
     #[cfg(test)]
     pub(crate) const fn fineid(
         kind: refineid_card_ops::document::DocumentKind,
-        mechanism: crate::sign::Mechanism,
+        key_profile: crate::sign::KeyProfile,
         citizen_scheme: Option<refineid_auth::ActivationScheme>,
     ) -> Self {
-        Self::classify(kind, mechanism, citizen_scheme)
+        Self::classify(kind, key_profile, citizen_scheme)
     }
 
     /// The ATR alone cannot distinguish the two citizen issuance schemes.
     const fn classify(
         kind: refineid_card_ops::document::DocumentKind,
-        mechanism: crate::sign::Mechanism,
+        key_profile: crate::sign::KeyProfile,
         citizen_scheme: Option<refineid_auth::ActivationScheme>,
     ) -> Self {
         use refineid_card_ops::document::DocumentKind;
-        match (kind, mechanism, citizen_scheme) {
+        match (kind, key_profile, citizen_scheme) {
             (DocumentKind::FinnishOrganizationV50, _, _) => {
                 Self::Accepted(AcceptedFineid(PinReferenceScheme::Organizational))
             }
             (
                 DocumentKind::FinnishCitizenV31,
-                crate::sign::Mechanism::RsaPkcs,
+                crate::sign::KeyProfile::Rsa,
                 Some(refineid_auth::ActivationScheme::ActivationCodeIsPuk),
             )
             | (
                 DocumentKind::FinnishCitizenV40,
-                crate::sign::Mechanism::Ecdsa,
+                crate::sign::KeyProfile::P384,
                 Some(refineid_auth::ActivationScheme::PresetActivationPin),
             ) => Self::Accepted(AcceptedFineid(PinReferenceScheme::Citizen)),
             (DocumentKind::FinnishCitizenV31 | DocumentKind::FinnishCitizenV40, _, _) => {

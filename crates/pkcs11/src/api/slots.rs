@@ -15,15 +15,15 @@ use crate::ck::{
     CK_EFFECTIVELY_INFINITE, CK_UNAVAILABLE_INFORMATION, CKF_EC_F_P, CKF_EC_NAMEDCURVE,
     CKF_EC_UNCOMPRESS, CKF_LOGIN_REQUIRED, CKF_PROTECTED_AUTHENTICATION_PATH, CKF_REMOVABLE_DEVICE,
     CKF_SIGN, CKF_TOKEN_INITIALIZED, CKF_TOKEN_PRESENT, CKF_USER_PIN_COUNT_LOW,
-    CKF_USER_PIN_FINAL_TRY, CKF_USER_PIN_INITIALIZED, CKF_USER_PIN_LOCKED, CKF_WRITE_PROTECTED,
-    CKR_ARGUMENTS_BAD, CKR_BUFFER_TOO_SMALL, CKR_CRYPTOKI_NOT_INITIALIZED, CKR_MECHANISM_INVALID,
-    CKR_OK, CKR_SLOT_ID_INVALID, CKR_TOKEN_NOT_PRESENT, CkBbool, CkFlags, CkMechanismInfo,
-    CkMechanismInfoPtr, CkMechanismType, CkMechanismTypePtr, CkRv, CkSlotId, CkSlotIdPtr,
-    CkSlotInfo, CkSlotInfoPtr, CkTokenInfo, CkTokenInfoPtr, CkUlongPtr, CkVersion,
+    CKF_USER_PIN_FINAL_TRY, CKF_USER_PIN_INITIALIZED, CKF_USER_PIN_LOCKED, CKF_VERIFY,
+    CKF_WRITE_PROTECTED, CKR_ARGUMENTS_BAD, CKR_BUFFER_TOO_SMALL, CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_MECHANISM_INVALID, CKR_OK, CKR_SLOT_ID_INVALID, CKR_TOKEN_NOT_PRESENT, CkBbool, CkFlags,
+    CkMechanismInfo, CkMechanismInfoPtr, CkMechanismType, CkMechanismTypePtr, CkRv, CkSlotId,
+    CkSlotIdPtr, CkSlotInfo, CkSlotInfoPtr, CkTokenInfo, CkTokenInfoPtr, CkUlongPtr, CkVersion,
 };
 use crate::diag::diag;
 use crate::remote::Patience;
-use crate::sign::Mechanism;
+use crate::sign::{KeyProfile, Mechanism};
 use crate::state::{PIN1_MAX_DIGITS, PIN1_MIN_DIGITS, SlotRecord};
 use crate::token::KeyGate;
 
@@ -361,7 +361,7 @@ pub(super) const fn user_pin_status_flags(
     }
 }
 
-/// `C_GetMechanismList`: the single sign mechanism this card profile
+/// `C_GetMechanismList`: the mechanisms this authentication key
 /// supports (v2.40 s5.5.8). Reads the card to learn RSA vs ECC.
 pub(super) unsafe extern "C" fn c_get_mechanism_list(
     slot_id: CkSlotId,
@@ -372,11 +372,11 @@ pub(super) unsafe extern "C" fn c_get_mechanism_list(
         if count.is_null() {
             return CKR_ARGUMENTS_BAD;
         }
-        let mechanism = match card_mechanism(slot_id) {
-            Ok(mechanism) => mechanism,
+        let profile = match card_key_profile(slot_id) {
+            Ok(profile) => profile,
             Err(err) => return err,
         };
-        let types = [mechanism.ck_type()];
+        let types = profile.mechanisms();
         if mechanism_list.is_null() {
             // SAFETY: caller guarantees count is writable.
             unsafe {
@@ -399,7 +399,7 @@ pub(super) unsafe extern "C" fn c_get_mechanism_list(
             // SAFETY: cell is a valid, writable CK_MECHANISM_TYPE per the
             // bounds check above.
             unsafe {
-                cell.write(*mech);
+                cell.write(mech.ck_type());
             }
         }
         // SAFETY: caller guarantees count is writable.
@@ -421,19 +421,26 @@ pub(super) unsafe extern "C" fn c_get_mechanism_info(
         if info.is_null() {
             return CKR_ARGUMENTS_BAD;
         }
-        let card_mech = match card_mechanism(slot_id) {
-            Ok(mechanism) => mechanism,
+        let profile = match card_key_profile(slot_id) {
+            Ok(profile) => profile,
             Err(err) => return err,
         };
-        if Mechanism::from_ck_type(mechanism) != Some(card_mech) {
+        let Some(selected) = profile
+            .mechanisms()
+            .iter()
+            .find(|m| m.ck_type() == mechanism)
+        else {
             return CKR_MECHANISM_INVALID;
-        }
+        };
         // The EC capability bits (v2.40 s11.7) name the curve family,
         // parameter form, and point form this module actually emits;
         // some consumers filter on CKF_EC_NAMEDCURVE before offering an
         // EC key at all.
-        let (key_bits, flags) = match card_mech {
+        let (key_bits, flags) = match selected {
+            // The legacy PKCS#1 verifier accepts only canonical SHA-256
+            // DigestInfo, narrower than the phone signing contract.
             Mechanism::RsaPkcs => (RSA_KEY_BITS, CKF_SIGN),
+            Mechanism::RsaPssSha256 => (RSA_KEY_BITS, CKF_SIGN | CKF_VERIFY),
             Mechanism::Ecdsa => (
                 EC_KEY_BITS,
                 CKF_SIGN | CKF_EC_F_P | CKF_EC_NAMEDCURVE | CKF_EC_UNCOMPRESS,
@@ -452,9 +459,9 @@ pub(super) unsafe extern "C" fn c_get_mechanism_info(
     })
 }
 
-/// Resolve the sign mechanism for a slot's card by reading its
+/// Resolve the authentication key profile for a slot's card by reading its
 /// certificate. Maps an absent card to [`CKR_TOKEN_NOT_PRESENT`].
-fn card_mechanism(slot_id: CkSlotId) -> Result<Mechanism, CkRv> {
+fn card_key_profile(slot_id: CkSlotId) -> Result<KeyProfile, CkRv> {
     read_phone_for_slot(slot_id)?;
     let mut guard = lock_module()?;
     let module = guard.as_mut().ok_or(CKR_CRYPTOKI_NOT_INITIALIZED)?;
@@ -462,7 +469,7 @@ fn card_mechanism(slot_id: CkSlotId) -> Result<Mechanism, CkRv> {
     if !slot.card_present() {
         return Err(CKR_TOKEN_NOT_PRESENT);
     }
-    let mechanism = module.ensure_token(slot_id)?.mechanism();
+    let profile = module.ensure_token(slot_id)?.key_profile();
     drop(guard);
-    Ok(mechanism)
+    Ok(profile)
 }
