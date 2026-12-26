@@ -57,8 +57,8 @@ mod transport;
 
 pub use adapter::{CardInsertion, SmartCardAdapter};
 pub use backend::{
-    IfdVersion, PcscBackend, PresenceSignature, ReaderIdentity, presence_signature, reader_escape,
-    wait_for_presence_change,
+    IfdVersion, PcscBackend, PresenceSignature, ReaderIdentity, ReaderStatus, presence_signature,
+    reader_escape, wait_for_presence_change,
 };
 pub use card::{PcscCard, PcscError, establish_context};
 pub use reader::{
