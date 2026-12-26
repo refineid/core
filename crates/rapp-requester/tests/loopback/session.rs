@@ -89,6 +89,93 @@ fn a_new_card_cannot_sign_against_the_previous_cards_leaf() {
 }
 
 #[test]
+fn an_unfinished_signature_preserves_only_an_uninterrupted_selection() {
+    use refineid_rapp::{OperationId, OperationRequest, RequesterCard};
+    use refineid_rapp_requester::ids::RandomIdExt as _;
+
+    let request = |operation| {
+        OperationRequest::reconstruct(
+            OperationId::random().expect("operation ID"),
+            ProfileName::DocumentSigning,
+            0,
+            LIFETIME_MS,
+            operation,
+        )
+        .expect("valid operation")
+    };
+    let mut card = RequesterCard::default();
+    let ready = present(CERTIFICATE);
+    card.report(ready);
+    let read = request(CardOperation::ReadCertificate {
+        kind: CertificateKind::Signature,
+    });
+    let binding = card.begin(&read).expect("available");
+    assert!(card.complete(binding));
+    // No completion after a refusal or cancellation.
+    assert!(
+        card.begin(&request(crate::harness::signing_operation()))
+            .is_some()
+    );
+    let pending = card
+        .begin(&request(crate::harness::signing_operation()))
+        .expect("still selected");
+    card.report(absent(CardReader::Absent));
+    card.report(ready);
+    assert!(!card.complete(pending));
+    assert!(
+        card.begin(&request(crate::harness::signing_operation()))
+            .is_none()
+    );
+}
+
+#[test]
+fn restored_readiness_does_not_revive_a_pending_qualified_read() {
+    let mut requester = test_requester();
+    let granted = [ProfileName::CardStatus, ProfileName::DocumentSigning];
+    let (pair_id, proxy_pairing) = paired(&mut requester, &granted);
+    let (mut session, proxy) = connected(&mut requester, pair_id, proxy_pairing, |mut c| {
+        let ready = present(CERTIFICATE);
+        c.report_card(ready);
+        let request = c.admit();
+        let mut restricted = ready;
+        restricted.card = CardPresence::Present(
+            CertificateFingerprint::of_certificate(CERTIFICATE),
+            RappSigningAvailability::Unavailable,
+        );
+        c.report_card(restricted);
+        c.report_card(ready);
+        c.answer_read(
+            request.operation_id,
+            &CardOperationResult::Certificate(CERTIFICATE.to_vec()),
+        );
+        // A late certificate cannot enable signing, even on the same card.
+        assert_eq!(c.receive_close(), CloseReason::Normal);
+    });
+    let read = CardOperation::ReadCertificate {
+        kind: CertificateKind::Signature,
+    };
+    assert_eq!(
+        requester
+            .execute(&mut session, &read, LIFETIME_MS)
+            .expect("loopback fixture"),
+        OperationOutcome::Lost
+    );
+    assert_eq!(
+        requester
+            .execute(
+                &mut session,
+                &crate::harness::signing_operation(),
+                LIFETIME_MS
+            )
+            .expect("loopback fixture"),
+        OperationOutcome::Rejected(ResultError::CardError)
+    );
+    requester.disconnect(&mut session, CloseReason::Normal);
+    assert_eq!(session.card_status(), None);
+    proxy.join().expect("loopback fixture");
+}
+
+#[test]
 fn signing_needs_a_positive_report_before_sending_a_request() {
     let mut requester = test_requester();
     let granted = [ProfileName::CardStatus, ProfileName::DocumentSigning];

@@ -735,7 +735,7 @@ the requester; a part named after a colon is one program of it.
 | CC-125 | Every browser-module call that can show whether the phone's token is there or what it holds reads the phone first, as a request for the card: with no session open the computer dials, and the call waits at most 3 s for a session to confirm the card. No call is granted a wait for 5 s after a wait that raised the token, nor for 30 s after one that raised none; a call during a wait shares it; the non-blocking event poll never waits. The token stands only on a certificate the phone confirmed on a session. | §8.4 item 3 |
 | UCA-126 | Computer: browser module | Answers the browser's question about the phone's token from what it held before the question, without asking the phone, so a handshake that lists no slots finds no token. | N | H-7 | CC-125 |
 | UCA-127 | Phone or computer | Treats a Web eID request as a TLS login, or reuses its PIN for another request. | P | H-1 | CC-125 |
-| CC-126 | A stale or missing signing status can lead to a needless PIN 2 prompt. Report changes on each session and withdraw signing immediately on loss of readiness. Keep authentication independent and check again on the live card before PIN 2 use. | §8.4 item 1 |
+| CC-126 | A stale or missing signing status can lead to a needless PIN 2 prompt. Report changes on each session and withdraw signing immediately on loss of readiness. Keep authentication independent and check again on the live card before PIN 2 use. Bind pending reads and signatures to one operation on an uninterrupted offer. Drain a late result without accepting or replaying it, even if the same card has returned. | §8.4 item 1 |
 
 ### Controller constraints in force
 
