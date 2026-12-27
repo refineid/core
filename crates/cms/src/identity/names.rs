@@ -383,6 +383,12 @@ impl GivenNamesText {
         Ok(Self(value))
     }
 
+    /// Borrow the complete givenName with its original spelling and spacing.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// Split into typed slots.
     #[must_use]
     pub fn split(&self) -> SplitGivenNames {

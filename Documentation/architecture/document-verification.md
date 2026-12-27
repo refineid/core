@@ -509,7 +509,16 @@ unsupported; counter-signature rows are reported and do not count.
 
 ## Signer identity
 
-The name is the subject's `commonName` exactly as the certificate
+The short display name for a cardholder or signer uses the certificate's
+`surname` followed by one space and the complete `givenName`. Keep the
+spelling, case and spacing within each field. Use the available field
+when only one is usable. If neither is usable, keep the cardholder
+unnamed. A document signer without surname, given name or serial number
+attributes may be a service. Only then fall back to the common name or
+organization. Never parse a common name or use a label to identify
+a card, match a signer or decide trust.
+
+The recorded name is the subject's `commonName` exactly as the certificate
 carries it, never recomposed from `givenName` and `surname` and never
 case-changed; a FINEID certificate's reads surname, given names and
 identifier. A subject without a `commonName` is named by the whole

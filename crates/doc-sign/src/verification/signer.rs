@@ -17,6 +17,8 @@ pub struct SignerIdentity {
     /// The subject's `commonName` as the certificate carries it, else
     /// the whole subject as RFC 4514 writes it.
     name: String,
+    /// Holder label for people reading a verification result.
+    display_name: Option<String>,
     /// The Finnish electronic user identifier.
     identifier: Option<Peuin>,
 }
@@ -36,6 +38,7 @@ impl SignerIdentity {
         );
         Self {
             name,
+            display_name: subject.signer_display_name(),
             identifier: subject.peuin(),
         }
     }
@@ -45,6 +48,12 @@ impl SignerIdentity {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Short, non-unique label for display only. See [`Self::name`] for the certificate fact.
+    #[must_use]
+    pub fn display_name(&self) -> Option<&str> {
+        self.display_name.as_deref()
     }
 
     /// The Finnish electronic user identifier from the subject's

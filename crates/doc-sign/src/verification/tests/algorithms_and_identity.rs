@@ -56,6 +56,7 @@ fn the_signer_name_is_the_common_name_verbatim() {
     );
     let identity = SignerIdentity::of(&OwnedCert::from_der(&plain).expect("parses"));
     assert_eq!(identity.name(), DIRECT_SIGNER);
+    assert_eq!(identity.display_name(), Some(DIRECT_SIGNER));
     assert!(identity.identifier().is_none());
 
     // Without a commonName, the whole subject as RFC 4514 writes it:
@@ -74,6 +75,7 @@ fn the_signer_name_is_the_common_name_verbatim() {
         &key,
     );
     let identity = SignerIdentity::of(&OwnedCert::from_der(&unnamed).expect("parses"));
+    assert_eq!(identity.display_name(), Some(SURNAME));
     assert_eq!(
         identity.name(),
         format!(
@@ -85,6 +87,67 @@ fn the_signer_name_is_the_common_name_verbatim() {
     assert_eq!(
         identity.identifier().map(|peuin| peuin.as_str()),
         Some(IDENTIFIER)
+    );
+}
+
+#[test]
+fn the_holder_label_uses_the_two_name_fields_verbatim() {
+    let key = TestKey::derive(TestCurve::P256, b"holder");
+    let common = "OTHER,VALUE,00000000000";
+    let person = certificate_named(
+        &spec(PERSON_SERIAL, PERSON, PERSON, Vec::new()),
+        &name_of(&[
+            (known::COMMON_NAME, UTF8_STRING, common),
+            (known::GIVEN_NAME, UTF8_STRING, "ÕIE  Liis-Anne"),
+            (known::SURNAME, UTF8_STRING, "van MÄKI"),
+            (known::SERIAL_NUMBER, PRINTABLE_STRING, IDENTIFIER),
+        ]),
+        &key,
+        &key,
+    );
+    let identity = SignerIdentity::of(&OwnedCert::from_der(&person).expect("parses"));
+    assert_eq!(identity.display_name(), Some("van MÄKI ÕIE  Liis-Anne"));
+    assert_eq!(identity.name(), common);
+    assert_eq!(
+        identity.identifier().map(|id| id.as_str()),
+        Some(IDENTIFIER)
+    );
+}
+
+#[test]
+fn a_personal_common_name_is_not_a_fallback_for_unusable_fields() {
+    let key = TestKey::derive(TestCurve::P256, b"partial name");
+    let label = |attributes: &[(refineid_cms::oid::Oid<'_>, u8, &str)]| {
+        let der = certificate_named(
+            &spec(PERSON_SERIAL, PERSON, PERSON, Vec::new()),
+            &name_of(attributes),
+            &key,
+            &key,
+        );
+        let cert = OwnedCert::from_der(&der).expect("parses");
+        cert.view().subject.signer_display_name()
+    };
+    let cn = (known::COMMON_NAME, UTF8_STRING, PERSON);
+    let organization = (ORGANIZATION_NAME, UTF8_STRING, ORGANISATION);
+    assert_eq!(
+        label(&[cn, (known::SURNAME, UTF8_STRING, SURNAME)]).as_deref(),
+        Some(SURNAME)
+    );
+    assert_eq!(
+        label(&[cn, (known::GIVEN_NAME, UTF8_STRING, GIVEN)]).as_deref(),
+        Some(GIVEN)
+    );
+    assert_eq!(label(&[cn, (known::SURNAME, UTF8_STRING, "  ")]), None);
+    assert_eq!(label(&[cn, (known::GIVEN_NAME, UTF8_STRING, "A\nB")]), None);
+    assert_eq!(
+        label(&[cn, (known::SERIAL_NUMBER, PRINTABLE_STRING, IDENTIFIER)]),
+        None
+    );
+    assert_eq!(label(&[organization]).as_deref(), Some(ORGANISATION));
+    let service = (known::COMMON_NAME, UTF8_STRING, DIRECT_SIGNER);
+    assert_eq!(
+        label(&[service, organization]).as_deref(),
+        Some(DIRECT_SIGNER)
     );
 }
 
@@ -112,6 +175,7 @@ fn domain_components_render_as_text() {
     );
     let identity = SignerIdentity::of(&OwnedCert::from_der(&certificate).expect("parses"));
     assert_eq!(identity.name(), "DC=example,DC=org");
+    assert_eq!(identity.display_name(), None);
 }
 
 /// `organizationName` (X.520, RFC 4519 sec.2.19).

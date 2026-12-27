@@ -95,14 +95,52 @@ impl<'a> Name<'a> {
         Surname::new(self.dn_attribute(known::SURNAME)?).ok()
     }
 
+    fn given_name_text(&self) -> Option<GivenNamesText> {
+        GivenNamesText::new(self.dn_attribute(known::GIVEN_NAME)?).ok()
+    }
+
     /// `givenName` (X.520 `gn`, OID `2.5.4.42`), split into typed slots.
     #[must_use]
     pub fn given_names(&self) -> SplitGivenNames {
-        self.dn_attribute(known::GIVEN_NAME)
-            .map_or_else(SplitGivenNames::default, |raw| {
-                GivenNamesText::new(raw)
-                    .map_or_else(|_err| SplitGivenNames::default(), |text| text.split())
-            })
+        self.given_name_text()
+            .map_or_else(SplitGivenNames::default, |text| text.split())
+    }
+
+    /// A cardholder label for display only. Preserve spelling and spacing
+    /// inside both name fields. Never identify a card by this label.
+    #[must_use]
+    pub fn person_display_name(&self) -> Option<String> {
+        let surname = self.surname().filter(|name| !name.trim().is_empty());
+        let given = self
+            .given_name_text()
+            .filter(|name| !name.as_str().trim().is_empty());
+        match (surname, given) {
+            (Some(surname), Some(given)) => Some(format!("{surname} {}", given.as_str())),
+            (Some(surname), None) => Some(surname.to_string()),
+            (None, Some(given)) => Some(given.as_str().to_owned()),
+            (None, None) => None,
+        }
+    }
+
+    /// A signer can be a person or a service. A personal commonName can
+    /// contain an identifier even when the name fields failed to decode.
+    #[must_use]
+    pub fn signer_display_name(&self) -> Option<String> {
+        self.person_display_name().or_else(|| {
+            if self.rdns()?.into_iter().flatten().any(|(oid, _)| {
+                oid == known::SURNAME || oid == known::GIVEN_NAME || oid == known::SERIAL_NUMBER
+            }) {
+                return None;
+            }
+            self.common_name()
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| name.to_string())
+                .or_else(|| {
+                    self.organization_name()
+                        .filter(|name| !name.trim().is_empty())
+                        .map(|name| name.to_string())
+                })
+        })
     }
 
     /// `organizationName` (X.520 `o`, OID `2.5.4.10`), verbatim. Present
