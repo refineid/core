@@ -6,13 +6,16 @@
 use crate::timestamp::claimed_generation_time;
 use crate::validation::ValidationMaterial;
 
+use super::MaterialPool;
 use super::cades::{CadesArchiveTimestamp, CadesSignature, CadesTimestamp, Content, EssBinding};
 use super::dispatch::{DocumentFailure, Unreadable, UnsupportedProfile};
 use super::evidence::{ArchiveFact, Context, Facts, Imprint, Timestamp};
 use super::pdf::{ByteRange, PdfDocument, PdfReadError, SignatureKind, SubFilter};
+use super::preservation::{PdfEvidence, PdfStamp};
 use super::report::{SignatureRow, UnsupportedSignature};
 use super::revision::Revision;
 use super::timestamps::{ArchiveForm, DocumentTimestampReport, TimestampReport};
+use std::sync::Arc;
 
 impl Context<'_> {
     /// Judge every signature dictionary and document timestamp of a PDF.
@@ -27,10 +30,13 @@ impl Context<'_> {
                 DocumentFailure::UnsupportedProfile(UnsupportedProfile::Pdf(error))
             }
         })?;
+        let mut store = MaterialPool::new();
+        store.add_material(document.validation_store());
+        let store = Arc::new(store);
         let mut base = self.anchor_pool();
-        base.add_material(document.validation_store());
+        base.include(&store);
 
-        let stamps: Vec<(DocumentTimestampReport, ByteRange)> = document
+        let stamps: Vec<(PdfStamp, ByteRange)> = document
             .signatures()
             .iter()
             .filter(|found| found.kind() == SignatureKind::DocumentTimestamp)
@@ -47,13 +53,22 @@ impl Context<'_> {
                         claimed_time: claimed_generation_time(found.cms()),
                     }
                 };
-                (
-                    DocumentTimestampReport {
-                        timestamp,
-                        covers: range.end(),
-                    },
-                    range,
-                )
+                let covered = if !timestamp.is_anchored() {
+                    None
+                } else if range.end() == bytes.len() {
+                    Some(Arc::clone(&store))
+                } else {
+                    document.timestamp_store(range).map(|snapshot| {
+                        let mut prior = MaterialPool::new();
+                        prior.add_material(&snapshot);
+                        Arc::new(prior)
+                    })
+                };
+                let report = DocumentTimestampReport {
+                    timestamp,
+                    covers: range.end(),
+                };
+                (PdfStamp { report, covered }, range)
             })
             .collect();
 
@@ -95,7 +110,7 @@ impl Context<'_> {
             );
             let baseline_time_attribute =
                 ess == EssBinding::Required && signature.has_signing_time_attribute();
-            let mut pool = base.clone();
+            let mut pool = MaterialPool::new();
             pool.add_material(signature.embedded_material());
             let covering = stamps
                 .iter()
@@ -108,13 +123,19 @@ impl Context<'_> {
                 signature_valid: verdict.signature_valid && !baseline_time_attribute,
                 timestamps: cades_timestamps(&verdict.signature_timestamps),
                 archive_timestamps: cades_archive_timestamps(verdict.archive_timestamps),
-                covering,
+                pdf: Some(PdfEvidence {
+                    store: Arc::clone(&store),
+                    covering,
+                }),
                 revision,
                 claimed_signing_time: signature.signing_time().or(found.signing_time_entry()),
                 pool,
             })));
         }
-        Ok((rows, stamps.into_iter().map(|(stamp, _)| stamp).collect()))
+        Ok((
+            rows,
+            stamps.into_iter().map(|(stamp, _)| stamp.report).collect(),
+        ))
     }
 
     /// Judge a CMS file carrying its content as `eContent`
@@ -153,7 +174,7 @@ impl Context<'_> {
     /// The row of a standalone CMS signature over `content`.
     fn cms_row(&self, signature: &CadesSignature, content: Content<'_>) -> SignatureRow {
         let verdict = signature.verify(content, EssBinding::Required);
-        let mut pool = self.anchor_pool();
+        let mut pool = MaterialPool::new();
         pool.add_material(signature.embedded_material());
         SignatureRow::judged(self.report(Facts {
             signer: signature.signer_certificate().clone(),
@@ -161,7 +182,7 @@ impl Context<'_> {
             signature_valid: verdict.signature_valid,
             timestamps: cades_timestamps(&verdict.signature_timestamps),
             archive_timestamps: cades_archive_timestamps(verdict.archive_timestamps),
-            covering: Vec::new(),
+            pdf: None,
             revision: Revision::WholeDocument,
             claimed_signing_time: signature.signing_time(),
             pool,

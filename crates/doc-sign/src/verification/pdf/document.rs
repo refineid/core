@@ -158,6 +158,18 @@ impl<'a> PdfDocument<'a> {
         &self.validation_store
     }
 
+    /// Resolve only the catalog and DSS visible to this document timestamp.
+    /// A later incremental update can replace any of those objects.
+    pub(in crate::verification) fn timestamp_store(
+        &self,
+        range: ByteRange,
+    ) -> Option<ValidationMaterial> {
+        let revision = self.file.get(..range.end())?;
+        let index = PdfIndex::parse(revision).ok()?;
+        let trailer = PdfDictionary::parse(index.trailer()).ok()?;
+        validation_store(&index, index.trailer(), &trailer).ok()
+    }
+
     /// Both spans of `range` in this document, concatenated in order:
     /// the octets a signature with that range is computed over.
     #[must_use]
