@@ -119,9 +119,6 @@ pub(super) fn take_header(
     map: &mut BTreeMap<String, WireValue>,
     fields: &[&str],
 ) -> Result<(), PairingOfferError> {
-    if map.keys().any(|key| !fields.contains(&key.as_str())) {
-        return Err(PairingOfferError::UnknownField);
-    }
     if take_text(map, "scheme")? != SCHEME {
         return Err(PairingOfferError::WrongScheme);
     }
@@ -136,6 +133,11 @@ pub(super) fn take_header(
     }
     if version != expected {
         return Err(PairingOfferError::UnsupportedVersion);
+    }
+    // A different version can define other fields. Apply our closed schema
+    // only after checking the common header. Neither error admits a peer.
+    if map.keys().any(|key| !fields.contains(&key.as_str())) {
+        return Err(PairingOfferError::UnknownField);
     }
     Ok(())
 }

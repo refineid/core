@@ -165,6 +165,7 @@ fn malformed_busy_answers_are_refused() {
             WireValue::Unsigned(u64::from(patch) + 1),
         ]),
     );
+    wrong_version.insert("other_field".to_owned(), WireValue::Unsigned(1));
     assert_eq!(
         BootstrapAnswer::from_bootstrap(&encode(wrong_version), TransportProfile::Stream),
         Err(PairingOfferError::UnsupportedVersion)

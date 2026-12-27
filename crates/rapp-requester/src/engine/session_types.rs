@@ -53,7 +53,9 @@ impl core::fmt::Display for SessionError {
             Self::NotPaired(d) => write!(f, "pairing not usable ({d:?})"),
             Self::HandshakeFailed => f.write_str("handshake failed"),
             Self::Transport(e) => write!(f, "transport error: {e:?}"),
-            Self::Violation => f.write_str("the phone's message was not understood"),
+            Self::Violation | Self::ClosedByPeer(CloseReason::ProtocolViolation) => f.write_str(
+                "The devices could not communicate. Check for RefineID updates on both devices.",
+            ),
             Self::ClosedByPeer(reason) => write!(f, "session closed by peer: {reason:?}"),
             Self::WithdrawnHere => f.write_str("this computer withdrew from remote use"),
             Self::EngineFault => f.write_str("engine fault"),
