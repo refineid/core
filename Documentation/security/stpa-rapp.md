@@ -848,7 +848,7 @@ offered CA to an anchor could instead misdirect trust. The requester
 binds a signature-linked presentation path to the live observation.
 Changing or withdrawing it retires the old token and pending issuer
 reads. PKCS#11 derives grants separately from authenticated EU lists.
-Phone-supplied or cached candidates alone grant no trust.
+Host directory candidates alone grant no trust.
 
 ### Retired identifiers
 

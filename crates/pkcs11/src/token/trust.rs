@@ -154,18 +154,26 @@ impl TokenObjects {
             TokenLeaf::Phone(session) => (session.leaf(), session.bundle().path().certificates()),
             _ => return,
         };
-        // A phone can supply a missing intermediate. Only the independently
-        // verified list ever supplies grants, including for a matching CA.
-        let chain = if issuers.is_empty() {
-            supplied.to_vec()
-        } else if supplied.is_empty() {
-            ca_chain_for_leaf(leaf.certificate(), issuers)
+        // A host directory can supply missing intermediates. Prefer links
+        // through verified list entries. Only those entries confer grants.
+        let (chain, complete) = if supplied.is_empty() {
+            (ca_chain_for_leaf(leaf.certificate(), issuers), true)
         } else {
-            ca_chain_for_leaf(leaf.certificate(), &[issuers, supplied].concat())
+            let path = refineid_card_ops::document::IssuerPath::prefer(
+                leaf.certificate(),
+                &[issuers, supplied].concat(),
+                issuers,
+            );
+            let complete = path.complete().is_some()
+                || path.certificates().iter().any(|ca| issuers.contains(ca));
+            (path.into_certificates(), complete)
         };
-        // Keep discovery retryable until a path exists.
+        // Present partial links now but keep the observation for a later
+        // grant refresh. The trust store preserves existing object handles.
         if !chain.is_empty() {
-            self.leaf = TokenLeaf::Resolved(leaf.clone());
+            if complete {
+                self.leaf = TokenLeaf::Resolved(leaf.clone());
+            }
             attach_ca_chain(self, chain, issuers);
         }
     }

@@ -383,9 +383,11 @@ impl IssuerPath {
         }
     }
 
-    // Preference is separate from proof. Only the publisher can grant
-    // trust, and only for an exact match to its authenticated list.
-    fn prefer(leaf: &OwnedCert, candidates: &[OwnedCert], preferred: &[OwnedCert]) -> Self {
+    /// Prefer a verified path through an independently approved issuer.
+    /// Preference alone never grants trust. The caller must match the
+    /// individual certificates against its current grants.
+    #[must_use]
+    pub fn prefer(leaf: &OwnedCert, candidates: &[OwnedCert], preferred: &[OwnedCert]) -> Self {
         struct SearchState<'a> {
             preferred: &'a [OwnedCert],
             best_preferred: bool,

@@ -141,6 +141,18 @@ impl SessionCertificate {
         Self(self.0.with_issuers(candidates, now))
     }
 
+    /// Reuse a cached link only while every issuer is current. An empty
+    /// path is never evidence that discovery succeeded.
+    #[must_use]
+    pub fn issuers_current_at(&self, now: refineid_cms::x509::DateTime) -> bool {
+        let path = self.bundle().path().certificates();
+        !path.is_empty()
+            && path.iter().all(|ca| {
+                let view = ca.view();
+                view.not_before <= now && now <= view.not_after
+            })
+    }
+
     /// Public material for the host's presentation boundary.
     #[must_use]
     pub const fn bundle(&self) -> &CertBundle {
