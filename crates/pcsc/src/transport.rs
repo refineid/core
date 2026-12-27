@@ -23,29 +23,6 @@ const EXTENDED_RESPONSE_BUFFER_BYTES: usize = EXTENDED_RESPONSE_DATA_MAX_BYTES +
 /// Wrong Le on a replay-safe read.
 pub(super) const SW1_WRONG_LE: u8 = 0x6C;
 
-/// Convert one short ISO 7816 case-4 command into the case-3 command
-/// Windows PC/SC accepts for T=0. The card then announces the response
-/// with `61xx`, which [`run_t0_exchange`] continues with `GET RESPONSE`.
-///
-/// Returns `None` for case-1/2/3 commands and extended-length shapes.
-pub(super) fn t0_case3_from_short_case4(apdu: &[u8]) -> Option<Vec<u8>> {
-    const HEADER_AND_LC_BYTES: usize = 5;
-    const CASE4_LC_OFFSET: usize = 4;
-    const TRAILING_LE_BYTES: usize = 1;
-
-    let lc = usize::from(*apdu.get(CASE4_LC_OFFSET)?);
-    if lc == 0 {
-        return None;
-    }
-    let case4_len = HEADER_AND_LC_BYTES
-        .checked_add(lc)?
-        .checked_add(TRAILING_LE_BYTES)?;
-    if apdu.len() != case4_len {
-        return None;
-    }
-    Some(apdu[..apdu.len() - TRAILING_LE_BYTES].to_vec())
-}
-
 /// The single low-level "send one C-APDU, receive its raw R-APDU"
 /// primitive the T=0 transport loop drives.
 pub(super) trait T0Transmitter {
@@ -151,13 +128,11 @@ fn begin_transaction(card: &mut Card) -> Result<Transaction<'_>, TransmitBreak> 
     }
 }
 
-/// The T=0 case-4 adaptation for `apdu`, when the active protocol
-/// needs it.
-fn t0_adaptation(protocol: Protocol, apdu: &[u8]) -> Option<Vec<u8>> {
+fn transmission(protocol: Protocol, command: &CommandApdu) -> &[u8] {
     if protocol == Protocol::T0 {
-        t0_case3_from_short_case4(apdu)
+        command.as_t0_bytes()
     } else {
-        None
+        command.as_bytes()
     }
 }
 
@@ -169,17 +144,13 @@ pub(super) fn exchange_plain<T: T0Transmitter>(
     protocol: Protocol,
     command: &CommandApdu,
 ) -> Result<TransportOutcome, PcscError> {
-    let t0_adapted = t0_adaptation(protocol, command.as_bytes());
-    let bytes_to_send = t0_adapted.as_deref().unwrap_or_else(|| command.as_bytes());
-    let outcome = run_t0_exchange(transmitter, bytes_to_send)?;
+    let outcome = run_t0_exchange(transmitter, transmission(protocol, command))?;
 
     if let TransportOutcome::Response(ref resp) = outcome
         && resp.sw1 == SW1_WRONG_LE
         && let Some(corrected) = command.corrected_wrong_le(resp.sw2)
     {
-        let retry_t0 = t0_adaptation(protocol, corrected.as_bytes());
-        let retry_bytes = retry_t0.as_deref().unwrap_or_else(|| corrected.as_bytes());
-        return run_t0_exchange(transmitter, retry_bytes);
+        return run_t0_exchange(transmitter, transmission(protocol, &corrected));
     }
 
     Ok(outcome)
@@ -192,11 +163,11 @@ pub(super) fn exchange_credential<T: T0Transmitter>(
     protocol: Protocol,
     command: CredentialCommand,
 ) -> Result<TransportOutcome, PcscError> {
-    command.expose_wire(|wire| {
-        let t0_adapted = t0_adaptation(protocol, wire).map(zeroize::Zeroizing::new);
-        let bytes_to_send = t0_adapted.as_deref().map_or(wire, Vec::as_slice);
-        run_t0_exchange(transmitter, bytes_to_send)
-    })
+    if protocol == Protocol::T0 {
+        command.expose_t0_wire(|wire| run_t0_exchange(transmitter, wire))
+    } else {
+        command.expose_wire(|wire| run_t0_exchange(transmitter, wire))
+    }
 }
 
 /// Only a single, bodyless response can be a cold SELECT refusal.

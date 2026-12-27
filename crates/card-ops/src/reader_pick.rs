@@ -4,99 +4,21 @@
 //! FINEID, Estonian eID, and contactless (PACE-first) reader selection over
 //! [`refineid_pcsc`].
 
+use crate::document::DocumentRegistry;
 use core::fmt;
 
-use refineid_cms::identity::SubjectIdentity;
-use refineid_cms::x509::{Certificate, OwnedCert};
+use refineid_cms::x509::OwnedCert;
 use refineid_pace::read_card_access;
 use refineid_pcsc::{
     CardInsertion, ReaderAccessCap, ReaderBackend, ReaderFilter, ReaderId, ReaderInfo,
-    ReaderPickError, SmartCardAdapter,
+    ReaderPickError,
 };
 use refineid_pkcs15::{
-    CertSlot as CoreCertSlot, Pkcs15Ops as _, PrintedSerial, derive_printed_serial,
-    render_chip_serial,
+    CertSlot as CoreCertSlot, Pkcs15Ops as _, derive_printed_serial, render_chip_serial,
 };
 
-/// Cardholder subject identity paired with the card's printed serial number.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CredentialIdentity {
-    /// Subject attributes extracted from the authentication certificate.
-    pub subject: SubjectIdentity,
-    /// Printed card serial derived from `EF.TokenInfo`, when available.
-    pub printed_serial: Option<PrintedSerial>,
-}
-
-impl CredentialIdentity {
-    /// Constructs an empty identity.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Constructs an identity from certificate subject attributes.
-    #[must_use]
-    pub const fn from_subject(subject: SubjectIdentity) -> Self {
-        Self {
-            subject,
-            printed_serial: None,
-        }
-    }
-
-    /// Attaches the card's printed serial and returns `self`.
-    #[must_use]
-    pub fn with_printed_serial(mut self, serial: PrintedSerial) -> Self {
-        self.printed_serial = Some(serial);
-        self
-    }
-
-    /// Best available serial for human-facing render paths.
-    #[must_use]
-    pub fn best_serial(&self) -> Option<&str> {
-        self.printed_serial.as_deref()
-    }
-
-    /// Surname and given names, space-separated.
-    #[must_use]
-    pub fn person_string(&self) -> String {
-        self.subject.person_string()
-    }
-
-    /// Holder line for window display: person name followed by organization
-    /// when present.
-    #[must_use]
-    pub fn holder_line(&self) -> String {
-        self.subject.holder_line()
-    }
-}
-
-impl fmt::Display for CredentialIdentity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let subject = self.subject.to_string();
-        match (subject.is_empty(), self.best_serial()) {
-            (false, Some(serial)) if !serial.is_empty() => write!(f, "{subject} {serial}"),
-            (false, _) => f.write_str(&subject),
-            (true, Some(serial)) => f.write_str(serial),
-            (true, None) => Ok(()),
-        }
-    }
-}
-
-/// Output of [`pick_fineid_reader`]: a matched reader plus the best-effort
-/// identity of the card currently inserted in it.
-#[derive(Debug, Clone)]
-pub struct FineidReaderPick {
-    /// PC/SC reader id of the matched reader.
-    pub reader_id: ReaderId,
-    /// Credential identity captured at pick time.
-    pub identity: CredentialIdentity,
-}
-
-/// Extracts a [`CredentialIdentity`] from a parsed X.509 certificate's subject.
-#[must_use]
-pub fn identity_from_certificate(certificate: &Certificate<'_>) -> CredentialIdentity {
-    CredentialIdentity::from_subject(certificate.subject.subject_identity())
-}
+mod identity;
+pub use identity::{CredentialIdentity, FineidReaderPick, identity_from_certificate};
 
 /// Distinguishes mute/unseated cards from responsive non-FINEID tokens when
 /// no card-present reader yielded a candidate.
@@ -129,91 +51,121 @@ pub fn pick_fineid_reader<B: ReaderBackend>(
 where
     B::Error: fmt::Display,
 {
-    pick_fineid_insertion(backend, filter).map(|(picked, _)| picked)
+    DocumentRegistry::default()
+        .pick_fineid_insertion(backend, filter)
+        .map(|(picked, _)| picked)
 }
 
-pub(crate) fn pick_fineid_insertion<B: ReaderBackend>(
-    backend: &B,
-    filter: Option<&ReaderFilter>,
-) -> Result<(FineidReaderPick, CardInsertion), ReaderPickError>
-where
-    B::Error: fmt::Display,
-{
-    let readers = backend
-        .enumerate()
-        .map_err(|_backend_err| ReaderPickError::NoReaders)?;
-    if readers.is_empty() {
-        return Err(ReaderPickError::NoReaders);
-    }
-    let mut adapter = SmartCardAdapter::default();
-    adapter.observe(&readers);
-    let present: Vec<ReaderInfo> = readers.into_iter().filter(|r| r.card_present).collect();
-    if present.is_empty() {
-        return Err(ReaderPickError::NoCardPresent);
+impl DocumentRegistry {
+    /// Select a local signing operation before opening a PIN channel. The
+    /// signing reader discovers its role-specific certificate on that channel.
+    ///
+    /// # Errors
+    /// Reject ambiguous, absent and unresponsive readers before any prompt.
+    pub fn local_signing<B: ReaderBackend>(
+        &mut self,
+        backend: &B,
+        filter: Option<ReaderFilter>,
+    ) -> Result<CardInsertion, ReaderPickError> {
+        let readers = self.local_inventory(backend)?;
+        let reader = refineid_pcsc::pick_observed_reader(readers, filter)?;
+        self.insertion(&reader)
+            .cloned()
+            .ok_or(ReaderPickError::NoCardPresent)
     }
 
-    let mut all_names: Vec<String> = Vec::with_capacity(present.len());
-    let mut probed: Vec<(ReaderInfo, CredentialIdentity)> = Vec::with_capacity(present.len());
-    for info in &present {
-        all_names.push(info.id.as_str().to_owned());
-        if info.card_mute {
-            continue;
+    fn local_inventory<B: ReaderBackend>(
+        &mut self,
+        backend: &B,
+    ) -> Result<Vec<ReaderInfo>, ReaderPickError> {
+        let readers = backend.enumerate().map_err(|_| {
+            *self = Self::default();
+            ReaderPickError::NoReaders
+        })?;
+        self.observe(&readers);
+        if readers.is_empty() {
+            return Err(ReaderPickError::NoReaders);
         }
-        if let Some(identity) = probe_fineid_identity(backend, &info.id) {
-            probed.push((info.clone(), identity));
+        Ok(readers)
+    }
+
+    pub(crate) fn pick_fineid_insertion<B: ReaderBackend>(
+        &mut self,
+        backend: &B,
+        filter: Option<&ReaderFilter>,
+    ) -> Result<(FineidReaderPick, CardInsertion), ReaderPickError>
+    where
+        B::Error: fmt::Display,
+    {
+        let readers = self.local_inventory(backend)?;
+        let present: Vec<ReaderInfo> = readers.into_iter().filter(|r| r.card_present).collect();
+        if present.is_empty() {
+            return Err(ReaderPickError::NoCardPresent);
         }
-    }
 
-    if probed.is_empty() {
-        return Err(no_candidate_error(&present, all_names));
-    }
+        let mut all_names: Vec<String> = Vec::with_capacity(present.len());
+        let mut probed: Vec<(ReaderInfo, CredentialIdentity)> = Vec::with_capacity(present.len());
+        for info in &present {
+            all_names.push(info.id.as_str().to_owned());
+            if info.card_mute {
+                continue;
+            }
+            if let Some(identity) = probe_fineid_identity(backend, &info.id) {
+                probed.push((info.clone(), identity));
+            }
+        }
 
-    let matched: Vec<&(ReaderInfo, CredentialIdentity)> = filter.map_or_else(
-        || probed.iter().collect(),
-        |f| {
-            let needle = f.as_str();
-            probed
-                .iter()
-                .filter(|(r, _)| r.id.as_str().contains(needle))
-                .collect()
-        },
-    );
+        if probed.is_empty() {
+            return Err(no_candidate_error(&present, all_names));
+        }
 
-    let winner = match (filter, matched.as_slice()) {
-        (_, [single]) => *single,
-        (Some(f), []) => {
-            return Err(ReaderPickError::NoMatchingReader {
-                filter: f.as_str().to_owned(),
-                available: probed
+        let matched: Vec<&(ReaderInfo, CredentialIdentity)> = filter.map_or_else(
+            || probed.iter().collect(),
+            |f| {
+                let needle = f.as_str();
+                probed
                     .iter()
-                    .map(|(r, _)| r.id.as_str().to_owned())
-                    .collect(),
-            });
-        }
-        (Some(f), many) => {
-            return Err(ReaderPickError::AmbiguousFilter {
-                filter: f.as_str().to_owned(),
-                matched: many.iter().map(|(r, _)| r.id.as_str().to_owned()).collect(),
-            });
-        }
-        (None, many) => {
-            return Err(ReaderPickError::MultipleReadersNoFilter {
-                available: many.iter().map(|(r, _)| r.id.as_str().to_owned()).collect(),
-            });
-        }
-    };
+                    .filter(|(r, _)| r.id.as_str().contains(needle))
+                    .collect()
+            },
+        );
 
-    let insertion = adapter
-        .insertion(&winner.0.id)
-        .cloned()
-        .ok_or(ReaderPickError::NoCardPresent)?;
-    Ok((
-        FineidReaderPick {
-            reader_id: winner.0.id.clone(),
-            identity: winner.1.clone(),
-        },
-        insertion,
-    ))
+        let winner = match (filter, matched.as_slice()) {
+            (_, [single]) => *single,
+            (Some(f), []) => {
+                return Err(ReaderPickError::NoMatchingReader {
+                    filter: f.as_str().to_owned(),
+                    available: probed
+                        .iter()
+                        .map(|(r, _)| r.id.as_str().to_owned())
+                        .collect(),
+                });
+            }
+            (Some(f), many) => {
+                return Err(ReaderPickError::AmbiguousFilter {
+                    filter: f.as_str().to_owned(),
+                    matched: many.iter().map(|(r, _)| r.id.as_str().to_owned()).collect(),
+                });
+            }
+            (None, many) => {
+                return Err(ReaderPickError::MultipleReadersNoFilter {
+                    available: many.iter().map(|(r, _)| r.id.as_str().to_owned()).collect(),
+                });
+            }
+        };
+
+        let insertion = self
+            .insertion(&winner.0.id)
+            .cloned()
+            .ok_or(ReaderPickError::NoCardPresent)?;
+        Ok((
+            FineidReaderPick {
+                reader_id: winner.0.id.clone(),
+                identity: winner.1.clone(),
+            },
+            insertion,
+        ))
+    }
 }
 
 /// Enumerates every card-present contact reader carrying a FINEID or Estonian
@@ -420,75 +372,73 @@ pub fn pick_contactless_reader<B: ReaderBackend>(
 where
     B::Error: fmt::Display,
 {
-    pick_contactless_insertion(backend, filter).map(|source| source.reader().clone())
+    DocumentRegistry::default()
+        .pick_contactless_insertion(backend, filter)
+        .map(|source| source.reader().clone())
 }
 
-pub(crate) fn pick_contactless_insertion<B: ReaderBackend>(
-    backend: &B,
-    filter: Option<&ReaderFilter>,
-) -> Result<CardInsertion, ReaderPickError>
-where
-    B::Error: fmt::Display,
-{
-    let readers = backend
-        .enumerate()
-        .map_err(|_backend_err| ReaderPickError::NoReaders)?;
-    if readers.is_empty() {
-        return Err(ReaderPickError::NoReaders);
-    }
-    let mut adapter = SmartCardAdapter::default();
-    adapter.observe(&readers);
-    let present: Vec<ReaderInfo> = readers.into_iter().filter(|r| r.card_present).collect();
-    if present.is_empty() {
-        return Err(ReaderPickError::NoCardPresent);
-    }
-
-    let mut all_names: Vec<String> = Vec::with_capacity(present.len());
-    let mut candidates: Vec<&ReaderInfo> = Vec::with_capacity(present.len());
-    for info in &present {
-        all_names.push(info.id.as_str().to_owned());
-        if info.card_mute {
-            continue;
+impl DocumentRegistry {
+    pub(crate) fn pick_contactless_insertion<B: ReaderBackend>(
+        &mut self,
+        backend: &B,
+        filter: Option<&ReaderFilter>,
+    ) -> Result<CardInsertion, ReaderPickError>
+    where
+        B::Error: fmt::Display,
+    {
+        let readers = self.local_inventory(backend)?;
+        let present: Vec<ReaderInfo> = readers.into_iter().filter(|r| r.card_present).collect();
+        if present.is_empty() {
+            return Err(ReaderPickError::NoCardPresent);
         }
-        if probe_card_access(backend, info) {
-            candidates.push(info);
+
+        let mut all_names: Vec<String> = Vec::with_capacity(present.len());
+        let mut candidates: Vec<&ReaderInfo> = Vec::with_capacity(present.len());
+        for info in &present {
+            all_names.push(info.id.as_str().to_owned());
+            if info.card_mute {
+                continue;
+            }
+            if probe_card_access(backend, info) {
+                candidates.push(info);
+            }
         }
-    }
-    if candidates.is_empty() {
-        return Err(no_candidate_error(&present, all_names));
-    }
+        if candidates.is_empty() {
+            return Err(no_candidate_error(&present, all_names));
+        }
 
-    let matched: Vec<&ReaderInfo> = filter.map_or_else(
-        || candidates.clone(),
-        |f| {
-            let needle = f.as_str();
-            candidates
-                .iter()
-                .copied()
-                .filter(|r| r.id.as_str().contains(needle))
-                .collect()
-        },
-    );
+        let matched: Vec<&ReaderInfo> = filter.map_or_else(
+            || candidates.clone(),
+            |f| {
+                let needle = f.as_str();
+                candidates
+                    .iter()
+                    .copied()
+                    .filter(|r| r.id.as_str().contains(needle))
+                    .collect()
+            },
+        );
 
-    match (filter, matched.as_slice()) {
-        (_, [single]) => adapter
-            .insertion(&single.id)
-            .cloned()
-            .ok_or(ReaderPickError::NoCardPresent),
-        (Some(f), []) => Err(ReaderPickError::NoMatchingReader {
-            filter: f.as_str().to_owned(),
-            available: candidates
-                .iter()
-                .map(|r| r.id.as_str().to_owned())
-                .collect(),
-        }),
-        (Some(f), many) => Err(ReaderPickError::AmbiguousFilter {
-            filter: f.as_str().to_owned(),
-            matched: many.iter().map(|r| r.id.as_str().to_owned()).collect(),
-        }),
-        (None, many) => Err(ReaderPickError::MultipleReadersNoFilter {
-            available: many.iter().map(|r| r.id.as_str().to_owned()).collect(),
-        }),
+        match (filter, matched.as_slice()) {
+            (_, [single]) => self
+                .insertion(&single.id)
+                .cloned()
+                .ok_or(ReaderPickError::NoCardPresent),
+            (Some(f), []) => Err(ReaderPickError::NoMatchingReader {
+                filter: f.as_str().to_owned(),
+                available: candidates
+                    .iter()
+                    .map(|r| r.id.as_str().to_owned())
+                    .collect(),
+            }),
+            (Some(f), many) => Err(ReaderPickError::AmbiguousFilter {
+                filter: f.as_str().to_owned(),
+                matched: many.iter().map(|r| r.id.as_str().to_owned()).collect(),
+            }),
+            (None, many) => Err(ReaderPickError::MultipleReadersNoFilter {
+                available: many.iter().map(|r| r.id.as_str().to_owned()).collect(),
+            }),
+        }
     }
 }
 

@@ -20,9 +20,7 @@ use crate::signed_name::BestSignatureTime;
 use refineid_apdu::status_word::StatusWord;
 use refineid_auth::PinSlot;
 use refineid_pace::{Can, SmTransport, read_card_access, run_pace};
-use refineid_pcsc::{
-    PcscError, ReaderAccessCap, ReaderBackend, ReaderBackendOps as _, ReaderFilter,
-};
+use refineid_pcsc::{CardInsertion, PcscError, ReaderAccessCap, ReaderBackend, ReaderFilter};
 use refineid_pkcs15::{CertSlot, Pkcs15Error, Pkcs15Ops as _};
 use refineid_remote::DocumentReader;
 use refineid_sign::KeyRef;
@@ -170,12 +168,13 @@ where
     if let Some(request) = options.document.as_ref() {
         request.validate_signing_policy()?;
     }
-    let reader_id =
-        backend.pick_single_reader(options.reader_filter.as_deref().map(ReaderFilter::new))?;
-
+    let insertion = refineid_card_ops::document::DocumentRegistry::default().local_signing(
+        backend,
+        options.reader_filter.as_deref().map(ReaderFilter::new),
+    )?;
     LocalSigningReader {
         backend,
-        reader_id,
+        insertion,
         pin,
     }
     .bind(options)
@@ -186,7 +185,7 @@ where
 // reader after the prompt or fall back to a phone on failure.
 struct LocalSigningReader<'a, B> {
     backend: &'a B,
-    reader_id: refineid_pcsc::ReaderId,
+    insertion: CardInsertion,
     pin: &'a mut dyn PinSource,
 }
 
@@ -201,13 +200,30 @@ where
 
     fn execute(&mut self, mut options: SignOptions) -> Result<SignReport, ReaderSignError> {
         let backend = self.backend;
-        let reader_id = &self.reader_id;
+        let reader_id = self.insertion.reader();
+        let confirm = || {
+            if self.insertion.events_unchanged(backend)? {
+                Ok(())
+            } else {
+                Err(ReaderSignError::DisplayedCard(
+                    "signing insertion changed".to_owned(),
+                ))
+            }
+        };
         let pin = &mut *self.pin;
-        let input_bytes =
-            std::fs::read(&options.input).map_err(|source| SignErrorKind::InputRead {
+        // Retain the selected connection across file I/O. A reconnect
+        // can reset the platform event count even for the same reader.
+        let mut transport = backend
+            .open_session(reader_id, ReaderAccessCap::PinSequence)
+            .inspect_err(|_| pin.forget())?;
+        confirm().inspect_err(|_| pin.forget())?;
+
+        let input_bytes = std::fs::read(&options.input)
+            .map_err(|source| SignErrorKind::InputRead {
                 path: options.input.clone(),
                 source,
-            })?;
+            })
+            .inspect_err(|_| pin.forget())?;
         // `Vec<u8>::len()` is bounded by available RAM; `usize`-to-`u64`
         // is a widening conversion on every target we ship (32-bit
         // `usize` fits in `u64`; 64-bit `usize` IS `u64`).
@@ -215,7 +231,7 @@ where
         let input_sha256 = Sha256::of(&input_bytes);
         let slot = options.slot;
 
-        let mut transport = backend.open_session(reader_id, ReaderAccessCap::PinSequence)?;
+        confirm().inspect_err(|_| pin.forget())?;
 
         // SELECT the FINEID PKCS#15 application first: the slot's cert
         // lives under it, and the card needs it active before the cert can
@@ -236,6 +252,7 @@ where
                     .inspect_err(|_| {
                         pin.forget();
                     })?;
+                confirm().inspect_err(|_| pin.forget())?;
                 let presented = present_pin(
                     pin,
                     slot,
@@ -243,6 +260,7 @@ where
                     prepared.pin_status,
                     |pin_bytes| {
                         transport.pin_sequence(|mut card| {
+                            confirm()?;
                             commit_in_transaction(
                                 &mut card,
                                 slot,
@@ -282,6 +300,7 @@ where
                 // EF.CardAccess names the domain parameter PACE runs over.
                 let card_access =
                     read_card_access(&mut transport).map_err(|e| pace_err_to_kind(&e))?;
+                confirm().inspect_err(|_| pin.forget())?;
                 let session = run_pace(&mut transport, &card_access, &can)
                     .map_err(|e| pace_err_to_kind(&e))?;
                 drop(can);
@@ -303,6 +322,7 @@ where
                         detail: "PACE secure channel poisoned before PIN presentation".to_owned(),
                     });
                 };
+                confirm().inspect_err(|_| pin.forget())?;
                 let presented = present_pin(
                     pin,
                     slot,
@@ -311,6 +331,7 @@ where
                     |pin_bytes| {
                         transport.pin_sequence(|card| {
                             let mut sm = SmTransport::new(card, session);
+                            confirm()?;
                             commit_in_transaction(
                                 &mut sm,
                                 slot,
@@ -331,10 +352,15 @@ where
                 });
             }
         };
-        let chain = finish_signature(&options, on_card)?;
+        confirm().inspect_err(|_| pin.forget())?;
+        let chain = finish_signature(&options, on_card).inspect_err(|_| pin.forget())?;
+        // Verification and timestamp retrieval may outlive the insertion.
+        confirm().inspect_err(|_| pin.forget())?;
 
         let signature_len = chain.signature.as_bytes().len();
         let output_len = chain.output_bytes.len();
+        // Once publication starts, removal cannot undo a completed
+        // signature. Report the outcome of that write without replaying it.
         let signature_path = options.output.write(
             chain.best_signature_time,
             chain.below_requested_level.as_ref(),

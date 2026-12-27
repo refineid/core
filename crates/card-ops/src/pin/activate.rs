@@ -18,8 +18,8 @@ use super::activate_types::{
     ActivateOptions, ActivatePreflightOutcome, ActivateReport, ActivationMode, ActivationTarget,
 };
 use super::error::{CardPinError, auth_to_card_pin};
-use super::session::{ActivationCardContext, re_verify_session};
 use super::types::{PinActivation, PinManageSlot, probe_pin_activation};
+use super::{ActivationCardContext, re_verify_session};
 
 /// Ensures the card supports FINEID factory activation and extracts its
 /// [`ActivationScheme`].

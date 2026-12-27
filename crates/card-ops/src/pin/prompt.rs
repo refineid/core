@@ -55,6 +55,51 @@ impl MaintenanceEntry {
     }
 }
 
+/// A submitted local request. The insertion and the prompt generation
+/// must both survive copying the remaining inputs and waiting for a worker.
+#[derive(Debug)]
+pub struct DisplayedMaintenance {
+    pub(super) prompt: Prompt,
+    insertion: refineid_pcsc::CardInsertion,
+}
+
+impl DisplayedMaintenance {
+    /// Bind an incoming request before accepting credentials or queuing work.
+    ///
+    /// # Errors
+    /// The prompt has expired or the exact reader has no responsive card.
+    pub fn capture<B: crate::backend::CardOpsBackend>(
+        backend: &B,
+        entry: MaintenanceEntry,
+        reader: &ReaderId,
+    ) -> Result<Self, CardPinError> {
+        let prompt = entry.bind(reader)?;
+        let mut registry = crate::document::DocumentRegistry::default();
+        let readers = backend.enumerate().map_err(B::map_error)?;
+        registry.observe(&readers);
+        let insertion = registry.insertion(reader).cloned().ok_or_else(revoked)?;
+        let _scan = registry.begin_local(&insertion).ok_or_else(revoked)?;
+        prompt.check()?;
+        Ok(Self { prompt, insertion })
+    }
+
+    pub(super) fn check<B: crate::backend::CardOpsBackend>(
+        &self,
+        backend: &B,
+    ) -> Result<(), CardPinError> {
+        self.prompt.check()?;
+        if self
+            .insertion
+            .events_unchanged(backend)
+            .map_err(B::map_error)?
+        {
+            Ok(())
+        } else {
+            Err(revoked())
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Generation {
     reader: ReaderId,
@@ -100,6 +145,10 @@ impl Prompt {
         });
         prompts.push(Arc::downgrade(&group));
         Ok(Self(group))
+    }
+
+    pub(super) fn reader(&self) -> &ReaderId {
+        &self.0.reader
     }
 
     pub(super) fn check(&self) -> Result<(), CardPinError> {

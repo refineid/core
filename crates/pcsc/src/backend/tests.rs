@@ -16,6 +16,7 @@ fn a_zero_counter_cannot_confirm_a_departed_card() {
 fn no_answer_or_ambiguous_status_is_not_an_empty_reader() {
     assert!(decode_status(false, State::UNAWARE, 0).is_err());
     for state in [
+        State::IGNORE | State::PRESENT,
         State::UNKNOWN,
         State::UNAVAILABLE,
         State::CHANGED,
@@ -69,4 +70,14 @@ fn only_the_known_windows_hello_credential_is_virtual() {
     ));
     assert!(!hello_credential(reader, &card, &[]));
     assert!(!hello_credential(reader, &muted, HELLO_ATR));
+    assert!(muted.card_present());
+    assert_eq!(muted.card_events(), 0);
+    for other in [
+        "Windows Hello for Business ",
+        "Windows Hello for Business 1a",
+    ] {
+        assert!(!hello_credential(other, &card, HELLO_ATR));
+    }
+    let empty = decode_status(true, State::EMPTY, 0).expect("empty");
+    assert!(!hello_credential(reader, &empty, HELLO_ATR));
 }

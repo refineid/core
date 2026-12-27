@@ -21,6 +21,51 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::credentials::{CACHE_FINGERPRINT_KEY_LEN, CACHE_FINGERPRINT_LEN, CachedPin, Pin1, Pin2};
 use crate::verify::PinSlot;
+use crate::{CardPinParameters, PinReferenceScheme, PinStatus, pin1_status_permits_reusable_cache};
+
+/// The credential interpretation under which PIN1 was accepted. An EF.AOD
+/// entry can only be reused with the same reference, encoding and bounds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pin1Binding {
+    /// FINEID reference numbering.
+    Scheme(PinReferenceScheme),
+    /// Exact directory parameters including the credential role.
+    Parameters(CardPinParameters),
+}
+
+/// Non-secret evidence for reuse of a card-confirmed PIN1. The host owns
+/// the secret, checkout lifetime and transport-specific invalidation.
+pub struct Pin1Scope {
+    serial: ChipSerial,
+    binding: Pin1Binding,
+}
+
+impl Pin1Scope {
+    /// Record the identity and interpretation of the successful presentation.
+    #[must_use]
+    pub const fn new(serial: ChipSerial, binding: Pin1Binding) -> Self {
+        Self { serial, binding }
+    }
+
+    /// Identity to invalidate if the checked-out credential is refused.
+    #[must_use]
+    pub const fn serial(&self) -> &ChipSerial {
+        &self.serial
+    }
+
+    /// Require the same card, credential parameters and a verified or full
+    /// retry state. A platform must also enforce its insertion lifetime.
+    #[must_use]
+    pub fn permits(&self, serial: &ChipSerial, binding: Pin1Binding, status: PinStatus) -> bool {
+        let scheme = match binding {
+            Pin1Binding::Scheme(scheme) => scheme,
+            Pin1Binding::Parameters(parameters) => parameters.scheme(),
+        };
+        &self.serial == serial
+            && self.binding == binding
+            && pin1_status_permits_reusable_cache(status, scheme)
+    }
+}
 
 /// Opaque keyed mark standing in for one card-rejected PIN value. Erases on
 /// drop, so a discarded candidate mark leaves no residue.

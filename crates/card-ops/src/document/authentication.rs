@@ -8,9 +8,9 @@ use refineid_auth::{
     AuthError, FlooredCredential, PinOps as _, PinSlot, PinStatus, check_retry_floor_with_scheme,
 };
 use refineid_cms::x509::OwnedCert;
-use refineid_pkcs15::{CertSlot, Pkcs15Error, Pkcs15Ops as _};
+use refineid_pkcs15::{Pkcs15Error, Pkcs15Ops as _};
 
-use super::AuthenticationKey;
+use super::{AuthenticationKey, LeafReadError, LeafSlot};
 use crate::pin::activation_scheme_for_card;
 
 /// Only authentication files can supply a local browser identity.
@@ -23,10 +23,10 @@ pub enum AuthenticationFile {
 }
 
 impl AuthenticationFile {
-    pub(super) const fn slot(self) -> CertSlot {
+    pub(super) const fn slot(self) -> LeafSlot {
         match self {
-            Self::Primary => CertSlot::Authentication,
-            Self::Alternate => CertSlot::AuthenticationAlt,
+            Self::Primary => LeafSlot::Authentication,
+            Self::Alternate => LeafSlot::AuthenticationAlt,
         }
     }
 }
@@ -107,8 +107,81 @@ impl core::fmt::Debug for AuthenticationLeaf {
     }
 }
 
+/// A live Estonian directory credential. Only directory discovery can
+/// associate its certificate path, PIN1 parameters and authentication key.
+#[derive(Clone, Debug)]
+pub struct DirectoryAuthentication {
+    scan: std::sync::Weak<()>,
+    leaf: AuthenticationLeaf,
+    pin: refineid_auth::CardPinParameters,
+    kind: super::DocumentKind,
+}
+
+impl DirectoryAuthentication {
+    /// Read the directory-selected certificate and its PIN1 interpretation.
+    /// Caller enforces its supported key types and PIN entry bounds.
+    /// Only a read performed for the current scan can publish a key.
+    /// A rediscovery for an existing PIN operation passes `None`.
+    ///
+    /// # Errors
+    /// The application, directory, credential or leaf was missing or malformed.
+    pub fn read<T: CardTransport>(
+        card: &mut T,
+        aid: &refineid_apdu::Aid,
+        scan: Option<&super::LocalScan>,
+    ) -> Result<(Self, refineid_pkcs15::DiscoveredAuthenticationProfile), Pkcs15Error<T::Error>>
+    {
+        let profile = card.discover_authentication_profile(aid)?;
+        let pin = refineid_auth::CardPinParameters::from_aod(
+            refineid_auth::PinReferenceScheme::Estonian,
+            profile.pin1(),
+        )
+        .map_err(|_| Pkcs15Error::InvalidData("directory PIN1"))?;
+        let file = card.read_certificate_at(profile.auth_cert_path())?;
+        let certificate = OwnedCert::from_der(file.as_bytes())
+            .map_err(|_| Pkcs15Error::InvalidData("directory certificate"))?;
+        let leaf = AuthenticationLeaf::from_certificate(certificate);
+        leaf.key()
+            .ok_or(Pkcs15Error::InvalidData("directory public key"))?;
+        let kind = super::DocumentKind::from_estonian_directory(profile.auth_cert_path());
+        let scan = scan.map(super::LocalScan::evidence).unwrap_or_default();
+        Ok((
+            Self {
+                scan,
+                leaf,
+                pin,
+                kind,
+            },
+            profile,
+        ))
+    }
+
+    pub(super) fn belongs_to(&self, scan: &super::LocalScan) -> bool {
+        self.scan.ptr_eq(&scan.evidence())
+    }
+
+    /// The validated authentication credential.
+    #[must_use]
+    pub const fn leaf(&self) -> &AuthenticationLeaf {
+        &self.leaf
+    }
+
+    /// The PIN1 parameters for this directory key.
+    #[must_use]
+    pub const fn pin(&self) -> refineid_auth::CardPinParameters {
+        self.pin
+    }
+
+    /// Document family derived from the authentication certificate path.
+    #[must_use]
+    pub const fn kind(&self) -> super::DocumentKind {
+        self.kind
+    }
+}
+
 /// A certificate and its readiness from the same live card channel.
 /// Its fields cannot be assembled from independent sources.
+#[derive(Debug)]
 pub struct LocalAuthentication {
     pub(super) certificate: AuthenticationLeaf,
     pub(super) file: AuthenticationFile,
@@ -125,12 +198,10 @@ impl LocalAuthentication {
         card: &mut T,
         file: AuthenticationFile,
     ) -> Result<Self, AuthenticationReadError<T::Error>> {
-        let slot = file.slot();
-        let raw = card
-            .read_certificate(slot)
-            .map_err(AuthenticationReadError::File)?;
-        let certificate = OwnedCert::from_der(raw.as_bytes())
-            .map_err(|_| AuthenticationReadError::Interrupted)?;
+        let certificate = file.slot().read(card).map_err(|error| match error {
+            LeafReadError::File(e) => AuthenticationReadError::File(e),
+            LeafReadError::InvalidCertificate => AuthenticationReadError::Interrupted,
+        })?;
         let certificate = AuthenticationLeaf::from_certificate(certificate);
         let readiness = certificate
             .profile()
@@ -159,6 +230,38 @@ impl LocalAuthentication {
     #[must_use]
     pub const fn readiness(&self) -> AuthenticationReadiness {
         self.readiness
+    }
+
+    /// Compare document identity across native handles. A match permits
+    /// retaining public metadata only. It never renews a login or an insertion.
+    #[must_use]
+    pub fn same_document(&self, other: &Self) -> bool {
+        self.certificate == other.certificate
+    }
+
+    /// The public key offer of the current native observation.
+    #[must_use]
+    pub fn offer(&self) -> Option<AuthenticationCertificate> {
+        (self.readiness == AuthenticationReadiness::Ready).then(|| AuthenticationCertificate {
+            certificate: self.certificate.clone(),
+            file: self.file,
+        })
+    }
+
+    /// Read the qualified leaf on this channel only when the platform requests
+    /// its containers. Setup has no publishable keys. A blocked PIN1 alone
+    /// does not disable a separate signing credential.
+    ///
+    /// # Errors
+    /// Report a missing or invalid signature file separately from setup.
+    pub fn read_qualified<T: CardTransport>(
+        &self,
+        card: &mut T,
+    ) -> Result<Option<OwnedCert>, LeafReadError<T::Error>> {
+        if self.readiness == AuthenticationReadiness::AwaitingActivation {
+            return Ok(None);
+        }
+        LeafSlot::Signature.read(card).map(Some)
     }
 
     /// Only a usable observation can become a browser certificate.

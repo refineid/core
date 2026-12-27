@@ -102,6 +102,8 @@ pub struct RappBridgeAction {
     /// the custodian's reader to its user only when this is `Attached`
     /// (RAPP section 8.4 item 6).
     pub card_reader: Option<RappCardReader>,
+    /// Signing availability from this card status, absent on other events.
+    pub signing: Option<crate::RappSigningAvailability>,
     /// The session closes with this frame: deliver it, then drop the link,
     /// at once for an echo, or, with `awaits_close_echo`, once the peer's
     /// echo arrived or the wait for it ended.
@@ -143,6 +145,7 @@ impl RappBridgeAction {
             card_present: None,
             certificate_fingerprint: None,
             card_reader: None,
+            signing: None,
             close_session_after_send: false,
             awaits_close_echo: false,
             close_reason: None,

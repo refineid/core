@@ -12,8 +12,10 @@ starts with zero known policy debt. Platform integration (PC/SC backends,
 graphical shells, OS keychain bridges) lives outside this repository; these
 crates stay transport-agnostic and country-profile-neutral.
 
-See [Identity documents and their sources](Documentation/architecture/document-sources.md)
-for the shared model of document discovery, readiness and reader selection.
+Start with [From a document request to a card command](Documentation/architecture/document-operations.md)
+for the project design and its Rust and Swift comparison cases.
+[Identity documents and their sources](Documentation/architecture/document-sources.md)
+maps discovery, readiness and reader selection to the implementation.
 
 Open the [Core dependency map](Documentation/architecture/core-dependencies.svg)
 to see direct links between crates, or follow [card authentication](Documentation/architecture/card-authentication.svg)

@@ -45,27 +45,13 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::pin::PinBytes;
 
-/// Credential-parameter binding for a held positive PIN1 entry.
-///
-/// FINEID cards bind to their resolved [`PinReferenceScheme`];
-/// ISO/IEC 7816-15 directory-discovered cards bind to the exact
-/// [`CardPinParameters`] (scheme, `pwdReference`, length range,
-/// `storedLength`, and `padChar`), so a PIN accepted under one EF.AOD
-/// wire encoding can never be replayed under another.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PinCacheBinding {
-    Scheme(PinReferenceScheme),
-    Parameters(CardPinParameters),
-}
+use refineid_auth::pin_cache::{Pin1Binding, Pin1Scope};
 
 struct CachedPin1 {
-    serial: ChipSerial,
+    scope: Pin1Scope,
     /// The reader's card insertion and removal count when the card
     /// accepted the value.
     card_events: u32,
-    /// The credential scheme or exact EF.AOD parameters under which
-    /// the card accepted the value.
-    binding: PinCacheBinding,
     pin: PinBytes,
     generation: u64,
 }
@@ -158,7 +144,7 @@ impl CheckedOutPin1 {
                 });
             }
             Ok(VerifyOutcome::WrongPin { .. }) => {
-                cache.record_rejected(&self.entry.serial, &self.entry.pin);
+                cache.record_rejected(self.entry.scope.serial(), &self.entry.pin);
                 return None;
             }
             Ok(VerifyOutcome::Locked | VerifyOutcome::Other(_))
@@ -224,17 +210,13 @@ impl AcceptedPin1 {
 
 impl core::fmt::Debug for CheckedOutPin1 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("CheckedOutPin1")
-            .field("serial", &self.entry.serial)
-            .finish_non_exhaustive()
+        f.debug_struct("CheckedOutPin1").finish_non_exhaustive()
     }
 }
 
 impl core::fmt::Debug for AcceptedPin1 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("AcceptedPin1")
-            .field("serial", &self.entry.serial)
-            .finish_non_exhaustive()
+        f.debug_struct("AcceptedPin1").finish_non_exhaustive()
     }
 }
 
@@ -300,7 +282,7 @@ impl PinSafetyCache {
         scheme: PinReferenceScheme,
         pin: PinBytes,
     ) -> Result<(), PreviouslyRejectedPin> {
-        self.store_pin1_bound(serial, card_events, PinCacheBinding::Scheme(scheme), pin)
+        self.store_pin1_bound(serial, card_events, Pin1Binding::Scheme(scheme), pin)
     }
 
     /// Hold a PIN1 accepted under exact EF.AOD [`CardPinParameters`].
@@ -318,7 +300,7 @@ impl PinSafetyCache {
         self.store_pin1_bound(
             serial,
             card_events,
-            PinCacheBinding::Parameters(parameters),
+            Pin1Binding::Parameters(parameters),
             pin,
         )
     }
@@ -327,7 +309,7 @@ impl PinSafetyCache {
         &mut self,
         serial: ChipSerial,
         card_events: u32,
-        binding: PinCacheBinding,
+        binding: Pin1Binding,
         pin: PinBytes,
     ) -> Result<(), PreviouslyRejectedPin> {
         if self.is_rejected(&serial, &pin) {
@@ -335,9 +317,8 @@ impl PinSafetyCache {
         }
         self.next_generation();
         self.positive_pin1 = Some(CachedPin1 {
-            serial,
+            scope: Pin1Scope::new(serial, binding),
             card_events,
-            binding,
             pin,
             generation: self.generation,
         });
@@ -370,13 +351,7 @@ impl PinSafetyCache {
         scheme: PinReferenceScheme,
         live: PinStatus,
     ) -> Option<CheckedOutPin1> {
-        self.checkout_pin1_bound(
-            serial,
-            card_events,
-            PinCacheBinding::Scheme(scheme),
-            scheme,
-            live,
-        )
+        self.checkout_pin1_bound(serial, card_events, Pin1Binding::Scheme(scheme), live)
     }
 
     /// Check out the held PIN1 bound to exact EF.AOD
@@ -394,8 +369,7 @@ impl PinSafetyCache {
         self.checkout_pin1_bound(
             serial,
             card_events,
-            PinCacheBinding::Parameters(parameters),
-            parameters.scheme(),
+            Pin1Binding::Parameters(parameters),
             live,
         )
     }
@@ -404,15 +378,11 @@ impl PinSafetyCache {
         &mut self,
         serial: &ChipSerial,
         card_events: u32,
-        binding: PinCacheBinding,
-        scheme: PinReferenceScheme,
+        binding: Pin1Binding,
         live: PinStatus,
     ) -> Option<CheckedOutPin1> {
         let entry = self.positive_pin1.take()?;
-        let usable = &entry.serial == serial
-            && entry.card_events == card_events
-            && entry.binding == binding
-            && pin1_status_permits_reusable_cache(live, scheme);
+        let usable = entry.card_events == card_events && entry.scope.permits(serial, binding, live);
         if !usable {
             return None;
         }

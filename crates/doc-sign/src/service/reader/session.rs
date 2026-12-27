@@ -127,21 +127,14 @@ pub(super) fn prepare_on_card<T: CardTransport>(
 ) -> Result<Prepared, ReaderSignError> {
     let slot = options.slot;
     let SlotCertificateDiscovery {
-        cert_der,
-        key_reference,
-        application_aid,
-        discovered_pin_reference,
+        cert_owned,
+        directory,
     } = read_slot_certificate(transport, slot)?;
-    let serial = live_token_serial(transport, application_aid.as_ref())?;
+    let application_aid = directory.as_ref().map(|binding| &binding.application_aid);
+    let serial = live_token_serial(transport, application_aid)?;
     if let Some(expected) = options.expected_serial.as_ref() {
         ensure_expected_serial(expected, serial.as_ref())?;
     }
-    let cert_owned =
-        OwnedCert::from_der(cert_der.as_bytes()).map_err(|e| ReaderSignError::CertUnavailable {
-            slot,
-            detail: format!("parse: {e}"),
-        })?;
-
     // What the card will sign, for a document: a structure built around
     // the certificate just read -- CAdES signed attributes, or a
     // canonical ds:SignedInfo -- which is why this cannot happen before
@@ -166,7 +159,9 @@ pub(super) fn prepare_on_card<T: CardTransport>(
     // S1 v4.2, organizational S4-2 v4.0, or Estonian eID), resolved by
     // counter-safe probes before any PIN is asked for.
     let scheme = resolve_pin_reference_scheme(transport)?;
-    if let Some(discovered_ref) = discovered_pin_reference
+    if let Some(discovered_ref) = directory
+        .as_ref()
+        .map(|binding| binding.password.reference())
         && discovered_ref != scheme.reference(slot.pin_slot())
     {
         return Err(ReaderSignError::CertUnavailable {
@@ -206,8 +201,8 @@ pub(super) fn prepare_on_card<T: CardTransport>(
         cert_owned,
         plan,
         scheme,
-        application_aid,
-        key_reference,
+        application_aid: application_aid.cloned(),
+        key_reference: directory.map(|binding| binding.key_reference),
         serial,
         pin_status,
     })

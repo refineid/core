@@ -25,7 +25,11 @@ mod kind;
 #[cfg(feature = "pcsc")]
 mod offer;
 #[cfg(feature = "pcsc")]
+mod operations;
+#[cfg(feature = "pcsc")]
 mod registry;
+#[cfg(feature = "pcsc")]
+pub use operations::{AuthenticationOperation, PublishedSource};
 #[cfg(feature = "pcsc")]
 pub use refineid_remote::{DocumentReader, ReaderOperation};
 #[cfg(feature = "pcsc")]
@@ -40,11 +44,11 @@ pub use remote::{RemoteKey, RemoteScan, RemoteSource};
 #[cfg(feature = "pcsc")]
 pub use authentication::{
     AuthenticationCertificate, AuthenticationFile, AuthenticationLeaf, AuthenticationProfile,
-    AuthenticationReadError, AuthenticationReadiness, LocalAuthentication,
+    AuthenticationReadError, AuthenticationReadiness, DirectoryAuthentication, LocalAuthentication,
 };
 #[cfg(feature = "pcsc")]
 pub use bundle::CertBundle;
-pub use bundle::{IssuerPath, LeafSlot, MAX_CA_CERTS};
+pub use bundle::{IssuerPath, LeafReadError, LeafSlot, MAX_CA_CERTS};
 #[cfg(feature = "pcsc")]
 pub use capabilities::{
     AuthenticationKey, DocumentCapabilities, NamedCurvePoint, TravelAccess, UnsealCredentialKind,
@@ -69,6 +73,8 @@ use refineid_pcsc::{CardInsertion, ReaderAccessCap, ReaderBackend, ReaderId, Rea
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalSource {
     insertion: CardInsertion,
+    /// Identity of this publication, retired on withdrawal even without a card event.
+    presentation: std::sync::Arc<()>,
     readiness: DocumentReadiness,
 }
 
@@ -79,6 +85,8 @@ pub struct LocalSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DocumentReadiness {
     Directory,
+    /// An admitted PKCS#15 token. A discovery observation alone cannot authorize use.
+    DirectoryToken,
     Fineid {
         profile: AuthenticationProfile,
         authentication: AuthenticationReadiness,
@@ -98,7 +106,9 @@ impl LocalSource {
     #[must_use]
     pub const fn authentication(&self) -> AuthenticationReadiness {
         match &self.readiness {
-            DocumentReadiness::Directory => AuthenticationReadiness::Unavailable,
+            DocumentReadiness::Directory | DocumentReadiness::DirectoryToken => {
+                AuthenticationReadiness::Unavailable
+            }
             DocumentReadiness::Fineid { authentication, .. } => *authentication,
             DocumentReadiness::Bundled(_) => AuthenticationReadiness::Ready,
         }
@@ -106,7 +116,7 @@ impl LocalSource {
 
     fn profile(&self) -> Option<AuthenticationProfile> {
         match &self.readiness {
-            DocumentReadiness::Directory => None,
+            DocumentReadiness::Directory | DocumentReadiness::DirectoryToken => None,
             DocumentReadiness::Fineid { profile, .. } => Some(*profile),
             DocumentReadiness::Bundled(bundle) => Some(bundle.leaf().profile()),
         }
@@ -114,6 +124,11 @@ impl LocalSource {
 
     fn recheck(&mut self, authentication: AuthenticationReadiness) {
         let Some(profile) = self.profile() else {
+            if matches!(self.readiness, DocumentReadiness::DirectoryToken)
+                && authentication != AuthenticationReadiness::Ready
+            {
+                self.readiness = DocumentReadiness::Directory;
+            }
             return;
         };
         if authentication == AuthenticationReadiness::Ready

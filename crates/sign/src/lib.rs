@@ -43,6 +43,7 @@
 
 pub mod commands;
 pub mod container;
+pub mod dispatch;
 mod ops;
 mod prehash;
 mod qualified;

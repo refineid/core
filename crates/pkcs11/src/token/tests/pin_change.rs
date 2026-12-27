@@ -13,28 +13,28 @@ const FULL_COUNTER: u8 = 5;
 #[test]
 fn citizen_pin_change_requires_the_accepted_issuance_and_key() {
     use super::super::{CardSessionProfile, supports_pin_change};
-    use crate::sign::Mechanism::{Ecdsa, RsaPkcs};
+    use crate::sign::KeyProfile::{P384, Rsa};
     use refineid_auth::ActivationScheme::{ActivationCodeIsPuk, PresetActivationPin};
     use refineid_card_ops::document::DocumentKind::{
         FinnishCitizenV31, FinnishCitizenV40, Unrecognized,
     };
     let preset = Some(PresetActivationPin);
     let code = Some(ActivationCodeIsPuk);
-    let rsa = CardSessionProfile::fineid(FinnishCitizenV31, RsaPkcs, code);
+    let rsa = CardSessionProfile::fineid(FinnishCitizenV31, Rsa, code);
     assert_eq!(
         rsa.pin_scheme(),
         Some(refineid_auth::PinReferenceScheme::Citizen)
     );
     assert!(supports_pin_change(&rsa));
     assert_eq!(
-        CardSessionProfile::fineid(Unrecognized, RsaPkcs, code),
+        CardSessionProfile::fineid(Unrecognized, Rsa, code),
         CardSessionProfile::Fineid
     );
-    let accepted = CardSessionProfile::fineid(FinnishCitizenV40, Ecdsa, preset);
+    let accepted = CardSessionProfile::fineid(FinnishCitizenV40, P384, preset);
     assert_eq!(accepted, rsa);
     assert!(supports_pin_change(&accepted));
     assert_eq!(
-        CardSessionProfile::fineid(Unrecognized, Ecdsa, preset),
+        CardSessionProfile::fineid(Unrecognized, P384, preset),
         CardSessionProfile::Fineid
     );
     #[cfg(feature = "pin-change")]
@@ -42,14 +42,14 @@ fn citizen_pin_change_requires_the_accepted_issuance_and_key() {
     #[cfg(not(feature = "pin-change"))]
     let opted_in = false;
     for profile in [
-        CardSessionProfile::fineid(FinnishCitizenV31, RsaPkcs, None),
-        CardSessionProfile::fineid(FinnishCitizenV31, RsaPkcs, preset),
-        CardSessionProfile::fineid(FinnishCitizenV31, Ecdsa, code),
-        CardSessionProfile::fineid(FinnishCitizenV31, Ecdsa, preset),
-        CardSessionProfile::fineid(FinnishCitizenV40, RsaPkcs, code),
-        CardSessionProfile::fineid(FinnishCitizenV40, RsaPkcs, preset),
-        CardSessionProfile::fineid(FinnishCitizenV40, Ecdsa, code),
-        CardSessionProfile::fineid(FinnishCitizenV40, Ecdsa, None),
+        CardSessionProfile::fineid(FinnishCitizenV31, Rsa, None),
+        CardSessionProfile::fineid(FinnishCitizenV31, Rsa, preset),
+        CardSessionProfile::fineid(FinnishCitizenV31, P384, code),
+        CardSessionProfile::fineid(FinnishCitizenV31, P384, preset),
+        CardSessionProfile::fineid(FinnishCitizenV40, Rsa, code),
+        CardSessionProfile::fineid(FinnishCitizenV40, Rsa, preset),
+        CardSessionProfile::fineid(FinnishCitizenV40, P384, code),
+        CardSessionProfile::fineid(FinnishCitizenV40, P384, None),
     ] {
         assert_eq!(profile, CardSessionProfile::FineidCitizen);
         assert_eq!(
@@ -63,7 +63,7 @@ fn citizen_pin_change_requires_the_accepted_issuance_and_key() {
 fn organizational_profile() -> super::super::CardSessionProfile {
     super::super::CardSessionProfile::fineid(
         refineid_card_ops::document::DocumentKind::FinnishOrganizationV50,
-        crate::sign::Mechanism::RsaPkcs,
+        crate::sign::KeyProfile::Rsa,
         None,
     )
 }
@@ -71,7 +71,7 @@ fn organizational_profile() -> super::super::CardSessionProfile {
 fn citizen_profile() -> super::super::CardSessionProfile {
     super::super::CardSessionProfile::fineid(
         refineid_card_ops::document::DocumentKind::FinnishCitizenV31,
-        crate::sign::Mechanism::RsaPkcs,
+        crate::sign::KeyProfile::Rsa,
         Some(refineid_auth::ActivationScheme::ActivationCodeIsPuk),
     )
 }
@@ -296,11 +296,10 @@ fn live_organizational_numbering_stops_a_citizen_change_before_credentials() {
 #[test]
 fn estonian_change_requires_the_accepted_directory_and_rechecks_live_parameters() {
     use super::super::{
-        KeyGate, TokenObjects, card_pin_change::run_card_change_pin1_with_profile,
-        objects::TokenLeaf, supports_pin_change,
+        KeyGate, card_pin_change::run_card_change_pin1_with_profile, supports_pin_change,
     };
     use super::directory_fixture::{CUSTOM_AID, CUSTOM_AOD_EF, CUSTOM_AUTH_ID, CUSTOM_KEY_REF};
-    use refineid_card_ops::document::{AuthenticationLeaf, DocumentKind};
+    use refineid_card_ops::document::DocumentKind;
     // GED24035_015 section 8.3, PIN AUTH and the padded CHANGE REFERENCE DATA block.
     const PIN1: u8 = 0x81;
     const MIN: u8 = 4;
@@ -319,15 +318,8 @@ fn estonian_change_requires_the_accepted_directory_and_rechecks_live_parameters(
             PIN1,
         )
     };
-    let leaf = super::OwnedCert::from_der(&super::helpers::read_test_cert(
-        "fineid-intermediate-01-citizen-g4e.der",
-    ))
-    .expect("P-384 fixture");
-    let mut objects = TokenObjects::from_leaf(
-        TokenLeaf::Directory(AuthenticationLeaf::from_certificate(leaf)),
-        KeyGate::Login,
-    )
-    .expect("directory leaf");
+    let mut objects = super::part_7::estonian_token();
+    objects.kind = DocumentKind::Unrecognized;
     objects.set_directory_profile(parameters(PAD));
     #[cfg(not(feature = "pin-change"))]
     assert!(!supports_pin_change(objects.session_profile()));

@@ -19,6 +19,7 @@ mod authentication;
 mod issuers;
 mod part_1;
 mod pin_change;
+mod pss;
 
 mod part_2;
 
@@ -147,7 +148,7 @@ impl crate::remote::RemoteTokenSource for TestPhone {
     fn sign(
         &self,
         _pair_id: &crate::slot_kind::RemoteSlotId,
-        _request: &refineid_remote::SignatureRequest,
+        request: &refineid_remote::SignatureRequest,
         _context: &refineid_remote::DisplayText,
         _deadline: core::time::Duration,
     ) -> Result<Vec<u8>, crate::remote::RemoteSignError> {
@@ -159,6 +160,10 @@ impl crate::remote::RemoteTokenSource for TestPhone {
             .and_then(|script| script.on_sign.take());
         if let Some(change) = change {
             change();
+        }
+        if request.scheme() == refineid_remote::SignatureScheme::RsaPssSha256 {
+            assert_eq!(request.digest(), pss::fixture_digest().as_bytes());
+            return Ok(pss::pss_signature());
         }
         Ok(vec![
             PHONE_SIGNATURE_BYTE;

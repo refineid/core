@@ -161,11 +161,25 @@ pub(crate) fn authentication_operation() -> CardOperation {
     }
 }
 
+/// A synthetic signing operation for binding tests.
+pub(crate) fn signing_operation() -> CardOperation {
+    CardOperation::SignDocument {
+        document_name: display_text("example.pdf"),
+        contained_files: None,
+        key_profile: KeyProfile::Rsa3072,
+        algorithm: SignatureAlgorithm::RsaPkcs1Sha256,
+        digest: vec![DIGEST_BYTE; SHA256_DIGEST_BYTES],
+    }
+}
+
 /// The card report of a phone serving the card whose certificate is
 /// `certificate` over NFC, with no card reader attached.
 pub(crate) fn present(certificate: &[u8]) -> CardStatusMessage {
     CardStatusMessage {
-        card: CardPresence::Present(CertificateFingerprint::of_certificate(certificate)),
+        card: CardPresence::Present(
+            CertificateFingerprint::of_certificate(certificate),
+            refineid_rapp::RappSigningAvailability::Available,
+        ),
         reader: CardReader::Absent,
     }
 }

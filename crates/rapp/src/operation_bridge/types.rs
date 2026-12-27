@@ -10,7 +10,7 @@ use crate::{
     CardOperationResult, CardReader, CloseReason, ProgressEvent, RequesterSessionEnd, ResultError,
 };
 
-/// Progress events exposed to platform callers (RAPP v26.11.8 section 8.2).
+/// Progress events exposed to platform callers (RAPP v26.12.27 section 8.2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum RappProgressEvent {
     /// Another session's operation holds the card.
@@ -51,7 +51,7 @@ impl From<ProgressEvent> for RappProgressEvent {
 }
 
 /// Whether a contact card reader is connected to the custodian (RAPP
-/// v26.11.8 section 8.4 item 1).
+/// v26.12.27 section 8.4 item 1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum RappCardReader {
     /// A contact card reader is connected: built in, or attached to a port.
@@ -268,7 +268,9 @@ pub struct RappOperationResult {
     pub expiration_date: Option<String>,
     /// DER-encoded certificates of an identity read.
     pub certificates: Vec<Vec<u8>>,
-    /// Certificate or signature bytes.
+    /// Certificate or signature bytes. Before release the Web eID Requester
+    /// must verify the signature under the selected authentication leaf
+    /// and discard it on a selection or session change (RAPP §9.2).
     pub bytes: Vec<u8>,
     /// The ordered signatures of a batch, one per document.
     pub signatures: Vec<Vec<u8>>,

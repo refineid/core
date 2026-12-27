@@ -149,13 +149,14 @@ pub(super) fn ca_chain_for_leaf(leaf: &OwnedCert, candidates: &[OwnedCert]) -> V
 impl TokenObjects {
     /// Phone and directory leaves have no on-card issuer lookup.
     pub(crate) fn resolve_offline(&mut self, issuers: &[OwnedCert]) {
-        if let TokenLeaf::Directory(leaf) | TokenLeaf::Phone(leaf) = &self.leaf {
-            let chain = ca_chain_for_leaf(self.auth_cert(), issuers);
-            // The cache may be temporarily absent, stale or still being
-            // populated. Keep discovery retryable until a path exists.
-            if chain.is_empty() {
-                return;
-            }
+        let leaf = match &self.leaf {
+            TokenLeaf::Directory(admission) => admission.leaf(),
+            TokenLeaf::Phone(leaf) => leaf,
+            _ => return,
+        };
+        let chain = ca_chain_for_leaf(leaf.certificate(), issuers);
+        // Keep discovery retryable until a path exists.
+        if !chain.is_empty() {
             self.leaf = TokenLeaf::Resolved(leaf.clone());
             attach_ca_chain(self, chain, issuers);
         }

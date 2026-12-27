@@ -367,5 +367,19 @@ pub const fn pin1_status_permits_reusable_cache(
     }
 }
 
+/// Whether `status` reports zero tries left or a blocked PIN on `scheme`'s
+/// retry scale.
+#[must_use]
+pub const fn reports_no_tries_left(status: PinStatus, scheme: PinReferenceScheme) -> bool {
+    match status {
+        PinStatus::Locked => true,
+        PinStatus::Remaining(remaining) => matches!(
+            PinRetryRisk::from_retries(remaining, scheme),
+            Some(PinRetryRisk::DefencesFallen)
+        ),
+        PinStatus::Verified | PinStatus::NoInfo | PinStatus::Other(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -25,6 +25,7 @@ testkit = ["refineid-cms/testkit"]
 pcsc = [
     "dep:refineid-apdu",
     "dep:refineid-auth",
+    "dep:refineid-card-ops",
     "dep:refineid-pace",
     "dep:refineid-pcsc",
     "dep:refineid-pkcs15",
@@ -34,6 +35,7 @@ pcsc = [
 [dependencies]
 refineid-apdu = { workspace = true, optional = true }
 refineid-auth = { workspace = true, optional = true }
+refineid-card-ops = { workspace = true, optional = true }
 refineid-ber.workspace = true
 refineid-cms.workspace = true
 refineid-digest.workspace = true

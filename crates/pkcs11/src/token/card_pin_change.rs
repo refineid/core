@@ -120,6 +120,7 @@ impl DocumentReader for ChangeReader {
                 super::card_build::check_chip(&mut card, chip)?;
             } else {
                 let live = super::card_build::build_token_objects_from_card(
+                    None,
                     &mut card,
                     Vec::new,
                     &mut None,

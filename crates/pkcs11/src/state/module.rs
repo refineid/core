@@ -118,32 +118,49 @@ impl ModuleState {
     pub(super) fn cache_token(
         &mut self,
         slot_id: CkSlotId,
+        objects: TokenObjects,
+    ) -> Option<TokenObjects> {
+        let source = match self.slot_kind(slot_id) {
+            Some(SlotKind::Local { reader }) => self
+                .registry
+                .insertion(reader)
+                .and_then(|card| self.registry.publish_local_key(card, objects.auth_cert())),
+            Some(SlotKind::Remote {
+                pair_id, context, ..
+            }) => self
+                .registry
+                .publish_remote_key(pair_id, context, objects.auth_cert()),
+            None => None,
+        };
+        let Some(source) = source else {
+            self.withdraw_token(slot_id);
+            return None;
+        };
+        Some(self.store_token(slot_id, objects, Some(source)))
+    }
+
+    fn store_token(
+        &mut self,
+        slot_id: CkSlotId,
         mut objects: TokenObjects,
+        source: Option<refineid_card_ops::document::PublishedSource>,
     ) -> TokenObjects {
-        let insertion = self
-            .slot_kind(slot_id)
-            .and_then(SlotKind::local_reader)
-            .and_then(|reader| self.registry.insertion(reader))
-            .cloned();
-        objects.publish(self.next_token_generation, insertion);
+        objects.publish(self.next_token_generation, source);
         self.next_token_generation = self.next_token_generation.saturating_add(1);
         self.token_cache.insert(slot_id, objects.clone());
         objects
     }
 
-    /// Capture the insertion that supplied this published token. A reader
-    /// name alone survives removal and reinsertion of the same card.
-    pub(crate) fn authentication_insertion(
+    pub(crate) fn authentication(
         &self,
-        reader: &refineid_pcsc::ReaderId,
         token: &TokenObjects,
-    ) -> Option<&refineid_pcsc::CardInsertion> {
-        let insertion = self.registry.insertion(reader)?;
-        if token.insertion() != Some(insertion) {
-            return None;
-        }
-        let document = self.registry.resolve(insertion)?;
-        (document.authentication_certificate() == token.auth_cert()).then_some(insertion)
+    ) -> Option<refineid_card_ops::document::AuthenticationOperation> {
+        self.registry
+            .authenticate_published(token.source()?, token.auth_cert())
+    }
+
+    pub(crate) fn pin_change(&self, token: &TokenObjects) -> Option<refineid_pcsc::CardInsertion> {
+        self.registry.pin_change(token.source()?, token.auth_cert())
     }
 
     pub(crate) fn phone_source(&self) -> Option<&refineid_card_ops::document::RemoteSource> {
@@ -349,7 +366,7 @@ impl ModuleState {
         assert!(self.registry.finish_remote(scan, Some(&offer)));
         let doc = self.registry.documents().first().expect("offered");
         let objects = phone_objects(doc).expect("a FINEID certificate");
-        self.cache_token(slot_id, objects)
+        self.cache_token(slot_id, objects).expect("published")
     }
 
     /// Raise a token built elsewhere on a slot, as the slot refresh
@@ -361,7 +378,7 @@ impl ModuleState {
         slot_id: CkSlotId,
         objects: TokenObjects,
     ) -> TokenObjects {
-        self.cache_token(slot_id, objects)
+        self.store_token(slot_id, objects, None)
     }
 
     /// Test-only constructor that injects a fixed slot table so the

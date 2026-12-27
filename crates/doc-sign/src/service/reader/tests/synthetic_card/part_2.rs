@@ -176,21 +176,13 @@ fn estonian_default_adf2_fallback_reads_cert_and_fatal_error_aborts_immediately(
     };
     let discovery = read_slot_certificate(&mut fallback, SignSlot::Qualified)?;
     check(
-        &discovery.cert_der.as_bytes(),
-        &cert_bytes.as_slice(),
+        &discovery.cert_owned,
+        &refineid_cms::x509::OwnedCert::from_der(&cert_bytes)?,
         "read cert from ADF2/3421",
     )?;
     check_true(
-        discovery.key_reference.is_none(),
-        "default path has no discovered key ref",
-    )?;
-    check_true(
-        discovery.application_aid.is_none(),
-        "default path uses standard PKCS15_AID",
-    )?;
-    check_true(
-        discovery.discovered_pin_reference.is_none(),
-        "default path has no discovered PIN ref",
+        discovery.directory.is_none(),
+        "default path supplies no directory key, application or PIN",
     )?;
 
     // Malformed EF.ODF (InvalidData) under PKCS15_AID terminates discovery
@@ -293,5 +285,39 @@ fn estonian_default_adf2_fallback_reads_cert_and_fatal_error_aborts_immediately(
         &fatal.transmits,
         &1,
         "fatal transport error aborts immediately without fallback probes",
+    )
+}
+
+#[test]
+fn same_card_reinserted_during_signing_prompt_cannot_receive_pin() -> TestResult {
+    const REINSERTED: u32 = 2;
+    let card = SyntheticCard::estonian_signing(true)?;
+    let backend = SyntheticBackend::one_reader(true, card.clone());
+    let events = backend.events.clone();
+    let (mut pin, asked) = counting(move || events.set(REINSERTED));
+    let result = sign_on(&backend, SignSlot::Qualified, &mut pin)?;
+    check(&asked.get(), &1, "opened one PIN prompt")?;
+    check_true(
+        matches!(result, Err(ReaderSignError::DisplayedCard(_))),
+        "reinserted card refused",
+    )?;
+    check_true(
+        card.credential_references().is_empty(),
+        "no credential after insertion change",
+    )
+}
+
+#[test]
+fn removal_after_the_signature_discards_the_response_without_a_retry() -> TestResult {
+    let card = SyntheticCard::estonian_signing(true)?;
+    let mut backend = SyntheticBackend::one_reader(true, card.clone());
+    backend.remove_after_credential = true;
+    let (mut pin, asked) = counting(|| ());
+    let result = sign_on(&backend, SignSlot::Qualified, &mut pin)?;
+    check(&asked.get(), &1, "one prompt")?;
+    check(&card.credential_references().len(), &1, "one credential")?;
+    check_true(
+        matches!(result, Err(ReaderSignError::DisplayedCard(_))),
+        "stale result discarded",
     )
 }

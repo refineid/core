@@ -381,3 +381,54 @@ fn verify_ecdsa_covers_all_five_widths_sentinel_compatibility_and_error_preceden
         crate::ck::CKR_DEVICE_ERROR
     );
 }
+
+#[test]
+fn organizational_pss_sends_one_bare_digest_to_the_authentication_key() {
+    use crate::sign::{
+        AuthenticationSignature, CardSignInput, Mechanism, RSA3072_SIGNATURE_BYTES,
+        UnvalidatedPkcs11Input, sign_with_card,
+    };
+    use refineid_sign::commands::{
+        ExternalHashValue, MseSet, PsoComputeDigitalSignature, SignatureAlgRef, expected_length_le,
+    };
+    use refineid_sign::{KeyRef, SignScheme};
+
+    let scheme = SignScheme::Organizational;
+    let digest = refineid_digest::Sha256::of(b"organizational PSS authentication");
+    let request = CardSignInput::parse(UnvalidatedPkcs11Input::for_mechanism(
+        Mechanism::RsaPssSha256,
+        digest.as_bytes(),
+    ))
+    .expect("prehash");
+    let select = MseSet {
+        alg_ref: SignatureAlgRef::SHA256_RSA_PSS,
+        key_ref: KeyRef::Auth.reference(scheme).expect("authentication key"),
+    }
+    .into_apdu()
+    .expect("MSE");
+    let sign = PsoComputeDigitalSignature
+        .into_apdu_with_digest(
+            ExternalHashValue::Sha256(digest),
+            expected_length_le(RSA3072_SIGNATURE_BYTES),
+        )
+        .expect("PSO");
+    const SIGNATURE_FILL: u8 = 0x5a;
+    let response = [SIGNATURE_FILL; RSA3072_SIGNATURE_BYTES];
+    let mut card = ScriptedLoginCard::new(
+        vec![
+            (
+                select.as_bytes().to_vec(),
+                Ok(apdu_response(&[], StatusWord::Success)),
+            ),
+            (
+                sign.as_bytes().to_vec(),
+                Ok(apdu_response(&response, StatusWord::Success)),
+            ),
+        ],
+        None,
+    );
+    let signed = sign_with_card(&mut card, scheme, None, request).expect("PSS");
+    assert!(matches!(signed, AuthenticationSignature::RsaPssSha256(_)));
+    assert_eq!(signed.as_bytes(), response);
+    card.assert_drained();
+}

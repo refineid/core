@@ -22,7 +22,7 @@ rest was an idiom.
 ## What makes it an asset rather than a cost
 
 - **The document and the vectors are the source of truth, not either
-  engine.** The RAPP document (`Documentation/protocols/rapp-v26.11.8.md`) and
+  engine.** The RAPP document (`Documentation/protocols/rapp-v26.12.27.md`) and
   the FINEID card specifications define the behaviour. The conformance
   corpora under `Documentation/protocols/vectors/` are derived by
   `tools/rapp-vectors/generate.py` from standard-library primitives,
@@ -43,15 +43,17 @@ rest was an idiom.
   key storage, system services) is per platform anyway and gains nothing
   from a second implementation.
 
-## What is not a reference implementation
+## Where each decision lives
 
-The Windows repository carries Rust duplicates of the card stack in
-`refineid-lib-core` and C# glue for the system APIs. The Rust
-duplication is drift without a document behind it, not a second
-reference implementation, and it is being retired in favour of these
-crates (refineid-windows#212). C# is not a target for a third
-implementation of anything the Rust core or the Swift engine already
-provides; it stays the thinnest possible layer over the Windows APIs.
+Core records the [shared document model and comparison cases](document-operations.md),
+[refinement rules](../policy/refinement-types.md) and protocol definitions.
+Apple keeps its [Swift design and UML](https://github.com/refineid/apple/blob/main/Documentation/design/identity-document-architecture.md)
+alongside CardCore and RappEngine. Compare behavior at the same boundaries.
+When the engines disagree, check the specification and add a discriminating
+case to the shared corpus where the protocol needs clarification.
 
-Unix and Android build on these crates directly and are not
-implementations of the protocol or the card stack in their own right.
+Windows, Unix and Android use the Rust crates. Platform repositories
+document the OS integration they own, such as the
+[Windows browser adapters](https://github.com/refineid/windows/blob/main/doc/browser-architecture-and-rapp.md).
+An OS callback can constrain the selected source. It does not redefine
+card commands, credential policy or RAPP.

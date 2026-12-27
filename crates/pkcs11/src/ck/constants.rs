@@ -139,7 +139,13 @@ pub const CKR_CRYPTOKI_ALREADY_INITIALIZED: CkRv = 0x0000_0191;
 
 /// `CKM_RSA_PKCS`: RSA PKCS#1 v1.5 sign/verify/encrypt.
 pub const CKM_RSA_PKCS: CkMechanismType = 0x0000_0001;
-/// `CKM_ECDSA`: raw ECDSA over a pre-computed digest.
+/// Raw RSASSA-PSS, OASIS PKCS#11 v2.40 pkcs11t.h.
+pub const CKM_RSA_PKCS_PSS: CkMechanismType = 0x0000_000d;
+/// SHA-256 hash identifier in CK_RSA_PKCS_PSS_PARAMS (pkcs11t.h).
+pub const CKM_SHA256: CkMechanismType = 0x0000_0250;
+/// MGF1 with SHA-256, CK_RSA_PKCS_MGF_TYPE (pkcs11t.h).
+pub const CKG_MGF1_SHA256: CkUlong = 0x0000_0002;
+/// CKM_ECDSA: raw ECDSA over a pre-computed digest.
 pub const CKM_ECDSA: CkMechanismType = 0x0000_1041;
 
 // ---- User + session state ----
@@ -189,6 +195,8 @@ pub const CKF_SERIAL_SESSION: CkFlags = 0x0000_0004;
 pub const CKF_HW: CkFlags = 0x0000_0001;
 /// `CKF_SIGN`: the mechanism can sign.
 pub const CKF_SIGN: CkFlags = 0x0000_0800;
+/// Single-part verification (PKCS#11 v2.40 pkcs11t.h).
+pub const CKF_VERIFY: CkFlags = 0x0000_2000;
 /// `CKF_EC_F_P`: the EC mechanism supports prime-field curves
 /// (v2.40 s11.7; secp384r1 is `F_p`).
 pub const CKF_EC_F_P: CkFlags = 0x0010_0000;

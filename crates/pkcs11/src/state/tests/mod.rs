@@ -179,6 +179,7 @@ impl super::SlotProber for CountingProber {
 
     fn build_objects(
         &self,
+        _scan: &refineid_card_ops::document::LocalScan,
         _reader: &refineid_pcsc::ReaderInfo,
         _profile: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
     ) -> Result<(crate::token::TokenObjects, ReaderIdentity), super::CkRv> {
@@ -186,8 +187,7 @@ impl super::SlotProber for CountingProber {
             .certificate
             .clone()
             .ok_or(crate::ck::CKR_DEVICE_ERROR)?;
-        crate::token::TokenObjects::from_cert(cert, crate::token::KeyGate::Login)
-            .map(|objects| (objects, ReaderIdentity::default()))
+        crate::token::admitted_token(cert).map(|objects| (objects, ReaderIdentity::default()))
     }
 }
 
@@ -210,6 +210,7 @@ impl super::SlotProber for EmptyProber {
 
     fn build_objects(
         &self,
+        _scan: &refineid_card_ops::document::LocalScan,
         _reader: &refineid_pcsc::ReaderInfo,
         _profile: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
     ) -> Result<(crate::token::TokenObjects, ReaderIdentity), super::CkRv> {
@@ -238,6 +239,7 @@ impl super::SlotProber for ScriptedProber {
 
     fn build_objects(
         &self,
+        _scan: &refineid_card_ops::document::LocalScan,
         _reader: &refineid_pcsc::ReaderInfo,
         _profile: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
     ) -> Result<(crate::token::TokenObjects, ReaderIdentity), super::CkRv> {

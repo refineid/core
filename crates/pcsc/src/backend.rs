@@ -198,7 +198,7 @@ impl PcscCard {
 }
 
 /// One reader's state as `SCardGetStatusChange` reports it now.
-struct ReaderStatus {
+pub struct ReaderStatus {
     /// A card is in the reader.
     card_present: bool,
     /// A card is physically in the reader but did not answer reset (`SCARD_STATE_MUTE`).
@@ -236,11 +236,7 @@ fn reader_status(ctx: &Context, reader: &str) -> Result<Option<ReaderStatus>, Pc
         Err(e) => return Err(e.into()),
     };
     let [state] = &states;
-    let status = decode_status(answered, state.event_state(), state.event_count())?;
-    if cfg!(windows) && hello_credential(reader, &status, state.atr()) {
-        return Ok(None);
-    }
-    Ok(Some(status))
+    ReaderStatus::from_pcsc(state, answered)
 }
 
 fn decode_status(
@@ -253,7 +249,7 @@ fn decode_status(
     if !answered && !event.contains(State::CHANGED) {
         return Err(PcscError::Pcsc(pcsc::Error::Timeout));
     }
-    if event.intersects(State::UNAVAILABLE | State::UNKNOWN)
+    if event.intersects(State::UNAVAILABLE | State::UNKNOWN | State::IGNORE)
         || event.contains(State::PRESENT) == event.contains(State::EMPTY)
     {
         return Err(PcscError::Pcsc(pcsc::Error::ReaderUnavailable));
@@ -267,6 +263,40 @@ fn decode_status(
 }
 
 impl ReaderStatus {
+    /// Interpret a single slot from a PC/SC inventory without another query.
+    /// Pass whether the status call answered rather than timing out. An
+    /// individual changed state is also evidence of an answer.
+    ///
+    /// The Windows Hello software credential has no physical slot and
+    /// returns `None`. All other readers, including empty and mute ones,
+    /// remain in the physical inventory.
+    ///
+    /// # Errors
+    /// Returns an error for an unanswered, ignored or ambiguous state.
+    pub fn from_pcsc(state: &ReaderState, answered: bool) -> Result<Option<Self>, PcscError> {
+        let status = decode_status(answered, state.event_state(), state.event_count())?;
+        if cfg!(windows)
+            && let Ok(reader) = state.name().to_str()
+            && hello_credential(reader, &status, state.atr())
+        {
+            return Ok(None);
+        }
+        Ok(Some(status))
+    }
+
+    /// The insertion and removal count from this observation, including
+    /// zero on readers without a usable counter.
+    #[must_use]
+    pub const fn card_events(&self) -> u32 {
+        self.card_events
+    }
+
+    /// A mute card is still present and must count for reader selection.
+    #[must_use]
+    pub const fn card_present(&self) -> bool {
+        self.card_present
+    }
+
     fn occupied_events(&self) -> Result<u32, PcscError> {
         self.card_present
             .then_some(self.card_events)

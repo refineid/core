@@ -247,6 +247,17 @@ where
     let readers = backend
         .enumerate()
         .map_err(|_backend_err| ReaderPickError::NoReaders)?;
+    pick_observed_reader(readers, filter)
+}
+
+/// Apply the single-card rule to the same snapshot used for insertion tracking.
+///
+/// # Errors
+/// Reject absent, unresponsive or ambiguous candidates.
+pub fn pick_observed_reader(
+    readers: Vec<ReaderInfo>,
+    filter: Option<ReaderFilter>,
+) -> Result<ReaderId, ReaderPickError> {
     if readers.is_empty() {
         return Err(ReaderPickError::NoReaders);
     }
