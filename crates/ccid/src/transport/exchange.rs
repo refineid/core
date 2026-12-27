@@ -10,7 +10,7 @@ use refineid_apdu::{
 };
 use zeroize::Zeroize;
 
-use super::protocol::{UsbHostTransport, prepare_command_bytes};
+use super::protocol::{CardProtocol, UsbHostTransport, prepare_command_bytes};
 use super::session::{CcidCardTransport, STATUS_BYTES_LEN};
 use crate::engine::{
     Action, InputEvent, IoCompletion, MonotonicTime, Operation, OperationId, OperationResult,
@@ -25,6 +25,19 @@ const SW1_BYTES_AVAILABLE: u8 = 0x61;
 const SW1_WRONG_LE: u8 = 0x6C;
 
 impl<H: UsbHostTransport> CcidCardTransport<H> {
+    // Loss of framing alone says nothing about whether the slot is empty.
+    fn require_protocol(&self) -> Result<CardProtocol, CcidError> {
+        self.protocol().ok_or_else(|| {
+            if !self.engine.is_card_present() {
+                CcidError::CardRemoved
+            } else if !self.engine.is_activated() {
+                CcidError::CardInactive
+            } else {
+                CcidError::UnsupportedProtocol
+            }
+        })
+    }
+
     /// Synchronously execute a logical operation through the deterministic CCID engine.
     ///
     /// # Errors
@@ -34,10 +47,8 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
             Operation::PowerOn { .. } | Operation::PowerOff | Operation::SetParametersT0 { .. } => {
                 self.protocol = None
             }
-            Operation::TransferBlock { .. } | Operation::Secure { .. }
-                if self.protocol().is_none() =>
-            {
-                return Err(CcidError::CardRemoved);
+            Operation::TransferBlock { .. } | Operation::Secure { .. } => {
+                self.require_protocol()?;
             }
             _ => {}
         }
@@ -207,7 +218,7 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
                 .into_apdu();
                 let get_resp_bytes = prepare_command_bytes(
                     get_resp.as_bytes(),
-                    self.protocol().ok_or(CcidError::CardRemoved)?,
+                    self.require_protocol()?,
                     self.engine.exchange_level(),
                 )?;
                 let chain_op = Operation::transfer(get_resp_bytes);
@@ -272,7 +283,7 @@ impl<H: UsbHostTransport> CardTransport for CcidCardTransport<H> {
     fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
         let prepared = prepare_command_bytes(
             command.as_bytes(),
-            self.protocol().ok_or(CcidError::CardRemoved)?,
+            self.require_protocol()?,
             self.engine.exchange_level(),
         )?;
         let outcome = self.run_exchange(&prepared)?;
@@ -284,7 +295,7 @@ impl<H: UsbHostTransport> CardTransport for CcidCardTransport<H> {
         {
             let retry_bytes = prepare_command_bytes(
                 corrected.as_bytes(),
-                self.protocol().ok_or(CcidError::CardRemoved)?,
+                self.require_protocol()?,
                 self.engine.exchange_level(),
             )?;
             return self.run_exchange(&retry_bytes);
@@ -300,7 +311,7 @@ impl<H: UsbHostTransport> CardTransport for CcidCardTransport<H> {
         command.expose_wire(|wire| {
             let mut prepared = prepare_command_bytes(
                 wire,
-                self.protocol().ok_or(CcidError::CardRemoved)?,
+                self.require_protocol()?,
                 self.engine.exchange_level(),
             )?;
             let outcome = self.run_exchange(&prepared);

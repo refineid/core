@@ -67,7 +67,7 @@ fn tpdu_reset_rechecks_the_new_cards_protocol() {
         Operation::transfer(Vec::new()),
         Operation::secure(Vec::new()),
     ] {
-        assert!(matches!(card.execute_op(op), Err(CcidError::CardRemoved)));
+        assert!(matches!(card.execute_op(op), Err(CcidError::CardInactive)));
     }
     assert_eq!(card.host().bulk_out_records.len(), writes);
 }
@@ -194,10 +194,15 @@ fn inactive_power_on_never_establishes_framing() {
     assert_eq!(card.reset(), Err(CcidError::CardInactive));
     assert_eq!(card.protocol(), None);
     let writes = card.host().bulk_out_records.len();
-    assert!(matches!(
-        card.execute_op(Operation::transfer(Vec::new())),
-        Err(CcidError::CardRemoved)
-    ));
+    assert!(card.engine().is_card_present());
+    let read = CommandApdu::case_2(test_header(), LE_EIGHT);
+    assert_eq!(card.transmit(&read).err(), Some(CcidError::CardInactive));
+    for op in [
+        Operation::transfer(Vec::new()),
+        Operation::secure(Vec::new()),
+    ] {
+        assert!(matches!(card.execute_op(op), Err(CcidError::CardInactive)));
+    }
     assert_eq!(card.host().bulk_out_records.len(), writes);
 }
 
@@ -252,6 +257,11 @@ fn transfer_failure_cannot_be_reclassified_as_an_empty_power_on() {
         Some(CcidError::CommandFailed {
             error_code: ICC_MUTE as i8
         })
+    );
+    assert!(!card.engine().is_card_present());
+    assert_eq!(
+        card.execute_op(Operation::transfer(Vec::new())).err(),
+        Some(CcidError::CardRemoved)
     );
     assert_eq!(card.host().bulk_out_records.len(), TWO_BULK_OUT_RECORDS);
 }
