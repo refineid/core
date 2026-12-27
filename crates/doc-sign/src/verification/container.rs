@@ -127,7 +127,7 @@ impl Context<'_> {
         let Some(signer) = signature.signer_certificate() else {
             return SignatureRow::unsupported(UnsupportedSignature::XadesSignerNotCarried);
         };
-        let mut pool = self.anchor_pool();
+        let mut pool = super::MaterialPool::new();
         pool.add_material(signature.embedded_material());
         pool.add_certificate_ders(signature.embedded_certificates());
         for outer in enclosing {
@@ -172,7 +172,7 @@ impl Context<'_> {
             signature_valid: judgement.signature_valid(),
             timestamps,
             archive_timestamps,
-            covering: Vec::new(),
+            pdf: None,
             revision: Revision::WholeDocument,
             claimed_signing_time: signature.signing_time(),
             pool,
@@ -197,7 +197,7 @@ impl Context<'_> {
             },
             EssBinding::Required,
         );
-        let mut pool = self.anchor_pool();
+        let mut pool = super::MaterialPool::new();
         pool.add_material(signature.embedded_material());
         let mut archive_timestamps = cades_archive_timestamps(verdict.archive_timestamps);
         // A.7 item 1: the signature carries its full material in
@@ -226,7 +226,7 @@ impl Context<'_> {
             signature_valid: verdict.signature_valid,
             timestamps: cades_timestamps(&verdict.signature_timestamps),
             archive_timestamps,
-            covering: Vec::new(),
+            pdf: None,
             revision: Revision::WholeDocument,
             claimed_signing_time: signature.signing_time(),
             pool,

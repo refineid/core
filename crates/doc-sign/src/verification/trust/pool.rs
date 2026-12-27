@@ -39,6 +39,71 @@ impl MaterialPool {
         Self::default()
     }
 
+    /// Merge parsed evidence without decoding a second time.
+    pub(in crate::verification) fn include(&mut self, other: &Self) {
+        for certificate in &other.certificates {
+            self.add_certificate(certificate.clone());
+        }
+        for response in &other.ocsp_responses {
+            if !self.held(response.as_der()) {
+                self.hold(response.as_der());
+                self.ocsp_responses.push(response.clone());
+            }
+        }
+        for crl in &other.crls {
+            if !self.held(crl.as_der()) {
+                self.hold(crl.as_der());
+                self.crls.push(crl.clone());
+            }
+        }
+    }
+
+    /// Check only this store's status values against the already selected path.
+    /// Additional certificates are usable only when the signature itself
+    /// contains them. No second path search or network fallback is permitted.
+    pub(in crate::verification) fn answers(
+        &self,
+        signer: &OwnedCert,
+        chain: &CertificationPath,
+        embedded: Option<&Self>,
+        when: When,
+    ) -> Revocation {
+        let CertificationPath::Anchored(issuers) = chain else {
+            return Revocation::Unavailable;
+        };
+        let Some((_, intermediates)) = issuers.split_last() else {
+            return Revocation::Unavailable;
+        };
+        if self.ocsp_responses.is_empty() && self.crls.is_empty() {
+            return Revocation::Unavailable;
+        }
+        let complete = intermediates.iter().all(|issuer| {
+            self.certificates.contains(issuer)
+                || embedded.is_some_and(|cms| cms.certificates.contains(issuer))
+        });
+        let path: Vec<_> = core::iter::once(signer).chain(issuers).cloned().collect();
+        let mut answers = self.clone();
+        if let Some(extra) = embedded {
+            for certificate in &extra.certificates {
+                answers.add_certificate(certificate.clone());
+            }
+        }
+        for certificate in &path {
+            answers.add_certificate(certificate.clone());
+        }
+        let responders = ResponderIndex::of_pool(&answers);
+        let mut budget = RevocationBudget::new();
+        // A missing retained intermediate rules out positive evidence,
+        // but must not hide a verified revocation on the selected path.
+        match answers
+            .judge_path(&path, when, &mut budget, &responders)
+            .status()
+        {
+            Revocation::Good { .. } if !complete => Revocation::Unavailable,
+            status => status,
+        }
+    }
+
     /// Add the certificates, OCSP responses and CRLs of `material`.
     pub fn add_material(&mut self, material: &ValidationMaterial) {
         self.add_certificate_ders(&material.certificates);

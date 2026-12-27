@@ -60,6 +60,7 @@ mod container;
 mod dispatch;
 mod evidence;
 mod pdf_and_cms;
+mod preservation;
 mod report;
 mod signer;
 mod timestamps;
@@ -67,6 +68,7 @@ mod timestamps;
 use self::cades::{CadesSignature, Content, EssBinding};
 
 pub use self::dispatch::{DocumentFailure, DocumentFile, Unreadable, UnsupportedProfile, verify};
+pub use self::preservation::{ArchiveValidity, SignatureLevel};
 pub use self::report::{
     DocumentReport, MAX_COUNTER_SIGNATURE_DEPTH, SignatureOutcome, SignatureRow,
     UnsupportedSignature,

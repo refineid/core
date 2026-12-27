@@ -13,6 +13,7 @@ mod formats_and_pades;
 mod live_revocation;
 mod pdf_revision_objects;
 mod pdf_revisions;
+mod preservation;
 mod timestamps;
 mod trust_and_revocation;
 mod world;

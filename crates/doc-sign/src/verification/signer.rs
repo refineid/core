@@ -92,6 +92,8 @@ pub enum Indeterminate {
 /// One judged signature's facts.
 #[derive(Debug, Clone)]
 pub struct SignatureReport {
+    /// Proven preservation evidence, fixed before any live lookup.
+    pub(super) level: super::SignatureLevel,
     /// The holder the signer certificate names.
     pub(super) signer: SignerIdentity,
     /// The signer certificate.
@@ -131,6 +133,13 @@ pub struct SignatureReport {
 }
 
 impl SignatureReport {
+    /// Highest evidence tier established from the file at verification time.
+    /// This does not replace the signature verdict or certify profile conformance.
+    #[must_use]
+    pub const fn level(&self) -> super::SignatureLevel {
+        self.level
+    }
+
     /// The holder the signer certificate names.
     #[must_use]
     pub const fn signer(&self) -> &SignerIdentity {

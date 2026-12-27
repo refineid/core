@@ -275,6 +275,11 @@ fn every_format_signed_at_lta_stands_on_its_archive_timestamp() {
         let report = verify(&file, &archive.anchors(&world), day(EXPIRED)).expect("report");
         let signature = only(&report);
         assert!(signature.document_intact(), "{format:?}");
+        assert!(
+            signature.level().archive_validity().is_some(),
+            "{format:?}: {:?}",
+            signature.level()
+        );
         assert!(signature.cryptographic_signature_valid(), "{format:?}");
         assert_eq!(
             kinds(signature.timestamps()),

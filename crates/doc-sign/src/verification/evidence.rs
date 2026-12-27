@@ -10,12 +10,10 @@ use crate::timestamp::{TimestampError, claimed_generation_time, verify_token};
 use crate::validation::ValidationMaterial;
 
 use super::cades::ArchiveImprint;
+use super::preservation::{PdfEvidence, Preservation, SignatureLevel};
 use super::revision::Revision;
 use super::signer::{SignatureReport, SignerIdentity};
-use super::timestamps::{
-    ArchiveForm, ArchiveTimestampReport, DocumentTimestampReport, TimestampAuthority,
-    TimestampReport,
-};
+use super::timestamps::{ArchiveForm, ArchiveTimestampReport, TimestampAuthority, TimestampReport};
 use super::trust::{
     AnchorRole, MAX_CLOCK_SKEW, MaterialPool, Revocation, TrustAnchors, When, judge,
 };
@@ -41,15 +39,13 @@ pub(super) struct Facts {
     pub(super) timestamps: Vec<Timestamp>,
     /// The archive timestamps.
     pub(super) archive_timestamps: Vec<ArchiveFact>,
-    /// The document timestamps whose range covers the signature, in
-    /// document order.
-    pub(super) covering: Vec<DocumentTimestampReport>,
+    /// A PDF's profile store and the timestamps that cover this signature.
+    pub(super) pdf: Option<PdfEvidence>,
     /// What the revisions after the signed one do to the document.
     pub(super) revision: Revision,
     /// The signing time the signature claims.
     pub(super) claimed_signing_time: Option<DateTime>,
-    /// The evidence for this signature: the document's, the
-    /// signature's own, and the anchors' certificates.
+    /// Retained material in the signature, before anchors and PDF stores.
     pub(super) pool: MaterialPool,
 }
 
@@ -193,6 +189,12 @@ impl Context<'_> {
     /// archive timestamps cover, never from material none of them
     /// protects (`ETSI EN 319 122-1` clause 5.5.2).
     pub(super) fn report(&self, facts: Facts) -> SignatureReport {
+        self.assess(facts).finish(&[])
+    }
+
+    /// Judge each token and signer once. A PDF must see all signers before
+    /// deciding which document timestamps can renew the archive.
+    pub(super) fn assess(&self, mut facts: Facts) -> Assessed {
         let judge_one = |timestamp: &Timestamp, pool: &MaterialPool| match timestamp {
             Timestamp::Token { token, imprint } => {
                 self.judge_token(token, |algorithm| imprint.digest(algorithm), pool)
@@ -205,35 +207,49 @@ impl Context<'_> {
                 claimed_time: None,
             },
         };
+        let mut pool = self.anchor_pool();
+        if let Some(pdf) = &facts.pdf {
+            pool.include(&pdf.store);
+        }
+        pool.include(&facts.pool);
         let timestamps: Vec<TimestampReport> = facts
             .timestamps
             .iter()
-            .map(|timestamp| judge_one(timestamp, &facts.pool))
+            .map(|timestamp| judge_one(timestamp, &pool))
             .collect();
         let mut archive_pool = self.anchor_pool();
         let mut archive_timestamps = Vec::new();
+        let mut covered_stores = Vec::new();
         for archive in &facts.archive_timestamps {
+            let mut covered = MaterialPool::new();
+            covered.add_material(&archive.covered);
             let mut authority = self.anchor_pool();
-            authority.add_material(&archive.covered);
+            authority.include(&covered);
             authority.add_material(&archive.authority_material);
             let timestamp = judge_one(&archive.timestamp, &authority);
             if timestamp.proven_time().is_some() {
-                archive_pool.add_material(&archive.covered);
+                archive_pool.include(&covered);
             }
+            covered_stores.push(covered);
             archive_timestamps.push(ArchiveTimestampReport {
                 form: archive.form,
                 timestamp,
             });
         }
+        // Pending PDF rows retain the verified results, not duplicate token
+        // imprints or raw archive material.
+        facts.timestamps.clear();
+        facts.archive_timestamps.clear();
+        let covering = facts
+            .pdf
+            .as_ref()
+            .into_iter()
+            .flat_map(|pdf| &pdf.covering)
+            .map(|stamp| &stamp.report);
         let primary = timestamps
             .iter()
             .filter_map(TimestampReport::proven_time)
-            .chain(
-                facts
-                    .covering
-                    .iter()
-                    .filter_map(|stamp| stamp.timestamp.proven_time()),
-            )
+            .chain(covering.filter_map(|stamp| stamp.timestamp.proven_time()))
             .min();
         let archived = archive_timestamps
             .iter()
@@ -244,7 +260,7 @@ impl Context<'_> {
                 (Some(archived), &archive_pool)
             }
             (None, Some(archived)) => (Some(archived), &archive_pool),
-            (primary, _) => (primary, &facts.pool),
+            (primary, _) => (primary, &pool),
         };
         let validation_time = proof_of_existence.unwrap_or(self.now);
         let chain = judge(
@@ -257,13 +273,99 @@ impl Context<'_> {
                 now: self.now,
             },
         );
+        Assessed {
+            facts,
+            chain,
+            timestamps,
+            archive_timestamps,
+            covered_stores,
+            proof_of_existence,
+            when: When {
+                at: validation_time,
+                now: self.now,
+            },
+        }
+    }
+}
+
+/// Verified signer evidence before the document-wide ordering check.
+pub(super) struct Assessed {
+    facts: Facts,
+    chain: super::trust::ChainVerdict,
+    timestamps: Vec<TimestampReport>,
+    archive_timestamps: Vec<ArchiveTimestampReport>,
+    covered_stores: Vec<MaterialPool>,
+    proof_of_existence: Option<DateTime>,
+    when: When,
+}
+
+impl Assessed {
+    /// A later document timestamp must be at least as new as every
+    /// anchored token inside this signature.
+    pub(super) fn latest_token(&self) -> Option<DateTime> {
+        self.timestamps
+            .iter()
+            .chain(
+                self.archive_timestamps
+                    .iter()
+                    .map(ArchiveTimestampReport::timestamp),
+            )
+            .filter_map(TimestampReport::proven_time)
+            .max()
+    }
+
+    pub(super) fn finish(self, reversed: &[usize]) -> SignatureReport {
+        let Self {
+            mut facts,
+            chain,
+            timestamps,
+            archive_timestamps,
+            covered_stores,
+            proof_of_existence,
+            when,
+        } = self;
+        let validation_time = when.at;
+        let mut covering = Vec::new();
+        if let Some(pdf) = &mut facts.pdf {
+            for stamp in &mut pdf.covering {
+                if reversed.contains(&stamp.report.covers) {
+                    stamp.covered = None;
+                }
+                covering.push(stamp.report.clone());
+            }
+        }
+        let document_intact =
+            facts.document_intact && !matches!(facts.revision, Revision::ChangedAfterSigning(_));
+        let level = if !document_intact || !facts.signature_valid {
+            SignatureLevel::Unverified
+        } else if proof_of_existence.is_none() {
+            SignatureLevel::Basic
+        } else {
+            Preservation {
+                signer: &facts.signer,
+                chain: &chain,
+                embedded: &facts.pool,
+                pdf: facts.pdf.as_ref(),
+                when,
+            }
+            .timestamped(
+                timestamps
+                    .iter()
+                    .filter_map(TimestampReport::proven_time)
+                    .max(),
+                archive_timestamps
+                    .iter()
+                    .map(ArchiveTimestampReport::timestamp)
+                    .zip(&covered_stores),
+            )
+        };
         SignatureReport {
+            level,
             signer: SignerIdentity::of(&facts.signer),
             signer_certificate: facts.signer,
             chain: chain.path,
             chain_search_exhausted: chain.search_exhausted,
-            document_intact: facts.document_intact
-                && !matches!(facts.revision, Revision::ChangedAfterSigning(_)),
+            document_intact,
             signature_valid: facts.signature_valid,
             proof_of_existence,
             timestamps,
@@ -273,7 +375,7 @@ impl Context<'_> {
             compromise: chain.compromise,
             revision: facts.revision,
             claimed_signing_time: facts.claimed_signing_time,
-            covering_document_timestamps: facts.covering,
+            covering_document_timestamps: covering,
         }
     }
 }
