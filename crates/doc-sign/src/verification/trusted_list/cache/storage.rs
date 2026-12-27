@@ -295,6 +295,22 @@ impl ListCache {
         core::str::from_utf8(&bytes).ok()?.trim().parse().ok()
     }
 
+    /// Two verifiers can notice the same missing issuer before either one
+    /// starts a fetch. Claim the retry interval under the cache lock and
+    /// release the lock before network I/O.
+    pub(super) fn claim_chain_refresh(&self, now: DateTime) -> io::Result<bool> {
+        let dir = open_dir(&self.directory, false)?;
+        let _lock = open_and_lock(&dir, &self.directory, LOCK_FILE)?;
+        if self
+            .attempted_at()
+            .is_some_and(|at| super::age(at, now) < super::RETRY_AFTER)
+        {
+            return Ok(false);
+        }
+        self.mark_attempt(now)?;
+        Ok(true)
+    }
+
     /// Record that a fetch was tried at `now`.
     ///
     /// # Errors

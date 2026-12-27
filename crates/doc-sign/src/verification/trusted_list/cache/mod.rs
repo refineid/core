@@ -144,13 +144,24 @@ fn run_anchors_inner(
             },
         )
         .flatten();
-    let due = |lists: &TrustedLists| match refresh {
+    let recently_tried = refresh == Refresh::WhenDue
+        && cache
+            .and_then(ListCache::attempted_at)
+            .is_some_and(|at| at <= now && age(at, now) < RETRY_AFTER);
+    let mut on_missing_chain = None;
+    let mut due = |lists: &TrustedLists| match refresh {
         Refresh::Now => true,
+        Refresh::MissingChain => cache.is_some_and(|store| match store.claim_chain_refresh(now) {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                report(CacheEvent::AttemptNotRecorded {
+                    error: error.kind(),
+                });
+                false
+            }
+        }),
         Refresh::CacheOnly => false,
         Refresh::WhenDue => {
-            let recently_tried = cache
-                .and_then(ListCache::attempted_at)
-                .is_some_and(|at| at <= now && age(at, now) < RETRY_AFTER);
             !recently_tried
                 && (lists.is_stale(now)
                     || records.iter().any(|record| record.fetched_at() > now)
@@ -160,8 +171,18 @@ fn run_anchors_inner(
         }
     };
     let lists = match cached {
-        Some(lists) if !due(&lists) => Ok(lists),
-        None if refresh == Refresh::CacheOnly => Err(TrustedListError::NotFetched),
+        Some(lists) if !due(&lists) => {
+            if refresh == Refresh::WhenDue
+                && !recently_tried
+                && age(lists.fetched_at(), now) >= RETRY_AFTER
+            {
+                on_missing_chain = Some(Refresh::MissingChain);
+            }
+            Ok(lists)
+        }
+        None if matches!(refresh, Refresh::CacheOnly | Refresh::MissingChain) => {
+            Err(TrustedListError::NotFetched)
+        }
         cached => {
             let ctx = FetchContext {
                 cache,
@@ -218,6 +239,7 @@ fn run_anchors_inner(
     };
     match lists {
         Ok(lists) => RunAnchors {
+            on_missing_chain,
             anchors: TrustAnchors::from_trusted_lists_at(&lists, now),
             source: AnchorSource::Lists {
                 fetched_at: lists.fetched_at(),
@@ -226,6 +248,7 @@ fn run_anchors_inner(
             finnish_gap: finnish_gap(&lists, now),
         },
         Err(error) => RunAnchors {
+            on_missing_chain: None,
             anchors: empty_anchors(),
             source: AnchorSource::Unavailable(error),
             finnish_gap: None,

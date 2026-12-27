@@ -408,3 +408,53 @@ fn a_cache_with_a_future_fetch_time_is_fetched_again() -> TestResult {
         "mixed cache with one future-dated record refreshes",
     )
 }
+
+#[test]
+fn a_missing_chain_can_refresh_a_cache_hit_once() -> TestResult {
+    let world = World::new();
+    let dir = TempDir::new("trusted-lists-chain")?;
+    let cache = ListCache::at(dir.path().to_path_buf());
+    cache.store(&world.serve(day(FETCHED))?.1)?;
+    let calls = Cell::new(NOT_FETCHED);
+    let signers = world.signers()?;
+    let load = |at, refresh| {
+        run_anchors(
+            Some(&cache),
+            at,
+            refresh,
+            &signers,
+            offline(&calls),
+            &mut discard,
+        )
+    };
+    let now = day(LATER);
+    check(
+        &load(now, Refresh::CacheOnly).on_missing_chain,
+        &None,
+        "offline",
+    )?;
+    check(
+        &load(now, Refresh::WhenDue).on_missing_chain,
+        &Some(Refresh::MissingChain),
+        "eligible",
+    )?;
+    check(&calls.get(), &NOT_FETCHED, "cache hits")?;
+    check(
+        &load(now, Refresh::MissingChain).on_missing_chain,
+        &None,
+        "failed fetch is final",
+    )?;
+    check(
+        &load(after(now, WITHIN_RETRY)?, Refresh::WhenDue).on_missing_chain,
+        &None,
+        "backoff",
+    )?;
+    check(
+        &load(after(now, PAST_RETRY)?, Refresh::WhenDue).on_missing_chain,
+        &Some(Refresh::MissingChain),
+        "eligible again",
+    )?;
+    // Another verifier decided to retry against the same snapshot.
+    let _racer = load(now, Refresh::MissingChain);
+    check(&calls.get(), &FETCHED_ONCE, "only the requested refresh")
+}

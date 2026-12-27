@@ -6,7 +6,7 @@
 
 use core::time::Duration;
 
-use super::super::super::{AnchorRole, TrustAnchors};
+use super::super::super::{AnchorRole, DocumentReport, TrustAnchors};
 use super::super::{ListFailure, TrustedListError, TrustedLists};
 use refineid_cms::x509::DateTime;
 
@@ -94,6 +94,9 @@ pub enum Refresh {
     /// When the cache is missing, unreadable, past a list's
     /// `NextUpdate` or older than [`REFRESH_AFTER`].
     WhenDue,
+    /// Recheck the retry interval under the cache lock after a missing
+    /// primary chain. Only the verifier that claims the interval fetches.
+    MissingChain,
     /// Before judging anything, whatever the cache holds.
     Now,
     /// Never: the cached lists as they are, stale or not, and no
@@ -148,6 +151,22 @@ pub struct RunAnchors {
     /// Why the Finnish list gave no anchors when other lists are at
     /// hand; `None` when it read or when no list is at hand at all.
     pub finnish_gap: Option<FinnishListGap>,
+    // Only an online, cache-hit run outside the retry window can ask again.
+    pub(super) on_missing_chain: Option<Refresh>,
+}
+
+impl RunAnchors {
+    /// A newly listed issuer can be absent from an otherwise current snapshot.
+    /// Retry this same document once before live revocation queries. A forced
+    /// fetch, offline run or recent attempt never requests another download.
+    #[must_use]
+    pub fn refresh_for(&mut self, report: &DocumentReport) -> Option<Refresh> {
+        if report.missing_trust_anchor() {
+            self.on_missing_chain.take()
+        } else {
+            None
+        }
+    }
 }
 
 /// What happened fetching or caching the lists, for the shell's log.

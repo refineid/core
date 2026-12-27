@@ -351,3 +351,19 @@ fn a_key_compromise_counts_whatever_the_proof_of_existence() {
         assert_eq!(signature.is_valid(), valid, "{reason:?}");
     }
 }
+
+#[test]
+fn only_an_unresolved_primary_chain_calls_for_new_lists() {
+    let world = World::new();
+    let pdf = world.pdf(Signer::Direct, Stamp::None, &ValidationMaterial::default());
+    let empty = TrustAnchors::default();
+    let missing = verify_under(pdf.clone(), &empty).expect("no issuer");
+    assert!(missing.missing_trust_anchor());
+    let mut report = world.verify(pdf.clone()).expect("no revocation data");
+    assert!(!report.missing_trust_anchor());
+    report.rows.extend(missing.rows);
+    assert!(report.missing_trust_anchor());
+    let changed = verify_under(super::fixtures::tamper(pdf), &empty).expect("changed");
+    report.rows.extend(changed.rows);
+    assert!(!report.missing_trust_anchor());
+}

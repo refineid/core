@@ -6,7 +6,7 @@
 use refineid_cms::x509::{DateTime, OwnedCert};
 
 use super::cades::CadesReadError;
-use super::signer::{SignatureReport, SignerIdentity, Verdict};
+use super::signer::{Indeterminate, SignatureReport, SignerIdentity, Verdict};
 use super::timestamps::DocumentTimestampReport;
 use super::trust::Revocation;
 use super::xades::{XadesReadError, XadesUnsupported};
@@ -229,6 +229,20 @@ impl DocumentReport {
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.verdict() == Verdict::Valid
+    }
+
+    /// Only a missing primary chain can benefit from newer lists. Inspect
+    /// every primary because an earlier signer may lack revocation data.
+    pub(super) fn missing_trust_anchor(&self) -> bool {
+        let mut missing = false;
+        for row in self.rows.iter().filter(|row| row.counter_signs.is_none()) {
+            match row.verdict() {
+                Verdict::NotValid => return false,
+                Verdict::Indeterminate(Indeterminate::NoCertificateChain) => missing = true,
+                Verdict::Indeterminate(_) | Verdict::Valid => {}
+            }
+        }
+        missing
     }
 
     /// This report with live revocation answers: `ask` is called for
