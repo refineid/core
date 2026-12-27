@@ -22,6 +22,10 @@ const MAX_CHAIN_FRAGMENTS: usize = 1024;
 /// Maximum consecutive empty fragments tolerated before aborting a stalled chain.
 const MAX_CONSECUTIVE_EMPTY_CHAIN_FRAGMENTS: usize = 4;
 
+/// USB-IF CCID 1.1, Table 6.1-2. ICC_MUTE also covers a present card
+/// that timed out. Only an explicitly empty slot permits a different reader.
+const ICC_MUTE: i8 = -2;
+
 impl CcidEngine {
     pub(super) fn handle_bulk_in(
         &mut self,
@@ -71,11 +75,21 @@ impl CcidEngine {
             }) => {
                 if card_status == CardStatus::NotPresent {
                     self.revoke_card();
+                } else if card_status == CardStatus::Inactive
+                    && matches!(pending, PendingOperation::PowerOn)
+                {
+                    self.note_inactive_card();
                 }
+                let error = match (pending, card_status, error_code) {
+                    (PendingOperation::PowerOn, CardStatus::NotPresent, ICC_MUTE) => {
+                        CcidError::CardRemoved
+                    }
+                    _ => CcidError::CommandFailed { error_code },
+                };
                 self.clear_pending_buffers();
                 actions.push(Action::Complete {
                     id: op_id,
-                    result: Err(CcidError::CommandFailed { error_code }),
+                    result: Err(error),
                 });
                 None
             }
@@ -99,6 +113,11 @@ impl CcidEngine {
                 None
             }
         }
+    }
+
+    fn note_inactive_card(&mut self) {
+        self.card_present = true;
+        self.mark_deactivated();
     }
 
     fn handle_time_extension(
@@ -142,14 +161,22 @@ impl CcidEngine {
         payload: Vec<u8>,
         actions: &mut Vec<Action>,
     ) -> Option<Deadline> {
-        if card_status == CardStatus::NotPresent
-            || (matches!(pending, PendingOperation::PowerOn) && card_status == CardStatus::Inactive)
-        {
-            self.revoke_card();
+        let error = match (card_status, &pending) {
+            (CardStatus::NotPresent, _) => {
+                self.revoke_card();
+                Some(CcidError::CardRemoved)
+            }
+            (CardStatus::Inactive, PendingOperation::PowerOn) => {
+                self.note_inactive_card();
+                Some(CcidError::CardInactive)
+            }
+            _ => None,
+        };
+        if let Some(error) = error {
             self.clear_pending_buffers();
             actions.push(Action::Complete {
                 id: op_id,
-                result: Err(CcidError::CardRemoved),
+                result: Err(error),
             });
             return None;
         }
@@ -411,9 +438,12 @@ impl CcidEngine {
         }
         self.clear_pending_buffers();
         let result = match pending {
-            PendingOperation::SetParametersT0 if card_status != CardStatus::Active => {
-                self.mark_deactivated();
+            PendingOperation::SetParametersT0 if card_status == CardStatus::NotPresent => {
                 Err(CcidError::CardRemoved)
+            }
+            PendingOperation::SetParametersT0 if card_status == CardStatus::Inactive => {
+                self.note_inactive_card();
+                Err(CcidError::CardInactive)
             }
             PendingOperation::SetParametersT0 if protocol_num != T0_PROTOCOL_NUM => {
                 Err(CcidError::UnsupportedProtocol)
