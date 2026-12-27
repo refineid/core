@@ -19,6 +19,7 @@ use refineid_apdu::command::{
 };
 
 mod part_1;
+mod protocol;
 
 const TEST_MAX_MSG_LEN: usize = 271;
 const TEST_PROTOCOLS_T0_AND_T1: u32 = 3;

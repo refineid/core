@@ -6,7 +6,9 @@
 use alloc::vec::Vec;
 use refineid_atr::Atr;
 
-use crate::descriptor::CcidExchangeLevel;
+use crate::descriptor::{
+    AUTOMATIC_PARAMETER_NEGOTIATION, CcidExchangeLevel, CcidFunctionalDescriptor,
+};
 use crate::error::CcidError;
 
 /// USB Host Transport interface implemented by platform drivers (Android USB Host, libusb, etc.).
@@ -53,7 +55,7 @@ pub enum CardProtocol {
 }
 
 impl CardProtocol {
-    /// Deduce protocol from parsed ATR.
+    /// Protocol capability for readers that handle block framing. T=1 takes priority if offered.
     #[must_use]
     pub fn from_atr(atr: &Atr) -> Self {
         let has_t1 = atr
@@ -61,6 +63,48 @@ impl CardProtocol {
             .iter()
             .any(|g| g.td().is_some_and(|td| td.protocol_indicator() == 1));
         if has_t1 { Self::T1 } else { Self::T0 }
+    }
+
+    /// ISO/IEC 7816-3:2006 sections 7.1, 8.2.3 and 8.3. A TPDU host must
+    /// frame the protocol in force. Without PPS the first offer (TD1,
+    /// implicitly T=0) applies in negotiable mode. TA2 fixes specific mode.
+    /// USB-IF CCID 1.1 Table 5-1 distinguishes autonomous negotiation
+    /// (bit 6) from PPS on a host parameter request (bit 7).
+    pub(super) fn for_reader(
+        atr: &Atr,
+        descriptor: &CcidFunctionalDescriptor,
+    ) -> Result<Self, CcidError> {
+        let advertised = Self::from_atr(atr);
+        let protocol = if descriptor.exchange_level() == CcidExchangeLevel::Tpdu {
+            const T0: u8 = 0;
+            const TA2_PROTOCOL_MASK: u8 = 0x0F;
+            let groups = atr.interface_groups();
+            let first = groups
+                .first()
+                .and_then(|group| group.td())
+                .map_or(T0, |td| td.protocol_indicator());
+            let specific = groups.get(1).and_then(|group| group.ta());
+            let uses_t0 = match specific {
+                Some(ta2) => ta2.as_byte() & TA2_PROTOCOL_MASK == T0,
+                None => {
+                    let autonomous = descriptor.features() & AUTOMATIC_PARAMETER_NEGOTIATION != 0;
+                    !autonomous || advertised == Self::T0
+                }
+            };
+            // Only T=0 framing is implemented for TPDU. Never guess after
+            // autonomous negotiation or retry a command in another protocol.
+            if first != T0 || !uses_t0 {
+                return Err(CcidError::UnsupportedProtocol);
+            }
+            Self::T0
+        } else {
+            advertised
+        };
+        match protocol {
+            Self::T0 if descriptor.supports_t0() => Ok(protocol),
+            Self::T1 if descriptor.supports_t1() => Ok(protocol),
+            _ => Err(CcidError::UnsupportedProtocol),
+        }
     }
 }
 

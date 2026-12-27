@@ -28,7 +28,7 @@ pub struct CcidCardTransport<H: UsbHostTransport> {
     pub(super) bulk_out_endpoint: u8,
     pub(super) bulk_in_endpoint: u8,
     pub(super) atr: Atr,
-    pub(super) protocol: CardProtocol,
+    pub(super) protocol: Option<CardProtocol>,
     pub(super) next_op_id: u64,
     pub(super) timeout_ms: u32,
 }
@@ -66,7 +66,7 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
             bulk_in_endpoint,
             // Transient placeholder ATR; immediately overwritten by the real parsed ATR from PowerOn below.
             atr: Atr::new([0x3B, 0x00])?,
-            protocol: CardProtocol::T0,
+            protocol: None,
             next_op_id: 1,
             timeout_ms: DEFAULT_TRANSPORT_TIMEOUT_MS,
         };
@@ -75,23 +75,7 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
 
         match res {
             OperationResult::PowerOn(atr_bytes) => {
-                let parsed = Atr::new(&atr_bytes)?;
-                let proto = CardProtocol::from_atr(&parsed);
-                match proto {
-                    CardProtocol::T0 => {
-                        if !descriptor.supports_t0() {
-                            return Err(CcidError::UnsupportedProtocol);
-                        }
-                    }
-                    CardProtocol::T1 => {
-                        if !descriptor.supports_t1() {
-                            return Err(CcidError::UnsupportedProtocol);
-                        }
-                    }
-                }
-                transport.protocol = proto;
-                transport.configure_parameters(&parsed)?;
-                transport.atr = parsed;
+                transport.activate_card(&atr_bytes)?;
                 Ok(transport)
             }
             _ => Err(CcidError::ProtocolDesync(
@@ -118,7 +102,7 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
             bulk_out_endpoint,
             bulk_in_endpoint,
             atr,
-            protocol,
+            protocol: Some(protocol),
             next_op_id: 1,
             timeout_ms: DEFAULT_TRANSPORT_TIMEOUT_MS,
         }
@@ -142,10 +126,14 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
         &self.descriptor
     }
 
-    /// Smart card communication protocol.
+    /// Framing is available only after successful configuration of this activation.
     #[must_use]
-    pub const fn protocol(&self) -> CardProtocol {
-        self.protocol
+    pub const fn protocol(&self) -> Option<CardProtocol> {
+        if self.engine.is_activated() {
+            self.protocol
+        } else {
+            None
+        }
     }
 
     /// Configured timeout in milliseconds.
@@ -180,46 +168,74 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
         &mut self.engine
     }
 
-    /// Apply communication parameters for T=0 protocol if reader requires manual configuration.
-    fn configure_parameters(&mut self, parsed: &Atr) -> Result<(), CcidError> {
-        if !self.descriptor.automatic_parameter_configuration() && self.protocol == CardProtocol::T0
-        {
-            let (fi_di, guard_time, waiting_integer) =
-                if let Some(g1) = parsed.interface_groups().first() {
-                    let has_pps = self.descriptor.features()
-                        & (AUTOMATIC_PARAMETER_NEGOTIATION | AUTOMATIC_PPS)
-                        != 0;
-                    let in_specific_mode = parsed
-                        .interface_groups()
-                        .get(1)
-                        .and_then(|g2| g2.ta())
-                        .is_some();
-                    let fi_di = if in_specific_mode || has_pps {
-                        g1.ta().map_or(DEFAULT_T0_FIDI, |ta| ta.as_byte())
-                    } else {
-                        DEFAULT_T0_FIDI
-                    };
-                    let guard_time = g1.tc().map_or(0, |tc| tc.as_byte());
-                    let waiting_integer = parsed
-                        .interface_groups()
-                        .get(1)
-                        .and_then(|g2| g2.tc())
-                        .map_or(DEFAULT_T0_WAITING_INTEGER, |tc| tc.as_byte());
-                    (fi_di, guard_time, waiting_integer)
-                } else {
-                    (DEFAULT_T0_FIDI, 0, DEFAULT_T0_WAITING_INTEGER)
-                };
-            let inverse_convention = parsed.convention() == refineid_atr::Convention::Inverse;
-
-            self.execute_op(Operation::SetParametersT0 {
-                fi_di,
-                guard_time,
-                waiting_integer,
-                clock_stop: 0,
-                inverse_convention,
-            })?;
+    fn activate_card(&mut self, atr_bytes: &[u8]) -> Result<(), CcidError> {
+        let configured = Atr::new(atr_bytes)
+            .map_err(CcidError::from)
+            .and_then(|parsed| {
+                let protocol = CardProtocol::for_reader(&parsed, &self.descriptor)?;
+                if protocol == CardProtocol::T0
+                    && !self.descriptor.automatic_parameter_configuration()
+                {
+                    self.configure_t0(&parsed)?;
+                }
+                self.protocol = Some(protocol);
+                self.atr = parsed;
+                Ok(())
+            });
+        if configured.is_err() {
+            // Do not retain a previous slot's framing after a failed reset.
+            let _ = self.disconnect();
+            self.engine.mark_deactivated();
         }
-        Ok(())
+        configured
+    }
+
+    /// Apply communication parameters for T=0 protocol if reader requires manual configuration.
+    fn configure_t0(&mut self, parsed: &Atr) -> Result<(), CcidError> {
+        // ISO/IEC 7816-3:2006 section 8.3, TA2 b5. Implicit values
+        // cannot be inferred from TA1 or the default Fi/Di.
+        const IMPLICIT_PARAMETERS: u8 = 0x10;
+        let specific = parsed
+            .interface_groups()
+            .get(1)
+            .and_then(|group| group.ta());
+        if specific.is_some_and(|ta2| ta2.as_byte() & IMPLICIT_PARAMETERS != 0) {
+            return Err(CcidError::UnsupportedProtocol);
+        }
+        let (fi_di, guard_time, waiting_integer) = if let Some(g1) =
+            parsed.interface_groups().first()
+        {
+            let has_pps =
+                self.descriptor.features() & (AUTOMATIC_PARAMETER_NEGOTIATION | AUTOMATIC_PPS) != 0;
+            let fi_di = if specific.is_some() || has_pps {
+                g1.ta().map_or(DEFAULT_T0_FIDI, |ta| ta.as_byte())
+            } else {
+                DEFAULT_T0_FIDI
+            };
+            let guard_time = g1.tc().map_or(0, |tc| tc.as_byte());
+            let waiting_integer = parsed
+                .interface_groups()
+                .get(1)
+                .and_then(|g2| g2.tc())
+                .map_or(DEFAULT_T0_WAITING_INTEGER, |tc| tc.as_byte());
+            (fi_di, guard_time, waiting_integer)
+        } else {
+            (DEFAULT_T0_FIDI, 0, DEFAULT_T0_WAITING_INTEGER)
+        };
+        let inverse_convention = parsed.convention() == refineid_atr::Convention::Inverse;
+
+        let result = self.execute_op(Operation::SetParametersT0 {
+            fi_di,
+            guard_time,
+            waiting_integer,
+            clock_stop: 0,
+            inverse_convention,
+        })?;
+        if matches!(result, OperationResult::ParametersSet) && self.engine.is_activated() {
+            Ok(())
+        } else {
+            Err(CcidError::UnsupportedProtocol)
+        }
     }
 
     /// Reset the smart card, returning its fresh ATR.
@@ -231,38 +247,17 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
     /// # Errors
     /// Returns `CcidError` if the abort or card power cycle fails.
     pub fn reset(&mut self) -> Result<Vec<u8>, CcidError> {
+        self.protocol = None;
         if self.engine.needs_recovery() {
             self.abort()?;
         }
         let _ = self.execute_op(Operation::PowerOff);
         let res = self.execute_op(Operation::power_on_auto())?;
         match res {
-            OperationResult::PowerOn(atr_bytes) => match Atr::new(&atr_bytes) {
-                Ok(parsed) => {
-                    let proto = CardProtocol::from_atr(&parsed);
-                    match proto {
-                        CardProtocol::T0 => {
-                            if !self.descriptor.supports_t0() {
-                                return Err(CcidError::UnsupportedProtocol);
-                            }
-                        }
-                        CardProtocol::T1 => {
-                            if !self.descriptor.supports_t1() {
-                                return Err(CcidError::UnsupportedProtocol);
-                            }
-                        }
-                    }
-                    self.protocol = proto;
-                    self.configure_parameters(&parsed)?;
-                    let wire = parsed.to_wire_bytes();
-                    self.atr = parsed;
-                    Ok(wire)
-                }
-                Err(e) => {
-                    self.engine.mark_deactivated();
-                    Err(CcidError::from(e))
-                }
-            },
+            OperationResult::PowerOn(atr_bytes) => {
+                self.activate_card(&atr_bytes)?;
+                Ok(self.atr.to_wire_bytes())
+            }
             _ => Err(CcidError::ProtocolDesync(
                 CcidProtocolDesync::ResetMissingAtr,
             )),

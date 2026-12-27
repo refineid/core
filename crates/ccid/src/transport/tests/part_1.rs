@@ -74,7 +74,7 @@ fn connect_initializes_transport_with_atr() {
         .expect("connect succeeds");
 
     assert_eq!(transport.atr_bytes().as_slice(), SAMPLE_T0_ATR);
-    assert_eq!(transport.protocol(), CardProtocol::T0);
+    assert_eq!(transport.protocol(), Some(CardProtocol::T0));
     assert_eq!(transport.host().bulk_out_records.len(), 1);
     assert_eq!(
         transport.host().bulk_out_records[0][0],
