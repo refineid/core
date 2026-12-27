@@ -435,12 +435,12 @@ fn a_missing_chain_can_refresh_a_cache_hit_once() -> TestResult {
     )?;
     check(
         &load(now, Refresh::WhenDue).on_missing_chain,
-        &Some(Refresh::Now),
+        &Some(Refresh::MissingChain),
         "eligible",
     )?;
     check(&calls.get(), &NOT_FETCHED, "cache hits")?;
     check(
-        &load(now, Refresh::Now).on_missing_chain,
+        &load(now, Refresh::MissingChain).on_missing_chain,
         &None,
         "failed fetch is final",
     )?;
@@ -451,8 +451,10 @@ fn a_missing_chain_can_refresh_a_cache_hit_once() -> TestResult {
     )?;
     check(
         &load(after(now, PAST_RETRY)?, Refresh::WhenDue).on_missing_chain,
-        &Some(Refresh::Now),
+        &Some(Refresh::MissingChain),
         "eligible again",
     )?;
+    // Another verifier decided to retry against the same snapshot.
+    let _racer = load(now, Refresh::MissingChain);
     check(&calls.get(), &FETCHED_ONCE, "only the requested refresh")
 }

@@ -149,8 +149,17 @@ fn run_anchors_inner(
             .and_then(ListCache::attempted_at)
             .is_some_and(|at| at <= now && age(at, now) < RETRY_AFTER);
     let mut on_missing_chain = None;
-    let due = |lists: &TrustedLists| match refresh {
+    let mut due = |lists: &TrustedLists| match refresh {
         Refresh::Now => true,
+        Refresh::MissingChain => cache.is_some_and(|store| match store.claim_chain_refresh(now) {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                report(CacheEvent::AttemptNotRecorded {
+                    error: error.kind(),
+                });
+                false
+            }
+        }),
         Refresh::CacheOnly => false,
         Refresh::WhenDue => {
             !recently_tried
@@ -167,11 +176,13 @@ fn run_anchors_inner(
                 && !recently_tried
                 && age(lists.fetched_at(), now) >= RETRY_AFTER
             {
-                on_missing_chain = Some(Refresh::Now);
+                on_missing_chain = Some(Refresh::MissingChain);
             }
             Ok(lists)
         }
-        None if refresh == Refresh::CacheOnly => Err(TrustedListError::NotFetched),
+        None if matches!(refresh, Refresh::CacheOnly | Refresh::MissingChain) => {
+            Err(TrustedListError::NotFetched)
+        }
         cached => {
             let ctx = FetchContext {
                 cache,

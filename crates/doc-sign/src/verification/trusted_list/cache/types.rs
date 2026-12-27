@@ -94,6 +94,9 @@ pub enum Refresh {
     /// When the cache is missing, unreadable, past a list's
     /// `NextUpdate` or older than [`REFRESH_AFTER`].
     WhenDue,
+    /// Recheck the retry interval under the cache lock after a missing
+    /// primary chain. Only the verifier that claims the interval fetches.
+    MissingChain,
     /// Before judging anything, whatever the cache holds.
     Now,
     /// Never: the cached lists as they are, stale or not, and no
@@ -157,9 +160,12 @@ impl RunAnchors {
     /// Retry this same document once before live revocation queries. A forced
     /// fetch, offline run or recent attempt never requests another download.
     #[must_use]
-    pub fn refresh_for(&self, report: &DocumentReport) -> Option<Refresh> {
-        self.on_missing_chain
-            .filter(|_| report.missing_trust_anchor())
+    pub fn refresh_for(&mut self, report: &DocumentReport) -> Option<Refresh> {
+        if report.missing_trust_anchor() {
+            self.on_missing_chain.take()
+        } else {
+            None
+        }
     }
 }
 
