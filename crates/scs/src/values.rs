@@ -153,11 +153,9 @@ pub const SERIAL_NON_ZERO_BIT: u8 = 0x01;
 /// Clock-skew allowance subtracted from not_before, in seconds.
 pub const NOT_BEFORE_CLOCK_SKEW_SECONDS: i64 = 60;
 
-/// How long a generated offline root CA certificate stays valid, in years.
-pub const ROOT_CERTIFICATE_VALIDITY_YEARS: i32 = 10;
-
-/// How long a generated localhost server leaf stays valid, in days.
-pub const LEAF_CERTIFICATE_VALIDITY_DAYS: i64 = 397;
+/// RefineID policy for the one-use issuer and its only server certificate.
+/// DVV SCS 1.3 §2.3 requires disposal of the issuer key after issuance.
+pub const LOCALHOST_VALIDITY_DAYS: i64 = 30;
 
 /// Length of the agreed A256GCM transaction key, in bytes (RFC 7518 sec.5.3).
 pub const TRANSACTION_KEY_LENGTH: usize = 32;

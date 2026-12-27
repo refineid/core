@@ -1,9 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{
-    UTC_TIME_TAG, add_days, add_years, format_utc_time, sub_seconds, system_date_time, system_unix,
-};
+use super::{UTC_TIME_TAG, add_days, format_utc_time, sub_seconds, system_date_time, system_unix};
 use spki::der::Decode as _;
 use spki::der::asn1::UtcTime;
 use std::time::{Duration, UNIX_EPOCH};
@@ -16,18 +14,6 @@ const SUBSECOND_NANOS: u32 = 500_000_000;
 
 /// Unix seconds of 2023-11-14T22:13:20Z.
 const SOME_TUESDAY: i64 = 1_700_000_000;
-
-/// Unix seconds of 2024-02-28T12:34:56Z (common-year reverse offset).
-const FEB_28_2024: i64 = 1_709_123_696;
-
-/// Unix seconds of 2024-02-29T12:34:56Z (a leap day).
-const LEAP_DAY_2024: i64 = 1_709_210_096;
-
-/// Unix seconds of 2025-02-28T12:34:56Z (clamped common-year target).
-const CLAMPED_2025: i64 = 1_740_746_096;
-
-/// Unix seconds of 2028-02-29T12:34:56Z (preserved leap-year target).
-const LEAP_DAY_2028: i64 = 1_835_440_496;
 
 /// Unix seconds of 2026-01-01T00:00:00Z.
 const NEW_YEAR_2026: i64 = 1_767_225_600;
@@ -43,12 +29,6 @@ const BEFORE_WINDOW: i64 = -2_208_988_800;
 
 /// Days after the epoch whose date line is asserted.
 const TWENTY_THOUSAND_DAYS: u64 = 20_000;
-
-/// Single-year offset for common-year clamping tests.
-const ONE_YEAR: i32 = 1;
-
-/// Four-year offset across one leap cycle.
-const FOUR_YEARS: i32 = 4;
 
 /// Formatting round-trips through `spki::der::asn1::UtcTime` across
 /// the RFC 5280 UTCTime window and rejects out-of-range timestamps.
@@ -96,18 +76,6 @@ const SOME_TUESDAY_PLUS_THIRTY_DAYS: i64 = SOME_TUESDAY + (DAY_SECONDS as i64) *
 /// Sixty seconds subtracted for clock skew test.
 const CLOCK_SKEW_SECONDS: i64 = 60;
 const SOME_TUESDAY_MINUS_CLOCK_SKEW: i64 = SOME_TUESDAY - CLOCK_SKEW_SECONDS;
-
-/// Adding calendar years clamps February 29 on common target years,
-/// keeps February 29 on leap target years, and rejects overflows.
-#[test]
-fn add_years_handles_leap_days_and_bounds() {
-    assert_eq!(add_years(LEAP_DAY_2024, ONE_YEAR), Ok(CLAMPED_2025));
-    assert_eq!(add_years(LEAP_DAY_2024, FOUR_YEARS), Ok(LEAP_DAY_2028));
-    assert_eq!(add_years(CLAMPED_2025, -ONE_YEAR), Ok(FEB_28_2024));
-    assert!(add_years(0, -ONE_YEAR).is_err());
-    assert!(add_years(-1, ONE_YEAR).is_err());
-    assert!(add_years(SOME_TUESDAY, i32::MAX).is_err());
-}
 
 /// Adding days advances unix seconds by exact 86,400-second days.
 #[test]
