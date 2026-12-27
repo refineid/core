@@ -95,14 +95,31 @@ impl<'a> Name<'a> {
         Surname::new(self.dn_attribute(known::SURNAME)?).ok()
     }
 
+    fn given_name_text(&self) -> Option<GivenNamesText> {
+        GivenNamesText::new(self.dn_attribute(known::GIVEN_NAME)?).ok()
+    }
+
     /// `givenName` (X.520 `gn`, OID `2.5.4.42`), split into typed slots.
     #[must_use]
     pub fn given_names(&self) -> SplitGivenNames {
-        self.dn_attribute(known::GIVEN_NAME)
-            .map_or_else(SplitGivenNames::default, |raw| {
-                GivenNamesText::new(raw)
-                    .map_or_else(|_err| SplitGivenNames::default(), |text| text.split())
-            })
+        self.given_name_text()
+            .map_or_else(SplitGivenNames::default, |text| text.split())
+    }
+
+    /// Short holder label for a card or document signature. Keep the
+    /// certificate spelling and all given names. A personal commonName
+    /// can also contain a national identifier and is never split.
+    #[must_use]
+    pub fn holder_display_name(&self) -> Option<String> {
+        match (self.surname(), self.given_name_text()) {
+            (Some(surname), Some(given)) => Some(format!("{surname} {}", given.as_str())),
+            (Some(surname), None) => Some(surname.to_string()),
+            (None, Some(given)) => Some(given.as_str().to_owned()),
+            (None, None) => self
+                .common_name()
+                .map(|name| name.to_string())
+                .or_else(|| self.organization_name().map(|name| name.to_string())),
+        }
     }
 
     /// `organizationName` (X.520 `o`, OID `2.5.4.10`), verbatim. Present
