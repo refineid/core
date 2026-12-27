@@ -162,9 +162,42 @@ fn a_cades_proof_and_a_later_pdf_archive_have_separate_answer_pools() {
         &digest,
         day(NOW),
     );
-    let file = DocumentFile::from_file(placeholder.finish(&token).expect("finish")).expect("PDF");
+    let sealed = placeholder.finish(&token).expect("finish");
+    let file = DocumentFile::from_file(sealed.clone()).expect("PDF");
     let report = verify(&file, &archive.anchors(&world), day(NOW)).expect("readable");
     let signature = only(&report);
     assert_eq!(signature.proof_of_existence(), Some(day(ARCHIVED)));
     assert!(signature.level().archive_validity().is_some());
+
+    let revoked = world.ocsp(
+        &world.root,
+        ROOT,
+        &world.root_key,
+        DIRECT_SIGNER_SERIAL,
+        Some(day(REVOKED_EARLY)),
+        NOW,
+    );
+    let updated = append_validation_store(&sealed, &[], &[revoked], &[]).expect("updated DSS");
+    let file = DocumentFile::from_file(updated).expect("PDF");
+    let report = verify(&file, &archive.anchors(&world), day(NOW)).expect("readable");
+    assert_eq!(only(&report).level(), SignatureLevel::Timestamped);
+}
+
+#[test]
+fn a_new_signature_cannot_reset_document_archive_chronology() {
+    use super::fixtures::judged;
+    use crate::verification::exactly;
+    let world = World::new();
+    let first = world.pdf(Signer::Direct, Stamp::None, &ValidationMaterial::default());
+    let archived = with_document_timestamp_at(&world, &first, day(NOW));
+    let signed = world.sign_pdf(
+        archived,
+        Signer::Issued,
+        Stamp::Anchored,
+        &world.lt_material(None),
+    );
+    let reversed = with_document_timestamp(&world, &signed);
+    let report = world.verify(reversed).expect("readable");
+    let [_, second] = exactly(report.rows(), "two signatures");
+    assert_eq!(judged(second).level(), SignatureLevel::LongTerm);
 }

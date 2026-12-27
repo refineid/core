@@ -36,6 +36,9 @@ impl Context<'_> {
         let mut base = self.anchor_pool();
         base.include(&store);
 
+        // A document stamp seals all previous stamps, even those before
+        // a second signature. Check revision order before filtering by signer.
+        let mut latest_stamp = None;
         let stamps: Vec<(PdfStamp, ByteRange)> = document
             .signatures()
             .iter()
@@ -53,7 +56,14 @@ impl Context<'_> {
                         claimed_time: claimed_generation_time(found.cms()),
                     }
                 };
-                let covered = if !timestamp.is_anchored() {
+                let ordered = timestamp.proven_time().is_some_and(|time| {
+                    if latest_stamp.is_some_and(|prior| time < prior) {
+                        return false;
+                    }
+                    latest_stamp = Some(time);
+                    true
+                });
+                let covered = if !ordered {
                     None
                 } else if range.end() == bytes.len() {
                     Some(Arc::clone(&store))

@@ -159,34 +159,47 @@ impl Preservation<'_> {
         {
             return SignatureLevel::Timestamped;
         }
+        let retained = self.pdf.map_or(self.embedded, |pdf| pdf.store.as_ref());
+        let status = answers(retained);
+        if matches!(status, Revocation::Revoked { .. }) {
+            return SignatureLevel::Timestamped;
+        }
+        // The inner CMS sets a chronology floor for a PDF, but only
+        // the DSS of an individual revision can supply its answers.
+        let inner = archives.map(|(stamp, store)| (stamp, self.pdf.is_none().then_some(store)));
+        let document = self
+            .pdf
+            .into_iter()
+            .flat_map(|pdf| &pdf.covering)
+            .map(|stamp| (stamp.report.timestamp(), stamp.covered.as_deref()));
         let mut last = None;
-        let mut consider = |stamp: &TimestampReport, store: Option<&MaterialPool>| {
+        for (stamp, store) in inner.chain(document) {
             let Some(time) = stamp.proven_time() else {
-                return;
+                continue;
             };
             if preceding.is_some_and(|prior| time < prior) {
-                return;
+                continue;
             }
             preceding = Some(time);
-            if let Some(validity) = ArchiveValidity::from_stamp(stamp, self.when.now)
-                && store.is_some_and(answers)
-            {
-                last = Some(validity);
-            }
-        };
-        // A PDF document stamp covers its inner CMS. Its validation
-        // answers must come from the DSS of that particular revision.
-        for (stamp, store) in archives {
-            consider(stamp, self.pdf.is_none().then_some(store));
-        }
-        if let Some(pdf) = self.pdf {
-            for stamp in &pdf.covering {
-                consider(stamp.report.timestamp(), stamp.covered.as_deref());
+            let Some(store) = store else { continue };
+            let sealed = if std::ptr::eq(store, retained) {
+                status
+            } else {
+                answers(store)
+            };
+            match sealed {
+                Revocation::Revoked { .. } => return SignatureLevel::Timestamped,
+                Revocation::Unavailable => continue,
+                Revocation::Good { .. } => {
+                    if let Some(validity) = ArchiveValidity::from_stamp(stamp, self.when.now) {
+                        last = Some(validity);
+                    }
+                }
             }
         }
         if let Some(validity) = last {
             SignatureLevel::Archival(validity)
-        } else if answers(self.pdf.map_or(self.embedded, |pdf| pdf.store.as_ref())) {
+        } else if matches!(status, Revocation::Good { .. }) {
             SignatureLevel::LongTerm
         } else {
             SignatureLevel::Timestamped

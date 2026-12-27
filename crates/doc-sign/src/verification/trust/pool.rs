@@ -67,22 +67,20 @@ impl MaterialPool {
         chain: &CertificationPath,
         embedded: Option<&Self>,
         when: When,
-    ) -> bool {
+    ) -> Revocation {
         let CertificationPath::Anchored(issuers) = chain else {
-            return false;
+            return Revocation::Unavailable;
         };
         let Some((_, intermediates)) = issuers.split_last() else {
-            return false;
+            return Revocation::Unavailable;
         };
         if self.ocsp_responses.is_empty() && self.crls.is_empty() {
-            return false;
+            return Revocation::Unavailable;
         }
-        if !intermediates.iter().all(|issuer| {
+        let complete = intermediates.iter().all(|issuer| {
             self.certificates.contains(issuer)
                 || embedded.is_some_and(|cms| cms.certificates.contains(issuer))
-        }) {
-            return false;
-        }
+        });
         let path: Vec<_> = core::iter::once(signer).chain(issuers).cloned().collect();
         let mut answers = self.clone();
         if let Some(extra) = embedded {
@@ -95,12 +93,15 @@ impl MaterialPool {
         }
         let responders = ResponderIndex::of_pool(&answers);
         let mut budget = RevocationBudget::new();
-        matches!(
-            answers
-                .judge_path(&path, when, &mut budget, &responders)
-                .status(),
-            Revocation::Good { .. }
-        )
+        // A missing retained intermediate rules out positive evidence,
+        // but must not hide a verified revocation on the selected path.
+        match answers
+            .judge_path(&path, when, &mut budget, &responders)
+            .status()
+        {
+            Revocation::Good { .. } if !complete => Revocation::Unavailable,
+            status => status,
+        }
     }
 
     /// Add the certificates, OCSP responses and CRLs of `material`.
