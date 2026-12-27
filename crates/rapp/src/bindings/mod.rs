@@ -159,6 +159,8 @@ pub enum RappBindingError {
     /// with [`rapp_pairing_busy_retry_after_ms`] and reported to
     /// [`RappPairingCandidates::busy`].
     CustodianBusy,
+    /// The bootstrap identified an incompatible RAPP wire version.
+    VersionMismatch,
 }
 
 impl core::fmt::Display for RappBindingError {

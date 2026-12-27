@@ -22,6 +22,38 @@ const SECOND_REQUESTER_CPACE_RANDOM_FILL: u8 = 0x55;
 const SPACING_CHECK_ELAPSED_MS: u64 = 100;
 
 #[test]
+fn the_bridge_distinguishes_an_incompatible_peer_from_invalid_input() {
+    use crate::{WIRE_VERSION, WireValue, decode_deterministic_cbor, encode_deterministic_cbor};
+
+    let profile = TransportProfile::Stream;
+    let bytes = custodian(&[profile])
+        .bootstrap_bytes(STARTED_AT_MS)
+        .expect("live");
+    let value = decode_deterministic_cbor(&bytes).expect("bootstrap");
+    assert!(matches!(value, WireValue::Map(_)));
+    let WireValue::Map(mut map) = value else {
+        return;
+    };
+    let (year, month, day) = WIRE_VERSION;
+    let version =
+        [year, month, day.saturating_sub(1)].map(|part| WireValue::Unsigned(u64::from(part)));
+    let decode = |value| {
+        let bytes = encode_deterministic_cbor(&value).expect("encodes");
+        super::RappPairingBridge::from_bootstrap(bytes, profile.name().into(), STARTED_AT_MS)
+    };
+    map.insert("version".to_owned(), WireValue::Array(version.to_vec()));
+    assert!(matches!(
+        decode(WireValue::Map(map.clone())),
+        Err(RappBindingError::VersionMismatch)
+    ));
+    map.insert("version".to_owned(), WireValue::Array(Vec::new()));
+    assert!(matches!(
+        decode(WireValue::Map(map)),
+        Err(RappBindingError::InvalidInput)
+    ));
+}
+
+#[test]
 fn a_requester_tries_the_next_phone_before_refusing_the_code() {
     let other = other_custodian();
     let this = custodian(&[TransportProfile::Stream]);
