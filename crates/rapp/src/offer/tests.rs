@@ -139,6 +139,22 @@ fn malformed_busy_answers_are_refused() {
         ),
         Err(PairingOfferError::WrongType)
     );
+    for malformed in [
+        vec![WireValue::Unsigned(1)],
+        vec![
+            WireValue::Unsigned(1),
+            WireValue::Text(String::new()),
+            WireValue::Unsigned(1),
+        ],
+        vec![WireValue::Unsigned(u64::MAX); super::wire::version_triple().len()],
+    ] {
+        let mut busy = busy_map(Some(WireValue::Unsigned(PAIRING_BUSY_RETRY_AFTER_MIN_MS)));
+        busy.insert("version".to_owned(), WireValue::Array(malformed));
+        assert_eq!(
+            BootstrapAnswer::from_bootstrap(&encode(busy), TransportProfile::Stream),
+            Err(PairingOfferError::WrongType)
+        );
+    }
     let (major, minor, patch) = WIRE_VERSION;
     let mut wrong_version = busy_map(Some(WireValue::Unsigned(PAIRING_BUSY_RETRY_AFTER_MIN_MS)));
     wrong_version.insert(
@@ -149,6 +165,7 @@ fn malformed_busy_answers_are_refused() {
             WireValue::Unsigned(u64::from(patch) + 1),
         ]),
     );
+    wrong_version.insert("other_field".to_owned(), WireValue::Unsigned(1));
     assert_eq!(
         BootstrapAnswer::from_bootstrap(&encode(wrong_version), TransportProfile::Stream),
         Err(PairingOfferError::UnsupportedVersion)

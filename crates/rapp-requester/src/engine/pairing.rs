@@ -66,7 +66,8 @@ impl<Store: PairingStore> Requester<Store> {
     /// # Errors
     /// [`PairingSearchError::InvalidCode`] for input that is not a pairing
     /// code, [`PairingSearchError::NoneInPairingMode`] when the search ends
-    /// with no custodian tried and no busy answer,
+    /// without any usable answer, [`PairingSearchError::VersionMismatch`]
+    /// if only incompatible versions were identified,
     /// [`PairingSearchError::NotAccepted`] when every custodian tried
     /// refused the code or one answered busy, and
     /// [`PairingSearchError::Ceremony`] when the custodian holding the code
@@ -79,6 +80,7 @@ impl<Store: PairingStore> Requester<Store> {
     ) -> Result<(PairId, Source::Endpoint), PairingSearchError> {
         let code = PairingCode::parse(code).map_err(|_| PairingSearchError::InvalidCode)?;
         let mut candidates = PairingCandidates::<Source::Endpoint>::new();
+        let mut untried = PairingSearchError::NoneInPairingMode;
         let started = Instant::now();
         let now_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         loop {
@@ -90,9 +92,7 @@ impl<Store: PairingStore> Requester<Store> {
                     continue;
                 }
                 Ok(NextEndpoint::Exhausted) | Err(_) => {
-                    let found = source
-                        .discover()
-                        .ok_or(PairingSearchError::NoneInPairingMode)?;
+                    let found = source.discover().ok_or(untried)?;
                     for endpoint in found {
                         candidates.found(endpoint);
                     }
@@ -100,6 +100,10 @@ impl<Store: PairingStore> Requester<Store> {
                 }
             };
             let busy_wait_ms = match source.open(&endpoint) {
+                Some(PairingConnection::VersionMismatch) => {
+                    untried = PairingSearchError::VersionMismatch;
+                    None
+                }
                 Some(PairingConnection::Busy(busy)) => Some(busy.retry_after_ms()),
                 Some(PairingConnection::Offer(mut transport, offer))
                     if candidates.begin_try(&offer).is_ok() =>

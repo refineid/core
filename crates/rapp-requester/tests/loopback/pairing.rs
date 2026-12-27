@@ -196,6 +196,35 @@ fn a_mistyped_code_fails_at_the_custodian_tag_and_stores_nothing() {
 }
 
 #[test]
+fn an_incompatible_phone_suggests_an_update_without_trying_a_code() {
+    use refineid_rapp::{
+        WIRE_VERSION, WireValue, decode_deterministic_cbor, encode_deterministic_cbor,
+    };
+
+    let mut requester = test_requester();
+    let (requester_transport, mut proxy) = MemoryTransport::pair(CANDIDATE, DEADLINE);
+    let (offer, _, _) = custodian_offer();
+    let bytes = offer.to_cbor().expect("offer");
+    let WireValue::Map(mut map) = decode_deterministic_cbor(&bytes).expect("map") else {
+        fail("offer map");
+    };
+    let (year, month, day) = WIRE_VERSION;
+    let version =
+        [year, month, day.saturating_sub(1)].map(|part| WireValue::Unsigned(u64::from(part)));
+    map.insert("version".to_owned(), WireValue::Array(version.to_vec()));
+    let frame = encode_deterministic_cbor(&WireValue::Map(map)).expect("versioned offer");
+    proxy.send_frame(&frame).expect("bootstrap");
+    let outcome = requester.pair_with_code(
+        SHOWN_CODE,
+        &mut OpenedConnection::new(requester_transport),
+        |_, _| fail("mismatched version reached confirmation"),
+    );
+    assert_eq!(outcome, Err(PairingSearchError::VersionMismatch));
+    assert!(proxy.receive_frame().is_err());
+    assert!(requester.store().pair_ids().is_empty());
+}
+
+#[test]
 fn an_offer_without_the_connection_transport_is_refused_before_cpace() {
     let mut requester = test_requester();
     let (requester_transport, mut proxy_transport) = MemoryTransport::pair(CANDIDATE, DEADLINE);

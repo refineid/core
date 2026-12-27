@@ -42,7 +42,22 @@ fn on_demand_requires_its_own_completed_leaf_read() {
         CertificateFingerprint::of_certificate(CERTIFICATE),
         RappSigningAvailability::OnDemand,
     );
+    let id = CertificateFingerprint::of_certificate(CERTIFICATE);
+    assert_eq!(card.document_card(), None);
+    for unavailable in [
+        RappSigningAvailability::Unavailable,
+        RappSigningAvailability::Pin2ChangeRequired,
+    ] {
+        let mut restricted = deferred;
+        restricted.card = CardPresence::Present(id, unavailable);
+        card.report(restricted);
+        assert_eq!(card.document_card(), None);
+        assert!(card.begin_document_read(&read()).is_none());
+    }
+    card.report(present(CERTIFICATE));
+    assert_eq!(card.document_card(), Some(id));
     card.report(deferred);
+    assert_eq!(card.document_card(), Some(id));
     assert!(card.begin(&sign()).is_none());
     assert!(card.signing_card().is_none());
     assert!(card.begin(&read()).is_none());
@@ -60,6 +75,7 @@ fn on_demand_requires_its_own_completed_leaf_read() {
     assert!(card.begin(&read()).is_none());
     let pending = card.begin(&sign()).expect("leaf selected");
     card.report(absent(CardReader::Absent));
+    assert_eq!(card.document_card(), None);
     card.report(deferred);
     assert!(!card.complete(pending));
     assert!(card.begin(&sign()).is_none());
