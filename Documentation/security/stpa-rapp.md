@@ -840,6 +840,16 @@ the requester; a part named after a colon is one program of it.
 | CC-126 | A stale or missing signing status can lead to a needless PIN 2 prompt. Report changes on each session and withdraw signing immediately on loss of readiness. Keep authentication independent and check again on the live card before PIN 2 use. An on-demand offer permits a PIN-free read for a chosen document only. Require a completed qualified leaf selection before approval. Bind pending reads and signatures to one operation on an uninterrupted offer. Drain a late result without accepting or replaying it, even if the same card has returned. | §8.4 item 1 |
 | CC-127 | Check the Web eID digest against the origin and nonce hash at admission. Match the selected fingerprint to the live leaf or the registered authentication leaf with full live chip serial, profile and selection checks under §9.2. Reject a mismatch or interrupted channel before PIN use. Verify the response under that exact leaf on both peers. Require fresh PIN 1 on the phone for that request only. Never fall back to TLS login or share the PIN with its cache. A paired computer can mislabel a digest (R-4). | §9.2 |
 
+#### Browser issuer presentation
+
+A browser can omit an available phone identity when it cannot connect
+the leaf to a requested CA. Accepting unrelated issuers or promoting an
+offered CA to an anchor could instead misdirect trust. The requester
+binds a signature-linked presentation path to the live observation.
+Changing or withdrawing it retires the old token and pending issuer
+reads. PKCS#11 derives grants separately from authenticated EU lists.
+Host directory candidates alone grant no trust.
+
 ### Retired identifiers
 
 | ID | The rule in force |

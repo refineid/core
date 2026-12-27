@@ -10,6 +10,9 @@ use refineid_apdu::{Aid, CardTransport, FileId};
 use refineid_cms::x509::{Certificate, OwnedCert};
 use refineid_pkcs15::{CertSlot, ObjectClass, PKCS15_AID, Pkcs15Error, Pkcs15Ops as _};
 
+#[cfg(feature = "pcsc")]
+mod remote;
+
 /// Maximum number of CA certificates in a presentation path.
 pub const MAX_CA_CERTS: usize = 16;
 /// Cap exploration of cross-signed graphs independently of depth.
@@ -380,9 +383,11 @@ impl IssuerPath {
         }
     }
 
-    // Preference is separate from proof. Only the publisher can grant
-    // trust, and only for an exact match to its authenticated list.
-    fn prefer(leaf: &OwnedCert, candidates: &[OwnedCert], preferred: &[OwnedCert]) -> Self {
+    /// Prefer a verified path through an independently approved issuer.
+    /// Preference alone never grants trust. The caller must match the
+    /// individual certificates against its current grants.
+    #[must_use]
+    pub fn prefer(leaf: &OwnedCert, candidates: &[OwnedCert], preferred: &[OwnedCert]) -> Self {
         struct SearchState<'a> {
             preferred: &'a [OwnedCert],
             best_preferred: bool,

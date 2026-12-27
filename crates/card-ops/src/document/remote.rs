@@ -152,11 +152,10 @@ impl DocumentRegistry {
     fn matches_offer(&self, source: &RemoteSource, offer: &RemoteOffer) -> bool {
         source.pairing() == offer.pair_id()
             && source.context() == offer.context()
-            && self.resolve_remote(source).is_some_and(|doc| {
-                offer
-                    .certificate()
-                    .is_some_and(|cert| doc.authentication_leaf() == cert.leaf())
-            })
+            && self
+                .resolve_remote(source)
+                .and_then(IdentityDocument::session_certificate)
+                .is_some_and(|confirmed| Some(confirmed) == offer.certificate())
     }
 
     fn reconcile(&mut self, offer: Option<&RemoteOffer>) {
@@ -191,7 +190,7 @@ impl DocumentRegistry {
             context: offer.context().clone(),
         }));
         self.documents.push(IdentityDocument {
-            authentication: leaf.clone(),
+            authentication: super::DocumentAuthentication::Phone(certificate.clone()),
             capabilities: DocumentCapabilities::remote(key),
             sources: DocumentSources::Remote(source),
         });

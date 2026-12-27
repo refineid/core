@@ -112,6 +112,20 @@ unsupported keys. Each insertion still has to prove its own readiness.
 
 ### Offline issuer discovery
 
+The host can supply public CA candidates for a session-confirmed RAPP
+authentication certificate. Core filters them by validity at the observation
+time and links them to that leaf with the same `IssuerPath` search used for
+card files. The session carries a `CertBundle`. A changed path replaces the
+observation and retires the old selection, including pending object searches.
+The host must refresh or withdraw the observation when a candidate expires.
+Missing or unrelated candidates leave the leaf available. No signing
+certificate read or change to the RAPP wire format is required.
+
+An intermediate in a presentation path lets a TLS client match the CA
+names in a CertificateRequest (RFC 8446 §4.2.4). Only a separate, current
+trusted-list grant can confer delegator trust. No issuer lookup follows
+URLs from the card or the phone.
+
 A phone offer supplies the authentication leaf immediately. A PKCS#11
 search for the certificate class alone can return that leaf on the first
 page. Asking for a larger page or continuing the search resolves the

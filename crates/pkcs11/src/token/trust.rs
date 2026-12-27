@@ -149,15 +149,31 @@ pub(super) fn ca_chain_for_leaf(leaf: &OwnedCert, candidates: &[OwnedCert]) -> V
 impl TokenObjects {
     /// Phone and directory leaves have no on-card issuer lookup.
     pub(crate) fn resolve_offline(&mut self, issuers: &[OwnedCert]) {
-        let leaf = match &self.leaf {
-            TokenLeaf::Directory(admission) => admission.leaf(),
-            TokenLeaf::Phone(leaf) => leaf,
+        let (leaf, supplied) = match &self.leaf {
+            TokenLeaf::Directory(admission) => (admission.leaf(), &[][..]),
+            TokenLeaf::Phone(session) => (session.leaf(), session.bundle().path().certificates()),
             _ => return,
         };
-        let chain = ca_chain_for_leaf(leaf.certificate(), issuers);
-        // Keep discovery retryable until a path exists.
+        // A host directory can supply missing intermediates. Prefer links
+        // through verified list entries. Only those entries confer grants.
+        let (chain, complete) = if supplied.is_empty() {
+            (ca_chain_for_leaf(leaf.certificate(), issuers), true)
+        } else {
+            let path = refineid_card_ops::document::IssuerPath::prefer(
+                leaf.certificate(),
+                &[issuers, supplied].concat(),
+                issuers,
+            );
+            let complete = path.complete().is_some()
+                || path.certificates().iter().any(|ca| issuers.contains(ca));
+            (path.into_certificates(), complete)
+        };
+        // Present partial links now but keep the observation for a later
+        // grant refresh. The trust store preserves existing object handles.
         if !chain.is_empty() {
-            self.leaf = TokenLeaf::Resolved(leaf.clone());
+            if complete {
+                self.leaf = TokenLeaf::Resolved(leaf.clone());
+            }
             attach_ca_chain(self, chain, issuers);
         }
     }

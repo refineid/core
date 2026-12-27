@@ -126,8 +126,10 @@ pub(crate) fn phone_objects(document: &IdentityDocument) -> Result<TokenObjects,
     let DocumentSources::Remote(source) = document.origins() else {
         return Err(crate::ck::CKR_DEVICE_ERROR);
     };
-    let leaf = document.authentication_leaf().clone();
-    let mut objects = TokenObjects::from_leaf(TokenLeaf::Phone(leaf), KeyGate::Device)?;
+    let session = document
+        .session_certificate()
+        .ok_or(crate::ck::CKR_DEVICE_ERROR)?;
+    let mut objects = TokenObjects::from_leaf(TokenLeaf::Phone(session.clone()), KeyGate::Device)?;
     objects.set_token_serial(source.pairing().token_serial());
     Ok(objects)
 }
