@@ -3,8 +3,8 @@
 
 //! Transport-independent Remote Authorization Proxy Protocol core.
 //!
-//! This crate implements the ownership and state boundaries of the RAPP
-//! 0.1 draft. Network transports, platform key stores, presentation, and card
+//! This crate implements the ownership and state boundaries of RAPP
+//! v26.12.27. Network transports, platform key stores, presentation, and card
 //! drivers are injected by adapters. They do not get to reinterpret protocol
 //! state or repeat credential commands.
 

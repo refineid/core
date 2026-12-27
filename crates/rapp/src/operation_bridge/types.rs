@@ -268,7 +268,9 @@ pub struct RappOperationResult {
     pub expiration_date: Option<String>,
     /// DER-encoded certificates of an identity read.
     pub certificates: Vec<Vec<u8>>,
-    /// Certificate or signature bytes.
+    /// Certificate or signature bytes. Before release the Web eID Requester
+    /// must verify the signature under the selected authentication leaf
+    /// and discard it on a selection or session change (RAPP §9.2).
     pub bytes: Vec<u8>,
     /// The ordered signatures of a batch, one per document.
     pub signatures: Vec<Vec<u8>>,
