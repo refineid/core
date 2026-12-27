@@ -114,6 +114,43 @@ fn the_holder_label_uses_the_two_name_fields_verbatim() {
     );
 }
 
+#[test]
+fn a_personal_common_name_is_not_a_fallback_for_unusable_fields() {
+    let key = TestKey::derive(TestCurve::P256, b"partial name");
+    let label = |attributes: &[(refineid_cms::oid::Oid<'_>, u8, &str)]| {
+        let der = certificate_named(
+            &spec(PERSON_SERIAL, PERSON, PERSON, Vec::new()),
+            &name_of(attributes),
+            &key,
+            &key,
+        );
+        let cert = OwnedCert::from_der(&der).expect("parses");
+        cert.view().subject.signer_display_name()
+    };
+    let cn = (known::COMMON_NAME, UTF8_STRING, PERSON);
+    let organization = (ORGANIZATION_NAME, UTF8_STRING, ORGANISATION);
+    assert_eq!(
+        label(&[cn, (known::SURNAME, UTF8_STRING, SURNAME)]).as_deref(),
+        Some(SURNAME)
+    );
+    assert_eq!(
+        label(&[cn, (known::GIVEN_NAME, UTF8_STRING, GIVEN)]).as_deref(),
+        Some(GIVEN)
+    );
+    assert_eq!(label(&[cn, (known::SURNAME, UTF8_STRING, "  ")]), None);
+    assert_eq!(label(&[cn, (known::GIVEN_NAME, UTF8_STRING, "A\nB")]), None);
+    assert_eq!(
+        label(&[cn, (known::SERIAL_NUMBER, PRINTABLE_STRING, IDENTIFIER)]),
+        None
+    );
+    assert_eq!(label(&[organization]).as_deref(), Some(ORGANISATION));
+    let service = (known::COMMON_NAME, UTF8_STRING, DIRECT_SIGNER);
+    assert_eq!(
+        label(&[service, organization]).as_deref(),
+        Some(DIRECT_SIGNER)
+    );
+}
+
 /// The universal tag of `IA5String` (X.680 sec.8.4, Table 1).
 const IA5_STRING: u8 = 0x16;
 

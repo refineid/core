@@ -38,7 +38,7 @@ impl SignerIdentity {
         );
         Self {
             name,
-            display_name: subject.holder_display_name(),
+            display_name: subject.signer_display_name(),
             identifier: subject.peuin(),
         }
     }
@@ -50,7 +50,7 @@ impl SignerIdentity {
         &self.name
     }
 
-    /// Short holder label, distinct from the certificate fact [`Self::name`].
+    /// Short, non-unique label for display only. See [`Self::name`] for the certificate fact.
     #[must_use]
     pub fn display_name(&self) -> Option<&str> {
         self.display_name.as_deref()
