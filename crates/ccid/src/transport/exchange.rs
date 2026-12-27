@@ -30,6 +30,17 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
     /// # Errors
     /// Returns `CcidError` on I/O, protocol, or reader firmware failure.
     pub fn execute_op(&mut self, op: Operation) -> Result<OperationResult, CcidError> {
+        match op {
+            Operation::PowerOn { .. } | Operation::PowerOff | Operation::SetParametersT0 { .. } => {
+                self.protocol = None
+            }
+            Operation::TransferBlock { .. } | Operation::Secure { .. }
+                if self.protocol().is_none() =>
+            {
+                return Err(CcidError::CardRemoved);
+            }
+            _ => {}
+        }
         let op_id = OperationId(self.next_op_id);
         self.next_op_id = self.next_op_id.wrapping_add(1);
 
@@ -196,7 +207,7 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
                 .into_apdu();
                 let get_resp_bytes = prepare_command_bytes(
                     get_resp.as_bytes(),
-                    self.protocol,
+                    self.protocol().ok_or(CcidError::CardRemoved)?,
                     self.engine.exchange_level(),
                 )?;
                 let chain_op = Operation::transfer(get_resp_bytes);
@@ -261,7 +272,7 @@ impl<H: UsbHostTransport> CardTransport for CcidCardTransport<H> {
     fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
         let prepared = prepare_command_bytes(
             command.as_bytes(),
-            self.protocol,
+            self.protocol().ok_or(CcidError::CardRemoved)?,
             self.engine.exchange_level(),
         )?;
         let outcome = self.run_exchange(&prepared)?;
@@ -273,7 +284,7 @@ impl<H: UsbHostTransport> CardTransport for CcidCardTransport<H> {
         {
             let retry_bytes = prepare_command_bytes(
                 corrected.as_bytes(),
-                self.protocol,
+                self.protocol().ok_or(CcidError::CardRemoved)?,
                 self.engine.exchange_level(),
             )?;
             return self.run_exchange(&retry_bytes);
@@ -287,8 +298,11 @@ impl<H: UsbHostTransport> CardTransport for CcidCardTransport<H> {
         command: CredentialCommand,
     ) -> Result<TransportOutcome, Self::Error> {
         command.expose_wire(|wire| {
-            let mut prepared =
-                prepare_command_bytes(wire, self.protocol, self.engine.exchange_level())?;
+            let mut prepared = prepare_command_bytes(
+                wire,
+                self.protocol().ok_or(CcidError::CardRemoved)?,
+                self.engine.exchange_level(),
+            )?;
             let outcome = self.run_exchange(&prepared);
             prepared.zeroize();
             outcome

@@ -60,9 +60,9 @@ impl CcidEngine {
             Ok(CcidResponse::Parameters {
                 card_status,
                 payload,
-                ..
+                protocol_num,
             }) => {
-                self.handle_parameters(op_id, pending, card_status, payload, actions);
+                self.handle_parameters(op_id, pending, card_status, protocol_num, payload, actions);
                 None
             }
             Ok(CcidResponse::CommandFailure {
@@ -142,7 +142,9 @@ impl CcidEngine {
         payload: Vec<u8>,
         actions: &mut Vec<Action>,
     ) -> Option<Deadline> {
-        if card_status == CardStatus::NotPresent {
+        if card_status == CardStatus::NotPresent
+            || (matches!(pending, PendingOperation::PowerOn) && card_status == CardStatus::Inactive)
+        {
             self.revoke_card();
             self.clear_pending_buffers();
             actions.push(Action::Complete {
@@ -399,14 +401,23 @@ impl CcidEngine {
         op_id: OperationId,
         pending: PendingOperation,
         card_status: CardStatus,
+        protocol_num: u8,
         payload: Vec<u8>,
         actions: &mut Vec<Action>,
     ) {
+        const T0_PROTOCOL_NUM: u8 = 0;
         if card_status == CardStatus::NotPresent {
             self.revoke_card();
         }
         self.clear_pending_buffers();
         let result = match pending {
+            PendingOperation::SetParametersT0 if card_status != CardStatus::Active => {
+                self.mark_deactivated();
+                Err(CcidError::CardRemoved)
+            }
+            PendingOperation::SetParametersT0 if protocol_num != T0_PROTOCOL_NUM => {
+                Err(CcidError::UnsupportedProtocol)
+            }
             PendingOperation::SetParametersT0 => Ok(OperationResult::ParametersSet),
             _ => Ok(OperationResult::Parameters(payload)),
         };
