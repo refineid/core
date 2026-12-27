@@ -263,8 +263,10 @@ pub enum CcidError {
     Timeout,
     /// Operation cancelled.
     Cancelled,
-    /// Card was removed.
+    /// The slot is empty or the card was removed.
     CardRemoved,
+    /// The reader reports a present but inactive card during session setup.
+    CardInactive,
     /// Invalid CCID descriptor structure or field.
     InvalidCcidDescriptor(CcidDescriptorError),
     /// APDU payload exceeds maximum buffer length supported by reader.
@@ -343,7 +345,8 @@ impl fmt::Display for CcidError {
             Self::ProtocolDesync(err) => write!(f, "CCID protocol desync: {err}"),
             Self::Timeout => write!(f, "CCID operation timed out"),
             Self::Cancelled => write!(f, "CCID operation cancelled"),
-            Self::CardRemoved => write!(f, "Smart card was removed from reader"),
+            Self::CardRemoved => write!(f, "No smart card in reader"),
+            Self::CardInactive => write!(f, "Smart card is present but inactive"),
             Self::InvalidCcidDescriptor(err) => write!(f, "Invalid CCID descriptor: {err}"),
             Self::ApduTooLong => {
                 write!(

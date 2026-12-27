@@ -67,7 +67,7 @@ fn tpdu_reset_rechecks_the_new_cards_protocol() {
         Operation::transfer(Vec::new()),
         Operation::secure(Vec::new()),
     ] {
-        assert!(matches!(card.execute_op(op), Err(CcidError::CardRemoved)));
+        assert!(matches!(card.execute_op(op), Err(CcidError::CardInactive)));
     }
     assert_eq!(card.host().bulk_out_records.len(), writes);
 }
@@ -162,12 +162,14 @@ fn manual_parameters_require_known_values_and_an_active_t0_reply() {
         manual_t0(T0_THEN_T1_ATR, CARD_STATUS_ACTIVE, 1).err(),
         Some(CcidError::UnsupportedProtocol)
     );
-    for status in [CARD_STATUS_NOT_PRESENT, CARD_STATUS_INACTIVE] {
-        assert_eq!(
-            manual_t0(T0_THEN_T1_ATR, status, 0).err(),
-            Some(CcidError::CardRemoved)
-        );
-    }
+    assert_eq!(
+        manual_t0(T0_THEN_T1_ATR, CARD_STATUS_NOT_PRESENT, 0).err(),
+        Some(CcidError::CardRemoved)
+    );
+    assert_eq!(
+        manual_t0(T0_THEN_T1_ATR, CARD_STATUS_INACTIVE, 0).err(),
+        Some(CcidError::CardInactive)
+    );
 }
 
 #[test]
@@ -182,19 +184,84 @@ fn inactive_power_on_never_establishes_framing() {
     let mut host = MockUsbHost::new();
     host.push_reply(inactive(0));
     let attempt = CcidCardTransport::connect(host, &desc, 0, 0, BULK_OUT_EP, BULK_IN_EP);
-    assert_eq!(attempt.err(), Some(CcidError::CardRemoved));
+    assert_eq!(attempt.err(), Some(CcidError::CardInactive));
     let mut host = MockUsbHost::new();
     host.push_reply(Ok(mock_data_block_response(0, SAMPLE_T0_ATR)));
     host.push_reply(Ok(mock_slot_status_response(1)));
     host.push_reply(inactive(SEQ_TWO));
     let mut card =
         CcidCardTransport::connect(host, &desc, 0, 0, BULK_OUT_EP, BULK_IN_EP).expect("T=0");
-    assert_eq!(card.reset(), Err(CcidError::CardRemoved));
+    assert_eq!(card.reset(), Err(CcidError::CardInactive));
     assert_eq!(card.protocol(), None);
     let writes = card.host().bulk_out_records.len();
-    assert!(matches!(
-        card.execute_op(Operation::transfer(Vec::new())),
-        Err(CcidError::CardRemoved)
-    ));
+    assert!(card.engine().is_card_present());
+    let read = CommandApdu::case_2(test_header(), LE_EIGHT);
+    assert_eq!(card.transmit(&read).err(), Some(CcidError::CardInactive));
+    for op in [
+        Operation::transfer(Vec::new()),
+        Operation::secure(Vec::new()),
+    ] {
+        assert!(matches!(card.execute_op(op), Err(CcidError::CardInactive)));
+    }
     assert_eq!(card.host().bulk_out_records.len(), writes);
+}
+
+const ICC_MUTE: u8 = 0xFE;
+const HW_ERROR: u8 = 0xFB;
+
+fn failed_data_block(seq: u8, status: u8, code: u8) -> Vec<u8> {
+    use crate::codec::{COMMAND_STATUS_FAILED, COMMAND_STATUS_SHIFT, ERROR_OFFSET, STATUS_OFFSET};
+    let mut reply = mock_data_block_response(seq, &[]);
+    reply[STATUS_OFFSET] = (COMMAND_STATUS_FAILED << COMMAND_STATUS_SHIFT) | status;
+    reply[ERROR_OFFSET] = code;
+    reply
+}
+
+#[test]
+fn power_on_distinguishes_empty_slot_from_unresponsive_card_or_reader_failure() {
+    use crate::codec::{CARD_STATUS_ACTIVE, CARD_STATUS_INACTIVE, CARD_STATUS_NOT_PRESENT};
+    let connect = |status, code| {
+        let mut host = MockUsbHost::new();
+        host.push_reply(Ok(failed_data_block(0, status, code)));
+        CcidCardTransport::connect(host, &tpdu_descriptor(), 0, 0, BULK_OUT_EP, BULK_IN_EP).err()
+    };
+    assert_eq!(
+        connect(CARD_STATUS_NOT_PRESENT, ICC_MUTE),
+        Some(CcidError::CardRemoved)
+    );
+    for (status, code) in [
+        (CARD_STATUS_INACTIVE, ICC_MUTE),
+        (CARD_STATUS_ACTIVE, ICC_MUTE),
+        (CARD_STATUS_NOT_PRESENT, HW_ERROR),
+    ] {
+        assert_eq!(
+            connect(status, code),
+            Some(CcidError::CommandFailed {
+                error_code: code as i8
+            })
+        );
+    }
+}
+
+#[test]
+fn transfer_failure_cannot_be_reclassified_as_an_empty_power_on() {
+    use crate::codec::CARD_STATUS_NOT_PRESENT;
+    let mut host = MockUsbHost::new();
+    host.push_reply(Ok(mock_data_block_response(0, SAMPLE_T0_ATR)));
+    host.push_reply(Ok(failed_data_block(1, CARD_STATUS_NOT_PRESENT, ICC_MUTE)));
+    let mut card =
+        CcidCardTransport::connect(host, &tpdu_descriptor(), 0, 0, BULK_OUT_EP, BULK_IN_EP)
+            .expect("T=0");
+    assert_eq!(
+        card.execute_op(Operation::transfer(Vec::new())).err(),
+        Some(CcidError::CommandFailed {
+            error_code: ICC_MUTE as i8
+        })
+    );
+    assert!(!card.engine().is_card_present());
+    assert_eq!(
+        card.execute_op(Operation::transfer(Vec::new())).err(),
+        Some(CcidError::CardRemoved)
+    );
+    assert_eq!(card.host().bulk_out_records.len(), TWO_BULK_OUT_RECORDS);
 }
