@@ -25,6 +25,10 @@ const TEST_LEAF_SERIAL: &[u8] = &[20];
 /// Unix seconds of 2023-11-14T22:13:20Z.
 const NOT_BEFORE: i64 = 1_700_000_000;
 
+/// 2023-11-14T22:12:20Z through 2023-12-14T22:12:20Z.
+const START: u64 = 1_699_999_940;
+const END: u64 = 1_702_591_940;
+
 #[test]
 fn issues_verifiable_chain_and_destroys_root_key() {
     let leaf_key = p256::ecdsa::SigningKey::from_slice(&[SERVER_SECRET_FILL; SECRET_LENGTH])
@@ -119,10 +123,11 @@ fn issues_verifiable_chain_and_destroys_root_key() {
             .any(|w| w == refineid_cms::oid::known::NAME_CONSTRAINTS.as_bytes())
     );
 
-    // Validity windows.
-    assert!(leaf_cert.not_after > leaf_cert.not_before);
-    assert!(root_cert.not_after > root_cert.not_before);
-    assert!(root_cert.not_after > leaf_cert.not_after);
+    // Exactly thirty days, including the minute allowed for clock skew.
+    assert_eq!(root_cert.not_before, leaf_cert.not_before);
+    assert_eq!(root_cert.not_after, leaf_cert.not_after);
+    assert_eq!(leaf_cert.not_before.unix_duration().as_secs(), START);
+    assert_eq!(leaf_cert.not_after.unix_duration().as_secs(), END);
 
     // Leaf names.
     assert!(

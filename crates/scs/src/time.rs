@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Certificate times: UTCTime encoding and calendar-year offsets
+//! Certificate times: UTC encoding and day offsets
 //! backed by [`spki::der::DateTime`] and [`spki::der::asn1::UtcTime`].
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -11,15 +11,6 @@ use spki::der::{DateTime, EncodeValue as _, SliceWriter};
 
 /// Seconds in one standard calendar day (24 * 60 * 60).
 pub const SECONDS_PER_DAY: i64 = 86_400;
-
-/// Calendar month number for February.
-const MONTH_FEBRUARY: u8 = 2;
-
-/// Days in February of a leap year.
-const FEBRUARY_LEAP_DAYS: u8 = 29;
-
-/// Days in February of a common year.
-const FEBRUARY_COMMON_DAYS: u8 = 28;
 
 /// UTCTime field length: `yyMMddHHmmssZ` (RFC 5280 sec.4.1.2.5.1).
 const UTC_TIME_LENGTH: usize = 13;
@@ -48,41 +39,6 @@ impl core::fmt::Display for TimeError {
 }
 
 impl core::error::Error for TimeError {}
-
-/// Add `years` calendar years to post-epoch unix seconds, clamping
-/// February 29 to February 28 when the target year is not a leap year.
-///
-/// Backed by [`DateTime`], so inputs before the Unix epoch or targets
-/// outside `1970..=9999` return [`TimeError`].
-pub fn add_years(unix: i64, years: i32) -> Result<i64, TimeError> {
-    let seconds = u64::try_from(unix).map_err(|_| TimeError)?;
-    let dt = DateTime::from_unix_duration(Duration::from_secs(seconds)).map_err(|_| TimeError)?;
-    let target_year = i32::from(dt.year())
-        .checked_add(years)
-        .and_then(|year| u16::try_from(year).ok())
-        .ok_or(TimeError)?;
-    let target = match DateTime::new(
-        target_year,
-        dt.month(),
-        dt.day(),
-        dt.hour(),
-        dt.minutes(),
-        dt.seconds(),
-    ) {
-        Ok(target) => target,
-        Err(_) if dt.month() == MONTH_FEBRUARY && dt.day() == FEBRUARY_LEAP_DAYS => DateTime::new(
-            target_year,
-            dt.month(),
-            FEBRUARY_COMMON_DAYS,
-            dt.hour(),
-            dt.minutes(),
-            dt.seconds(),
-        )
-        .map_err(|_| TimeError)?,
-        Err(_) => return Err(TimeError),
-    };
-    i64::try_from(target.unix_duration().as_secs()).map_err(|_| TimeError)
-}
 
 /// The system clock as unix seconds; clocks before the epoch are
 /// refused.

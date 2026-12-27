@@ -428,9 +428,9 @@ pub fn issue_chain_with(
 
     let not_before = time::sub_seconds(not_before_unix, values::NOT_BEFORE_CLOCK_SKEW_SECONDS)
         .map_err(|_| LocalhostError::UnrepresentableTime)?;
-    let root_not_after = time::add_years(not_before_unix, values::ROOT_CERTIFICATE_VALIDITY_YEARS)
-        .map_err(|_| LocalhostError::UnrepresentableTime)?;
-    let leaf_not_after = time::add_days(not_before_unix, values::LEAF_CERTIFICATE_VALIDITY_DAYS)
+    // The issuer signs one leaf and its key is discarded. The clock skew
+    // allowance is inside the shared validity window, never added to it.
+    let not_after = time::add_days(not_before, values::LOCALHOST_VALIDITY_DAYS)
         .map_err(|_| LocalhostError::UnrepresentableTime)?;
 
     let root_dn = distinguished_name(ROOT_COMMON_NAME)?;
@@ -443,7 +443,7 @@ pub fn issue_chain_with(
         serial_number: root_serial,
         issuer: &root_dn,
         not_before_unix: not_before,
-        not_after_unix: root_not_after,
+        not_after_unix: not_after,
         subject: &root_dn,
         subject_public_key_info: &root_spki,
         extensions: &root_exts,
@@ -453,7 +453,7 @@ pub fn issue_chain_with(
         serial_number: leaf_serial,
         issuer: &root_dn,
         not_before_unix: not_before,
-        not_after_unix: leaf_not_after,
+        not_after_unix: not_after,
         subject: &leaf_dn,
         subject_public_key_info: &leaf_spki,
         extensions: &leaf_exts,
