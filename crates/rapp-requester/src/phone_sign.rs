@@ -86,7 +86,10 @@ pub trait PhoneLink {
     type Error;
 
     /// Runs `operation` against the paired phone and returns the phone's
-    /// completed result.
+    /// completed result. Dispatch a signature certificate request from
+    /// this document flow to Requester::read_document_certificate on the
+    /// same session as the signature. Generic discovery cannot start an
+    /// on-demand card presentation.
     ///
     /// # Errors
     /// Returns [`Self::Error`] when no completed result arrives.
