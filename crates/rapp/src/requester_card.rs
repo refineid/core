@@ -46,6 +46,22 @@ impl RequesterCard {
         self.status
     }
 
+    /// The card for which a document may be chosen (section 8.4).
+    ///
+    /// This query does no I/O and selects no certificate. The session must
+    /// also grant document signing. Discovery without a document uses
+    /// [Self::begin], which refuses deferred reads.
+    #[must_use]
+    pub fn document_card(&self) -> Option<CertificateFingerprint> {
+        match self.status?.card {
+            CardPresence::Present(
+                id,
+                RappSigningAvailability::Available | RappSigningAvailability::OnDemand,
+            ) => Some(id),
+            CardPresence::Present(..) | CardPresence::Absent => None,
+        }
+    }
+
     /// An established signing offer. Deferred reads need a document first.
     #[must_use]
     pub fn signing_card(&self) -> Option<CertificateFingerprint> {
@@ -68,16 +84,9 @@ impl RequesterCard {
         {
             return None;
         }
-        match self.status?.card {
-            CardPresence::Present(
-                _,
-                RappSigningAvailability::Available | RappSigningAvailability::OnDemand,
-            ) => {
-                self.selection = Selection::Reading(request.operation_id);
-                Some(CardBinding(Some(request.operation_id)))
-            }
-            CardPresence::Present(..) | CardPresence::Absent => None,
-        }
+        self.document_card()?;
+        self.selection = Selection::Reading(request.operation_id);
+        Some(CardBinding(Some(request.operation_id)))
     }
 
     /// Admit a reconstructed request after checking the pairing grant.
