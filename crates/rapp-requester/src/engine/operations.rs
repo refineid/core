@@ -64,7 +64,7 @@ impl core::fmt::Display for AdmissionError {
 
 impl core::error::Error for AdmissionError {}
 
-/// How a finished operation ended (RAPP v26.11.8 section 8).
+/// How a finished operation ended (RAPP v26.12.27 section 8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OperationOutcome {
     /// The result arrived and answers the request.
@@ -74,7 +74,7 @@ pub enum OperationOutcome {
     Rejected(ResultError),
     /// The phone cancelled the operation before the card was commanded.
     Cancelled(ResultError),
-    /// The session ended before the result arrived; the operation ended
+    /// The session or signing selection ended before the result arrived; the operation ended
     /// with it (section 8.1 item 3).
     Lost,
     /// The phone's answer did not fit the operation: the session closed
@@ -98,6 +98,44 @@ impl<Store: PairingStore> Requester<Store> {
         operation: &CardOperation,
         expires_after_ms: u64,
     ) -> Result<OperationOutcome, AdmissionError> {
+        self.execute_admitted(
+            session,
+            operation,
+            expires_after_ms,
+            refineid_rapp::RequesterCard::begin,
+        )
+    }
+
+    /// Fetch the qualified leaf only after the user chose a document to sign.
+    /// This path permits the phone to ask for a card presentation (section 8.4).
+    ///
+    /// # Errors
+    /// Returns an admission error under the same conditions as [Self::execute].
+    pub fn read_document_certificate<Transport: FrameTransport>(
+        &mut self,
+        session: &mut Session<Transport>,
+        expires_after_ms: u64,
+    ) -> Result<OperationOutcome, AdmissionError> {
+        self.execute_admitted(
+            session,
+            &CardOperation::ReadCertificate {
+                kind: refineid_rapp::CertificateKind::Signature,
+            },
+            expires_after_ms,
+            refineid_rapp::RequesterCard::begin_document_read,
+        )
+    }
+
+    fn execute_admitted<Transport: FrameTransport>(
+        &mut self,
+        session: &mut Session<Transport>,
+        operation: &CardOperation,
+        expires_after_ms: u64,
+        admit: fn(
+            &mut refineid_rapp::RequesterCard,
+            &OperationRequest,
+        ) -> Option<refineid_rapp::CardBinding>,
+    ) -> Result<OperationOutcome, AdmissionError> {
         let profile: ProfileName = operation.required_profile();
         if self.withdrawn() {
             self.disconnect(session, CloseReason::ServiceWithdrawn);
@@ -108,6 +146,10 @@ impl<Store: PairingStore> Requester<Store> {
         if !session.granted_profiles.contains(&profile) {
             return Err(AdmissionError::ProfileNotGranted);
         }
+        let signing = profile == ProfileName::DocumentSigning;
+        if signing && self.await_card_report(session, LIVENESS_TICK).is_err() {
+            return Ok(OperationOutcome::Lost);
+        }
         let operation_id = OperationId::random().map_err(|_| AdmissionError::RandomUnavailable)?;
         let request = OperationRequest::reconstruct(
             operation_id,
@@ -117,6 +159,9 @@ impl<Store: PairingStore> Requester<Store> {
             operation.clone(),
         )
         .map_err(AdmissionError::Operation)?;
+        let Some(binding) = admit(&mut session.card, &request) else {
+            return Ok(OperationOutcome::Rejected(ResultError::CardError));
+        };
         let message = session
             .operations
             .begin(request)
@@ -133,6 +178,10 @@ impl<Store: PairingStore> Requester<Store> {
         loop {
             match self.pump(session, LIVENESS_TICK) {
                 Ok(Some(RequesterDispatch::Completed { result, .. })) => {
+                    if !session.card.complete(binding) {
+                        // A command may have run. Never imply that retrying is safe.
+                        return Ok(OperationOutcome::Lost);
+                    }
                     return Ok(OperationOutcome::Completed(result));
                 }
                 Ok(Some(RequesterDispatch::Ended {
@@ -252,7 +301,7 @@ impl<Store: PairingStore> Requester<Store> {
     ) -> Result<Option<RequesterDispatch>, SessionError> {
         match session.operations.receive(message) {
             Ok(RequesterDispatch::CardStatus(status)) => {
-                session.card = Some(status);
+                session.card.report(status);
                 Ok(None)
             }
             Ok(RequesterDispatch::Ignored(_) | RequesterDispatch::PeerError(_)) => Ok(None),

@@ -9,11 +9,13 @@ use crate::service::SignSlot;
 use refineid_apdu::iso7816::AbsolutePath;
 use refineid_apdu::status_word::StatusWord;
 use refineid_apdu::{Aid, CardTransport};
+use refineid_card_ops::document::{LeafReadError, LeafSlot};
+use refineid_cms::x509::OwnedCert;
 use refineid_pkcs15::Pkcs15Ops as _;
 use refineid_pkcs15::{
-    AuthenticationKeyReference, CertSlot, DF_ESTONIAN_AWP_FID, DF_ESTONIAN_QSCD_FID,
+    AuthenticationKeyReference, DF_ESTONIAN_AWP_FID, DF_ESTONIAN_QSCD_FID,
     EF_ESTONIAN_2025_AUTH_CERT_FID, EF_ESTONIAN_2025_SIGN_CERT_FID, PKCS15_AID, Pkcs15Error,
-    QualifiedKeyReference, UnvalidatedCertificate,
+    QualifiedKeyReference,
 };
 
 /// EF.PrKDF-discovered key reference typed by signing role so an
@@ -26,10 +28,64 @@ pub(super) enum SlotKeyReference {
 
 /// Certificate and directory metadata resolved for one signing slot.
 pub(super) struct SlotCertificateDiscovery {
-    pub(super) cert_der: UnvalidatedCertificate,
-    pub(super) key_reference: Option<SlotKeyReference>,
-    pub(super) application_aid: Option<Aid>,
-    pub(super) discovered_pin_reference: Option<u8>,
+    pub(super) cert_owned: OwnedCert,
+    pub(super) directory: Option<DirectoryBinding>,
+}
+
+/// A directory key always has its application and its own validated AOD entry.
+pub(super) struct DirectoryBinding {
+    pub(super) key_reference: SlotKeyReference,
+    pub(super) application_aid: Aid,
+    pub(super) password: refineid_pkcs15::PasswordObject,
+}
+
+enum Directory<'a> {
+    Standard(&'a Aid),
+    Estonian,
+}
+
+fn read_directory<T: CardTransport>(
+    transport: &mut T,
+    slot: SignSlot,
+    directory: Directory<'_>,
+) -> Result<SlotCertificateDiscovery, Pkcs15Error<T::Error>> {
+    let (file, binding) = match slot {
+        SignSlot::Authentication => {
+            let profile = match directory {
+                Directory::Standard(aid) => transport.discover_authentication_profile(aid)?,
+                Directory::Estonian => transport.discover_estonian_authentication_profile()?,
+            };
+            (
+                transport.read_certificate_at(profile.auth_cert_path())?,
+                DirectoryBinding {
+                    key_reference: SlotKeyReference::Auth(profile.auth_key_reference()),
+                    application_aid: profile.application_aid().clone(),
+                    password: profile.pin1().clone(),
+                },
+            )
+        }
+        SignSlot::Qualified => {
+            let profile = match directory {
+                Directory::Standard(aid) => transport.discover_qualified_signature_profile(aid)?,
+                Directory::Estonian => transport.discover_estonian_qualified_signature_profile()?,
+            };
+            (
+                transport.read_certificate_at(profile.sign_cert_path())?,
+                DirectoryBinding {
+                    key_reference: SlotKeyReference::Qualified(profile.sign_key_reference()),
+                    application_aid: profile.application_aid().clone(),
+                    password: profile.pin2().clone(),
+                },
+            )
+        }
+    };
+    let cert_owned = OwnedCert::from_der(file.as_bytes())
+        .map_err(|_| Pkcs15Error::InvalidData("certificate"))?;
+    transport.select_application(&binding.application_aid)?;
+    Ok(SlotCertificateDiscovery {
+        cert_owned,
+        directory: Some(binding),
+    })
 }
 
 /// Whether a PKCS#15 read failure indicates a fatal transport, card
@@ -68,84 +124,39 @@ pub(super) fn read_slot_certificate<T: CardTransport>(
     transport: &mut T,
     slot: SignSlot,
 ) -> Result<SlotCertificateDiscovery, ReaderSignError> {
-    let primary_err = match transport.read_certificate(slot.cert_slot()) {
-        Ok(cert_der) => {
-            return Ok(SlotCertificateDiscovery {
-                cert_der,
-                key_reference: None,
-                application_aid: None,
-                discovered_pin_reference: None,
-            });
-        }
-        Err(err) => {
-            if is_fatal_pkcs15_error(&err) {
+    let candidates = match slot {
+        SignSlot::Authentication => [LeafSlot::Authentication, LeafSlot::AuthenticationAlt],
+        SignSlot::Qualified => [LeafSlot::Signature, LeafSlot::SignatureAlt],
+    };
+    let mut fallback_notes = Vec::new();
+    for candidate in candidates {
+        match candidate.read(transport) {
+            Ok(cert_owned) => {
+                return Ok(SlotCertificateDiscovery {
+                    cert_owned,
+                    directory: None,
+                });
+            }
+            Err(LeafReadError::InvalidCertificate) => {
+                return Err(ReaderSignError::CertUnavailable {
+                    slot,
+                    detail: "invalid certificate".to_owned(),
+                });
+            }
+            Err(LeafReadError::File(err)) if is_fatal_pkcs15_error(&err) => {
                 return Err(ReaderSignError::CertUnavailable {
                     slot,
                     detail: format!("read: {err}"),
                 });
             }
-            err
-        }
-    };
-
-    let alt = match slot.cert_slot() {
-        CertSlot::Authentication => CertSlot::AuthenticationAlt,
-        CertSlot::Signature => CertSlot::SignatureAlt,
-        other => other,
-    };
-    let alt_err = match transport.read_certificate(alt) {
-        Ok(cert_der) => {
-            return Ok(SlotCertificateDiscovery {
-                cert_der,
-                key_reference: None,
-                application_aid: None,
-                discovered_pin_reference: None,
-            });
-        }
-        Err(err) => {
-            if is_fatal_pkcs15_error(&err) {
-                return Err(ReaderSignError::CertUnavailable {
-                    slot,
-                    detail: format!("read alt: {err}"),
-                });
+            Err(LeafReadError::File(err)) => {
+                fallback_notes.push(format!("{}: {err}", candidate.cert_slot().label()))
             }
-            err
         }
-    };
+    }
 
-    // Fallback 1: ISO/IEC 7816-15 EF.ODF discovery under standard PKCS15_AID.
-    let mut fallback_notes = Vec::new();
     if let Ok(standard_aid) = Aid::from_slice(PKCS15_AID) {
-        let std_result = match slot {
-            SignSlot::Authentication => transport
-                .discover_authentication_profile(&standard_aid)
-                .and_then(|profile| {
-                    let cert = transport.read_certificate_at(profile.auth_cert_path())?;
-                    let aid = profile.application_aid().clone();
-                    transport.select_application(&aid)?;
-                    Ok(SlotCertificateDiscovery {
-                        cert_der: UnvalidatedCertificate::new(cert.into_bytes()),
-                        key_reference: Some(SlotKeyReference::Auth(profile.auth_key_reference())),
-                        application_aid: Some(aid),
-                        discovered_pin_reference: Some(profile.pin1().reference()),
-                    })
-                }),
-            SignSlot::Qualified => transport
-                .discover_qualified_signature_profile(&standard_aid)
-                .and_then(|profile| {
-                    let cert = transport.read_certificate_at(profile.sign_cert_path())?;
-                    let aid = profile.application_aid().clone();
-                    transport.select_application(&aid)?;
-                    Ok(SlotCertificateDiscovery {
-                        cert_der: UnvalidatedCertificate::new(cert.into_bytes()),
-                        key_reference: Some(SlotKeyReference::Qualified(
-                            profile.sign_key_reference(),
-                        )),
-                        application_aid: Some(aid),
-                        discovered_pin_reference: Some(profile.pin2().reference()),
-                    })
-                }),
-        };
+        let std_result = read_directory(transport, slot, Directory::Standard(&standard_aid));
         match std_result {
             Ok(found) => return Ok(found),
             Err(err) => {
@@ -161,34 +172,7 @@ pub(super) fn read_slot_certificate<T: CardTransport>(
     }
 
     // Fallback 2: EF.DIR "Estonian eID" label discovery (custom AIDs).
-    let dir_result = match slot {
-        SignSlot::Authentication => transport
-            .discover_estonian_authentication_profile()
-            .and_then(|profile| {
-                let cert = transport.read_certificate_at(profile.auth_cert_path())?;
-                let aid = profile.application_aid().clone();
-                transport.select_application(&aid)?;
-                Ok(SlotCertificateDiscovery {
-                    cert_der: UnvalidatedCertificate::new(cert.into_bytes()),
-                    key_reference: Some(SlotKeyReference::Auth(profile.auth_key_reference())),
-                    application_aid: Some(aid),
-                    discovered_pin_reference: Some(profile.pin1().reference()),
-                })
-            }),
-        SignSlot::Qualified => transport
-            .discover_estonian_qualified_signature_profile()
-            .and_then(|profile| {
-                let cert = transport.read_certificate_at(profile.sign_cert_path())?;
-                let aid = profile.application_aid().clone();
-                transport.select_application(&aid)?;
-                Ok(SlotCertificateDiscovery {
-                    cert_der: UnvalidatedCertificate::new(cert.into_bytes()),
-                    key_reference: Some(SlotKeyReference::Qualified(profile.sign_key_reference())),
-                    application_aid: Some(aid),
-                    discovered_pin_reference: Some(profile.pin2().reference()),
-                })
-            }),
-    };
+    let dir_result = read_directory(transport, slot, Directory::Estonian);
     match dir_result {
         Ok(found) => return Ok(found),
         Err(err) => {
@@ -214,15 +198,13 @@ pub(super) fn read_slot_certificate<T: CardTransport>(
             let reselect_result = transport.select_pkcs15_application();
             let bytes = read_result?;
             reselect_result?;
-            Ok(UnvalidatedCertificate::new(bytes))
+            OwnedCert::from_der(&bytes).map_err(|_| Pkcs15Error::InvalidData("certificate"))
         });
         match default_result {
-            Ok(cert_der) => {
+            Ok(cert_owned) => {
                 return Ok(SlotCertificateDiscovery {
-                    cert_der,
-                    key_reference: None,
-                    application_aid: None,
-                    discovered_pin_reference: None,
+                    cert_owned,
+                    directory: None,
                 });
             }
             Err(err) => {
@@ -239,10 +221,7 @@ pub(super) fn read_slot_certificate<T: CardTransport>(
 
     Err(ReaderSignError::CertUnavailable {
         slot,
-        detail: format!(
-            "read: {primary_err}; alt: {alt_err}; {}",
-            fallback_notes.join("; ")
-        ),
+        detail: fallback_notes.join("; "),
     })
 }
 

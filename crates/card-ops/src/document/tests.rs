@@ -352,6 +352,14 @@ fn readiness_belongs_to_one_insertion_even_for_the_same_certificate() {
     let setup = sources[0].insertion().clone();
     assert!(registry.resolve(&setup).is_some());
     assert!(registry.eligible_authentication(&setup).is_none());
+    let action = registry
+        .authenticate(&registry.documents()[0])
+        .expect("ready peer");
+    assert_eq!(
+        action.bind(Some, |_| None).as_ref(),
+        Some(sources[1].insertion())
+    );
+    assert!(registry.publish_local_key(&setup, &auth(CARD_A)).is_none());
     assert!(
         registry
             .eligible_authentication(sources[1].insertion())
@@ -362,6 +370,8 @@ fn readiness_belongs_to_one_insertion_even_for_the_same_certificate() {
         .expect("busy");
     assert!(registry.resolve(&setup).is_some());
     assert!(registry.eligible_authentication(&setup).is_none());
+    assert!(registry.authenticate(&registry.documents()[0]).is_none());
+    assert!(registry.publish_local_key(&setup, &auth(CARD_A)).is_none());
     assert!(
         registry.documents()[0]
             .sources()
@@ -428,4 +438,14 @@ fn active_organization_path() {
         bundle.leaf().key().expect("bundle key"),
         document.authentication_leaf().key().expect("document key"),
     ));
+}
+
+#[test]
+fn public_identity_survives_setup_but_a_setup_card_never_offers_a_key() {
+    let mut setup = ready(CARD_A);
+    setup.readiness = AuthenticationReadiness::AwaitingActivation;
+    assert!(setup.same_document(&ready(CARD_A)));
+    assert!(!setup.same_document(&ready(CARD_B)));
+    assert!(setup.offer().is_none());
+    assert!(ready(CARD_A).offer().is_some());
 }

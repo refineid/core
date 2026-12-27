@@ -50,16 +50,41 @@ fn card_readers_convert_both_ways() {
 fn a_present_card_reports_its_fingerprint() {
     let fingerprint = CertificateFingerprint::of_certificate(b"certificate");
     let action = requester_dispatch(RequesterDispatch::CardStatus(CardStatusMessage {
-        card: CardPresence::Present(fingerprint),
+        card: CardPresence::Present(
+            fingerprint,
+            crate::RappSigningAvailability::Pin2ChangeRequired,
+        ),
         reader: CardReader::Absent,
     }));
     assert_eq!(action.kind, RappBridgeActionKind::CardStatus);
     assert_eq!(action.card_present, Some(true));
     assert_eq!(
+        action.signing,
+        Some(crate::RappSigningAvailability::Pin2ChangeRequired)
+    );
+    assert_eq!(
         action.certificate_fingerprint,
         Some(fingerprint.as_bytes().to_vec())
     );
     assert_eq!(action.card_reader, Some(RappCardReader::Absent));
+}
+
+#[test]
+fn a_deferred_offer_stays_distinct_at_the_adapter_boundary() {
+    let fingerprint = CertificateFingerprint::of_certificate(b"certificate");
+    let action = requester_dispatch(RequesterDispatch::CardStatus(CardStatusMessage {
+        card: CardPresence::Present(fingerprint, crate::RappSigningAvailability::OnDemand),
+        reader: CardReader::Absent,
+    }));
+    assert_eq!(action.kind, RappBridgeActionKind::CardStatus);
+    assert_eq!(
+        action.signing,
+        Some(crate::RappSigningAvailability::OnDemand)
+    );
+    assert_eq!(
+        action.certificate_fingerprint,
+        Some(fingerprint.as_bytes().to_vec())
+    );
 }
 
 #[test]

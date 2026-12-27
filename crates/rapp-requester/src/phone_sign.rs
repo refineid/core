@@ -9,7 +9,7 @@
 //! documents; this module carries its two calls over a paired phone link:
 //! `read_certificate` with kind `signature`, then `sign_document` for one
 //! document (with the files of a package as `contained_files`), or
-//! `batch_sign_documents` for several single documents (RAPP v26.11.8 section
+//! `batch_sign_documents` for several single documents (RAPP v26.12.27 section
 //! 9.3).
 //!
 //! A card in a reader attached to this computer outranks the phone:
@@ -86,7 +86,10 @@ pub trait PhoneLink {
     type Error;
 
     /// Runs `operation` against the paired phone and returns the phone's
-    /// completed result.
+    /// completed result. Dispatch a signature certificate request from
+    /// this document flow to Requester::read_document_certificate on the
+    /// same session as the signature. Generic discovery cannot start an
+    /// on-demand card presentation.
     ///
     /// # Errors
     /// Returns [`Self::Error`] when no completed result arrives.
@@ -246,7 +249,7 @@ pub fn sign_with_link<Link: PhoneLink>(
 ///   key profile, algorithm, names, and digests unchanged and in order.
 ///
 /// Returns `None` for an empty batch, for a package among several documents
-/// (which RAPP v26.11.8 section 9.3 does not carry), or when a document name
+/// (which RAPP v26.12.27 section 9.3 does not carry), or when a document name
 /// or contained-file list fails RAPP display-text validation.
 #[must_use]
 pub fn operation_for(batch: &PhoneSigningBatch) -> Option<CardOperation> {

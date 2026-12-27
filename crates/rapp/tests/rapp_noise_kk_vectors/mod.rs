@@ -226,15 +226,15 @@ fn test_generate_standard_noise_kk_vector() {
 
     assert_eq!(
         hex::encode(msg1_wire),
-        "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14df94b1233e17f3c5672c310712bfab2f"
+        "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b148c61e01f6499a144df6a7c676a85d418"
     );
     assert_eq!(
         hex::encode(msg2_wire),
-        "ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b1b589e2259efbe1e1a2b73a201b332fc"
+        "ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6bd29425c19c0884f5072afbf872a31cf1"
     );
     assert_eq!(
         hex::encode(final_h),
-        "63c75b0a9e2c85eeff82cc2ce87ab0cd0c9f38b4a17b8939daad28d33b8c3db4607b76f930b3c13da18dbd72dd6ed2b6ffc7fd400dcb37f096b8a001165d8ea8"
+        "633d2d32ecdeb0d34a0d7d37f2a3756a583057d66531f6ee09312f6f6271e1df9e4aeb6f96fa7a32c9ed416be5b130b4b1ffe0b673568c65a1f0aa2ba6d7e73c"
     );
     let expected_c1: [u8; CIPHER_KEY_SIZE] =
         hex::decode("271245e9b5ffc357a6d442e04a376531bd3a0f81d69d7b97eaa132cc81d209ab")
@@ -250,7 +250,7 @@ fn test_generate_standard_noise_kk_vector() {
     assert_eq!(init_c2, CipherKey::from_bytes(expected_c2));
     assert_eq!(
         hex::encode(session_id.as_bytes()),
-        "6c409ec46516280c062baede297595ce"
+        "04fd7e0556aa9260358431e32fcbcd7d"
     );
 }
 
@@ -305,7 +305,7 @@ fn test_standard_noise_kk_vector_matches_snow_implementation() {
     assert_eq!(len1, KK_HANDSHAKE_MESSAGE_SIZE);
     assert_eq!(
         hex::encode(&buf[..len1]),
-        "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14df94b1233e17f3c5672c310712bfab2f"
+        "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b148c61e01f6499a144df6a7c676a85d418"
     );
     let plen1 = resp
         .read_message(&buf[..len1], &mut payload)
@@ -319,7 +319,7 @@ fn test_standard_noise_kk_vector_matches_snow_implementation() {
     assert_eq!(len2, KK_HANDSHAKE_MESSAGE_SIZE);
     assert_eq!(
         hex::encode(&buf[..len2]),
-        "ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b1b589e2259efbe1e1a2b73a201b332fc"
+        "ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6bd29425c19c0884f5072afbf872a31cf1"
     );
     let plen2 = init
         .read_message(&buf[..len2], &mut payload)
@@ -330,7 +330,7 @@ fn test_standard_noise_kk_vector_matches_snow_implementation() {
     let snow_hash = init.get_handshake_hash();
     assert_eq!(
         hex::encode(snow_hash),
-        "63c75b0a9e2c85eeff82cc2ce87ab0cd0c9f38b4a17b8939daad28d33b8c3db4607b76f930b3c13da18dbd72dd6ed2b6ffc7fd400dcb37f096b8a001165d8ea8"
+        "633d2d32ecdeb0d34a0d7d37f2a3756a583057d66531f6ee09312f6f6271e1df9e4aeb6f96fa7a32c9ed416be5b130b4b1ffe0b673568c65a1f0aa2ba6d7e73c"
     );
     assert_eq!(resp.get_handshake_hash(), snow_hash);
 

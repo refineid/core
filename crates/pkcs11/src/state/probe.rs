@@ -153,6 +153,7 @@ pub(super) trait SlotProber {
     /// (EF.TokenInfo + authentication certificate).
     fn build_objects(
         &self,
+        scan: &refineid_card_ops::document::LocalScan,
         reader: &ReaderInfo,
         profile: &mut Option<AuthenticationProfile>,
     ) -> Result<(TokenObjects, ReaderIdentity), CkRv>;
@@ -179,10 +180,11 @@ impl SlotProber for PcscProber {
 
     fn build_objects(
         &self,
+        scan: &refineid_card_ops::document::LocalScan,
         reader: &ReaderInfo,
         profile: &mut Option<AuthenticationProfile>,
     ) -> Result<(TokenObjects, ReaderIdentity), CkRv> {
-        let objects = build_token_objects(reader, profile)?;
+        let objects = build_token_objects(scan, reader, profile)?;
         // The channel may close after a read while the slot changes. Never
         // attach a delayed result to the next insertion.
         let after = PcscBackend

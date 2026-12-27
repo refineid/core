@@ -154,4 +154,4 @@ mod personal_code_tests;
 )]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::estonian_session;
+pub(crate) use tests::{admitted_token, estonian_session};

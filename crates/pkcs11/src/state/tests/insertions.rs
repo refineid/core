@@ -9,7 +9,7 @@ use super::{
 };
 use crate::ck::{CKR_DEVICE_ERROR, CkRv};
 use crate::state::SlotProber;
-use crate::token::{KeyGate, TokenObjects};
+use crate::token::TokenObjects;
 use refineid_apdu::TransportErrorKind;
 use refineid_pcsc::ReaderInfo;
 
@@ -94,6 +94,7 @@ impl SlotProber for TwoReaders {
 
     fn build_objects(
         &self,
+        _scan: &refineid_card_ops::document::LocalScan,
         reader: &ReaderInfo,
         _: &mut Option<refineid_card_ops::document::AuthenticationProfile>,
     ) -> Result<(TokenObjects, ReaderIdentity), CkRv> {
@@ -101,7 +102,7 @@ impl SlotProber for TwoReaders {
             return Err(CKR_DEVICE_ERROR);
         }
         self.replaced.set(true);
-        TokenObjects::from_cert(offered_cert().certificate().clone(), KeyGate::Login)
+        crate::token::admitted_token(offered_cert().certificate().clone())
             .map(|objects| (objects, ReaderIdentity::default()))
     }
 }
@@ -268,18 +269,24 @@ fn same_leaf_in_the_same_reader_still_requires_a_new_selection() {
     let mut state = state_with_slots(&[]);
     state.refresh_slots_with(&prober).expect("present");
     let token = state.ensure_token(1).expect("token");
-    let selected = state
-        .authentication_insertion(&reader, &token)
-        .expect("selected")
-        .clone();
+    let selected = state.pin_change(&token).expect("selected");
     state.retire_local_slot(&reader);
-    assert!(state.authentication_insertion(&reader, &token).is_none());
+    assert!(state.pin_change(&token).is_none());
     state.refresh_slots_with(&prober).expect("reinserted");
     let returned = state.ensure_token(1).expect("new token");
     assert_eq!(returned.auth_cert(), token.auth_cert());
-    assert!(state.authentication_insertion(&reader, &token).is_none());
-    let replacement = state
-        .authentication_insertion(&reader, &returned)
-        .expect("new selection");
-    assert!(&selected != replacement);
+    assert!(state.pin_change(&token).is_none());
+    let replacement = state.pin_change(&returned).expect("new selection");
+    assert!(selected != replacement);
+}
+
+#[test]
+fn failed_publication_never_raises_a_token() {
+    let mut state = state_with_slots(&[FIRST]);
+    let objects =
+        crate::token::admitted_token(offered_cert().certificate().clone()).expect("fixture");
+
+    assert!(state.cache_token(1, objects).is_none());
+    assert!(!state.slot(1).expect("slot").card_present);
+    assert!(state.token_ref(1).is_err());
 }

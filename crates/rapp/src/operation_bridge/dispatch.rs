@@ -45,14 +45,17 @@ pub(super) fn violation_notice(received: RuntimeReceive) -> Option<BinaryFrame> 
 pub(super) fn requester_dispatch(dispatch: RequesterDispatch) -> RappBridgeAction {
     match dispatch {
         RequesterDispatch::CardStatus(CardStatusMessage { card, reader }) => {
-            let (card_present, certificate_fingerprint) = match card {
-                CardPresence::Present(fingerprint) => (true, Some(fingerprint.as_bytes().to_vec())),
-                CardPresence::Absent => (false, None),
+            let (card_present, certificate_fingerprint, signing) = match card {
+                CardPresence::Present(fingerprint, signing) => {
+                    (true, Some(fingerprint.as_bytes().to_vec()), signing)
+                }
+                CardPresence::Absent => (false, None, crate::RappSigningAvailability::Unavailable),
             };
             RappBridgeAction {
                 card_present: Some(card_present),
                 certificate_fingerprint,
                 card_reader: Some(reader.into()),
+                signing: Some(signing),
                 ..RappBridgeAction::simple(RappBridgeActionKind::CardStatus)
             }
         }

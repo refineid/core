@@ -195,3 +195,48 @@ fn failed_platform_dispatch_retires_competitors_and_excludes_late_entries() {
     assert!(other.run(|| ()).is_err());
     assert!(fresh.run(|| ()).is_ok());
 }
+
+#[test]
+fn management_requires_the_exact_reader_and_chip_shown_by_the_platform() {
+    let backend = OwnedMockBackend::new(CardState::citizen(POST_CUTOVER_YEAR, POST_CUTOVER_MONTH));
+    let mut registry = crate::document::DocumentRegistry::default();
+    let shown = registry.open_maintenance(&backend, None).expect("bound");
+    let submit = |reader| {
+        crate::pin::DisplayedMaintenance::capture(
+            &backend,
+            crate::pin::MaintenanceEntry::start().expect("entry"),
+            reader,
+        )
+    };
+    let capture = |reader| submit(reader).expect("prompt");
+    let prefix = refineid_pcsc::ReaderId::new("Mock Reader".into());
+    let other = refineid_pkcs15::ChipSerial::new("different".to_owned());
+    assert!(matches!(
+        submit(&prefix),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    assert!(matches!(
+        registry.open_displayed_maintenance(&backend, capture(&shown.reader_id), &other),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    let operation = registry
+        .open_displayed_maintenance(&backend, capture(&shown.reader_id), &shown.bound_serial)
+        .expect("same reader");
+    assert_eq!(operation.insertion(), shown.insertion());
+    let removed = capture(&shown.reader_id);
+    const REMOVE_INSERT: u32 = 2;
+    backend.events.set(backend.events.get() + REMOVE_INSERT);
+    assert!(matches!(
+        registry.open_displayed_maintenance(&backend, removed, &shown.bound_serial),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    let queued = capture(&shown.reader_id);
+    operation
+        .prompt
+        .run(|| ())
+        .expect("completed competing change");
+    assert!(matches!(
+        registry.open_displayed_maintenance(&backend, queued, &shown.bound_serial),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+}

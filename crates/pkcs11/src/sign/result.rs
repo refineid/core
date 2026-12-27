@@ -5,12 +5,15 @@
 
 use crate::ck::{CKR_DEVICE_ERROR, CKR_MECHANISM_INVALID, CkRv};
 use refineid_remote::{RsaPkcs1Hash, SignatureScheme};
-use refineid_sign::{EcdsaP384, RsaPkcs1Sha256, RsaPkcs1Sha384, RsaPkcs1Sha512, Signature};
+use refineid_sign::{
+    EcdsaP384, RsaPkcs1Sha256, RsaPkcs1Sha384, RsaPkcs1Sha512, RsaPssSha256, Signature,
+};
 
 /// PKCS#11 emits a single signature. The digest identity of each RSA
 /// request survives the reader boundary. Raw ECDSA names no hash.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AuthenticationSignature {
+    RsaPssSha256(Signature<RsaPssSha256>),
     RsaSha256(Signature<RsaPkcs1Sha256>),
     RsaSha384(Signature<RsaPkcs1Sha384>),
     RsaSha512(Signature<RsaPkcs1Sha512>),
@@ -32,7 +35,10 @@ impl AuthenticationSignature {
                 Signature::from_card_bytes(reply).map(Self::RsaSha512)
             }
             SignatureScheme::EcdsaRaw(_) => Signature::from_card_bytes(reply).map(Self::EcdsaP384),
-            SignatureScheme::RsaPssSha256 | SignatureScheme::EcdsaHashed(_) => {
+            SignatureScheme::RsaPssSha256 => {
+                Signature::from_card_bytes(reply).map(Self::RsaPssSha256)
+            }
+            SignatureScheme::EcdsaHashed(_) => {
                 return Err(CKR_MECHANISM_INVALID);
             }
         }
@@ -41,6 +47,7 @@ impl AuthenticationSignature {
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
         match self {
+            Self::RsaPssSha256(signature) => signature.as_bytes(),
             Self::RsaSha256(signature) => signature.as_bytes(),
             Self::RsaSha384(signature) => signature.as_bytes(),
             Self::RsaSha512(signature) => signature.as_bytes(),

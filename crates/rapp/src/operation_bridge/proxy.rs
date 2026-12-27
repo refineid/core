@@ -26,7 +26,10 @@ impl RappOperationBridge {
     /// `AwaitUserApproval`; a read skips consent and gives `ExecuteSafeRead`
     /// (RAPP section 8.2 items 3 and 6). An operation past its deadline is
     /// cancelled instead, with the result to send. `now_ms` is the
-    /// continuous clock.
+    /// continuous clock. Before this call the custodian adapter must
+    /// enforce section 8.4. A signing request requires a qualified leaf
+    /// selected by the same session on this uninterrupted offer. Deferred
+    /// discovery runs as a PIN-free read, never as approval to sign.
     ///
     /// # Errors
     /// [`RappBindingError`] on invalid input or the wrong protocol phase.
@@ -120,7 +123,7 @@ impl RappOperationBridge {
         self.finish_failure(&operation_id, ProxyFailure::RequestInvalidOrUnsupported)
     }
 
-    /// The retry floor ended the operation: two or one remaining attempts
+    /// The retry floor ended the operation: one remaining attempt
     /// for the PIN or an unreadable counter, with no verification sent, or
     /// no tries left or a blocked PIN (section 10.2).
     ///
@@ -188,7 +191,7 @@ impl RappOperationBridge {
     /// authentication certificate of a present card, or `None` when the
     /// custodian holds no card, and the reader's attachment. Call it once
     /// right after `begin_proxy` and again whenever the card, its presence
-    /// or the reader's attachment changes; a card busy with another
+    /// signing availability or the reader's attachment changes; a card busy with another
     /// session's operation is present, and detaching a reader removes the
     /// card in it.
     ///
@@ -199,10 +202,16 @@ impl RappOperationBridge {
         &self,
         authentication_certificate: Option<Vec<u8>>,
         card_reader: RappCardReader,
+        signing: crate::RappSigningAvailability,
     ) -> Result<RappBridgeAction, RappBindingError> {
         let card = match authentication_certificate {
             Some(der) if der.is_empty() => return Err(RappBindingError::InvalidInput),
-            Some(der) => CardPresence::Present(CertificateFingerprint::of_certificate(&der)),
+            Some(der) => {
+                CardPresence::Present(CertificateFingerprint::of_certificate(&der), signing)
+            }
+            None if signing != crate::RappSigningAvailability::Unavailable => {
+                return Err(RappBindingError::InvalidInput);
+            }
             None => CardPresence::Absent,
         };
         let status = CardStatusMessage {
@@ -321,6 +330,10 @@ impl RappOperationBridge {
     }
 
     /// Complete a signing operation with the signature bytes.
+    ///
+    /// For Web eID the Custodian adapter must first verify the signature
+    /// under the exact selected authentication leaf and reject a changed
+    /// selection or session (RAPP §9.2). This bridge has no local card binding.
     ///
     /// # Errors
     /// [`RappBindingError`] on invalid input or the wrong protocol phase.

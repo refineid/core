@@ -135,7 +135,7 @@ pub struct Session<Transport: FrameTransport> {
     pub(super) end: Option<SessionEnd>,
     /// What the custodian last said about its card (section 8.4), once it
     /// has said anything on this session.
-    pub(super) card: Option<CardStatusMessage>,
+    pub(super) card: refineid_rapp::RequesterCard,
 }
 
 impl<Transport: FrameTransport> Session<Transport> {
@@ -144,7 +144,7 @@ impl<Transport: FrameTransport> Session<Transport> {
     /// ended.
     #[must_use]
     pub const fn card_status(&self) -> Option<CardStatusMessage> {
-        self.card
+        self.card.status()
     }
 
     /// Whether the custodian can serve a card, as it last reported; `None`
@@ -152,7 +152,8 @@ impl<Transport: FrameTransport> Session<Transport> {
     #[must_use]
     pub fn card_present(&self) -> Option<bool> {
         self.card
-            .map(|status| matches!(status.card, CardPresence::Present(_)))
+            .status()
+            .map(|status| matches!(status.card, CardPresence::Present(..)))
     }
 
     /// The pairing this session serves.
@@ -178,7 +179,7 @@ impl<Transport: FrameTransport> Session<Transport> {
     pub(super) fn finish(&mut self, end: SessionEnd) {
         self.runtime.close_session();
         let _ = self.operations.session_closed();
-        self.card = None;
+        self.card = refineid_rapp::RequesterCard::default();
         self.end = Some(end);
     }
 

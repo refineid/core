@@ -11,7 +11,6 @@ use crate::ck::{
 };
 use crate::remote::{Patience, read_installed};
 use crate::sign::{AuthenticationSignature, CardSignInput, UnvalidatedPkcs11Input};
-use crate::slot_kind::SlotKind;
 use crate::state::{ModuleState, SessionOrigin};
 use crate::token::{
     CardSessionProfile, ObjectKind, SelectedLogin, card_sign_with_profile,
@@ -85,32 +84,25 @@ impl Authentication {
         if token.kind_of(key) != Some(ObjectKind::PrivateKey) {
             return Err(CKR_DEVICE_REMOVED);
         }
-        let reader = match module.slot_kind(slot).ok_or(CKR_DEVICE_REMOVED)? {
-            SlotKind::Local { reader } => {
+        let action = module.authentication(token).ok_or(CKR_DEVICE_REMOVED)?;
+        let reader = action.bind(
+            |insertion| {
                 let request = CardSignInput::parse(input)?;
-                let insertion = module
-                    .authentication_insertion(reader, token)
-                    .cloned()
-                    .ok_or(CKR_DEVICE_REMOVED)?;
+                let profile = module.token_ref(slot)?.session_profile().clone();
                 let local = LocalAuthenticationReader {
                     insertion,
-                    profile: token.session_profile().clone(),
+                    profile,
                     login: SelectedLogin::capture(module.pin_cache(slot)?, origin.clone())?,
                 };
-                AuthenticationOperation::Local(local.bind(request))
-            }
-            SlotKind::Remote {
-                pair_id, context, ..
-            } => {
-                let source = module
-                    .phone_source()
-                    .filter(|source| source.pairing() == pair_id && source.context() == context)
-                    .cloned()
-                    .ok_or(CKR_DEVICE_REMOVED)?;
+                Ok::<_, CkRv>(AuthenticationOperation::Local(local.bind(request)))
+            },
+            |source| {
                 let request = remote_signature_request(source.key(), input)?;
-                AuthenticationOperation::Remote(RemoteDocumentReader { source }.bind(request))
-            }
-        };
+                Ok(AuthenticationOperation::Remote(
+                    RemoteDocumentReader { source }.bind(request),
+                ))
+            },
+        )?;
         Ok(Self {
             selection: Selection {
                 session,
@@ -177,12 +169,13 @@ impl Selection {
         if token.kind_of(self.key) != Some(ObjectKind::PrivateKey) {
             return Err(CKR_DEVICE_REMOVED);
         }
-        if let Source::Local(insertion) = source
-            && module.authentication_insertion(insertion.reader(), token) != Some(insertion)
+        let current = module.authentication(token).ok_or(CKR_DEVICE_REMOVED)?;
+        if !confirmed
+            || !current.bind(
+                |card| matches!(source, Source::Local(insertion) if insertion == &card),
+                |phone| matches!(source, Source::Phone(reader) if reader.source == phone),
+            )
         {
-            return Err(CKR_DEVICE_REMOVED);
-        }
-        if !confirmed {
             return Err(CKR_DEVICE_REMOVED);
         }
         Ok(guard)

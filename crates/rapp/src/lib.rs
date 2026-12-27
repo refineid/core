@@ -3,8 +3,8 @@
 
 //! Transport-independent Remote Authorization Proxy Protocol core.
 //!
-//! This crate implements the ownership and state boundaries of the RAPP
-//! 0.1 draft. Network transports, platform key stores, presentation, and card
+//! This crate implements the ownership and state boundaries of RAPP
+//! v26.12.27. Network transports, platform key stores, presentation, and card
 //! drivers are injected by adapters. They do not get to reinterpret protocol
 //! state or repeat credential commands.
 
@@ -35,6 +35,7 @@ mod pairing_attempts;
 mod pairing_candidates;
 mod pairing_flow;
 mod proxy_engine;
+mod requester_card;
 mod requester_engine;
 mod result;
 mod routing;
@@ -88,8 +89,8 @@ pub use liveness::{
 pub use message::{
     CardPresence, CardReader, CardStatusMessage, LivenessMessage, MessageError,
     NegotiatedParameters, PairingAbortMessage, PairingConfirmMessage, PairingHelloMessage,
-    PairingStoredMessage, ProtocolErrorMessage, SessionCloseMessage, SessionHelloMessage,
-    SessionParameters, SessionReadyMessage, TypedMessage,
+    PairingStoredMessage, ProtocolErrorMessage, RappSigningAvailability, SessionCloseMessage,
+    SessionHelloMessage, SessionParameters, SessionReadyMessage, TypedMessage,
 };
 pub use offer::{
     BootstrapAnswer, MAX_OFFER_SIZE, PAIRING_BUSY_RETRY_AFTER_MAX_MS,
@@ -123,6 +124,7 @@ pub use proxy_engine::{
     MAX_SEEN_OPERATION_IDS, ProxyDispatch, ProxyEngineError, ProxyOperationEngine,
     ProxySessionCloseAction, ProxyViolation,
 };
+pub use requester_card::{CardBinding, RequesterCard};
 pub use requester_engine::{
     RequesterDispatch, RequesterEngineError, RequesterOperationEngine, RequesterViolation,
 };
