@@ -6,7 +6,7 @@
 
 use core::time::Duration;
 
-use super::super::super::{AnchorRole, TrustAnchors};
+use super::super::super::{AnchorRole, DocumentReport, TrustAnchors};
 use super::super::{ListFailure, TrustedListError, TrustedLists};
 use refineid_cms::x509::DateTime;
 
@@ -148,6 +148,19 @@ pub struct RunAnchors {
     /// Why the Finnish list gave no anchors when other lists are at
     /// hand; `None` when it read or when no list is at hand at all.
     pub finnish_gap: Option<FinnishListGap>,
+    // Only an online, cache-hit run outside the retry window can ask again.
+    pub(super) on_missing_chain: Option<Refresh>,
+}
+
+impl RunAnchors {
+    /// A newly listed issuer can be absent from an otherwise current snapshot.
+    /// Retry this same document once before live revocation queries. A forced
+    /// fetch, offline run or recent attempt never requests another download.
+    #[must_use]
+    pub fn refresh_for(&self, report: &DocumentReport) -> Option<Refresh> {
+        self.on_missing_chain
+            .filter(|_| report.missing_trust_anchor())
+    }
 }
 
 /// What happened fetching or caching the lists, for the shell's log.

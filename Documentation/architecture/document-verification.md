@@ -146,15 +146,17 @@ time-stamps did not exist before the Regulation. Every other status,
 `withdrawn` first among them, grants nothing. A service of another type
 yields no anchor.
 
-A list past its `NextUpdate` is stale (clause 5.3.15). The anchors
-taken from a stale list still count: a stale list is the last one its
-operator published, the statuses in it were granted when it was issued,
-and un-anchoring every qualified signature of a territory because a
-cache aged is a loss no relying party expects. The report says so
-instead (`DocumentReport::anchors_stale`, judged against the verifier's
-clock from the earliest `NextUpdate` of the lists the anchors came
-from), beside the fetch time, and the shell shows both and fetches
-again. A closed list, one without a `NextUpdate`, never goes stale.
+A list past its `NextUpdate` is stale (clause 5.3.15). Verification
+withholds stale anchors. A closed list without a `NextUpdate` never
+goes stale.
+
+An issuer can appear between scheduled updates. For online verification,
+`RunAnchors::refresh_for` requests one refresh when a primary signature
+lacks a chain and no primary signature is invalid. The shell checks the
+same document snapshot and verification instant again before asking for
+live revocation information. Offline mode, a fetch in this run and the
+cache retry interval all suppress this extra request. A changed document,
+a failed signature, or a missing revocation answer alone cannot trigger it.
 
 Fetching and caching are the shell's. `TrustedLists::fetch` fetches the
 list of the lists from its published location and the national lists
