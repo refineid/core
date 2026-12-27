@@ -70,6 +70,24 @@ fn a_present_card_reports_its_fingerprint() {
 }
 
 #[test]
+fn a_deferred_offer_stays_distinct_at_the_adapter_boundary() {
+    let fingerprint = CertificateFingerprint::of_certificate(b"certificate");
+    let action = requester_dispatch(RequesterDispatch::CardStatus(CardStatusMessage {
+        card: CardPresence::Present(fingerprint, crate::RappSigningAvailability::OnDemand),
+        reader: CardReader::Absent,
+    }));
+    assert_eq!(action.kind, RappBridgeActionKind::CardStatus);
+    assert_eq!(
+        action.signing,
+        Some(crate::RappSigningAvailability::OnDemand)
+    );
+    assert_eq!(
+        action.certificate_fingerprint,
+        Some(fingerprint.as_bytes().to_vec())
+    );
+}
+
+#[test]
 fn an_absent_card_reports_the_custodians_reader() {
     for (reader, exported) in [
         (CardReader::Attached, RappCardReader::Attached),

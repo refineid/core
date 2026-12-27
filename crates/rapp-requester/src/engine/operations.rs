@@ -98,6 +98,44 @@ impl<Store: PairingStore> Requester<Store> {
         operation: &CardOperation,
         expires_after_ms: u64,
     ) -> Result<OperationOutcome, AdmissionError> {
+        self.execute_admitted(
+            session,
+            operation,
+            expires_after_ms,
+            refineid_rapp::RequesterCard::begin,
+        )
+    }
+
+    /// Fetch the qualified leaf only after the user chose a document to sign.
+    /// This path permits the phone to ask for a card presentation (section 8.4).
+    ///
+    /// # Errors
+    /// Returns an admission error under the same conditions as [Self::execute].
+    pub fn read_document_certificate<Transport: FrameTransport>(
+        &mut self,
+        session: &mut Session<Transport>,
+        expires_after_ms: u64,
+    ) -> Result<OperationOutcome, AdmissionError> {
+        self.execute_admitted(
+            session,
+            &CardOperation::ReadCertificate {
+                kind: refineid_rapp::CertificateKind::Signature,
+            },
+            expires_after_ms,
+            refineid_rapp::RequesterCard::begin_document_read,
+        )
+    }
+
+    fn execute_admitted<Transport: FrameTransport>(
+        &mut self,
+        session: &mut Session<Transport>,
+        operation: &CardOperation,
+        expires_after_ms: u64,
+        admit: fn(
+            &mut refineid_rapp::RequesterCard,
+            &OperationRequest,
+        ) -> Option<refineid_rapp::CardBinding>,
+    ) -> Result<OperationOutcome, AdmissionError> {
         let profile: ProfileName = operation.required_profile();
         if self.withdrawn() {
             self.disconnect(session, CloseReason::ServiceWithdrawn);
@@ -121,7 +159,7 @@ impl<Store: PairingStore> Requester<Store> {
             operation.clone(),
         )
         .map_err(AdmissionError::Operation)?;
-        let Some(binding) = session.card.begin(&request) else {
+        let Some(binding) = admit(&mut session.card, &request) else {
             return Ok(OperationOutcome::Rejected(ResultError::CardError));
         };
         let message = session

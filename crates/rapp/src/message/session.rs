@@ -20,6 +20,8 @@ use crate::{
 pub enum RappSigningAvailability {
     /// The custodian can offer signing with this card.
     Available,
+    /// The qualified leaf can be checked once a document is selected.
+    OnDemand,
     /// The card requires its initial PIN 2 to be changed.
     Pin2ChangeRequired,
     /// No usable signing credential has been established.
@@ -30,6 +32,7 @@ impl RappSigningAvailability {
     const fn wire(self) -> &'static str {
         match self {
             Self::Available => "available",
+            Self::OnDemand => "on_demand",
             Self::Pin2ChangeRequired => "pin2_change_required",
             Self::Unavailable => "unavailable",
         }
@@ -38,6 +41,7 @@ impl RappSigningAvailability {
     fn parse(value: &str) -> Result<Self, MessageError> {
         match value {
             "available" => Ok(Self::Available),
+            "on_demand" => Ok(Self::OnDemand),
             "pin2_change_required" => Ok(Self::Pin2ChangeRequired),
             "unavailable" => Ok(Self::Unavailable),
             _ => Err(MessageError::InvalidField("signing")),

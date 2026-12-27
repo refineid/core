@@ -321,6 +321,11 @@ fn card_status_carries_the_certificate_fingerprint_and_the_reader() {
             CardReader::Absent,
         ),
         (
+            "card-status-on-demand",
+            present(Signing::OnDemand),
+            CardReader::Absent,
+        ),
+        (
             "card-status-pin2-change-required",
             present(Signing::Pin2ChangeRequired),
             CardReader::Attached,

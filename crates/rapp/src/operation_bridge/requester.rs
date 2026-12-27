@@ -57,7 +57,11 @@ impl RappOperationBridge {
     }
 
     /// Begin a certificate read; owned by the profile whose key the
-    /// certificate serves.
+    /// certificate serves. The adapter owns section 8.4 selection. An
+    /// OnDemand signature leaf read requires a chosen document. This
+    /// requirement does not apply to authentication certificate reads.
+    /// Bind the answer to this session and the uninterrupted card offer.
+    /// Discard late answers after any withdrawal, including a retap.
     ///
     /// # Errors
     /// [`RappBindingError`] on invalid input, an ungranted profile, or the

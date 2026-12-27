@@ -26,7 +26,10 @@ impl RappOperationBridge {
     /// `AwaitUserApproval`; a read skips consent and gives `ExecuteSafeRead`
     /// (RAPP section 8.2 items 3 and 6). An operation past its deadline is
     /// cancelled instead, with the result to send. `now_ms` is the
-    /// continuous clock.
+    /// continuous clock. Before this call the custodian adapter must
+    /// enforce section 8.4. A signing request requires a qualified leaf
+    /// selected by the same session on this uninterrupted offer. Deferred
+    /// discovery runs as a PIN-free read, never as approval to sign.
     ///
     /// # Errors
     /// [`RappBindingError`] on invalid input or the wrong protocol phase.

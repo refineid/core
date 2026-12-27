@@ -19,6 +19,7 @@
 )]
 
 mod custodian;
+mod demand;
 mod discovery;
 mod harness;
 mod lifecycle;

@@ -46,11 +46,36 @@ impl RequesterCard {
         self.status
     }
 
-    /// The current signing offer. Pairing grants and user consent are separate.
+    /// An established signing offer. Deferred reads need a document first.
     #[must_use]
     pub fn signing_card(&self) -> Option<CertificateFingerprint> {
         match self.status?.card {
             CardPresence::Present(id, RappSigningAvailability::Available) => Some(id),
+            CardPresence::Present(id, RappSigningAvailability::OnDemand)
+                if matches!(self.selection, Selection::Selected(_)) =>
+            {
+                Some(id)
+            }
+            CardPresence::Present(..) | CardPresence::Absent => None,
+        }
+    }
+
+    /// Admit a signature certificate read for a document chosen for signing.
+    /// A deferred read must never run during browser or token discovery.
+    pub fn begin_document_read(&mut self, request: &OperationRequest) -> Option<CardBinding> {
+        if request.operation.required_profile() != ProfileName::DocumentSigning
+            || !matches!(request.operation, CardOperation::ReadCertificate { .. })
+        {
+            return None;
+        }
+        match self.status?.card {
+            CardPresence::Present(
+                _,
+                RappSigningAvailability::Available | RappSigningAvailability::OnDemand,
+            ) => {
+                self.selection = Selection::Reading(request.operation_id);
+                Some(CardBinding(Some(request.operation_id)))
+            }
             CardPresence::Present(..) | CardPresence::Absent => None,
         }
     }
@@ -62,17 +87,19 @@ impl RequesterCard {
         if request.operation.required_profile() != ProfileName::DocumentSigning {
             return Some(CardBinding(None));
         }
-        self.signing_card()?;
-        // A read starts a new selection. A signature borrows that selection:
-        // cancellation or refusal of the signature leaves the leaf valid.
-        let read = if matches!(request.operation, CardOperation::ReadCertificate { .. }) {
-            self.selection = Selection::Reading(request.operation_id);
-            request.operation_id
-        } else {
-            let Selection::Selected(read) = self.selection else {
+        if matches!(request.operation, CardOperation::ReadCertificate { .. }) {
+            if !matches!(
+                self.status?.card,
+                CardPresence::Present(_, RappSigningAvailability::Available)
+            ) {
                 return None;
-            };
-            read
+            }
+            return self.begin_document_read(request);
+        }
+        // A signature borrows the selection. Refusal leaves the leaf valid.
+        self.signing_card()?;
+        let Selection::Selected(read) = self.selection else {
+            return None;
         };
         Some(CardBinding(Some(read)))
     }
