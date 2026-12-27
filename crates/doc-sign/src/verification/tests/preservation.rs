@@ -201,3 +201,21 @@ fn a_new_signature_cannot_reset_document_archive_chronology() {
     let [_, second] = exactly(report.rows(), "two signatures");
     assert_eq!(judged(second).level(), SignatureLevel::LongTerm);
 }
+
+#[test]
+fn a_document_stamp_cannot_predate_a_different_signers_token() {
+    use super::fixtures::judged;
+    use crate::verification::exactly;
+    let world = World::new();
+    let first = world.pdf(Signer::Issued, Stamp::None, &world.lt_material(None));
+    let signed = world.sign_pdf(
+        first,
+        Signer::Direct,
+        Stamp::Anchored,
+        &ValidationMaterial::default(),
+    );
+    let reversed = with_document_timestamp_at(&world, &signed, day(REVOKED_EARLY));
+    let report = world.verify(reversed).expect("readable");
+    let [first, _] = exactly(report.rows(), "two signatures");
+    assert_eq!(judged(first).level(), SignatureLevel::LongTerm);
+}

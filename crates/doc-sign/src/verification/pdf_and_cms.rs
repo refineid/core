@@ -82,31 +82,34 @@ impl Context<'_> {
             })
             .collect();
 
-        let mut rows = Vec::new();
+        let mut pending = Vec::new();
+        let mut reversed = Vec::new();
         for found in document.signatures() {
             let ess = match found.kind() {
                 SignatureKind::Signature(SubFilter::EtsiCadesDetached) => EssBinding::Required,
                 SignatureKind::Signature(SubFilter::AdbePkcs7Detached) => EssBinding::NotRequired,
                 SignatureKind::Signature(SubFilter::EtsiRfc3161 | SubFilter::Other) => {
-                    rows.push(unsupported_cms(
+                    pending.push(Err(unsupported_cms(
                         UnsupportedSignature::PdfSubFilter,
                         found.cms(),
-                    ));
+                    )));
                     continue;
                 }
                 SignatureKind::DocumentTimestamp => continue,
             };
             let Some(revision) = found.revision() else {
-                rows.push(unsupported_cms(
+                pending.push(Err(unsupported_cms(
                     UnsupportedSignature::PdfRangeNotARevision,
                     found.cms(),
-                ));
+                )));
                 continue;
             };
             let signature = match CadesSignature::parse(found.cms()) {
                 Ok(signature) => signature,
                 Err(error) => {
-                    rows.push(SignatureRow::unsupported(UnsupportedSignature::Cms(error)));
+                    pending.push(Err(SignatureRow::unsupported(UnsupportedSignature::Cms(
+                        error,
+                    ))));
                     continue;
                 }
             };
@@ -127,7 +130,7 @@ impl Context<'_> {
                 .filter(|(_, stamp_range)| stamp_range.hole().start >= range.end())
                 .map(|(stamp, _)| stamp.clone())
                 .collect();
-            rows.push(SignatureRow::judged(self.report(Facts {
+            let assessed = self.assess(Facts {
                 signer: signature.signer_certificate().clone(),
                 document_intact: verdict.document_intact,
                 signature_valid: verdict.signature_valid && !baseline_time_attribute,
@@ -140,8 +143,30 @@ impl Context<'_> {
                 revision,
                 claimed_signing_time: signature.signing_time().or(found.signing_time_entry()),
                 pool,
-            })));
+            });
+            if let Some(latest) = assessed.latest_token() {
+                for (stamp, stamp_range) in &stamps {
+                    if stamp_range.hole().start >= range.end()
+                        && stamp
+                            .report
+                            .timestamp()
+                            .proven_time()
+                            .is_some_and(|time| time < latest)
+                        && !reversed.contains(&stamp_range.end())
+                    {
+                        reversed.push(stamp_range.end());
+                    }
+                }
+            }
+            pending.push(Ok(assessed));
         }
+        let rows = pending
+            .into_iter()
+            .map(|row| match row {
+                Ok(assessed) => SignatureRow::judged(assessed.finish(&reversed)),
+                Err(unsupported) => unsupported,
+            })
+            .collect();
         Ok((
             rows,
             stamps.into_iter().map(|(stamp, _)| stamp.report).collect(),

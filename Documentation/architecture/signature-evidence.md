@@ -24,11 +24,15 @@ covered by each verified imprint. Values added for a timestamp authority
 after the stamp cannot serve as covered signer evidence.
 
 The last qualifying archive in document order determines the renewal boundary.
-A renewal cannot predate an anchored timestamp it covers. Each sealed PDF
+A renewal cannot predate an anchored timestamp it covers, including a
+token from a different signer. Each sealed PDF
 revision supplies its own status answers, even when an earlier CMS proof
-determines the validation time. A disallowed revision still fails integrity.
+determines the validation time. A verified revocation that invalidates
+the proof vetoes promotion. A later supersession cannot itself supply
+a positive retained answer. A disallowed revision still fails integrity.
 Core takes the earliest certificate end across the timestamp signer and its
-chain including the anchor, limited by the signing key policy in EU DSS 6.5.1
+chain including the anchor. Each key in that path is also limited by the
+signing key policy in EU DSS 6.5.1
 (`policy/constraint.xml`, `Cryptographic/AlgoExpirationDate`, pinned in
 [the DSS gate](../../tools/dss-gate/dss.lock)). The verifier reports whether
 its clock has reached the boundary. An expired renewal window does not by

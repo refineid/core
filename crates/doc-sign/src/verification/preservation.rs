@@ -71,14 +71,13 @@ impl ArchiveValidity {
             return None;
         };
         let signer = authority.signer().view();
-        let chain_end = authority
-            .chain()
-            .certificates()
-            .iter()
-            .fold(signer.not_after, |end, issuer| {
-                end.min(issuer.view().not_after)
-            });
-        let until = renewal_limit(signer.spki.algorithm(), chain_end)?;
+        let until = authority.chain().certificates().iter().try_fold(
+            renewal_limit(signer.spki.algorithm(), signer.not_after)?,
+            |end, issuer| {
+                let issuer = issuer.view();
+                renewal_limit(issuer.spki.algorithm(), end.min(issuer.not_after))
+            },
+        )?;
         // A stamp made under an already unsuitable key cannot renew anything.
         (until > *time).then_some(Self {
             until,
@@ -155,13 +154,14 @@ impl Preservation<'_> {
         // different sealed revision. A known revocation still vetoes promotion.
         if self.chain.search_exhausted
             || self.chain.compromise.is_some()
-            || matches!(self.chain.revocation, Revocation::Revoked { .. })
+            || self.chain.revocation.revoked_before(Some(self.when.at))
+            || (self.pdf.is_some() && answers(self.embedded).revoked_before(Some(self.when.at)))
         {
             return SignatureLevel::Timestamped;
         }
         let retained = self.pdf.map_or(self.embedded, |pdf| pdf.store.as_ref());
         let status = answers(retained);
-        if matches!(status, Revocation::Revoked { .. }) {
+        if status.revoked_before(Some(self.when.at)) {
             return SignatureLevel::Timestamped;
         }
         // The inner CMS sets a chronology floor for a PDF, but only
@@ -188,8 +188,10 @@ impl Preservation<'_> {
                 answers(store)
             };
             match sealed {
-                Revocation::Revoked { .. } => return SignatureLevel::Timestamped,
-                Revocation::Unavailable => continue,
+                Revocation::Revoked { .. } if sealed.revoked_before(Some(self.when.at)) => {
+                    return SignatureLevel::Timestamped;
+                }
+                Revocation::Unavailable | Revocation::Revoked { .. } => continue,
                 Revocation::Good { .. } => {
                     if let Some(validity) = ArchiveValidity::from_stamp(stamp, self.when.now) {
                         last = Some(validity);
