@@ -54,7 +54,8 @@ impl RappPairingBridge {
     ///
     /// # Errors
     /// [`RappBindingError::CustodianBusy`] when the bootstrap is a
-    /// `pairing-busy`, and [`RappBindingError::InvalidInput`] on an
+    /// `pairing-busy`, [`RappBindingError::VersionMismatch`] when another
+    /// version answered, and [`RappBindingError::InvalidInput`] on an
     /// unregistered transport profile, or an answer that decodes as neither
     /// a busy answer nor an offer listing the transport it arrived over.
     #[uniffi::constructor]
@@ -69,9 +70,12 @@ impl RappPairingBridge {
     ) -> Result<Arc<Self>, RappBindingError> {
         let profile =
             TransportProfile::parse(&transport_profile).ok_or(RappBindingError::InvalidInput)?;
-        match BootstrapAnswer::from_bootstrap(&offer_bytes, profile)
-            .map_err(|_| RappBindingError::InvalidInput)?
-        {
+        match BootstrapAnswer::from_bootstrap(&offer_bytes, profile).map_err(
+            |error| match error {
+                crate::PairingOfferError::UnsupportedVersion => RappBindingError::VersionMismatch,
+                _ => RappBindingError::InvalidInput,
+            },
+        )? {
             BootstrapAnswer::Offer(offer) => {
                 Self::with_offer(EndpointRole::Requester, offer, started_at_monotonic_ms)
             }
