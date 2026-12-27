@@ -144,7 +144,7 @@ fn cpace_kc2_golden_synthetic_vectors() {
     let sid_array: [u8; OFFER_ID_SIZE] = sid_bytes.as_slice().try_into().expect("sid is 32 bytes");
     let offer_id = OfferId::from_array(sid_array);
 
-    // 1. Context C, whose BLE length RAPP v26.12.26 section 6.1.1 states.
+    // 1. Context C, whose BLE length RAPP v26.12.27 section 6.1.1 states.
     const BLE_CONTEXT_LENGTH: usize = 178;
     let context = standard_pairing_context_v2(
         &offer_hash_bytes,

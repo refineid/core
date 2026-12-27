@@ -38,7 +38,7 @@ through bounded ETSI TS 119 612 pivot LOTL chains.
   traffic does not broadcast when or which identity card is in use on
   the device.
 
-## Holder certificates: memory only, no exception
+## Reader and Requester certificates
 
 Authentication and qualified signature certificates carry the holder's
 personal identity.
@@ -53,6 +53,20 @@ personal identity.
 - When a browser queries a PKCS#11 token before a paired phone has
   reported its certificate, wake the phone and wait a bounded time
   rather than serving a stored copy.
+
+## Registered NFC identities on the Custodian
+
+An unlocked phone may serve the selected personal NFC identity while
+its registration lasts (RAPP v26.12.27 §§8.4 and 9.2). Keep its holder
+leaves with their roles and the full chip serial from a single protected
+setup session in device-local secure storage. Refresh or remove the
+binding as one generation. Remove it when the holder forgets the card.
+Never put this record in a pairing or export the serial to a Requester.
+
+A stored identity can supply discovery and the exact authentication
+leaf for the live check in §9.2. It grants no PIN authority. Check the
+live card and verify the resulting signature under the selected key.
+Signing eligibility and document authorization remain separate.
 
 ## Card reads
 
