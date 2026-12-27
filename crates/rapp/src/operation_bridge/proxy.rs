@@ -328,6 +328,10 @@ impl RappOperationBridge {
 
     /// Complete a signing operation with the signature bytes.
     ///
+    /// For Web eID the Custodian adapter must first verify the signature
+    /// under the exact selected authentication leaf and reject a changed
+    /// selection or session (RAPP §9.2). This bridge has no local card binding.
+    ///
     /// # Errors
     /// [`RappBindingError`] on invalid input or the wrong protocol phase.
     pub fn complete_signature(

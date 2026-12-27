@@ -28,9 +28,9 @@ from primitives import (  # noqa: E402
 )
 
 # The wire version triple: bumped whenever the wire vocabulary changes
-# (RAPP v26.12.26 section 10.1 item 4). The corpora keep the document's name.
-VERSION = [26, 12, 26]
-DOCUMENT = "26.12.26"
+# (RAPP v26.12.27 section 10.1 item 4). The corpora keep the document's name.
+VERSION = [26, 12, 27]
+DOCUMENT = "26.12.27"
 OFFER_TTL_MS = 300000
 BUSY_RETRY_AFTER_MIN_MS = 1
 BUSY_RETRY_AFTER_MAX_MS = 5000
@@ -686,12 +686,12 @@ def package_over_one_frame(e, request):
 
 
 CORPORA = {
-    "rapp-v26.12.26.json": main_corpus,
-    "rapp-routing-v26.12.26.json": routing_corpus,
-    "rapp-withdrawal-v26.12.26.json": withdrawal_corpus,
-    "rapp-ble-sar-v26.12.26.json": ble_sar_corpus,
-    "rapp-operation-v26.12.26.json": operation_corpus,
-    "rapp-lifecycle-v26.12.26.json": lifecycle_corpus,
+    "rapp-v26.12.27.json": main_corpus,
+    "rapp-routing-v26.12.27.json": routing_corpus,
+    "rapp-withdrawal-v26.12.27.json": withdrawal_corpus,
+    "rapp-ble-sar-v26.12.27.json": ble_sar_corpus,
+    "rapp-operation-v26.12.27.json": operation_corpus,
+    "rapp-lifecycle-v26.12.27.json": lifecycle_corpus,
 }
 
 

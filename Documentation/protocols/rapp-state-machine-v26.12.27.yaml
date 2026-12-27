@@ -1,6 +1,6 @@
 protocol: RAPP
-document_version: "26.12.26"
-wire_version: "26.12.26"
+document_version: "26.12.27"
+wire_version: "26.12.27"
 
 semantics:
   instances: >

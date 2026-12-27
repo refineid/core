@@ -119,7 +119,7 @@ pub struct RappOperationDescriptor {
     /// for a package the package's own name; or a browser authentication's
     /// `origin`, which the authorizer does not show (section 11 item 1).
     pub display_context: Option<String>,
-    /// For Web eID, compare the live authentication leaf before PIN use.
+    /// For Web eID, bind the selected leaf to the live card before PIN use (RAPP §9.2).
     pub certificate_fingerprint: Option<Vec<u8>>,
     /// The files a package holds, shown under its name in container order;
     /// present exactly when a `sign_document` signs a package (section 9.3).
