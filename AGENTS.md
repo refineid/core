@@ -32,6 +32,10 @@ Read these canonical policies before making changes:
 
 ## Engineering and verification
 
+- **Simplicity:** Choose the simplest implementation that preserves
+  correctness, safety and accessibility.
+  Follow [RefineID interface design](https://github.com/refineid/apple/blob/main/Documentation/design/ui.md).
+  Make actions obvious. Omit redundant instructions.
 - **Floor (warnings denied):** `cargo fmt --check`, `cargo build`,
   `cargo test`, `cargo clippy --all-targets`, `cargo doc --no-deps`,
   `cargo run -q -p xtask -- check-magic-numbers`, and EU DSS validation
