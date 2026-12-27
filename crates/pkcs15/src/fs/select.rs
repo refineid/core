@@ -148,6 +148,15 @@ pub(super) fn select_pkcs15_application<T: CardTransport + ?Sized>(
     select_application(transport, &aid)
 }
 
+/// Select only a direct child of the current application. A registered
+/// card must not be rediscovered by trying another selection on failure.
+pub(super) fn select_child_ef<T: CardTransport + ?Sized>(
+    transport: &mut T,
+    fid: FileId,
+) -> Result<(), Pkcs15Error<T::Error>> {
+    select_with_variants(transport, [SelectEfNoFci { fid }.into_apdu()])
+}
+
 /// SELECT an EF by file identifier, trying the EF-under-current-DF
 /// shape first, then the any-file shape.
 pub(super) fn select_ef<T: CardTransport + ?Sized>(

@@ -183,7 +183,11 @@ fn rejects_the_indefinite_length_marker() {
     // count is the indefinite form, forbidden here -- it must not be
     // read as a short length.
     const INDEFINITE_LENGTH_MARKER: u8 = 0x80;
-    let buf = [TAG_CONTEXT_0, INDEFINITE_LENGTH_MARKER, FILLER];
+    let buf = [EXPECTED_SEQUENCE_TAG, INDEFINITE_LENGTH_MARKER, FILLER];
+    assert!(matches!(
+        BerTlvIter::new(&buf).prefix_children::<Sequence>(buf.len()),
+        Err(BerError::UnsupportedLengthForm)
+    ));
     assert!(matches!(
         BerTlvAny::parse(&buf),
         Err(BerError::UnsupportedLengthForm)
@@ -326,7 +330,16 @@ fn parser_rejects_non_minimal_long_form_lengths() {
     const ZERO_PAD: u8 = 0;
     const SHORT_CEILING_BYTE: u8 = 0x80;
 
-    let short_in_long_form = [TAG_CONTEXT_0, EXPECTED_LONG_FORM_1B, ONE_BYTE_LEN, FILLER];
+    let short_in_long_form = [
+        EXPECTED_SEQUENCE_TAG,
+        EXPECTED_LONG_FORM_1B,
+        ONE_BYTE_LEN,
+        FILLER,
+    ];
+    assert!(matches!(
+        BerTlvIter::new(&short_in_long_form).prefix_children::<Sequence>(short_in_long_form.len()),
+        Err(BerError::UnsupportedLengthForm)
+    ));
     assert!(matches!(
         BerTlvAny::parse(&short_in_long_form),
         Err(BerError::UnsupportedLengthForm)
@@ -343,6 +356,39 @@ fn parser_rejects_non_minimal_long_form_lengths() {
         BerTlvAny::parse(&leading_zero),
         Err(BerError::UnsupportedLengthForm)
     ));
+}
+
+#[test]
+fn parent_prefix_preserves_only_complete_children() {
+    let first = encoded(EXPECTED_INTEGER_TAG, &[FILLER]);
+    for length in [
+        SHORT_VALUE_LEN,
+        ONE_BYTE_LONG_FORM_LEN,
+        TWO_BYTE_LONG_FORM_LEN,
+    ] {
+        let trailing = encoded(EXPECTED_OCTET_STRING_TAG, &vec![FILLER; length]);
+        let parent = encoded(
+            EXPECTED_SEQUENCE_TAG,
+            &[first.as_slice(), &trailing].concat(),
+        );
+        let cut = parent.len() - trailing.len();
+        let mut children = BerTlvIter::new(&parent[..cut])
+            .prefix_children::<Sequence>(parent.len())
+            .expect("complete header");
+        assert!(
+            children
+                .next()
+                .expect("first")
+                .expect("present")
+                .expect::<Integer>()
+                .is_ok()
+        );
+        assert!(children.next().is_none());
+        let mut shorter = BerTlvIter::new(&parent[..cut - 1])
+            .prefix_children::<Sequence>(parent.len())
+            .expect("complete header");
+        assert!(matches!(shorter.next(), Some(Err(BerError::Truncated))));
+    }
 }
 
 #[test]

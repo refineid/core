@@ -20,6 +20,22 @@ use super::{discovery, objects, read, select};
 /// PKCS#15 file-system operations, layered as default methods on every
 /// [`CardTransport`].
 pub trait Pkcs15Ops: CardTransport {
+    /// Select EF.TokenInfo in the current eID application and read the
+    /// complete FINEID serial field. The caller owns application selection
+    /// and the live secure channel. No credential probes or file retries.
+    ///
+    /// # Errors
+    ///
+    /// Refuses selection failure, a refused read or an incomplete, missing
+    /// or malformed serial. A bound request must stop on any error.
+    fn read_selected_token_serial(&mut self) -> Result<crate::TokenSerial, Pkcs15Error<Self::Error>>
+    where
+        Self: Sized,
+    {
+        select::select_child_ef(self, super::EF_TOKEN_INFO_FID)?;
+        read::token_serial(self)
+    }
+
     /// SELECT any application by AID, with no response data.
     ///
     /// # Errors

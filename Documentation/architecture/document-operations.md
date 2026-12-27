@@ -145,6 +145,30 @@ credential there. A requester has no field for it. The
 
 ## Read only what the action needs
 
+On a supported citizen card, `Pkcs15Ops::read_selected_token_serial`
+requires an already selected PKCS#15 application on the caller's channel.
+It selects the direct child EF.5032 and reads from offset zero once.
+The 32-byte window covered the complete serial on the measured card.
+It limits the transfer, never the number of serial bytes compared.
+The parser checks the declared SEQUENCE length, unsigned version and
+nonempty serial inside both the sequence and the received bytes. An
+explicit end of file cannot contradict the declared length. A selection
+refusal, invalid field or incomplete serial ends the request. Do not retry
+another file selection or use a partial serial.
+
+Contactless inspection uses this read for supported FINEID citizen
+profiles. It still obtains the live evidence for credential and certificate
+decisions. Use the complete `read_token_info` for descriptions and
+other layouts. Restore the application after visiting another directory.
+The full and bounded reads are alternatives for different consumers.
+
+The regression tests in `pkcs15/tests/card_reads/token_and_auth_objects.rs`
+compare the short and full results and check selection refusal, truncation,
+reordered fields and different octets with the same rendering. The
+[Apple timeline](https://github.com/refineid/apple/issues/138) records the
+iPhone measurements. Those timings do not predict another transport.
+For like-for-like measurements see the [NFC timing format](nfc-timings.md).
+
 An authentication query needs the authentication key and its readiness,
 including the required activation checks for both PINs on FINEID. It
 does not require the qualified-signing certificate. Defer that read until

@@ -199,66 +199,10 @@ impl<'a> BerTlvAny<'a> {
     /// [`BerError::UnsupportedLengthForm`] for length forms above the
     /// four-byte long form.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, BerError> {
-        let mut idx: usize = 0;
-        let mut next = |label_first_byte: bool| -> Result<u8, BerError> {
-            let byte = bytes
-                .get(idx)
-                .copied()
-                .ok_or(if label_first_byte && idx == 0 {
-                    BerError::Empty
-                } else {
-                    BerError::Truncated
-                })?;
-            idx = idx.saturating_add(1);
-            Ok(byte)
-        };
-
-        let first = next(true)?;
-        let tag: u16 = if first & MULTI_BYTE_TAG_MASK == MULTI_BYTE_TAG_MASK {
-            let second = next(false)?;
-            // ITU-T X.690 section 8.1.2.4.2 c: bits 7 through 1 of the first
-            // subsequent octet shall not all be zero.
-            if second & TAG_MORE_OCTETS != 0 || second == 0 {
-                return Err(BerError::UnsupportedTagForm);
-            }
-            (u16::from(first) << u8::BITS) | u16::from(second)
-        } else {
-            u16::from(first)
-        };
-
-        let len_first = next(false)?;
-        let length: usize = if usize::from(len_first) < SHORT_FORM_CEILING {
-            usize::from(len_first)
-        } else {
-            let nbytes: usize = match len_first {
-                LONG_FORM_1B | LONG_FORM_2B | LONG_FORM_3B | LONG_FORM_4B => {
-                    usize::from(len_first & LENGTH_OCTET_COUNT_MASK)
-                }
-                _ => return Err(BerError::UnsupportedLengthForm),
-            };
-            let len_bytes = bytes
-                .get(idx..idx.saturating_add(nbytes))
-                .ok_or(BerError::Truncated)?;
-            if len_bytes.first() == Some(&0) {
-                return Err(BerError::UnsupportedLengthForm);
-            }
-            idx = idx.saturating_add(nbytes);
-            let decoded = len_bytes
-                .iter()
-                .fold(0_usize, |acc, &byte| (acc << u8::BITS) | usize::from(byte));
-            if decoded < SHORT_FORM_CEILING {
-                return Err(BerError::UnsupportedLengthForm);
-            }
-            decoded
-        };
-
-        let value_end = idx.checked_add(length).ok_or(BerError::Truncated)?;
-        let value = bytes.get(idx..value_end).ok_or(BerError::Truncated)?;
-        Ok(Self {
-            tag,
-            value,
-            size: value_end,
-        })
+        let Header { tag, content } = BerTlvIter::new(bytes).header()?;
+        let size = content.end;
+        let value = bytes.get(content).ok_or(BerError::Truncated)?;
+        Ok(Self { tag, value, size })
     }
 
     /// Parse `bytes` as a single TLV and reject any trailing bytes.
@@ -314,6 +258,13 @@ impl<'a> BerTlvAny<'a> {
     }
 }
 
+/// A complete tag and canonical length. The declared value can extend
+/// beyond a prefix. A full parse must also check that the value is present.
+struct Header {
+    tag: u16,
+    content: core::ops::Range<usize>,
+}
+
 /// Iterator over heterogeneous TLV children; yielded values are
 /// [`BerTlvAny`].
 #[derive(Debug)]
@@ -322,6 +273,93 @@ pub struct BerTlvIter<'a> {
 }
 
 impl<'a> BerTlvIter<'a> {
+    fn header(&self) -> Result<Header, BerError> {
+        let bytes = self.remaining;
+        let mut idx: usize = 0;
+        let mut next = |label_first_byte: bool| -> Result<u8, BerError> {
+            let byte = bytes
+                .get(idx)
+                .copied()
+                .ok_or(if label_first_byte && idx == 0 {
+                    BerError::Empty
+                } else {
+                    BerError::Truncated
+                })?;
+            idx = idx.saturating_add(1);
+            Ok(byte)
+        };
+
+        let first = next(true)?;
+        let tag: u16 = if first & MULTI_BYTE_TAG_MASK == MULTI_BYTE_TAG_MASK {
+            let second = next(false)?;
+            // ITU-T X.690 section 8.1.2.4.2 c: bits 7 through 1 of the first
+            // subsequent octet shall not all be zero.
+            if second & TAG_MORE_OCTETS != 0 || second == 0 {
+                return Err(BerError::UnsupportedTagForm);
+            }
+            (u16::from(first) << u8::BITS) | u16::from(second)
+        } else {
+            u16::from(first)
+        };
+
+        let len_first = next(false)?;
+        let length: usize = if usize::from(len_first) < SHORT_FORM_CEILING {
+            usize::from(len_first)
+        } else {
+            let nbytes: usize = match len_first {
+                LONG_FORM_1B | LONG_FORM_2B | LONG_FORM_3B | LONG_FORM_4B => {
+                    usize::from(len_first & LENGTH_OCTET_COUNT_MASK)
+                }
+                _ => return Err(BerError::UnsupportedLengthForm),
+            };
+            let len_bytes = bytes
+                .get(idx..idx.saturating_add(nbytes))
+                .ok_or(BerError::Truncated)?;
+            if len_bytes.first() == Some(&0) {
+                return Err(BerError::UnsupportedLengthForm);
+            }
+            idx = idx.saturating_add(nbytes);
+            let decoded = len_bytes
+                .iter()
+                .fold(0_usize, |acc, &byte| (acc << u8::BITS) | usize::from(byte));
+            if decoded < SHORT_FORM_CEILING {
+                return Err(BerError::UnsupportedLengthForm);
+            }
+            decoded
+        };
+
+        let value_end = idx.checked_add(length).ok_or(BerError::Truncated)?;
+        Ok(Header {
+            tag,
+            content: idx..value_end,
+        })
+    }
+
+    /// Enter the available prefix of a length-bounded parent. Each
+    /// child returned by this iterator must still be a complete TLV.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a truncated or malformed header, a different tag or a
+    /// declared total beyond the enclosing file's size limit.
+    pub fn prefix_children<T: BerTag>(self, limit: usize) -> Result<Self, BerError> {
+        let bytes = self.remaining;
+        let Header { tag, content } = self.header()?;
+        if tag != T::TAG {
+            return Err(BerError::UnexpectedTag {
+                expected: T::TAG,
+                got: tag,
+            });
+        }
+        if content.end > limit {
+            return Err(BerError::UnsupportedLengthForm);
+        }
+        let fields = bytes
+            .get(content.start..content.end.min(bytes.len()))
+            .ok_or(BerError::Truncated)?;
+        Ok(Self::new(fields))
+    }
+
     /// Wrap a value slice: the inside of a constructed TLV.
     #[must_use]
     pub const fn new(value: &'a [u8]) -> Self {

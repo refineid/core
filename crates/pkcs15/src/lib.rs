@@ -43,7 +43,7 @@ pub use fs::{
     Pkcs15Ops,
 };
 pub use refineid_x509::UnvalidatedCertificate;
-pub use token_info::TokenInfo;
+pub use token_info::{TokenInfo, TokenSerial};
 
 #[cfg(kani)]
 mod proofs;

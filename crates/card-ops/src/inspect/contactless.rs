@@ -19,6 +19,7 @@ use refineid_pkcs15::{
 
 use super::contact::pin_change_record_flag;
 use crate::backend::{CardOpsBackend, CardSessionTransport};
+use crate::document::DocumentKind;
 use crate::pin::{
     ActivationEvidence, CardPinError, PinActivation, activation_scheme_for_card, auth_to_card_pin,
     judge_activation, pin2_requires_change, probe_pin_change_record,
@@ -220,24 +221,34 @@ pub fn inspect_contactless<B: CardOpsBackend>(
     let mut transport = SmTransport::new(transport, pace_session);
 
     let result = (|| {
-        transport
-            .select_pkcs15_application()
-            .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
-        let token = transport.read_token_info().map_err(|error| {
-            CardPinError::Transport(format!("protected EF.TokenInfo read: {error}"))
-        })?;
-        let serial = token
-            .serial_number_hex()
-            .cloned()
-            .map(render_chip_serial)
-            .ok_or_else(|| CardPinError::CardSerialUnavailable {
-                description: "protected EF.TokenInfo did not publish a card serial".to_owned(),
-            })?;
+        // The ATR selects a file layout only. The same channel still
+        // supplies the live certificate and credential evidence below.
+        let serial = match DocumentKind::from_atr(&lookup_atr) {
+            DocumentKind::FinnishCitizenV31 | DocumentKind::FinnishCitizenV40 => {
+                transport
+                    .select_pkcs15_application()
+                    .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
+                transport
+                    .read_selected_token_serial()
+                    .map_err(|error| {
+                        CardPinError::Transport(format!("protected EF.TokenInfo read: {error}"))
+                    })?
+                    .rendered()
+            }
+            _ => transport
+                .read_token_info()
+                .map_err(|error| {
+                    CardPinError::Transport(format!("protected EF.TokenInfo read: {error}"))
+                })?
+                .serial_number_hex()
+                .cloned()
+                .map(render_chip_serial)
+                .ok_or_else(|| CardPinError::CardSerialUnavailable {
+                    description: "protected EF.TokenInfo did not publish a card serial".to_owned(),
+                })?,
+        };
         let printed_serial = derive_printed_serial(&serial);
 
-        transport
-            .select_pkcs15_application()
-            .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
         let numbering = transport
             .resolve_pin_reference_scheme()
             .map_err(auth_to_card_pin)?;
