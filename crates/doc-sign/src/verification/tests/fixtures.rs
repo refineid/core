@@ -217,6 +217,10 @@ pub(super) fn tamper(mut pdf: Vec<u8>) -> Vec<u8> {
 /// `pdf` with a document timestamp from the anchored TSA at
 /// [`STAMPED`].
 pub(super) fn with_document_timestamp(world: &World, pdf: &[u8]) -> Vec<u8> {
+    with_document_timestamp_at(world, pdf, day(STAMPED))
+}
+
+pub(super) fn with_document_timestamp_at(world: &World, pdf: &[u8], at: DateTime) -> Vec<u8> {
     let placeholder =
         prepare_document_timestamp(pdf, DEFAULT_SIGNATURE_CAPACITY).expect("prepares");
     let token = timestamp_token(
@@ -224,7 +228,7 @@ pub(super) fn with_document_timestamp(world: &World, pdf: &[u8]) -> Vec<u8> {
         &world.tsa_key,
         DigestAlgorithm::Sha256,
         &placeholder.digest(DigestAlgorithm::Sha256),
-        day(STAMPED),
+        at,
     );
     placeholder.finish(&token).expect("finishes")
 }

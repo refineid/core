@@ -286,6 +286,10 @@ impl Context<'_> {
                 },
             }
             .timestamped(
+                timestamps
+                    .iter()
+                    .filter_map(TimestampReport::proven_time)
+                    .max(),
                 archive_timestamps
                     .iter()
                     .map(ArchiveTimestampReport::timestamp)

@@ -140,7 +140,8 @@ impl Preservation<'_> {
     /// Call only after both integrity checks and proof of existence.
     pub(super) fn timestamped<'a>(
         &self,
-        archives: impl DoubleEndedIterator<Item = (&'a TimestampReport, &'a MaterialPool)>,
+        mut preceding: Option<DateTime>,
+        archives: impl Iterator<Item = (&'a TimestampReport, &'a MaterialPool)>,
     ) -> SignatureLevel {
         let answers = |store: &MaterialPool| {
             store.answers(
@@ -150,29 +151,46 @@ impl Preservation<'_> {
                 self.when,
             )
         };
-        let retained = self.pdf.map_or(self.embedded, |pdf| pdf.store.as_ref());
+        // An unavailable status in the verdict pool says nothing about a
+        // different sealed revision. A known revocation still vetoes promotion.
         if self.chain.search_exhausted
-            || !matches!(self.chain.revocation, Revocation::Good { .. })
-            || !answers(retained)
+            || self.chain.compromise.is_some()
+            || matches!(self.chain.revocation, Revocation::Revoked { .. })
         {
             return SignatureLevel::Timestamped;
         }
-        let eligible = |(stamp, store): (&TimestampReport, &MaterialPool)| {
-            let validity = ArchiveValidity::from_stamp(stamp, self.when.now)?;
-            (stamp.proven_time()? >= self.when.at && answers(store)).then_some(validity)
+        let mut last = None;
+        let mut consider = |stamp: &TimestampReport, store: Option<&MaterialPool>| {
+            let Some(time) = stamp.proven_time() else {
+                return;
+            };
+            if preceding.is_some_and(|prior| time < prior) {
+                return;
+            }
+            preceding = Some(time);
+            if let Some(validity) = ArchiveValidity::from_stamp(stamp, self.when.now)
+                && store.is_some_and(answers)
+            {
+                last = Some(validity);
+            }
         };
-        // One qualifying stamp must protect all the evidence by itself.
-        // Never pool disjoint archives, or rank renewals by their clocks.
-        let last = match self.pdf {
-            Some(pdf) => pdf
-                .covering
-                .iter()
-                .rev()
-                .filter_map(|stamp| Some((stamp.report.timestamp(), stamp.covered.as_deref()?)))
-                .find_map(eligible),
-            None => archives.rev().find_map(eligible),
-        };
-        last.map_or(SignatureLevel::LongTerm, SignatureLevel::Archival)
+        // A PDF document stamp covers its inner CMS. Its validation
+        // answers must come from the DSS of that particular revision.
+        for (stamp, store) in archives {
+            consider(stamp, self.pdf.is_none().then_some(store));
+        }
+        if let Some(pdf) = self.pdf {
+            for stamp in &pdf.covering {
+                consider(stamp.report.timestamp(), stamp.covered.as_deref());
+            }
+        }
+        if let Some(validity) = last {
+            SignatureLevel::Archival(validity)
+        } else if answers(self.pdf.map_or(self.embedded, |pdf| pdf.store.as_ref())) {
+            SignatureLevel::LongTerm
+        } else {
+            SignatureLevel::Timestamped
+        }
     }
 }
 
