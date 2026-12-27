@@ -98,11 +98,24 @@ already prove:
   updated diff until no reasonable findings remain; stop at diminishing
   returns.
 
-Independent reviewers must come from a **training organization distinct
-from every AI author of the diff** (skip unknown provenance; respect
-quota/spending limits; stop and report if unavailable). Verify every
-finding, and record the tier and reason in one sentence in the PR or
-handoff.
+Focused and deep reviews can establish independence in either of two ways.
+
+- Use a reviewer from a training organization distinct from every AI
+  author of the diff.
+- Use a frontier model in a new session with an empty context, even
+  the same model that wrote the change. Disable inherited memory.
+  Do not resume or fork the author's session or pass along chat history,
+  summaries, earlier verdicts or the author's conclusions. Give the
+  reviewer the complete diff including new files, relevant source and
+  requirements, and a neutral review question. A second pass in the
+  author's session counts as self-review.
+
+Use an authorized reviewer of known provenance and respect quota and
+spending limits. If isolation is uncertain, use the distinct-organization
+option. If neither option is available, stop and report. Record the
+review tier, reason and method in one sentence in the PR or handoff.
+
+Verify every finding.
 
 ## Issues and disclosure
 
