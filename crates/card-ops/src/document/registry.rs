@@ -351,7 +351,7 @@ impl DocumentRegistry {
         if let Some(document) = self
             .documents
             .iter_mut()
-            .find(|doc| doc.kind() == kind && doc.authentication == certificate)
+            .find(|doc| doc.kind() == kind && doc.authentication_leaf() == &certificate)
         {
             if let Some(local) = document.local_mut() {
                 local.push(source);
@@ -359,7 +359,7 @@ impl DocumentRegistry {
         } else {
             self.documents.push(IdentityDocument {
                 capabilities: DocumentCapabilities::from_leaf(kind, &certificate),
-                authentication: certificate,
+                authentication: super::DocumentAuthentication::Local(certificate),
                 sources: DocumentSources::Local(vec![source]),
             });
         }

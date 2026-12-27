@@ -153,10 +153,18 @@ pub enum DocumentSources {
     Remote(RemoteSource),
 }
 
+// Local readiness belongs to an insertion. A phone confirms a single
+// authentication certificate and its presentation material per offer.
+#[cfg(feature = "pcsc")]
+enum DocumentAuthentication {
+    Local(AuthenticationLeaf),
+    Phone(SessionCertificate),
+}
+
 /// A certificate-bearing document with one or more live sources.
 #[cfg(feature = "pcsc")]
 pub struct IdentityDocument {
-    authentication: AuthenticationLeaf,
+    authentication: DocumentAuthentication,
     capabilities: DocumentCapabilities,
     sources: DocumentSources,
 }
@@ -172,13 +180,25 @@ impl IdentityDocument {
     /// Immutable certificate and key facts, independent of source readiness.
     #[must_use]
     pub const fn authentication_leaf(&self) -> &AuthenticationLeaf {
-        &self.authentication
+        match &self.authentication {
+            DocumentAuthentication::Local(leaf) => leaf,
+            DocumentAuthentication::Phone(session) => session.leaf(),
+        }
+    }
+
+    /// The current phone's material, never retained by a selection handle.
+    #[must_use]
+    pub const fn session_certificate(&self) -> Option<&SessionCertificate> {
+        match &self.authentication {
+            DocumentAuthentication::Local(_) => None,
+            DocumentAuthentication::Phone(session) => Some(session),
+        }
     }
 
     /// Parsed public authentication certificate, borrowed for this snapshot.
     #[must_use]
     pub const fn authentication_certificate(&self) -> &OwnedCert {
-        self.authentication.certificate()
+        self.authentication_leaf().certificate()
     }
 
     /// Static facts shared by every insertion supplying this leaf.

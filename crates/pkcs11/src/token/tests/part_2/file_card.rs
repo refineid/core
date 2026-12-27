@@ -202,10 +202,10 @@ pub(crate) fn admitted_token(
 
 pub(super) fn assert_only_local_offers_can_bind(cert: &super::OwnedCert) {
     use crate::token::{KeyGate, TokenObjects, objects::TokenLeaf};
-    use refineid_card_ops::document::{AuthenticationLeaf, DocumentKind};
+    use refineid_card_ops::document::{DocumentKind, SessionCertificate};
     let mut resolved = TokenObjects::from_cert(cert.clone(), KeyGate::Login).expect("resolved");
     let mut phone = TokenObjects::from_leaf(
-        TokenLeaf::Phone(AuthenticationLeaf::from_certificate(cert.clone())),
+        TokenLeaf::Phone(SessionCertificate::from_certificate(cert.clone())),
         KeyGate::Device,
     )
     .expect("phone");

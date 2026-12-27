@@ -3,7 +3,7 @@
 
 //! Paired reader identity and its public, session-confirmed observation.
 
-use super::AuthenticationLeaf;
+use super::{AuthenticationLeaf, CertBundle};
 use refineid_cms::x509::{OwnedCert, X509Error};
 use refineid_remote::DisplayText;
 
@@ -113,7 +113,7 @@ impl core::fmt::Debug for RemoteSlotId {
 /// here, and confirmed by fingerprint on a session by the host source
 /// (RAPP v26.12.27 section 8.4 item 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionCertificate(AuthenticationLeaf);
+pub struct SessionCertificate(CertBundle);
 
 impl SessionCertificate {
     /// Validate `der` as an X.509 certificate confirmed by fingerprint on a
@@ -129,13 +129,28 @@ impl SessionCertificate {
     /// confirmed by the host on its RAPP session.
     #[must_use]
     pub fn from_certificate(certificate: OwnedCert) -> Self {
-        Self(AuthenticationLeaf::from_certificate(certificate))
+        Self(CertBundle::without_issuers(
+            AuthenticationLeaf::from_certificate(certificate),
+        ))
+    }
+
+    /// Link presentation material to this session's authentication key.
+    /// The caller supplies public candidates, never a preselected path.
+    #[must_use]
+    pub fn with_issuers(self, candidates: &[OwnedCert], now: refineid_cms::x509::DateTime) -> Self {
+        Self(self.0.with_issuers(candidates, now))
+    }
+
+    /// Public material for the host's presentation boundary.
+    #[must_use]
+    pub const fn bundle(&self) -> &CertBundle {
+        &self.0
     }
 
     /// Parsed key and certificate facts for this observation.
     #[must_use]
     pub const fn leaf(&self) -> &AuthenticationLeaf {
-        &self.0
+        self.0.leaf()
     }
 
     /// The validated certificate.

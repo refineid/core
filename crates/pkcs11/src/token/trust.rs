@@ -149,12 +149,20 @@ pub(super) fn ca_chain_for_leaf(leaf: &OwnedCert, candidates: &[OwnedCert]) -> V
 impl TokenObjects {
     /// Phone and directory leaves have no on-card issuer lookup.
     pub(crate) fn resolve_offline(&mut self, issuers: &[OwnedCert]) {
-        let leaf = match &self.leaf {
-            TokenLeaf::Directory(admission) => admission.leaf(),
-            TokenLeaf::Phone(leaf) => leaf,
+        let (leaf, supplied) = match &self.leaf {
+            TokenLeaf::Directory(admission) => (admission.leaf(), &[][..]),
+            TokenLeaf::Phone(session) => (session.leaf(), session.bundle().path().certificates()),
             _ => return,
         };
-        let chain = ca_chain_for_leaf(leaf.certificate(), issuers);
+        // A phone can supply a missing intermediate. Only the independently
+        // verified list ever supplies grants, including for a matching CA.
+        let chain = if issuers.is_empty() {
+            supplied.to_vec()
+        } else if supplied.is_empty() {
+            ca_chain_for_leaf(leaf.certificate(), issuers)
+        } else {
+            ca_chain_for_leaf(leaf.certificate(), &[issuers, supplied].concat())
+        };
         // Keep discovery retryable until a path exists.
         if !chain.is_empty() {
             self.leaf = TokenLeaf::Resolved(leaf.clone());

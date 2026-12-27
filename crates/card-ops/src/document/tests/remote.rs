@@ -34,6 +34,53 @@ fn publish(registry: &mut DocumentRegistry, offered: &RemoteOffer) -> RemoteSour
 }
 
 #[test]
+fn issuer_material_follows_the_confirmed_offer_and_grants_no_continuity() {
+    use refineid_cms::testkit::{CertificateSpec, TestCurve, ca_extensions, certificate};
+    use refineid_cms::x509::OwnedCert;
+    let leaf = auth(CARD_A);
+    let valid = leaf.view().not_before;
+    let end = leaf.view().not_after;
+    let candidate = |key: &TestKey, until| {
+        let spec = CertificateSpec {
+            serial: CARD_B,
+            subject: "Test Issuer",
+            issuer: "Test Root",
+            not_before: valid,
+            not_after: until,
+            extensions: ca_extensions(),
+        };
+        OwnedCert::from_der(&certificate(&spec, key, key)).expect("synthetic intermediate")
+    };
+    let key = TestKey::derive(TestCurve::P384, b"document-test-issuer");
+    let unrelated = candidate(&TestKey::derive(TestCurve::P384, b"unrelated"), end);
+    let expired = candidate(&key, valid);
+    let issuer = candidate(&key, end);
+    let session = SessionCertificate::from_certificate(leaf);
+    let missing = session.clone().with_issuers(&[expired, unrelated], end);
+    assert_eq!(missing, session);
+    let linked = session.with_issuers(core::slice::from_ref(&issuer), end);
+    assert_eq!(
+        linked.bundle().path().intermediates(),
+        core::slice::from_ref(&issuer)
+    );
+    let mut registry = DocumentRegistry::default();
+    registry.observe(&[]);
+    let source = publish(&mut registry, &offer("a5", "desk", Some(linked.clone())));
+    assert_eq!(
+        registry
+            .resolve_remote(&source)
+            .and_then(crate::document::IdentityDocument::session_certificate),
+        Some(&linked)
+    );
+    let new_source = publish(&mut registry, &offer("a5", "desk", Some(missing)));
+    assert!(source != new_source);
+    assert!(registry.resolve_remote(&source).is_none());
+    let scan = registry.begin_remote().expect("allowed");
+    assert!(registry.finish_remote(scan, None));
+    assert!(registry.documents().is_empty());
+}
+
+#[test]
 fn unchanged_offer_keeps_selection_without_claiming_a_local_profile() {
     let mut registry = DocumentRegistry::default();
     assert!(registry.begin_remote().is_none());

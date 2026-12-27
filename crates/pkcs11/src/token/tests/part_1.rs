@@ -388,61 +388,7 @@ fn empty_or_corrupt_trusted_lists_dir_yields_no_eu_cas() {
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
-#[test]
-fn remote_token_attaches_only_eu_trusted_ca_and_grants_delegator_trust() {
-    use crate::ck::{
-        CKA_NSS_TRUST_CLIENT_AUTH, CKA_NSS_TRUST_CODE_SIGNING, CKA_NSS_TRUST_EMAIL_PROTECTION,
-        CKA_NSS_TRUST_SERVER_AUTH, CKT_NSS_MUST_VERIFY_TRUST, CKT_NSS_TRUSTED_DELEGATOR,
-    };
-    /// Synthetic 16-byte remote pairing identifier encoded as 32 hex characters.
-    const SAMPLE_REMOTE_PAIR_ID_HEX: &str = "42424242424242424242424242424242";
-    let leaf_der = read_test_cert(INTERMEDIATE_G4E_CERT);
-    let root_der = read_test_cert(ROOT_G3_ECC_CERT);
-    let pair_id =
-        crate::slot_kind::RemoteSlotId::parse(SAMPLE_REMOTE_PAIR_ID_HEX).expect("valid pair id");
-    let session_cert =
-        crate::remote::SessionCertificate::new(&leaf_der).expect("valid test certificate");
-    let root = OwnedCert::from_der(&root_der).expect("valid root");
-
-    let mut verified = super::phone_token(&pair_id, &session_cert).expect("phone leaf");
-    let handle = verified.handle(ObjectKind::Certificate);
-    assert!(verified.pending_phone());
-    assert!(!verified.object_exists(ObjectKind::Ca(0)));
-    let mut unverified = verified.clone();
-    unverified.resolve_offline(&[]);
-    assert!(unverified.pending_phone());
-    assert!(!unverified.object_exists(ObjectKind::Ca(0)));
-
-    unverified.resolve_offline(core::slice::from_ref(&root));
-    assert!(unverified.object_exists(ObjectKind::Ca(0)));
-    verified.resolve_offline(core::slice::from_ref(&root));
-    assert!(!verified.pending_phone());
-    assert_eq!(verified.handle(ObjectKind::Certificate), handle);
-    verified.resolve_offline(&[]);
-    assert!(verified.object_exists(ObjectKind::Ca(0)));
-    assert_eq!(
-        verified.attribute(ObjectKind::Trust(0), CKA_NSS_TRUST_CLIENT_AUTH),
-        Some(super::super::ulong_attr(CKT_NSS_TRUSTED_DELEGATOR))
-    );
-    assert_eq!(
-        verified.attribute(ObjectKind::Trust(0), CKA_NSS_TRUST_EMAIL_PROTECTION),
-        Some(super::super::ulong_attr(CKT_NSS_TRUSTED_DELEGATOR))
-    );
-    assert_eq!(
-        verified.attribute(ObjectKind::Trust(0), CKA_NSS_TRUST_SERVER_AUTH),
-        Some(super::super::ulong_attr(CKT_NSS_MUST_VERIFY_TRUST))
-    );
-    assert_eq!(
-        verified.attribute(ObjectKind::Trust(0), CKA_NSS_TRUST_CODE_SIGNING),
-        Some(super::super::ulong_attr(CKT_NSS_MUST_VERIFY_TRUST))
-    );
-    let ca = verified.handle(ObjectKind::Ca(0));
-    verified.refresh_grants(&[]);
-    assert!(!verified.delegates_trust(0));
-    assert_eq!(verified.handle(ObjectKind::Ca(0)), ca);
-    verified.refresh_grants(&[root]);
-    assert!(verified.delegates_trust(0));
-}
+mod remote_trust;
 
 #[test]
 fn only_the_leafs_issuing_chain_is_selected() {

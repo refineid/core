@@ -10,6 +10,9 @@ use refineid_apdu::{Aid, CardTransport, FileId};
 use refineid_cms::x509::{Certificate, OwnedCert};
 use refineid_pkcs15::{CertSlot, ObjectClass, PKCS15_AID, Pkcs15Error, Pkcs15Ops as _};
 
+#[cfg(feature = "pcsc")]
+mod remote;
+
 /// Maximum number of CA certificates in a presentation path.
 pub const MAX_CA_CERTS: usize = 16;
 /// Cap exploration of cross-signed graphs independently of depth.
