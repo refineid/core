@@ -4,17 +4,18 @@
 //! EF.TokenInfo and EF.AOD / EF.ODF authentication-object read tests.
 
 use refineid_apdu::iso7816::{AbsolutePath, SelectFile, SelectFileResponseMode, SelectFileTarget};
-use refineid_apdu::{ApduClass, FileId, StatusWord, TransportOutcome};
-use refineid_ber::{BerEncoder, BerTag, BitString, Integer, OctetString, tlv};
+use refineid_apdu::{ApduClass, FileId, ResponseApdu, StatusWord, TransportOutcome};
+use refineid_ber::{BerEncoder, BerTag, BitString, Integer, OctetString, Utf8String, tlv};
 use refineid_pkcs15::{
-    EF_AOD_FID, EF_ODF_FID, EF_TOKEN_INFO_FID, Pkcs15Error, Pkcs15Ops, render_chip_serial,
+    ChipSerial, EF_AOD_FID, EF_ODF_FID, EF_TOKEN_INFO_FID, Pkcs15Error, Pkcs15Ops, TokenInfo,
+    TokenSerial, render_chip_serial,
 };
 
 use super::support::{
-    DER_ZERO_PREFIX, ENUMERATED_TAG, PASSWORD_TYPE_ASCII_NUMERIC, PWD_REFERENCE_TAG,
-    READ_CHUNK_LEN, READ_LE_256_LEN, ScriptReply, ScriptedTransport, TYPE_ATTRIBUTES_TAG,
-    ok_response, read_wire, response, select_any_by_fid_wire, select_app_wire, select_ef_wire,
-    sequence_tag,
+    DER_ZERO_PREFIX, ENUMERATED_TAG, OVERSIZED_CONTENT_LEN, PASSWORD_TYPE_ASCII_NUMERIC,
+    PWD_REFERENCE_TAG, READ_CHUNK_LEN, READ_LE_256_LEN, ScriptReply, ScriptedTransport,
+    TYPE_ATTRIBUTES_TAG, ok_response, read_wire, response, select_any_by_fid_wire, select_app_wire,
+    select_ef_wire, sequence_tag,
 };
 
 /// Estonian PIN1 reference in EF.AOD fixtures.
@@ -28,21 +29,162 @@ const FLAGS_UNUSED_BITS: u8 = 0;
 /// `pwdFlags` value octet in EF.AOD fixtures.
 const FLAGS_OCTET: u8 = 0;
 
-fn token_info_fixture() -> Vec<u8> {
-    let mut inner = BerEncoder::default();
-    inner
-        .push_tlv(
-            u8::try_from(<Integer as BerTag>::TAG).expect("fits"),
-            &[1_u8],
-        )
-        .expect("fixture encodes");
-    inner
-        .push_tlv(
-            u8::try_from(<OctetString as BerTag>::TAG).expect("fits"),
-            b"DEMO0001AB1234567".as_slice(),
-        )
-        .expect("fixture encodes");
-    tlv(sequence_tag(), &inner.finish()).expect("fixture encodes")
+/// Independent READ BINARY length recorded in the citizen-card trace,
+/// https://github.com/refineid/apple/issues/138 (serial-only comparison).
+const OBSERVED_READ_LENGTH: u8 = 32;
+/// Sample version for the optional-field layouts under test
+/// (ISO/IEC 7816-15 section 8.2, TokenInfo.version).
+const TOKEN_INFO_VERSION: u8 = 1;
+
+fn citizen_serial() -> ChipSerial {
+    ChipSerial::new("DEMO0001AB1234567".to_owned())
+}
+
+/// Generate each shape through the same BER vocabulary as the card reader.
+/// The fake file is cut to the requested window only after encoding.
+enum TokenLayout {
+    Minimal,
+    WithManufacturer,
+    Oversized,
+    MissingSerial,
+    EmptySerial,
+    NegativeVersion,
+    LabelInSerialPosition,
+    Packed,
+    Printable,
+}
+
+impl TokenLayout {
+    fn encoded(self) -> Vec<u8> {
+        let serial = citizen_serial();
+        let version = if matches!(self, Self::NegativeVersion) {
+            // X.690 INTEGER is signed. All bits set encodes minus one.
+            u8::MAX
+        } else {
+            TOKEN_INFO_VERSION
+        };
+        let mut fields = BerEncoder::default();
+        fields
+            .push_tlv(u8::try_from(Integer::TAG).expect("integer tag"), &[version])
+            .expect("version");
+        let octets = u8::try_from(OctetString::TAG).expect("serial tag");
+        let label = u8::try_from(Utf8String::TAG).expect("manufacturer tag");
+        match self {
+            Self::MissingSerial => {}
+            Self::EmptySerial => fields.push_tlv(octets, &[]).expect("empty"),
+            Self::LabelInSerialPosition => fields.push_tlv(label, b"label").expect("label"),
+            Self::Packed => fields.push_tlv(octets, &[u8::MAX]).expect("packed"),
+            Self::Printable => {
+                let display = format!("{:x}", u8::MAX);
+                fields
+                    .push_tlv(octets, display.as_bytes())
+                    .expect("printable");
+            }
+            Self::Minimal | Self::WithManufacturer | Self::Oversized | Self::NegativeVersion => {
+                fields
+                    .push_tlv(octets, serial.as_str().as_bytes())
+                    .expect("serial");
+            }
+        }
+        let label_size = match self {
+            // The manufacturer alone fills the requested window. The serial fits
+            // ahead of it, so the transfer must end inside the label.
+            Self::WithManufacturer => Some(usize::from(OBSERVED_READ_LENGTH)),
+            Self::Oversized => Some(OVERSIZED_CONTENT_LEN),
+            _ => None,
+        };
+        if let Some(size) = label_size {
+            fields
+                .push_tlv(label, &vec![b'M'; size])
+                .expect("manufacturer");
+        }
+        let fields = fields.finish();
+        let mut file = tlv(sequence_tag(), &fields).expect("sequence");
+        if matches!(self, Self::MissingSerial) {
+            // File padding outside the sequence must never supply a missing field.
+            file.extend(tlv(octets, serial.as_str().as_bytes()).expect("outside field"));
+        }
+        file
+    }
+}
+
+fn serial_read(reply: ResponseApdu) -> Result<TokenSerial, Pkcs15Error<String>> {
+    let mut transport = ScriptedTransport::new(vec![
+        (select_ef_wire(EF_TOKEN_INFO_FID), ok_response(&[])),
+        (read_wire(0, OBSERVED_READ_LENGTH), reply),
+    ]);
+    let observed = transport.read_selected_token_serial();
+    transport.assert_drained();
+    observed
+}
+
+#[test]
+fn selected_serial_needs_only_one_selection_and_one_read() {
+    let der = TokenLayout::Minimal.encoded();
+    let short = serial_read(response(&der, StatusWord::EndOfFile)).expect("short object");
+    for layout in [TokenLayout::Minimal, TokenLayout::WithManufacturer] {
+        let mut file = layout.encoded();
+        let full = TokenInfo::parse(&file).expect("full object");
+        assert_eq!(
+            short.rendered(),
+            render_chip_serial(full.serial_number_hex().expect("full serial").clone())
+        );
+        if file.len() > usize::from(OBSERVED_READ_LENGTH) {
+            file.truncate(usize::from(OBSERVED_READ_LENGTH));
+            assert!(serial_read(response(&file, StatusWord::EndOfFile)).is_err());
+        }
+        assert!(serial_read(ok_response(&file)).is_ok_and(|serial| serial == short));
+    }
+    assert_eq!(short.rendered(), citizen_serial());
+}
+
+#[test]
+fn selected_serial_stops_if_the_expected_file_cannot_be_selected() {
+    let mut transport = ScriptedTransport::new(vec![(
+        select_ef_wire(EF_TOKEN_INFO_FID),
+        response(&[], StatusWord::FileNotFound),
+    )]);
+    assert!(matches!(
+        transport.read_selected_token_serial(),
+        Err(Pkcs15Error::Status(StatusWord::FileNotFound))
+    ));
+    transport.assert_drained();
+}
+
+#[test]
+fn selected_serial_rejects_bad_boundaries_and_never_retries() {
+    let valid = TokenLayout::Minimal.encoded();
+    for end in 0..valid.len() {
+        assert!(serial_read(ok_response(&valid[..end])).is_err());
+    }
+    for layout in [
+        TokenLayout::MissingSerial,
+        TokenLayout::EmptySerial,
+        TokenLayout::NegativeVersion,
+        TokenLayout::LabelInSerialPosition,
+        TokenLayout::Oversized,
+    ] {
+        let mut file = layout.encoded();
+        file.truncate(usize::from(OBSERVED_READ_LENGTH));
+        assert!(serial_read(ok_response(&file)).is_err());
+    }
+    assert!(matches!(
+        serial_read(response(&valid, StatusWord::FileNotFound)),
+        Err(Pkcs15Error::Status(StatusWord::FileNotFound))
+    ));
+    let oversized = TokenLayout::WithManufacturer.encoded();
+    assert!(matches!(
+        serial_read(ok_response(&oversized)),
+        Err(Pkcs15Error::TooLarge)
+    ));
+}
+
+#[test]
+fn identical_display_strings_do_not_match_different_serials() {
+    let ascii = serial_read(ok_response(&TokenLayout::Printable.encoded())).expect("printable");
+    let packed = serial_read(ok_response(&TokenLayout::Packed.encoded())).expect("packed");
+    assert_eq!(ascii.rendered(), packed.rendered());
+    assert!(ascii != packed);
 }
 
 fn aod_fixture(reference: u8, min_len: u8, stored_len: u8) -> Vec<u8> {
@@ -76,7 +218,7 @@ fn aod_fixture(reference: u8, min_len: u8, stored_len: u8) -> Vec<u8> {
 
 #[test]
 fn token_info_reads_and_parses() {
-    let der = token_info_fixture();
+    let der = TokenLayout::Minimal.encoded();
 
     let mut transport = ScriptedTransport::new(vec![
         (select_app_wire(), ok_response(&[])),
@@ -85,19 +227,19 @@ fn token_info_reads_and_parses() {
     ]);
 
     let info = transport.read_token_info().expect("scripted read succeeds");
-    assert_eq!(info.version(), 1);
+    assert_eq!(info.version(), u32::from(TOKEN_INFO_VERSION));
     let serial = render_chip_serial(
         info.serial_number_hex()
             .cloned()
             .expect("fixture carries a serial"),
     );
-    assert_eq!(serial, "DEMO0001AB1234567");
+    assert_eq!(serial, citizen_serial());
     transport.assert_drained();
 }
 
 #[test]
 fn token_info_reads_after_end_of_file_on_a_long_read() {
-    let der = token_info_fixture();
+    let der = TokenLayout::Minimal.encoded();
 
     let mut transport = ScriptedTransport::new(vec![
         (select_app_wire(), ok_response(&[])),
@@ -112,7 +254,7 @@ fn token_info_reads_after_end_of_file_on_a_long_read() {
     let info = transport
         .read_token_info()
         .expect("the full-window retry succeeds");
-    assert_eq!(info.version(), 1);
+    assert_eq!(info.version(), u32::from(TOKEN_INFO_VERSION));
     assert!(info.serial_number_hex().is_some());
     transport.assert_drained();
 }

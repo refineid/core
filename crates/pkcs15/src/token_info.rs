@@ -3,12 +3,64 @@
 
 //! EF.TokenInfo parsing.
 
+use refineid_apdu::{ResponseApdu, StatusWord};
 use refineid_ber::{
     BerError, BerTag, BerTlv, BerTlvIter, Integer, OctetString, PrintableString, Sequence,
     Utf8String,
 };
 
 use crate::chip_serial::{ChipSerial, hex_encode};
+
+/// One complete serialNumber from EF.CIAInfo (FINEID S4-1 section 8.1.3).
+/// Compare these octets before rendering. An ASCII spelling and packed
+/// binary can have the same display text. A match grants no key access.
+#[derive(PartialEq, Eq)]
+pub struct TokenSerial(Box<[u8]>);
+
+impl TokenSerial {
+    /// First read of EF.CIAInfo on supported FINEID citizen cards.
+    /// The iPhone trace in https://github.com/refineid/apple/issues/138
+    /// covered both leading fields in this window. It limits the transfer,
+    /// never the number of bytes compared.
+    pub(crate) const WINDOW: u8 = 32;
+
+    pub(crate) fn from_reply<E>(reply: ResponseApdu) -> Result<Self, crate::Pkcs15Error<E>> {
+        let limit = match reply.status_word() {
+            StatusWord::EndOfFile => reply.body.len(),
+            StatusWord::Success => crate::fs::MAX_OBJECT_BYTES,
+            status => return Err(crate::Pkcs15Error::Status(status)),
+        };
+        if reply.body.len() > usize::from(Self::WINDOW) {
+            return Err(crate::Pkcs15Error::TooLarge);
+        }
+        BerTlvIter::new(&reply.body)
+            .prefix_children::<Sequence>(limit)
+            .and_then(Self::from_fields)
+            .map_err(|_| crate::Pkcs15Error::InvalidData("EF.TokenInfo serial"))
+    }
+
+    fn from_fields(mut fields: BerTlvIter<'_>) -> Result<Self, BerError> {
+        let version = fields
+            .next()
+            .ok_or(BerError::Truncated)??
+            .expect::<Integer>()?;
+        unsigned_version(version.value())?;
+        let serial = fields
+            .next()
+            .ok_or(BerError::Truncated)??
+            .expect::<OctetString>()?;
+        if serial.value().is_empty() {
+            return Err(BerError::Empty);
+        }
+        Ok(Self(serial.value().into()))
+    }
+
+    /// Same display form as the full TokenInfo reader.
+    #[must_use]
+    pub fn rendered(&self) -> ChipSerial {
+        crate::render_chip_serial(ChipSerial::new(hex_encode(&self.0)))
+    }
+}
 
 /// Context tag zero: the implicit-tagged label field in PKCS#15
 /// `TokenInfo`, the alternate location for the label string.

@@ -20,6 +20,10 @@ pub(super) const READ_CHUNK_LEN: u8 = 0xDF;
 /// `Le = 0`, the full 256-byte short-response window used when a card
 /// answers a shorter first read with end-of-file.
 pub(super) const READ_LE_256_LEN: u8 = 0x00;
+/// The reader's 16 KiB object budget (crates/pkcs15/src/fs/types.rs).
+/// Filling that budget with content alone makes the enclosing DER too large.
+/// This fixture must remain independent of the production limit.
+pub(super) const OVERSIZED_CONTENT_LEN: usize = 16_384;
 /// Content length that fits one chunk.
 pub(super) const ONE_CHUNK_CONTENT_LEN: usize = 60;
 /// Filler byte for certificate bodies.

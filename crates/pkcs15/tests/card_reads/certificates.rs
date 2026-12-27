@@ -9,8 +9,8 @@ use refineid_ber::tlv;
 use refineid_pkcs15::{CertSlot, DF_ESIGN_FID, Pkcs15Error, Pkcs15Ops};
 
 use super::support::{
-    FILLER, ONE_CHUNK_CONTENT_LEN, READ_CHUNK_LEN, ScriptedTransport, certificate_fixture,
-    ok_response, read_wire, response, select_any_by_fid_wire, select_app_wire,
+    FILLER, ONE_CHUNK_CONTENT_LEN, OVERSIZED_CONTENT_LEN, READ_CHUNK_LEN, ScriptedTransport,
+    certificate_fixture, ok_response, read_wire, response, select_any_by_fid_wire, select_app_wire,
     select_child_df_wire, select_ef_wire, select_esign_wire, sequence_tag,
 };
 
@@ -19,8 +19,6 @@ const TWO_CHUNK_CONTENT_LEN: usize = 300;
 /// Surplus bytes past the requested chunk a T=0 61xx chain may
 /// deliver when the pending count exceeds the requested length.
 const OVERLONG_EXTRA_BYTES: usize = 18;
-/// Declared content length above the sixteen-kibibyte object cap.
-const OVERSIZED_CONTENT_LEN: usize = 0x4000;
 /// P1 selecting by name, mirroring the implementation's MF fallback.
 const P1_SELECT_BY_NAME: u8 = 0x04;
 /// BER long-form marker declaring two length octets.

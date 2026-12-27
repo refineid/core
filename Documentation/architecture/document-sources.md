@@ -80,6 +80,24 @@ specifies MRZ access for PACE and makes CAN optional. The generic profile
 describes the MRZ route. Reading still requires a supported PACE suite.
 Classification neither starts a session nor establishes issuer trust.
 
+### Which serial identifies the chip?
+
+The second field of a supported FINEID citizen card's
+[`EF.CIAInfo`](https://dvv.fi/documents/16079645/17324992/S4-1v42.pdf/fa2ea46c-4161-9b93-628e-5328a9cd043f?t=1769167213958#page=24)
+is an OCTET STRING. `TokenSerial` holds the entire value as read.
+Compare two such observations directly. `ChipSerial` holds the rendered
+identifier used by existing inspection clients. An ASCII identifier and
+packed octets can render identically. `PrintedSerial` can be shorter still.
+Neither rendering establishes a match between two serial fields.
+
+An ATR can select a supported read plan. Only the current registration,
+source and insertion determine which observation a caller can reuse.
+Changing the reader, losing the field or replacing the registration
+invalidates the selection. A serial match alone grants no permission to
+publish a certificate or submit a credential. The client work to bind
+these observations to protected storage is tracked in
+[Core #141](https://github.com/refineid/core/issues/141).
+
 ### Authentication keys and readiness in Rust
 
 `AuthenticationLeaf` binds one parsed certificate to its issuance profile

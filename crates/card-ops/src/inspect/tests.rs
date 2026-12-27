@@ -12,9 +12,9 @@ use refineid_apdu::{
     ApduClass, CardTransport, CommandApdu, CredentialCommand, FileId, PinRetries, ResponseApdu,
     StatusWord, TransportOutcome,
 };
-use refineid_atr::{Atr, AtrError};
+use refineid_atr::{Atr, AtrError, MINIMAL_DIRECT_ATR, fineid::FineidCardModel};
 use refineid_auth::{ActivationScheme, CardPinLengths, PinReferenceScheme, PinStatus};
-use refineid_ber::{BerEncoder, BerTag, Integer, OctetString, Oid, Sequence, Set};
+use refineid_ber::{BerEncoder, BerTag, Integer, OctetString, Oid, Sequence, Set, Utf8String};
 use refineid_cms::testkit::{CertificateSpec, TestCurve, TestKey, certificate};
 use refineid_cms::x509::DateTime;
 use refineid_pace::testkit::OrganizationalCard;
@@ -33,8 +33,8 @@ const PACE_ECDH_GM_AES_256_OID: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("0.4.0.127.0.7.2.2.4.2.4");
 /// `PACEInfo` protocol version 2.
 const PACE_INFO_VERSION_TWO: u8 = 2;
-/// Synthetic contactless ATR.
-const CONTACTLESS_ATR: &[u8] = &[0x3B, 0x00];
+/// Observed citizen TokenInfo window, https://github.com/refineid/apple/issues/138.
+const CITIZEN_WINDOW: usize = 32;
 /// Minimum `EstEID` 2025 Signature PIN 2 length (`5` digits).
 const ESTONIAN_PIN2_MIN: usize = 5;
 /// Maximum PIN / PUK digit length (`12` digits).
@@ -65,7 +65,10 @@ const FIVE_RETRIES: u8 = 5;
 /// Initial card events.
 const INITIAL_EVENTS: u32 = 0;
 /// Synthetic chip serial for the contactless inspection test.
-const TEST_CHIP_SERIAL: &str = "1122334455";
+fn test_chip_serial() -> ChipSerial {
+    const CITIZEN_SERIAL_DIGITS: &str = "1122334455";
+    ChipSerial::new(CITIZEN_SERIAL_DIGITS.to_owned())
+}
 
 fn ok_apdu(body: Vec<u8>) -> ResponseApdu {
     let [sw1, sw2] = StatusWord::Success.as_u16().to_be_bytes();
@@ -81,13 +84,19 @@ fn status_apdu(sw: StatusWord) -> ResponseApdu {
     }
 }
 
-fn encode_token_info(serial: &[u8]) -> Vec<u8> {
+fn encode_token_info() -> Vec<u8> {
     let mut inner = BerEncoder::default();
     let int_tag = u8::try_from(Integer::TAG).expect("int tag");
     let oct_tag = u8::try_from(OctetString::TAG).expect("oct tag");
     let seq_tag = u8::try_from(Sequence::TAG).expect("seq tag");
     inner.push_tlv(int_tag, &[TOKEN_VERSION]).expect("version");
-    inner.push_tlv(oct_tag, serial).expect("serial");
+    inner
+        .push_tlv(oct_tag, test_chip_serial().as_str().as_bytes())
+        .expect("serial");
+    let label = u8::try_from(Utf8String::TAG).expect("label tag");
+    inner
+        .push_tlv(label, b"Synthetic card manufacturer")
+        .expect("manufacturer");
     refineid_ber::tlv(seq_tag, &inner.finish()).expect("seq")
 }
 
@@ -125,6 +134,7 @@ fn test_auth_cert() -> Vec<u8> {
 }
 
 struct ContactlessCard {
+    atr: Atr,
     connection: usize,
     pace_card: OrganizationalCard,
     card_access_bytes: Vec<u8>,
@@ -134,7 +144,7 @@ struct ContactlessCard {
 
 impl CardSessionTransport for ContactlessCard {
     fn atr(&self) -> Result<Atr, AtrError> {
-        Atr::new(CONTACTLESS_ATR)
+        Ok(self.atr.clone())
     }
 
     fn reset(&mut self) -> Result<(), Self::Error> {
@@ -197,6 +207,7 @@ impl CardTransport for ContactlessCard {
 }
 
 struct ContactlessBackend {
+    atr: Atr,
     connection: std::cell::Cell<usize>,
     events: std::cell::Cell<u32>,
     reader: String,
@@ -227,6 +238,7 @@ impl ReaderBackend for ContactlessBackend {
         _access: ReaderAccessCap,
     ) -> Result<Self::Transport, Self::Error> {
         Ok(ContactlessCard {
+            atr: self.atr.clone(),
             connection: self.connection.get(),
             pace_card: OrganizationalCard::new(
                 PASSWORD_REF_CAN,
@@ -286,27 +298,36 @@ fn lengths_that_do_not_read_take_the_scheme_bounds() {
 
 #[test]
 fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
+    check_inspection(
+        Atr::new(MINIMAL_DIRECT_ATR).expect("generic card"),
+        encode_token_info(),
+    );
+}
+
+#[test]
+fn citizen_inspection_checks_readiness_after_a_short_serial_read() {
+    let atr = FineidCardModel::ThalesMultiAppV5_0
+        .contact_atrs()
+        .into_iter()
+        .next()
+        .expect("citizen profile");
+    let mut prefix = encode_token_info();
+    assert!(prefix.len() > CITIZEN_WINDOW);
+    prefix.truncate(CITIZEN_WINDOW);
+    check_inspection(atr, prefix);
+}
+
+fn check_inspection(atr: Atr, token_info: Vec<u8>) {
     let cert = test_auth_cert();
-    let token_info = encode_token_info(TEST_CHIP_SERIAL.as_bytes());
     let five = StatusWord::PinIncorrect {
         retries: PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble"),
     };
-    // Scripted protected responses in exact call order of `inspect_contactless`:
-    // 1. select PKCS#15
-    // 2. read_token_info -> select PKCS#15, select EF.TokenInfo, READ BINARY
-    // 3. select PKCS#15
-    // 4. resolve_pin_reference_scheme -> VERIFY PIN1 citizen (5 retries -> Citizen)
-    // 5. read_certificate(Auth) -> select PKCS#15, select EF.AuthCert, READ BINARY(0), READ BINARY(end)
-    // 6. select PKCS#15
-    // 7. pin_status(PIN1) -> 5 retries
-    // 8. pin_status(PIN2) -> 5 retries
-    // 9. probe_puk_status(Citizen) -> 5 retries
+    // One application selection, TokenInfo selection and read, then
+    // resolve numbering before reading the certificate and all statuses.
     let answers = vec![
         ok_apdu(Vec::new()),
         ok_apdu(Vec::new()),
-        ok_apdu(Vec::new()),
         ok_apdu(token_info),
-        ok_apdu(Vec::new()),
         status_apdu(five),
         ok_apdu(Vec::new()),
         ok_apdu(Vec::new()),
@@ -318,6 +339,7 @@ fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
     ];
     let resets = Rc::new(RefCell::new(0_usize));
     let backend = ContactlessBackend {
+        atr,
         connection: std::cell::Cell::new(0),
         events: std::cell::Cell::new(INITIAL_EVENTS),
         reader: "NFC Reader 0".to_owned(),
@@ -332,7 +354,7 @@ fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
     let atr = contactless_lookup_atr(&backend, None)
         .expect("lookup atr")
         .expect("some atr");
-    assert_eq!(atr.to_wire_bytes(), CONTACTLESS_ATR);
+    assert_eq!(atr, backend.atr);
 
     let can = Can::reconstruct(UnvalidatedCan::from_owned_text(TEST_CAN_STR.to_owned()))
         .expect("valid can");
@@ -340,28 +362,11 @@ fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
     assert_eq!(snapshot.reader, "NFC Reader 0");
     assert_eq!(snapshot.numbering, PinReferenceScheme::Citizen);
     assert_eq!(snapshot.scheme, Some(ActivationScheme::PresetActivationPin));
-    assert_eq!(
-        snapshot.serial,
-        ChipSerial::new(TEST_CHIP_SERIAL.to_owned())
-    );
-    assert_eq!(
-        snapshot.pin1,
-        Some(PinStatus::Remaining(
-            PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble")
-        ))
-    );
-    assert_eq!(
-        snapshot.pin2,
-        Some(PinStatus::Remaining(
-            PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble")
-        ))
-    );
-    assert_eq!(
-        snapshot.puk,
-        Some(PinStatus::Remaining(
-            PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble")
-        ))
-    );
+    assert_eq!(snapshot.serial, test_chip_serial());
+    let remaining = PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble");
+    for status in [snapshot.pin1, snapshot.pin2, snapshot.puk] {
+        assert_eq!(status, Some(PinStatus::Remaining(remaining)));
+    }
     assert_eq!(*resets.borrow(), 1);
 
     // Wrong CAN must fail with AccessNumberRejected and still power-reset the card.
@@ -379,7 +384,7 @@ fn contactless_unblock_with_can_runs_inside_pin_sequence_and_resets_card() {
 
     use crate::pin::{UnblockPinTarget, unblock_pin_contactless_with_can};
 
-    let token_info = encode_token_info(TEST_CHIP_SERIAL.as_bytes());
+    let token_info = encode_token_info();
     let five = StatusWord::PinIncorrect {
         retries: PinRetries::from_nibble(FIVE_RETRIES).expect("fits a nibble"),
     };
@@ -418,6 +423,7 @@ fn contactless_unblock_with_can_runs_inside_pin_sequence_and_resets_card() {
     ];
     let resets = Rc::new(RefCell::new(0_usize));
     let backend = ContactlessBackend {
+        atr: Atr::new(MINIMAL_DIRECT_ATR).expect("generic card"),
         connection: std::cell::Cell::new(0),
         events: std::cell::Cell::new(INITIAL_EVENTS),
         reader: "NFC Reader 0".to_owned(),
@@ -456,6 +462,7 @@ fn contactless_replacement_after_selection_stops_before_pace() {
     };
     use refineid_auth::{Pin1, UnvalidatedSecret};
     let backend = ContactlessBackend {
+        atr: Atr::new(MINIMAL_DIRECT_ATR).expect("generic card"),
         connection: std::cell::Cell::new(0),
         events: std::cell::Cell::new(INITIAL_EVENTS),
         reader: "NFC replacement reader".to_owned(),

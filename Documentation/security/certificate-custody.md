@@ -68,6 +68,14 @@ leaf for the live check in §9.2. It grants no PIN authority. Check the
 live card and verify the resulting signature under the selected key.
 Signing eligibility and document authorization remain separate.
 
+For a supported serial comparison, bind the complete serial octets to
+the exact setup leaf, profile and registration generation. Keep the
+octets inside that protected record. Compare the entire fresh
+[`TokenSerial`](../architecture/document-sources.md#which-serial-identifies-the-chip)
+on the selected channel. A changed source, malformed field, refused
+read or mismatch ends the request. A stored name or registration
+cannot establish live activation, remaining attempts or key possession.
+
 ## Card reads
 
 - Read the authentication certificate once per presence and keep it in

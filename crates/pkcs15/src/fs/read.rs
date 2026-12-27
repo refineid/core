@@ -291,6 +291,14 @@ pub(super) fn read_binary_confirmed<T: CardTransport + ?Sized>(
     }
 }
 
+/// One bounded TokenInfo read. A refusal or a partial serial is terminal.
+pub(super) fn token_serial<T: CardTransport + ?Sized>(
+    transport: &mut T,
+) -> Result<crate::TokenSerial, Pkcs15Error<T::Error>> {
+    let response = read_chunk(transport, 0, crate::TokenSerial::WINDOW)?;
+    crate::TokenSerial::from_reply(response)
+}
+
 /// Issue one READ BINARY at `offset` for `want` bytes.
 ///
 /// If the card answers a specific-length request (`want != 00`) with
