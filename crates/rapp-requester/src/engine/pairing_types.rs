@@ -84,6 +84,8 @@ pub enum PairingSearchError {
     InvalidCode,
     /// No custodian in pairing mode was tried before the search ended.
     NoneInPairingMode,
+    /// Discovery ended with a different wire version and no code attempt.
+    VersionMismatch,
     /// Every custodian tried refused the code (item 6); the report names
     /// none of them.
     NotAccepted,
@@ -97,6 +99,7 @@ impl core::fmt::Display for PairingSearchError {
         match self {
             Self::InvalidCode => f.write_str("not a pairing code"),
             Self::NoneInPairingMode => f.write_str("no phone in pairing mode was found"),
+            Self::VersionMismatch => f.write_str("Update RefineID on both devices."),
             Self::NotAccepted => f.write_str("the code was not accepted"),
             Self::Ceremony(error) => write!(f, "{error}"),
         }
@@ -141,6 +144,9 @@ pub trait PairingCandidateSource {
 /// (RAPP v26.12.27 section 4.2, "Bootstrap Read Flow" item 3).
 #[derive(Debug)]
 pub enum PairingConnection<Transport> {
+    /// Discard this connection without submitting a pairing code. Continue
+    /// searching because an unauthenticated offer can belong to another phone.
+    VersionMismatch,
     /// The custodian serves its offer: `CPace` may run on the connection.
     Offer(Transport, PairingOffer),
     /// The custodian cannot admit an attempt now and closed the connection
@@ -160,9 +166,11 @@ impl<Transport: FrameTransport> PairingConnection<Transport> {
         let profile = TransportProfile::parse(transport.profile())
             .ok_or(PairingError::Offer(OfferError::InvalidTransport))?;
         let bootstrap = transport.receive_frame().map_err(PairingError::Transport)?;
-        match BootstrapAnswer::from_bootstrap(&bootstrap, profile).map_err(PairingError::Offer)? {
-            BootstrapAnswer::Offer(offer) => Ok(Self::Offer(transport, offer)),
-            BootstrapAnswer::Busy(busy) => Ok(Self::Busy(busy)),
+        match BootstrapAnswer::from_bootstrap(&bootstrap, profile) {
+            Ok(BootstrapAnswer::Offer(offer)) => Ok(Self::Offer(transport, offer)),
+            Ok(BootstrapAnswer::Busy(busy)) => Ok(Self::Busy(busy)),
+            Err(OfferError::UnsupportedVersion) => Ok(Self::VersionMismatch),
+            Err(error) => Err(PairingError::Offer(error)),
         }
     }
 }

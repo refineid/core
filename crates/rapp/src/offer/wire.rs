@@ -125,7 +125,16 @@ pub(super) fn take_header(
     if take_text(map, "scheme")? != SCHEME {
         return Err(PairingOfferError::WrongScheme);
     }
-    if take_array(map, "version")? != version_triple() {
+    let version = take_array(map, "version")?;
+    let expected = version_triple();
+    if version.len() != expected.len()
+        || !version
+            .iter()
+            .all(|v| matches!(v, WireValue::Unsigned(n) if u16::try_from(*n).is_ok()))
+    {
+        return Err(PairingOfferError::WrongType);
+    }
+    if version != expected {
         return Err(PairingOfferError::UnsupportedVersion);
     }
     Ok(())
