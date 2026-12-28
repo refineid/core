@@ -189,6 +189,8 @@ pub enum CardOperationResult {
     Inspection(CardInspection),
     /// The `read_identity` answer (section 9.1).
     Identity(CardIdentity),
+    /// All approved fields of a completed travel read.
+    TravelDocument(crate::TravelDocument),
     /// DER certificate bytes.
     Certificate(Vec<u8>),
     /// Card-produced signature bytes.

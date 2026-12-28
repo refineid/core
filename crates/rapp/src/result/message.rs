@@ -15,9 +15,15 @@ use crate::{
 /// The section 9 response schemas carry no type discriminator, so only the
 /// requester, which knows the operation it asked for, reads the map as a
 /// typed answer ([`ResultResponse::typed_for`]).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct ResultResponse {
     pub(super) fields: BTreeMap<String, WireValue>,
+}
+
+impl core::fmt::Debug for ResultResponse {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("ResultResponse([redacted])")
+    }
 }
 
 impl ResultResponse {
@@ -48,7 +54,7 @@ impl ResultResponse {
     }
 }
 
-/// One `operation.result` (RAPP v26.12.27 section 7.1).
+/// One `operation.result` (RAPP v26.12.28 section 7.1).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperationResultMessage {
     /// The operation this result ends.
@@ -62,6 +68,15 @@ pub struct OperationResultMessage {
 }
 
 impl OperationResultMessage {
+    pub(crate) fn travel(operation_id: OperationId, fields: BTreeMap<String, WireValue>) -> Self {
+        Self {
+            operation_id,
+            status: ResultStatus::Completed,
+            error: None,
+            response: Some(ResultResponse { fields }),
+        }
+    }
+
     /// Constructs a completed typed result.
     #[must_use]
     pub fn completed(operation_id: OperationId, result: &CardOperationResult) -> Self {
@@ -126,6 +141,9 @@ impl OperationResultMessage {
             return Err(CardOperationError::InvalidField("result"));
         }
         if let Some(response) = &self.response {
+            if let CardOperation::ReadTravelDocument(request) = operation {
+                return crate::travel::validate_manifest(*request, response.fields.clone());
+            }
             let result = response.typed_for(operation)?;
             if !result_matches_operation(&result, operation) {
                 return Err(CardOperationError::ProfileActionMismatch);
@@ -229,6 +247,7 @@ fn result_matches_operation(result: &CardOperationResult, operation: &CardOperat
 fn result_to_wire(result: &CardOperationResult) -> BTreeMap<String, WireValue> {
     let mut body = BTreeMap::new();
     match result {
+        CardOperationResult::TravelDocument(document) => return document.manifest(),
         CardOperationResult::Inspection(inspection) => {
             body.insert(
                 "atr".into(),
@@ -285,6 +304,10 @@ fn result_from_wire(
     operation: &CardOperation,
 ) -> Result<CardOperationResult, CardOperationError> {
     let result = match operation {
+        // Only a session with the complete stream can produce a disclosure.
+        CardOperation::ReadTravelDocument(_) => {
+            return Err(CardOperationError::InvalidField("travel"));
+        }
         CardOperation::InspectCard => {
             let answer_to_reset = take_bytes(&mut body, "atr")?;
             CardOperationResult::Inspection(CardInspection { answer_to_reset })

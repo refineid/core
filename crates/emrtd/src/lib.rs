@@ -58,3 +58,6 @@ pub use sod::{
 
 #[cfg(kani)]
 mod proofs;
+
+mod travel;
+pub use travel::{TravelDocument, TravelProgress, TravelSelection, read_travel_document};

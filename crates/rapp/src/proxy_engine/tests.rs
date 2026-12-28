@@ -272,6 +272,7 @@ fn a_requester_sending_custodian_messages_closes_the_session() {
     assert_eq!(
         engine
             .receive(TypedMessage::CardStatus(CardStatusMessage {
+                travel: false,
                 card: CardPresence::Absent,
                 reader: CardReader::Absent,
             }))

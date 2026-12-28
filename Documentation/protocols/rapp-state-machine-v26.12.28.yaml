@@ -1,6 +1,6 @@
 protocol: RAPP
-document_version: "26.12.27"
-wire_version: "26.12.27"
+document_version: "26.12.28"
+wire_version: "26.12.28"
 
 semantics:
   instances: >
@@ -37,7 +37,8 @@ semantics:
     cannot_happen entry with the reason it cannot occur. Their actions name
     the pairing and session actions above where those apply.
   presentation: >
-    A requester shows the custodian only through its card: while a session
+    A foreground travel workflow can offer a scanner before a tap (§9.4).
+    For login and signing a requester shows only the card. While a session
     confirms a card the identity is offered and shown; in every other state
     of requester_view_of_custodian it shows no remote card, whatever the
     reason, and names no state of the custodian, with two exceptions: the
@@ -170,7 +171,7 @@ actions:
   send_session_ready: "send session.ready with the session-parameter echo and the custodian's current display name"
   send_session_hello: "send session.hello with the requester's current display name as the session's first message"
   record_peer_display_name: "check the peer's display name as at pairing and, where it differs from the pair record's, replace the record's name atomically; a failed store keeps the old name and the session goes on"
-  send_card_status: "send card.status with presence, reader attachment, signing availability and the authentication certificate fingerprint"
+  send_card_status: "send card.status with presence, reader attachment, scanner and signing availability and the authentication certificate fingerprint"
   start_liveness: "start the 5-second silence ping and the 30-second silence limit"
   send_liveness_ping: "send liveness.ping with a fresh challenge"
   record_peer_close_reason: "keep the received close reason for the user"
@@ -192,9 +193,13 @@ actions:
   send_result_unauthorized: "send operation.result rejected with unauthorized"
   send_result_unsupported_parameter: "send operation.result rejected with unsupported_parameter or invalid_lifetime"
   send_progress_queued: "send operation.progress queued, once"
-  present_consent: "show the admitted request and ask for the PIN, always fresh for web_eid_authenticate. Only browser_authenticate may use held PIN 1"
-  send_progress_consent_shown: "send operation.progress consent_shown when a PIN prompt is on screen, since entering the PIN is the holder's consent; nothing when no prompt is shown"
-  dismiss_consent: "remove the PIN prompt"
+  present_consent: "show the paired requester and exact travel fields for explicit disclosure approval, or ask for the PIN, always fresh for web_eid_authenticate. Only browser_authenticate may use held PIN 1"
+  send_progress_consent_shown: "send operation.progress consent_shown when a disclosure or PIN prompt is on screen; nothing when no prompt is shown"
+  dismiss_consent: "remove the consent prompt"
+  send_travel_progress: "send accepted and total after approval under §9.4"
+  send_travel_chunk: "send one contiguous approved fragment after local verification"
+  buffer_travel_chunk: "validate field, fixed total and next offset then retain in the live request only"
+  discard_travel: "discard unfinished disclosure on any exit except successful release"
   execute_read: "run the read-only card commands"
   check_retry_floor: "read the remaining attempts of the PIN the command needs"
   consume_card_command: "consume the one-shot card command"
@@ -616,7 +621,32 @@ operation:
       to: rejected
       actions: [dismiss_consent, send_result_user_cancelled, release_card]
     - from: awaiting_consent
-      event: user_approved
+      event: travel_approved         # consent_shown and explicit approval, no PIN
+      role: custodian
+      to: executing
+      actions: [dismiss_consent, consume_card_command]
+    - from: executing
+      event: travel_progress
+      role: custodian
+      to: executing
+      actions: [send_travel_progress]
+    - from: executing
+      event: travel_chunk_ready      # final counts sent and all local checks complete
+      role: custodian
+      to: executing
+      actions: [send_travel_chunk]
+    - from: executing
+      event: travel_expired
+      role: custodian
+      to: cancelled
+      actions: [discard_travel, send_result_operation_expired, release_card]
+    - from: requested
+      event: travel_chunk_received   # live session, matching operation, consent and final counts
+      role: requester
+      to: requested
+      actions: [buffer_travel_chunk]
+    - from: awaiting_consent
+      event: user_approved           # credential action only
       role: custodian
       to: executing
       actions: [dismiss_consent, check_retry_floor, consume_card_command]
@@ -769,7 +799,7 @@ requester_view_of_custodian:
   presentation:
     idle: "no remote card, or the identity still offered under a running grace of section 8.4 item 3"
     connecting: "no remote card, or the identity still offered under a running grace of section 8.4 item 3; right after this requester's own pairing ceremony, until the custodian's identity or a request for its card is shown, the custodian reports no card, or redial_window_ms has passed, that it is connecting to the custodian just paired (section 4.7)"
-    connected: "the remote card, once a session confirmed it (section 8.4)"
+    connected: "the remote card, once a session confirmed it (section 8.4), and any available travel scanner (section 9.4)"
     withdrawn: "no remote card"
     ended: "nothing of this pairing; after the custodian's pairing_revoked, the line that the phone forgot this computer"
   events:
@@ -917,7 +947,7 @@ cross_component_rules:
     when: an_operation_needs_the_card
     require: one_operation_holds_the_card_across_every_session_in_arrival_order
   - id: X-05
-    when: card_presence_card_or_reader_attachment_changes
+    when: card_presence_card_scanner_or_reader_attachment_changes
     require: every_healthy_session_receives_card_status
   - id: X-06
     when: a_requester_receives_service_withdrawn_or_matches_a_withdrawn_record

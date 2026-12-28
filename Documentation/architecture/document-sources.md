@@ -216,7 +216,7 @@ classDiagram
 The diagram describes the target relationships. Each registered document
 has at least one source across the two collections. A requester can offer
 only operations supported by its selected source and, for remote access,
-the [RAPP operation set](../protocols/rapp-v26.12.27.md).
+the [RAPP operation set](../protocols/rapp-v26.12.28.md).
 
 ## Registry for local and RAPP sources in Rust
 
@@ -560,7 +560,7 @@ handles after reinitialization cannot revive an earlier operation.
 A scanner can be available before a tap identifies a document. The
 workflow can start a scan without adding a placeholder to the registry.
 The device with the chip collects any required CAN and owns the NFC
-session. In the remote travel read design the holder approves disclosure
+session. For a remote travel read the holder approves disclosure
 on that device. Only the approved result returns to the requester.
 
 The holder can inspect the result after the NFC session closes. The
@@ -569,3 +569,50 @@ A phone offer's grace period never extends the lifetime of scan data.
 
 See the [Apple platform mapping](https://github.com/refineid/apple/blob/main/Documentation/design/document-sources.md)
 for window selection, PIN management and system integration.
+
+### Workstation travel requester
+
+Use the paired session on a worker thread. Call
+`Requester::await_card_report` and offer the scanner in document
+selection only while `Session::can_read_travel(scan)` is true. This checks
+the profile grant and current report even for a passport without a login
+certificate. Use `None` for that standalone scan. For an identity view pass
+`Some(fingerprint)` of the selected authentication leaf and never fall back
+to a standalone read on mismatch.
+
+The Windows adapter supplies the selected fingerprint, deadline and
+foreground view in this example. The callback receives `None` on polls
+and returns false to cancel the operation. Coalesce UI updates.
+
+```rust
+use refineid_rapp_requester::{
+    engine::OperationOutcome,
+    operations::{CardOperationResult, ProgressEvent, TravelRequest},
+};
+
+let fields = TravelRequest::PORTRAIT | TravelRequest::SIGNATURE;
+let scan = TravelRequest::reconstruct(fields, selected_fingerprint)?;
+let outcome = requester.read_travel_document(&mut session, scan, lifetime_ms, |event| {
+    if let Some(ProgressEvent::TravelRead(counts)) = event {
+        view.progress(counts.accepted(), counts.total());
+    }
+    view.is_current()
+})?;
+if let OperationOutcome::Completed(CardOperationResult::TravelDocument(doc)) = outcome {
+    if view.is_current() {
+        view.decode_and_present_together(doc.fields())?;
+    }
+}
+```
+
+[Core](../../crates/rapp-requester/src/engine/operations.rs) handles
+consent progress, ordering, reassembly, cancellation and timeout. The
+view verifies that it still owns the request on delivery. Decode all
+images with a 4096-pixel limit per axis before displaying or copying
+anything. DG7 may be absent. Report the phone's SOD hash checks as
+such. Do not infer issuer trust or personal identity from a scan.
+
+See the [encrypted two-peer test](../../crates/rapp-requester/tests/loopback/operations.rs)
+(`standalone_travel_scan_streams_only_after_consent`) and
+[RAPP §9.4](../protocols/rapp-v26.12.28.md#94-consented-travel-read-under-firefineidcard-status)
+for field selection, image formats and failure handling.

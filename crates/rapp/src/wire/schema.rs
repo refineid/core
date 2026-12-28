@@ -11,6 +11,7 @@ use super::types::{MessageType, WireError, WireValue};
 enum FieldType {
     Unsigned,
     Bytes(usize),
+    Chunk,
     Text,
     Array,
     Map,
@@ -80,6 +81,11 @@ pub(super) fn validate_body(
             optional: false,
         }],
         M::CardStatus => &[
+            FieldSpec {
+                name: "travel",
+                field_type: F::Bool,
+                optional: false,
+            },
             FieldSpec {
                 name: "card_present",
                 field_type: F::Bool,
@@ -187,7 +193,44 @@ pub(super) fn validate_body(
                 optional: true,
             },
         ],
+        M::TravelChunk => &[
+            FieldSpec {
+                name: "operation_id",
+                field_type: OPERATION_ID,
+                optional: false,
+            },
+            FieldSpec {
+                name: "field",
+                field_type: F::Text,
+                optional: false,
+            },
+            FieldSpec {
+                name: "offset",
+                field_type: F::Unsigned,
+                optional: false,
+            },
+            FieldSpec {
+                name: "total",
+                field_type: F::Unsigned,
+                optional: false,
+            },
+            FieldSpec {
+                name: "data",
+                field_type: F::Chunk,
+                optional: false,
+            },
+        ],
         M::OperationProgress => &[
+            FieldSpec {
+                name: "accepted",
+                field_type: F::Unsigned,
+                optional: true,
+            },
+            FieldSpec {
+                name: "total",
+                field_type: F::Unsigned,
+                optional: true,
+            },
             FieldSpec {
                 name: "operation_id",
                 field_type: OPERATION_ID,
@@ -238,6 +281,7 @@ pub(super) fn validate_body(
 
 const fn validate_field(spec: &FieldSpec, value: &WireValue) -> Result<(), WireError> {
     let valid = match spec.field_type {
+        FieldType::Chunk => matches!(value, WireValue::Bytes(_)),
         FieldType::Unsigned => matches!(value, WireValue::Unsigned(_)),
         FieldType::Bytes(length) => {
             matches!(value, WireValue::Bytes(bytes) if bytes.len() == length)

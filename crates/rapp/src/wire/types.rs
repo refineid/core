@@ -76,6 +76,8 @@ pub enum MessageType {
     OperationResult,
     /// Operation progress update.
     OperationProgress,
+    /// An image fragment within a consented read (§9.4).
+    TravelChunk,
     /// The card the custodian holds, and whether a card reader is attached.
     CardStatus,
     /// Stable generic protocol error.
@@ -98,6 +100,7 @@ impl MessageType {
             Self::LivenessPong => "liveness.pong",
             Self::OperationRequest => "operation.request",
             Self::OperationResult => "operation.result",
+            Self::TravelChunk => "travel.chunk",
             Self::OperationProgress => "operation.progress",
             Self::CardStatus => "card.status",
             Self::Error => "error",
@@ -117,6 +120,7 @@ impl MessageType {
             "liveness.pong" => Ok(Self::LivenessPong),
             "operation.request" => Ok(Self::OperationRequest),
             "operation.result" => Ok(Self::OperationResult),
+            "travel.chunk" => Ok(Self::TravelChunk),
             "operation.progress" => Ok(Self::OperationProgress),
             "card.status" => Ok(Self::CardStatus),
             "error" => Ok(Self::Error),

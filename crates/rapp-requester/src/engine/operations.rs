@@ -64,7 +64,7 @@ impl core::fmt::Display for AdmissionError {
 
 impl core::error::Error for AdmissionError {}
 
-/// How a finished operation ended (RAPP v26.12.27 section 8).
+/// How a finished operation ended (RAPP v26.12.28 section 8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OperationOutcome {
     /// The result arrived and answers the request.
@@ -103,6 +103,7 @@ impl<Store: PairingStore> Requester<Store> {
             operation,
             expires_after_ms,
             refineid_rapp::RequesterCard::begin,
+            |_| true,
         )
     }
 
@@ -123,6 +124,31 @@ impl<Store: PairingStore> Requester<Store> {
             },
             expires_after_ms,
             refineid_rapp::RequesterCard::begin_document_read,
+            |_| true,
+        )
+    }
+
+    /// Run one explicit selection, checking cancellation on every poll
+    /// (None) and each progress event (Some). Returning false discards
+    /// everything and disconnects the session. A successful answer is
+    /// [CardOperationResult::TravelDocument]. Bound image decoding and
+    /// foreground lifetime remain the view's responsibility (§9.4).
+    ///
+    /// # Errors
+    /// Admission requires the profile grant and current scanner report.
+    pub fn read_travel_document<Transport: FrameTransport>(
+        &mut self,
+        session: &mut Session<Transport>,
+        scan: refineid_rapp::TravelRequest,
+        expires_after_ms: u64,
+        keep_reading: impl FnMut(Option<refineid_rapp::ProgressEvent>) -> bool,
+    ) -> Result<OperationOutcome, AdmissionError> {
+        self.execute_admitted(
+            session,
+            &CardOperation::ReadTravelDocument(scan),
+            expires_after_ms,
+            refineid_rapp::RequesterCard::begin,
+            keep_reading,
         )
     }
 
@@ -135,6 +161,7 @@ impl<Store: PairingStore> Requester<Store> {
             &mut refineid_rapp::RequesterCard,
             &OperationRequest,
         ) -> Option<refineid_rapp::CardBinding>,
+        mut keep_reading: impl FnMut(Option<refineid_rapp::ProgressEvent>) -> bool,
     ) -> Result<OperationOutcome, AdmissionError> {
         let profile: ProfileName = operation.required_profile();
         if self.withdrawn() {
@@ -147,8 +174,24 @@ impl<Store: PairingStore> Requester<Store> {
             return Err(AdmissionError::ProfileNotGranted);
         }
         let signing = profile == ProfileName::DocumentSigning;
-        if signing && self.await_card_report(session, LIVENESS_TICK).is_err() {
+        if (signing || matches!(operation, CardOperation::ReadTravelDocument(_)))
+            && self.await_card_report(session, LIVENESS_TICK).is_err()
+        {
             return Ok(OperationOutcome::Lost);
+        }
+        if let CardOperation::ReadTravelDocument(scan) = operation {
+            if !session.can_read_travel(*scan) {
+                return Ok(OperationOutcome::Rejected(
+                    if session.card_status().is_some_and(|s| s.travel) {
+                        ResultError::CardError
+                    } else {
+                        ResultError::UnsupportedParameter
+                    },
+                ));
+            }
+            if !keep_reading(None) {
+                return Ok(OperationOutcome::Lost);
+            }
         }
         let operation_id = OperationId::random().map_err(|_| AdmissionError::RandomUnavailable)?;
         let request = OperationRequest::reconstruct(
@@ -159,6 +202,12 @@ impl<Store: PairingStore> Requester<Store> {
             operation.clone(),
         )
         .map_err(AdmissionError::Operation)?;
+        // Keep the deadline through the last foreground callback, even after
+        // the engine has consumed the terminal result.
+        let travel_deadline = matches!(operation, CardOperation::ReadTravelDocument(_))
+            .then(|| request.local_deadline_ms(refineid_rapp::DEFAULT_OPERATION_LIFETIME_MS))
+            .transpose()
+            .map_err(AdmissionError::Operation)?;
         let Some(binding) = admit(&mut session.card, &request) else {
             return Ok(OperationOutcome::Rejected(ResultError::CardError));
         };
@@ -176,7 +225,27 @@ impl<Store: PairingStore> Requester<Store> {
             return Ok(OperationOutcome::Lost);
         }
         loop {
-            match self.pump(session, LIVENESS_TICK) {
+            let received = self.pump(session, LIVENESS_TICK);
+            if let Some(deadline) = travel_deadline
+                && let Ok(dispatch) = &received
+            {
+                let progress = match dispatch {
+                    Some(RequesterDispatch::Progress { event, .. }) => Some(*event),
+                    _ => None,
+                };
+                if !keep_reading(progress)
+                    || session.clock_ms() > deadline
+                    || matches!(dispatch, Some(RequesterDispatch::TravelInterrupted(_)))
+                {
+                    self.disconnect(session, CloseReason::UserDisconnect);
+                    return Ok(OperationOutcome::Lost);
+                }
+                if self.withdrawn() {
+                    self.disconnect(session, CloseReason::ServiceWithdrawn);
+                    return Ok(OperationOutcome::Lost);
+                }
+            }
+            match received {
                 Ok(Some(RequesterDispatch::Completed { result, .. })) => {
                     if !session.card.complete(binding) {
                         // A command may have run. Never imply that retrying is safe.
@@ -299,7 +368,7 @@ impl<Store: PairingStore> Requester<Store> {
         session: &mut Session<Transport>,
         message: refineid_rapp::TypedMessage,
     ) -> Result<Option<RequesterDispatch>, SessionError> {
-        match session.operations.receive(message) {
+        match session.operations.receive(session.clock_ms(), message) {
             Ok(RequesterDispatch::CardStatus(status)) => {
                 session.card.report(status);
                 Ok(None)

@@ -44,7 +44,11 @@ pub(super) fn violation_notice(received: RuntimeReceive) -> Option<BinaryFrame> 
 
 pub(super) fn requester_dispatch(dispatch: RequesterDispatch) -> RappBridgeAction {
     match dispatch {
-        RequesterDispatch::CardStatus(CardStatusMessage { card, reader }) => {
+        RequesterDispatch::CardStatus(CardStatusMessage {
+            card,
+            reader,
+            travel,
+        }) => {
             let (card_present, certificate_fingerprint, signing) = match card {
                 CardPresence::Present(fingerprint, signing) => {
                     (true, Some(fingerprint.as_bytes().to_vec()), signing)
@@ -52,6 +56,7 @@ pub(super) fn requester_dispatch(dispatch: RequesterDispatch) -> RappBridgeActio
                 CardPresence::Absent => (false, None, crate::RappSigningAvailability::Unavailable),
             };
             RappBridgeAction {
+                travel: Some(travel),
                 card_present: Some(card_present),
                 certificate_fingerprint,
                 card_reader: Some(reader.into()),
@@ -64,6 +69,16 @@ pub(super) fn requester_dispatch(dispatch: RequesterDispatch) -> RappBridgeActio
             event,
         } => RappBridgeAction {
             progress_event: Some(event.into()),
+            accepted: if let crate::ProgressEvent::TravelRead(p) = event {
+                Some(p.accepted())
+            } else {
+                None
+            },
+            total: if let crate::ProgressEvent::TravelRead(p) = event {
+                Some(p.total())
+            } else {
+                None
+            },
             ..RappBridgeAction::for_operation(RappBridgeActionKind::Progress, operation_id)
         },
         RequesterDispatch::Completed {
@@ -85,7 +100,11 @@ pub(super) fn requester_dispatch(dispatch: RequesterDispatch) -> RappBridgeActio
             terminal_reason: Some(error.into()),
             ..RappBridgeAction::for_operation(RappBridgeActionKind::Terminal, operation_id)
         },
-        RequesterDispatch::PeerError(_)
+        RequesterDispatch::TravelInterrupted(id) => {
+            RappBridgeAction::for_operation(RappBridgeActionKind::SessionClosed, id)
+        }
+        RequesterDispatch::Buffered
+        | RequesterDispatch::PeerError(_)
         | RequesterDispatch::Ignored(_)
         | RequesterDispatch::NotOperation(_) => {
             RappBridgeAction::simple(RappBridgeActionKind::NoAction)
@@ -134,7 +153,10 @@ pub(super) fn proxy_dispatch(
         }
         ProxyDispatch::Send(message) => {
             let operation_id = referenced_operation_id(&message);
-            send_proxy(runtime, engine, operation_id, &message)
+            let mut action = send_proxy(runtime, engine, operation_id, &message);
+            action.more_travel_frames = matches!(message, TypedMessage::TravelChunk(_))
+                && action.kind == RappBridgeActionKind::SendFrame;
+            action
         }
         ProxyDispatch::NotOperation(_) => RappBridgeAction::simple(RappBridgeActionKind::NoAction),
     }
@@ -221,6 +243,7 @@ const fn referenced_operation_id(message: &TypedMessage) -> Option<OperationId> 
         TypedMessage::OperationRequest(request) => Some(request.operation_id),
         TypedMessage::OperationRequestRefused(refusal) => Some(refusal.operation_id),
         TypedMessage::OperationResult(result) => Some(result.operation_id),
+        TypedMessage::TravelChunk(chunk) => Some(chunk.operation_id),
         TypedMessage::OperationProgress(progress) => Some(progress.operation_id),
         TypedMessage::Error(error) => error.operation_id,
         _ => None,

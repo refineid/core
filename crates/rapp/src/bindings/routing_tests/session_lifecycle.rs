@@ -112,6 +112,7 @@ fn the_requester_learns_the_card_and_the_custodians_reader() {
                             certificate,
                             reader,
                             crate::RappSigningAvailability::Unavailable,
+                            false,
                         )
                         .expect("card status"),
                 ),
@@ -136,6 +137,7 @@ fn a_read_is_served_without_consent() {
                         None,
                         RappCardReader::Absent,
                         crate::RappSigningAvailability::Unavailable,
+                        false,
                     )
                     .expect("card status"),
             ),
@@ -247,7 +249,8 @@ fn a_requester_withdrawal_reaches_the_custodian_and_ends_its_operation() {
         custodian.report_card_status(
             None,
             RappCardReader::Absent,
-            crate::RappSigningAvailability::Unavailable
+            crate::RappSigningAvailability::Unavailable,
+            false
         ),
         Err(RappBindingError::WrongPhase)
     ));
@@ -403,6 +406,7 @@ fn a_withdrawal_in_either_direction_keeps_the_pairing() {
                         None,
                         RappCardReader::Absent,
                         crate::RappSigningAvailability::Unavailable,
+                        false,
                     )
                     .expect("card status"),
             ),

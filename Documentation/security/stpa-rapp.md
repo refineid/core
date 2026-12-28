@@ -1,6 +1,6 @@
 # STPA of the Remote Authorization Proxy Protocol
 
-**Applies to:** RAPP v26.12.27 ([rapp-v26.12.27.md](../protocols/rapp-v26.12.27.md),
+**Applies to:** RAPP v26.12.28 ([rapp-v26.12.28.md](../protocols/rapp-v26.12.28.md),
 written "spec" below), the
 [transport and discovery hierarchy](../protocols/rapp-transport-and-discovery-hierarchy.md)
 ("hierarchy"), and the phone and computer applications built on them.
@@ -849,6 +849,21 @@ binds a signature-linked presentation path to the live observation.
 Changing or withdrawing it retires the old token and pending issuer
 reads. PKCS#11 derives grants separately from authenticated EU lists.
 Host directory candidates alone grant no trust.
+
+### Travel document disclosure (§9.4)
+
+L-7 is unauthorized release of a portrait, signature or document detail.
+H-9 occurs when the scan is associated with the wrong person, recipient
+or consent. The Custodian controls the reader and release. The holder
+sees the requesting computer and fields. The Requester receives byte
+counts and one terminal answer.
+
+| Unsafe control action | Loss scenario | Constraint |
+| --- | --- | --- |
+| UCA-128 (P) Start a scan on discovery or held PIN approval | A paired device harvests images without a holder decision | CC-128 Require a live scanner flag and one explicit approval of the peer and field set. Separate scanner and identity availability. |
+| UCA-129 (T) Use a changed insertion or a late result | A new document supplies the picture beside the selected name | CC-129 Check the same live document, request, session and uninterrupted selection. Drop unfinished reads on change, lock, expiry or disconnect. |
+| UCA-130 (N) Omit completion checks | The last progress update appears to establish trust in a truncated or substituted result | CC-130 Enforce ordered bounded transfer and final counts, validate every image and report only the Custodian's hash checks. |
+| UCA-131 (D) Keep scan data in a token offer | A later visitor sees an earlier holder's data | CC-131 Clear the volatile workflow on dismissal or inactivity. Never log, cache or copy automatically. An explicit export can outlive the view. |
 
 ### Retired identifiers
 

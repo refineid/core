@@ -112,6 +112,12 @@ impl OperationRequest {
         if maximum_lifetime_ms == 0 {
             return Err(CardOperationError::InvalidLifetime);
         }
+        let maximum_lifetime_ms = if matches!(self.operation, CardOperation::ReadTravelDocument(_))
+        {
+            maximum_lifetime_ms.min(DEFAULT_OPERATION_LIFETIME_MS)
+        } else {
+            maximum_lifetime_ms
+        };
         Ok(self
             .local_start_ms
             .saturating_add(self.expires_after_ms.min(maximum_lifetime_ms)))

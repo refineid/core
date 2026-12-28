@@ -1,0 +1,171 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+//! Explicit, bounded travel read over an established secure channel.
+//! ICAO Doc 9303 Part 10 defines the data groups and EF.SOD inventory.
+
+mod image;
+
+use refineid_apdu::CardTransport;
+
+use crate::reader::{finish, probe};
+use crate::{
+    DataGroupNumber, DocumentImage, EfSod, EmrtdError, LdsSecurityObject, ParsedMrz, SFI_EF_DG1,
+    SFI_EF_DG2, SFI_EF_DG7, SFI_EF_SOD, extract_dg1_mrz_string, read_emrtd_file,
+    select_emrtd_application, verify_sod_hashes,
+};
+
+/// Local selection of optional files. DG1 and EF.SOD are mandatory.
+/// Disclosure of individual MRZ fields is a separate caller decision.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TravelSelection {
+    /// Read DG2.
+    pub portrait: bool,
+    /// Read DG7 when provisioned.
+    pub signature: bool,
+}
+
+/// Distinct accepted bytes of the fixed EF.SOD and selected DG set.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TravelProgress {
+    accepted: usize,
+    total: usize,
+}
+
+impl TravelProgress {
+    /// Bytes retained, including all probes and the inventory.
+    #[must_use]
+    pub const fn accepted(self) -> usize {
+        self.accepted
+    }
+
+    /// Sum of encoded file lengths, constant for one operation.
+    #[must_use]
+    pub const fn total(self) -> usize {
+        self.total
+    }
+}
+
+/// Locally checked document. Hash consistency alone establishes neither
+/// the trust of a signer nor possession of a chip authentication key.
+pub struct TravelDocument {
+    mrz: ParsedMrz,
+    portrait: Option<DocumentImage>,
+    signature: Option<DocumentImage>,
+}
+
+impl TravelDocument {
+    /// DG1, including its validated check digits.
+    #[must_use]
+    pub const fn mrz(&self) -> &ParsedMrz {
+        &self.mrz
+    }
+
+    /// First facial image, if selected.
+    #[must_use]
+    pub const fn portrait(&self) -> Option<&DocumentImage> {
+        self.portrait.as_ref()
+    }
+
+    /// First displayed signature, if selected and present.
+    #[must_use]
+    pub const fn signature(&self) -> Option<&DocumentImage> {
+        self.signature.as_ref()
+    }
+}
+
+/// Select the travel application, check its inventory and read on the
+/// same channel used for any required live identity check. Report progress
+/// once all lengths are known. Returning false stops the operation.
+///
+/// # Errors
+/// Returns an error on card faults, cancellation, invalid MRZ, missing
+/// required files, malformed inventory or any read group hash mismatch.
+pub fn read_travel_document<T: CardTransport + ?Sized>(
+    transport: &mut T,
+    selection: TravelSelection,
+    progress: impl FnMut(TravelProgress) -> bool,
+) -> Result<TravelDocument, EmrtdError<T::Error>> {
+    select_emrtd_application(transport)?;
+    let sod = read_emrtd_file(transport, SFI_EF_SOD)?;
+    let lds = EfSod::parse(&sod)
+        .ok()
+        .and_then(|sod| sod.econtent_der)
+        .and_then(|content| LdsSecurityObject::parse(content).ok())
+        .ok_or(EmrtdError::MalformedData)?;
+    let groups = selected_groups(transport, selection, &lds, sod.len(), progress)?;
+    let read: Vec<_> = groups
+        .iter()
+        .map(|(dg, bytes)| (*dg, bytes.as_slice()))
+        .collect();
+    let verification = verify_sod_hashes(&lds, &read);
+    if !verification.all_read_matched() || verification.matched_count() != read.len() {
+        return Err(EmrtdError::MalformedData);
+    }
+    let file = |group| {
+        read.iter()
+            .find(|(dg, _)| *dg == group)
+            .map(|(_, bytes)| *bytes)
+    };
+    let mrz = file(DataGroupNumber::Dg1)
+        .and_then(extract_dg1_mrz_string)
+        .and_then(|text| ParsedMrz::parse_dg1_mrz(&text).ok())
+        .ok_or(EmrtdError::MalformedData)?;
+    Ok(TravelDocument {
+        mrz,
+        portrait: file(DataGroupNumber::Dg2)
+            .map(|bytes| image::portrait(bytes).ok_or(EmrtdError::MalformedData))
+            .transpose()?,
+        signature: file(DataGroupNumber::Dg7)
+            .map(|bytes| image::signature(bytes).ok_or(EmrtdError::MalformedData))
+            .transpose()?,
+    })
+}
+
+type Groups = Vec<(DataGroupNumber, Vec<u8>)>;
+
+fn selected_groups<T: CardTransport + ?Sized>(
+    transport: &mut T,
+    selection: TravelSelection,
+    lds: &LdsSecurityObject<'_>,
+    inventory_len: usize,
+    mut progress: impl FnMut(TravelProgress) -> bool,
+) -> Result<Groups, EmrtdError<T::Error>> {
+    let listed = |group| lds.data_group_hashes.iter().any(|(dg, _)| *dg == group);
+    if !listed(DataGroupNumber::Dg1) || (selection.portrait && !listed(DataGroupNumber::Dg2)) {
+        return Err(EmrtdError::MalformedData);
+    }
+    let mut files = vec![(DataGroupNumber::Dg1, probe(transport, SFI_EF_DG1)?)];
+    if selection.portrait {
+        files.push((DataGroupNumber::Dg2, probe(transport, SFI_EF_DG2)?));
+    }
+    if selection.signature && listed(DataGroupNumber::Dg7) {
+        files.push((DataGroupNumber::Dg7, probe(transport, SFI_EF_DG7)?));
+    }
+    // At most four files, each bounded by MAX_EMRTD_FILE_BYTES.
+    let mut counts = TravelProgress {
+        accepted: inventory_len
+            + files
+                .iter()
+                .map(|(_, file)| file.prefix.len())
+                .sum::<usize>(),
+        total: inventory_len + files.iter().map(|(_, file)| file.total).sum::<usize>(),
+    };
+    if !progress(counts) {
+        return Err(EmrtdError::Cancelled);
+    }
+    let reselect = files.len() > 1;
+    files
+        .into_iter()
+        .map(|(group, file)| {
+            let bytes = finish(transport, file, reselect, |added| {
+                counts.accepted += added;
+                progress(counts)
+            })?;
+            Ok((group, bytes))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

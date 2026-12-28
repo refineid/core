@@ -133,7 +133,7 @@ pub struct Session<Transport: FrameTransport> {
     pub(super) operations: RequesterOperationEngine,
     pub(super) pair_id: PairId,
     pub(super) granted_profiles: Vec<ProfileName>,
-    pub(super) started: Instant,
+    pub(super) started: Duration,
     pub(super) end: Option<SessionEnd>,
     /// What the custodian last said about its card (section 8.4), once it
     /// has said anything on this session.
@@ -158,6 +158,14 @@ impl<Transport: FrameTransport> Session<Transport> {
             .map(|status| matches!(status.card, CardPresence::Present(..)))
     }
 
+    /// The live paired scanner is available for this selection (§9.4).
+    /// A standalone request works without a login card or certificate.
+    #[must_use]
+    pub fn can_read_travel(&self, scan: refineid_rapp::TravelRequest) -> bool {
+        self.granted_profiles.contains(&ProfileName::CardStatus)
+            && scan.available(self.card_status())
+    }
+
     /// The pairing this session serves.
     #[must_use]
     pub const fn pair_id(&self) -> PairId {
@@ -173,7 +181,12 @@ impl<Transport: FrameTransport> Session<Transport> {
     /// Milliseconds on the session's monotonic clock, which the liveness
     /// rule runs on.
     pub(super) fn clock_ms(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+        u64::try_from(
+            crate::clock::session_time()
+                .saturating_sub(self.started)
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX)
     }
 
     /// Walks the session into closed: the channel goes, the live operation

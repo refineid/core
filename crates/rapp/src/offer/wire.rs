@@ -87,7 +87,7 @@ impl fmt::Display for PairingOfferError {
 
 impl core::error::Error for PairingOfferError {}
 
-/// The bootstrap answers' version triple, `[26, 12, 27]`.
+/// The bootstrap answers' version triple, `[26, 12, 28]`.
 pub(super) fn version_triple() -> Vec<WireValue> {
     vec![
         WireValue::Unsigned(u64::from(WIRE_VERSION.0)),

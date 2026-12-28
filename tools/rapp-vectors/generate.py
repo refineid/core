@@ -28,9 +28,9 @@ from primitives import (  # noqa: E402
 )
 
 # The wire version triple: bumped whenever the wire vocabulary changes
-# (RAPP v26.12.27 section 10.1 item 4). The corpora keep the document's name.
-VERSION = [26, 12, 27]
-DOCUMENT = "26.12.27"
+# (RAPP v26.12.28 section 10.1 item 4). The corpora keep the document's name.
+VERSION = [26, 12, 28]
+DOCUMENT = "26.12.28"
 OFFER_TTL_MS = 300000
 BUSY_RETRY_AFTER_MIN_MS = 1
 BUSY_RETRY_AFTER_MAX_MS = 5000
@@ -473,7 +473,7 @@ def operation_corpus(d):
         return body
 
     def card_status(card_present, reader_attached, certificate_fingerprint, signing="unavailable"):
-        return {"card_present": card_present, "reader_attached": reader_attached, "signing": signing,
+        return {"travel": False, "card_present": card_present, "reader_attached": reader_attached, "signing": signing,
                 "certificate_fingerprint": certificate_fingerprint}
 
     fingerprint = sha256(h(f["certificate_der"]))
@@ -562,9 +562,11 @@ def operation_corpus(d):
         ("card-status-absent-with-fingerprint", "CardStatus",
          card_status(False, True, fingerprint)),
         ("card-status-missing-reader-attached", "CardStatus",
-         {"card_present": False, "signing": "unavailable", "certificate_fingerprint": bytes(len(fingerprint))}),
+         {"travel": False, "card_present": False, "signing": "unavailable", "certificate_fingerprint": bytes(len(fingerprint))}),
         ("card-status-missing-signing", "CardStatus",
-         {"card_present": True, "reader_attached": True, "certificate_fingerprint": fingerprint}),
+         {"travel": False, "card_present": True, "reader_attached": True, "certificate_fingerprint": fingerprint}),
+        ("card-status-missing-travel", "CardStatus",
+         {"card_present": True, "reader_attached": True, "signing": "unavailable", "certificate_fingerprint": fingerprint}),
         ("card-status-unknown-signing", "CardStatus",
          card_status(True, True, fingerprint, "unknown")),
         ("card-status-absent-can-sign", "CardStatus",
@@ -689,13 +691,86 @@ def package_over_one_frame(e, request):
             "refused_body_sha256_hex": sha256(cbor(body)).hex()}
 
 
+def travel_corpus(_):
+    """Section 9.4. One confirmed session per case. Plaintext envelopes in receive order."""
+    sid = b"synthetic-travel"
+    op = b"synthetic-read-1"
+    request = {"operation_id": op, "profile": "fi.refineid.card-status", "context": {},
+               "action": "read_travel_document", "payload": {"fields": 3}, "expires_after_ms": 300000}
+    status = {"travel": True, "card_present": False, "reader_attached": False,
+              "certificate_fingerprint": bytes(32), "signing": "unavailable"}
+
+    def envelope(seq, kind, body, session=sid):
+        return cbor({"version": VERSION, "type": kind, "session_id": session,
+                     "sequence": seq, "body": body}).hex()
+
+    # Synthetic one-pixel grey JPEG. The single DC and AC codewords both encode zero.
+    image = h("ffd8ffdb004300") + bytes([1]) * 64 + h("ffc0000b080001000101011100")
+    for table in (0, 16):
+        image += h("ffc40014") + bytes([table, 1]) + bytes(16)
+    image += h("ffda0008010100003f003fffd9")
+    cases = []
+
+    confirmed = envelope(0, "session.ready", {
+        "parameters": {"version": VERSION, "suite": SESSION_SUITE, "transport_profile": STREAM,
+                       "candidate_id": CANDIDATE[STREAM], "grants_hash": bytes([136]) * 32},
+        "nonce": bytes([153]) * 32, "display_name": "Scanner"})
+
+    def case(name, outcome, *frames, available=True):
+        first = envelope(1, "card.status", dict(status, travel=available))
+        cases.append({"name": name, "outcome": outcome,
+                      "frames": [confirmed, first] + [envelope(i, *frame) for i, frame in enumerate(frames, 2)]})
+
+    def progress(event, **counts):
+        return "operation.progress", dict(operation_id=op, event=event, **counts)
+
+    def chunk(**changes):
+        body = dict(operation_id=op, field="portrait", offset=0, total=len(image), data=image)
+        return "travel.chunk", dict(body, **changes)
+
+    def success(**changes):
+        response = dict(verification="sod_hashes", portrait=len(image))
+        return "operation.result", dict(operation_id=op, status="completed", response=dict(response, **changes))
+
+    consent = progress("consent_shown")
+    started = progress("travel_read", accepted=1, total=len(image))
+    end = progress("travel_read", accepted=len(image), total=len(image))
+    ready = (consent, started, end)
+    case("scanner-without-card", "completed", *ready, chunk(), success())
+    case("both-images", "completed", *ready, chunk(), chunk(field="signature"), success(signature=len(image)))
+    case("unsupported", "unsupported", available=False)
+    case("denied", "rejected", consent,
+         ("operation.result", dict(operation_id=op, status="rejected", error="user_cancelled")))
+    case("expired-in-transfer", "cancelled", *ready, chunk(),
+         ("operation.result", dict(operation_id=op, status="cancelled", error="operation_expired")))
+    case("interrupted", "disconnect", *ready, chunk())
+    case("wrong-session", "violation", *ready, (*chunk(), bytes(SESSION_ID_SIZE)))
+    case("wrong-operation", "violation", *ready, chunk(operation_id=bytes(len(op))))
+    case("no-consent", "violation", end)
+    case("incomplete-read", "violation", consent, started, chunk())
+    case("changed-total", "violation", consent, started, progress("travel_read", accepted=2, total=2))
+    case("repeated-count", "violation", consent, started, started)
+    case("duplicate", "violation", *ready, chunk(), chunk())
+    case("missing", "violation", *ready, success())
+    case("wrong-order", "violation", *ready, chunk(field="signature"))
+    case("wrong-offset", "violation", *ready, chunk(offset=1))
+    case("oversized", "violation", *ready, chunk(total=1048577, data=bytes(8192)))
+    case("bad-format", "violation", *ready, chunk(data=bytes(len(image))), success())
+    case("length-mismatch", "violation", *ready, chunk(), success(portrait=1))
+    case("extra-field", "violation", *ready, chunk(), success(holder_name="Synthetic"))
+    case("wrong-evidence", "violation", *ready, chunk(), success(verification="trusted"))
+    return {"version": VERSION, "session_id": sid.hex(),
+            "request": envelope(1, "operation.request", request), "cases": cases}
+
+
 CORPORA = {
-    "rapp-v26.12.27.json": main_corpus,
-    "rapp-routing-v26.12.27.json": routing_corpus,
-    "rapp-withdrawal-v26.12.27.json": withdrawal_corpus,
-    "rapp-ble-sar-v26.12.27.json": ble_sar_corpus,
-    "rapp-operation-v26.12.27.json": operation_corpus,
-    "rapp-lifecycle-v26.12.27.json": lifecycle_corpus,
+    "rapp-travel-v26.12.28.json": travel_corpus,
+    "rapp-v26.12.28.json": main_corpus,
+    "rapp-routing-v26.12.28.json": routing_corpus,
+    "rapp-withdrawal-v26.12.28.json": withdrawal_corpus,
+    "rapp-ble-sar-v26.12.28.json": ble_sar_corpus,
+    "rapp-operation-v26.12.28.json": operation_corpus,
+    "rapp-lifecycle-v26.12.28.json": lifecycle_corpus,
 }
 
 

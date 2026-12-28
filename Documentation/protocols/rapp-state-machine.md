@@ -1,10 +1,10 @@
-# RAPP v26.12.27 state machine
+# RAPP v26.12.28 state machine
 
 **Status:** Stamped, reviewed by the owner\
-**Applies to:** [RAPP v26.12.27](rapp-v26.12.27.md), the
+**Applies to:** [RAPP v26.12.28](rapp-v26.12.28.md), the
 [transport and discovery hierarchy](rapp-transport-and-discovery-hierarchy.md),
-the [formal state machine](rapp-state-machine-v26.12.27.yaml) and the
-[lifecycle scenarios](vectors/rapp-lifecycle-v26.12.27.json)
+the [formal state machine](rapp-state-machine-v26.12.28.yaml) and the
+[lifecycle scenarios](vectors/rapp-lifecycle-v26.12.28.json)
 
 ---
 
@@ -27,8 +27,7 @@ describe one pairing, one connection and one operation. The three lifecycle
 machines above them describe what holds those instances together: the
 requester's remote-use switch, its view of whether the custodian can be
 reached, and the custodian's service. How the custodian's holder sees each
-computer is the pairing machine itself (section 7). The operation machine is
-outside this document.
+computer is the pairing machine itself (section 7). Section 9.5 shows the travel read. The formal machine defines the other operations.
 
 ## 2. How to read the tables
 
@@ -247,11 +246,13 @@ stops.
 | :--- | :--- | :--- | :--- |
 | `idle` | none | when the custodian appears or a consumer asks | no remote card, or the identity still under a running grace |
 | `connecting` | being set up, or due on the back-off | within `redial_window_ms`, at once on an appearance or a consumer request | no remote card, or the identity still under a running grace; right after this requester's own pairing, that it connects to the phone just paired |
-| `connected` | healthy | no | the remote card, once a session confirmed it |
+| `connected` | healthy | no | the confirmed remote card and any available travel scanner |
 | `withdrawn` | none | never, until the custodian announces itself | no remote card |
 | `ended` | none | never | nothing of this pairing; after the custodian's `pairing_revoked`, the line that the phone forgot this computer |
 
-**Presentation.** The requester shows the custodian only through its card.
+**Presentation.** A foreground travel workflow can offer the scanner
+before a tap (§9.4). For login and signing the requester shows the
+custodian only through its card.
 Whether the custodian is out of sight, withdrawn, lost or being dialed, the
 requester shows no remote card, exactly as if no phone were there, and names
 neither the custodian's state nor a reason. What it shows after a loss comes
@@ -609,7 +610,7 @@ closes.
 | X-02 | a session enters `closing` | its operation receives `session_closed` |
 | X-03 | an operation is admitted | the pairing is `paired_connected`, the session `healthy`, and no other operation is live on it |
 | X-04 | an operation needs the card | one operation holds the card across every session, in arrival order |
-| X-05 | card presence or reader attachment changes | every healthy session receives `card.status` |
+| X-05 | card presence, scanner availability or reader attachment changes | every healthy session receives `card.status` |
 | X-06 | a requester receives `service_withdrawn` or matches a withdrawn record | its view enters `withdrawn` and dials, offers and holds nothing until `record_appeared` or `advertisement_appeared` |
 | X-07 | a requester dials | the dial follows an appearance, a consumer request, or a `redial_due` within `redial_window_ms` |
 | X-08 | a custodian's holder turns remote access off | every pairing is untouched and the withdrawal runs |
@@ -627,6 +628,32 @@ closes.
 | INV-19 | No pairing is found, matched or replaced by its display name. |
 | INV-20 | The display name lives in the pair record and dies with it. |
 | INV-21 | Every session carries both endpoints' current display names. |
+
+### 9.5 Consented travel read
+
+For `read_travel_document` (§9.4), the current session's scanner flag
+and card-status grant allow a request before a tap. The Custodian
+shows the peer and fields and requires explicit approval without PIN.
+While executing it reports byte counts and then transfers bounded
+chunks. The Requester buffers until validated completion. Both peers
+discard pending data on any other exit, including selection loss,
+deadline during transfer, cancellation and session close.
+
+<!-- figure: travel -->
+```
+Custodian     requested --> awaiting consent --> executing --> completed
+                               |                     |
+                             denied              byte counts
+                               |                 then chunks
+                               v                     |
+                            rejected                 v
+Requester     requested ----------------------> buffer ------> release
+```
+
+The Requester stays in `requested` while buffering. It releases the
+answer only after validating the final result against every requested
+field and every transferred byte count. Both peers discard pending
+material if the scanner or selected identity disappears.
 
 ## 10. Roles and names
 
@@ -679,3 +706,4 @@ endpoint finds, matches, replaces or revokes a pairing by its name (INV-19).
 The STPA of these machines is in the
 [RAPP STPA record](../security/stpa-rapp.md), with unsafe control
 actions UCA-110 to UCA-124 and controller constraints CC-113 to CC-123.
+UCA-128 to UCA-131 and CC-128 to CC-131 cover travel disclosure.

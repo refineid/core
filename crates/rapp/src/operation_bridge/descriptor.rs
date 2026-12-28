@@ -13,6 +13,8 @@ pub enum RappOperationKind {
     InspectCard,
     /// Read the cardholder identity; no consequential command.
     ReadIdentity,
+    /// Explicit travel disclosure without PIN (§9.4).
+    ReadTravelDocument,
     /// Read the authentication certificate; a safe read.
     ReadAuthenticationCertificate,
     /// Read the signature certificate; a safe read.
@@ -115,6 +117,8 @@ const fn exported_algorithm(value: SignatureAlgorithm) -> RappSignatureAlgorithm
 pub struct RappOperationDescriptor {
     /// Registered operation name.
     pub kind: RappOperationKind,
+    /// Exact fields to show on the consent screen (§9.4).
+    pub travel_fields: Option<u8>,
     /// Requester-asserted text: the document name shown to the authorizer,
     /// for a package the package's own name; or a browser authentication's
     /// `origin`, which the authorizer does not show (section 11 item 1).
@@ -140,6 +144,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
     fn from(operation: &CardOperation) -> Self {
         match operation {
             CardOperation::InspectCard => Self {
+                travel_fields: None,
                 kind: RappOperationKind::InspectCard,
                 certificate_fingerprint: None,
                 display_context: None,
@@ -150,7 +155,14 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 document_names: Vec::new(),
                 digests: Vec::new(),
             },
+            CardOperation::ReadTravelDocument(scan) => Self {
+                kind: RappOperationKind::ReadTravelDocument,
+                travel_fields: Some(scan.fields()),
+                certificate_fingerprint: scan.fingerprint().map(|id| id.as_bytes().to_vec()),
+                ..Self::from(&CardOperation::ReadIdentity)
+            },
             CardOperation::ReadIdentity => Self {
+                travel_fields: None,
                 kind: RappOperationKind::ReadIdentity,
                 certificate_fingerprint: None,
                 display_context: None,
@@ -164,6 +176,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
             CardOperation::ReadCertificate {
                 kind: CertificateKind::Authentication,
             } => Self {
+                travel_fields: None,
                 kind: RappOperationKind::ReadAuthenticationCertificate,
                 certificate_fingerprint: None,
                 display_context: None,
@@ -177,6 +190,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
             CardOperation::ReadCertificate {
                 kind: CertificateKind::Signature,
             } => Self {
+                travel_fields: None,
                 kind: RappOperationKind::ReadSignatureCertificate,
                 certificate_fingerprint: None,
                 display_context: None,
@@ -193,6 +207,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 algorithm,
                 digest,
             } => Self {
+                travel_fields: None,
                 kind: RappOperationKind::BrowserAuthenticate,
                 certificate_fingerprint: None,
                 display_context: Some(origin.as_str().to_owned()),
@@ -211,6 +226,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 algorithm,
                 digest,
             } => Self {
+                travel_fields: None,
                 kind: RappOperationKind::WebEidAuthenticate,
                 certificate_fingerprint: Some(certificate_fingerprint.as_bytes().to_vec()),
                 display_context: Some(origin.as_str().to_owned()),
@@ -228,6 +244,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 algorithm,
                 digest,
             } => Self {
+                travel_fields: None,
                 kind: RappOperationKind::SignDocument,
                 certificate_fingerprint: None,
                 display_context: Some(document_name.as_str().to_owned()),
@@ -244,6 +261,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 algorithm,
                 digests,
             } => Self {
+                travel_fields: None,
                 kind: RappOperationKind::BatchSignDocuments,
                 certificate_fingerprint: None,
                 display_context: None,

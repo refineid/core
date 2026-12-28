@@ -4,6 +4,7 @@
 mod revocation;
 mod routing_and_discovery;
 mod session_lifecycle;
+mod travel;
 
 use std::sync::{Arc, Mutex};
 

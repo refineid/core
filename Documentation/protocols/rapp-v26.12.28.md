@@ -1,20 +1,20 @@
-# Remote Authorization Proxy Protocol (RAPP) v26.12.27
+# Remote Authorization Proxy Protocol (RAPP) v26.12.28
 ## Pairing and Session Protocol over the BLE and Stream Transports
 
 Status: Stamped specification, reviewed by the owner\
-Document version: 26.12.27 (cited as "RAPP v26.12.27 section N")\
-Wire version: `[26, 12, 27]` (`[Year, Month, Day]`; bumped whenever the wire vocabulary changes, §10.1 item 4)\
+Document version: 26.12.28 (cited as "RAPP v26.12.28 section N")\
+Wire version: `[26, 12, 28]` (`[Year, Month, Day]`; bumped whenever the wire vocabulary changes, §10.1 item 4)\
 Versioning: the document version and the wire version are one stamp. A change of either moves both: the document, its state machine, its corpora and its models are renamed to the new stamp, and every citation follows\
-Offer version: `[26, 12, 27]`\
+Offer version: `[26, 12, 28]`\
 Transport Profiles: `"fi.refineid.rapp.ble"`, `"fi.refineid.stream"` (§2.2)\
-Date: 2026-12-27\
+Date: 2026-12-28\
 Change controller: RefineID project
 
 ---
 
 ## Abstract
 
-This specification defines the pairing protocol and the operational protocol of the Remote Authorization Proxy Protocol (RAPP v26.12.27), carried over any registered transport profile (§2.2): the **Bluetooth Low Energy (BLE) Direct Proximity Transport Profile** (`"fi.refineid.rapp.ble"`) and the **Local Internet Protocol (IP) Stream Transport Profile** (`"fi.refineid.stream"`). Pairing, offer bootstrap, sessions, and operations are identical on every transport; only framing, routing, and discovery differ.
+This specification defines the pairing protocol and the operational protocol of the Remote Authorization Proxy Protocol (RAPP v26.12.28), carried over any registered transport profile (§2.2): the **Bluetooth Low Energy (BLE) Direct Proximity Transport Profile** (`"fi.refineid.rapp.ble"`) and the **Local Internet Protocol (IP) Stream Transport Profile** (`"fi.refineid.stream"`). Pairing, offer bootstrap, sessions, and operations are identical on every transport; only framing, routing, and discovery differ.
 
 A user's mobile device acts as the Custodian holding physical custody of the Finnish Electronic Identification (FINEID) identity card over Near Field Communication (NFC). The workstation acts as a Requester. On BLE the Custodian is the Generic Attribute Profile (GATT) Peripheral and the Requester the GATT Central. The Peripheral is the side that advertises, accepts the connection, and serves the data (the GATT Server); the Central is the side that scans, connects, and reads or writes that data (the GATT Client). On the stream transport the Custodian listens and the Requester dials.
 
@@ -28,27 +28,27 @@ To support upper-layer messages (such as X.509 certificate chains or document si
 
 ### 1.1 Scope and Standalone Specification Model
 
-This document defines the complete, standalone normative specification for the **Remote Authorization Proxy Protocol (RAPP) version 26.12.27**. It encompasses:
+This document defines the complete, standalone normative specification for the **Remote Authorization Proxy Protocol (RAPP) version 26.12.28**. It encompasses:
 - The **Transport Profile Registry** (§2.2) with the **BLE Transport Profile** (`"fi.refineid.rapp.ble"`) and the **Local IP Stream Transport Profile** (`"fi.refineid.stream"`).
 - The **pairing protocol** utilizing `CPaceRistretto255`, 6-character Crockford Base32 human factors, atomic attempt admission, and authenticated `Noise_XXpsk3` channel binding.
 - The **BLE SAR Adaptation Layer** with latched invariant total lengths and stop-and-wait flow control.
 - The **Authenticated Message Envelope**, sequential sequencing, and session multiplexing.
 - The **operation model** (§8): one operation at a time on the card, queued across sessions, forgotten with its session.
-- The **Registered Credential Profiles and Actions** for card status inspection, browser authentication, and qualified document signing.
+- The **Registered Credential Profiles and Actions** for card status inspection, consented travel reads, browser authentication, and qualified document signing.
 - **Service Withdrawal** (§4.5): the Custodian's notice, keyed by each pairing's static agreement, that it has stopped serving, on discovery and on open sessions, and the Requester's notice, on open sessions, that it has stopped using remote access; how a Requester treats each way a session ends.
 - **Pairing Storage Confirmation and Revocation** (§4.3, §4.6): each endpoint confirms its stored trust record before the pairing is active, an endpoint that forgets a pairing tells the other with a `pairing_revoked` close, in session, as the first message of the next session, which a Requester keeps looking for until the Custodian echoes the close, and a pairing with no session for 30 days expires on each endpoint.
-- **Lifecycle** (§4.7): the Requester's remote use and its view of the Custodian, and the Custodian's service and its view of each computer, as machines with a stated answer for every state and event, formalized in `rapp-state-machine-v26.12.27.yaml` and explained in `rapp-state-machine.md`.
+- **Lifecycle** (§4.7): the Requester's remote use and its view of the Custodian, and the Custodian's service and its view of each computer, as machines with a stated answer for every state and event, formalized in `rapp-state-machine-v26.12.28.yaml` and explained in `rapp-state-machine.md`.
 - **Card Presence** (§8.4): the Custodian's in-session notice of the card it holds and of whether a card reader is attached to it; a Requester's offer to local consumers follows the card, eventually consistent.
 - **Concurrent Multi-Client Serving** (§8): the Custodian serves every paired Requester over its own session; card operations are serialized on the single card.
 - The **Failure Semantics, Retry Protection, and PIN Contracts**.
 
-This document is completely self-contained: all normative schemas, protocol state machines, cryptographic bindings, error handling rules, and wire formats required to implement, verify, and audit RAPP v26.12.27 are defined herein.
+This document is completely self-contained: all normative schemas, protocol state machines, cryptographic bindings, error handling rules, and wire formats required to implement, verify, and audit RAPP v26.12.28 are defined herein.
 
 - **Migration and Compatibility**:
-  RAPP v26.12.27 runs the same pairing and session protocol over every registered transport profile (§2.2). Its wire and offer versions are `[26, 12, 27]` (`[Year, Month, Day]`). It does not interoperate with other RAPP versions. Implementations must conform strictly to the schemas and state machines defined in this standalone specification.
+  RAPP v26.12.28 runs the same pairing and session protocol over every registered transport profile (§2.2). Its wire and offer versions are `[26, 12, 28]` (`[Year, Month, Day]`). It does not interoperate with other RAPP versions. Implementations must conform strictly to the schemas and state machines defined in this standalone specification.
 - **Wire and Offer Versioning**:
-  - Offer version: `[26, 12, 27]` in `pairing-offer`.
-  - Wire version: `[26, 12, 27]` (`[Year, Month, Day]`) in channel envelopes, pairing context, and handshake prologues; the triple changes with every change of wire vocabulary (§10.1 item 4), and the document version moves with it.
+  - Offer version: `[26, 12, 28]` in `pairing-offer`.
+  - Wire version: `[26, 12, 28]` (`[Year, Month, Day]`) in channel envelopes, pairing context, and handshake prologues; the triple changes with every change of wire vocabulary (§10.1 item 4), and the document version moves with it.
 - **Role Mapping**:
   - **Requester**: Corresponds to the RAPP Requester. On BLE it operates as GATT Client (Central); on the stream transport it dials the Custodian.
   - **Custodian**: Corresponds to the mobile device acting as the RAPP Authorization Proxy while holding exclusive physical NFC custody of the Credential Holder (FINEID Card). On BLE it operates as GATT Server (Peripheral); on the stream transport it listens.
@@ -58,7 +58,7 @@ This document is completely self-contained: all normative schemas, protocol stat
 ### 1.2 Terminology and Requirements Language
 
 * **Custodian**: the server. A mobile phone with NFC (an iPhone or an Android phone) that holds the identity card over NFC and serves it to its clients. In BLE topology, the Custodian operates as the **GATT Server (Peripheral)**.
-* **Requester**: the client. A computer (macOS, Windows, Linux or BSD), an iPad or an Android tablet that asks the Custodian for authentication or qualified signatures. A tablet is a Requester only: it uses a card in a reader attached to it or a phone's card over RAPP, and never serves a card. In BLE topology, the Requester operates as the **GATT Client (Central)**.
+* **Requester**: the client. A computer (macOS, Windows, Linux or BSD), an iPad or an Android tablet that asks the Custodian for authentication, qualified signatures or travel reads. A tablet is a Requester only: it uses a card in a reader attached to it or a phone's card over RAPP, and never serves a card. In BLE topology, the Requester operates as the **GATT Client (Central)**.
 * **Crockford Base32 Code**: A 6-character human-readable alphanumeric code sampled uniformly from Crockford's unambiguous Base32 alphabet.
 
 ---
@@ -67,8 +67,8 @@ This document is completely self-contained: all normative schemas, protocol stat
 
 ### 2.1 Transport Architecture & Protocol Lifecycle
 
-- **Wire Version**: `[26, 12, 27]` (`[Year, Month, Day]`)
-- **Offer Version**: `[26, 12, 27]`
+- **Wire Version**: `[26, 12, 28]` (`[Year, Month, Day]`)
+- **Offer Version**: `[26, 12, 28]`
 - **Transport Profiles**: registered in §2.2
 
 The transport acts as the underlying point-to-point bearer for RAPP frames. CPace establishes the 32-byte pre-shared key (PSK) that seeds mutual pairing authentication (`Noise_XXpsk3`), replay protection, monotonic sequence counters, and typed at-most-once operation dispatch. Every phase below runs unchanged on every registered transport profile; "transport frame" means one SAR-reassembled message on BLE (§5.3) and one length-prefixed frame on the stream transport (§2.2.2).
@@ -77,7 +77,7 @@ The transport acts as the underlying point-to-point bearer for RAPP frames. CPac
 - **Phase 0: Routing**: Every connection starts with exactly one routing preamble transport frame from the Requester (§2.2). For purpose `"pairing"` with an active offer, the connection proceeds to the offer bootstrap. For purpose `"session"` whose routing tag a stored pairing keyed (§2.2.1), the connection transitions to the Noise session phase.
 - **Phase 1: Offer Bootstrap**: The Requester obtains the canonical `pairing-offer`, carrying a fresh random 32-byte `offer_id`, the CPace session identifier (SID), over the transport in use (§4.2): on BLE by reading the Bootstrap Characteristic, on the stream transport as the Custodian's first transport frame after the pairing preamble. Both peers compute the canonical `offer_hash` and bind the transport entry of the offer that names the transport profile in use.
 - **Phase 2: CPace Key Agreement & Confirmation**: Execute the `CPaceRistretto255` key confirmation variant 2 (KC2) profile, one transport frame per CPace message, with Context $C$ binding, mutually authenticating via Hash-based Message Authentication Code (HMAC) tags $T_B$ and $T_A$ to establish $PSK$ via HMAC-based Key Derivation Function (HKDF)-Expand. On success, transition to the Noise pairing phase and consume the offer.
-- **Phase 3: Noise_XXpsk3 Pairing**: Perform the authenticated pairing handshake with prologue bound to canonical `offer_hash`, wire version `[26, 12, 27]`, suite, and the transport profile in use. Immediately on handshake completion, derive pairing-channel `session_id` and `pair_id`. Exchange `pairing.hello` (parameter echo using `session_id`) and `pairing.confirm` (capability grants), deriving `grants_hash`.
+- **Phase 3: Noise_XXpsk3 Pairing**: Perform the authenticated pairing handshake with prologue bound to canonical `offer_hash`, wire version `[26, 12, 28]`, suite, and the transport profile in use. Immediately on handshake completion, derive pairing-channel `session_id` and `pair_id`. Exchange `pairing.hello` (parameter echo using `session_id`) and `pairing.confirm` (capability grants), deriving `grants_hash`.
 - **Phase 4: Pair Storage and Confirmation**: Atomically store the pairing trust record (`pair_id`, `grants_hash`, peer static public key, and local private key), then send `pairing.stored`. The pairing is active on an endpoint only once it has both stored its record and received the peer's `pairing.stored` (§4.3). A stored pairing is not bound to the transport it was created on; sessions may use any registered transport.
 - **Subsequent Operational Sessions**: Operational connections start in the Routing phase, route by a fresh routing tag (§2.2.1), and open a fresh `Noise_KK` session with an independent operational `session_id`, bound to the transport profile of that connection.
 
@@ -138,7 +138,7 @@ The Custodian routes a `"session"` preamble as follows:
 2. On no match the Custodian closes the connection without changing stored state.
 3. On a match it consults its replay memory: the nonces of the 256 most recently routed sessions. A nonce already there closes the connection; otherwise the nonce is added, displacing the oldest, and the connection proceeds to the Noise session phase for the matched pairing.
 
-A preamble that does not decode, names another profile's domain, carries an unregistered purpose, a non-empty value with `"pairing"`, or a value other than 32 bytes with `"session"` closes the connection (§10.1) without changing stored state. An encoded preamble longer than 64 bytes is rejected before parsing. A `"session"` preamble encodes to 55 bytes on the stream transport and 52 bytes on BLE. The `routing_tag` and `routing_preamble` vectors of `vectors/rapp-routing-v26.12.27.json` pin the bytes.
+A preamble that does not decode, names another profile's domain, carries an unregistered purpose, a non-empty value with `"pairing"`, or a value other than 32 bytes with `"session"` closes the connection (§10.1) without changing stored state. An encoded preamble longer than 64 bytes is rejected before parsing. A `"session"` preamble encodes to 55 bytes on the stream transport and 52 bytes on BLE. The `routing_tag` and `routing_preamble` vectors of `vectors/rapp-routing-v26.12.28.json` pin the bytes.
 
 The routing tag only selects a pairing; it authenticates nothing. Authentication is established exclusively by the `Noise_KK` handshake that follows.
 
@@ -251,7 +251,7 @@ The SID used in CPace must be an independent 32-byte cryptographic random value 
 ```cddl
 pairing-offer = {
   "scheme": "rapp",
-  "version": [26, 12, 27],       ; offer version triple
+  "version": [26, 12, 28],       ; offer version triple
   "offer_id": bstr .size 32,    ; 32-byte cryptographic random SID
   "suites": [
     "CPACE-RISTR255-SHA512-RAPP-KC2 + Noise_XXpsk3_25519_ChaChaPoly_SHA512"
@@ -278,7 +278,7 @@ $$\text{offer\_hash} = \text{SHA-256}(\text{encode\_deterministic\_cbor}(\text{p
 ```cddl
 pairing-busy = {
   "scheme": "rapp",
-  "version": [26, 12, 27],       ; offer version triple
+  "version": [26, 12, 28],       ; offer version triple
   "retry_after_ms": 1..5000,     ; milliseconds until the Custodian can admit an attempt
 }
 ```
@@ -287,7 +287,7 @@ The bootstrap answer of a Custodian in pairing mode is `pairing-offer` while it 
 #### Bootstrap Read Flow:
 1. **BLE**: the Custodian exposes the **RAPP Bootstrap Characteristic** (`7E39FD03-A6B5-4D78-9E11-37E28E9545F1`, Read-only). The Requester connects, sends the `"pairing"` routing preamble (§5.2), and performs an `ATT_READ_REQ` on this characteristic to obtain `encode_deterministic_cbor(pairing-offer)`, or `encode_deterministic_cbor(pairing-busy)` while the Custodian cannot admit an attempt.
 2. **Stream**: after receiving the `"pairing"` routing preamble, the Custodian sends `encode_deterministic_cbor(pairing-offer)`, or `encode_deterministic_cbor(pairing-busy)` while it cannot admit an attempt, as its first transport frame; after `pairing-busy` it closes the connection. A Custodian with no active offer closes the connection instead.
-3. The Requester decodes the bootstrap answer. A `pairing-busy` is a busy refusal ("Busy Refusal" below). An offer is rejected unless it is deterministic CBOR matching the schema, carries version `[26, 12, 27]`, lists an acceptable suite, and contains a `transports` entry whose `profile` is the transport profile of the connection. Unsupported suites terminate the pairing flow immediately before CPace; automatic downgrade or fallback to unconfirmed legacy suites is strictly prohibited.
+3. The Requester decodes the bootstrap answer. A `pairing-busy` is a busy refusal ("Busy Refusal" below). An offer is rejected unless it is deterministic CBOR matching the schema, carries version `[26, 12, 28]`, lists an acceptable suite, and contains a `transports` entry whose `profile` is the transport profile of the connection. Unsupported suites terminate the pairing flow immediately before CPace; automatic downgrade or fallback to unconfirmed legacy suites is strictly prohibited.
 4. Both peers bind the `candidate_id` of that entry and the connection's transport profile (§4.3, §6.1.1), use `offer_id` as SID for CPace, and compute `offer_hash` for the Noise pairing prologue.
 5. A deterministic encoding of `pairing-offer` with the KC2 suite, the three registered profiles, and both transport entries stays within the 509-byte ATT value capacity at the minimum ATT Maximum Transmission Unit (MTU) of 512.
 
@@ -314,7 +314,7 @@ A `mode=pairing` record and a BLE advertisement carry nothing derived from the c
    ```cddl
    pairing-prologue = [
      "rapp-pairing",
-     [26, 12, 27],                                                         ; wire version [Year, Month, Day]
+     [26, 12, 28],                                                         ; wire version [Year, Month, Day]
      "CPACE-RISTR255-SHA512-RAPP-KC2 + Noise_XXpsk3_25519_ChaChaPoly_SHA512", ; cryptographic suite name
      bstr .size 32,                                                       ; offer_hash
      tstr                                                                 ; transport profile of the connection (§2.2)
@@ -333,7 +333,7 @@ A `mode=pairing` record and a BLE advertisement carry nothing derived from the c
 
 3. **Parameter Echo & Mutual Grants**:
    - Inside the established pairing channel, each peer sends `pairing.hello`.
-   - `pairing.hello` echoes `offer_hash`, the bound transport profile and `candidate_id` (§4.2), wire version `[26, 12, 27]`, suite name, the sender's display name, its platform description, and, from the Requester, its requested profiles.
+   - `pairing.hello` echoes `offer_hash`, the bound transport profile and `candidate_id` (§4.2), wire version `[26, 12, 28]`, suite name, the sender's display name, its platform description, and, from the Requester, its requested profiles.
    - **Display name**: every `pairing.hello` carries the sender's display name, the name the peer shows for it (§11 item 1). It is required and not blank: 1 to 256 bytes of UTF-8 holding at least one character that is not white space (§7.1); a `pairing.hello` without one aborts the pairing with an authenticated protocol violation. A name that already says the platform carries no operating-system prefix; any other name is prefixed by the operating system's own name, joined by a space, a hyphen and a space (`<operating system> - <name>`). A computer names itself by its host name with the prefix: `macOS - example-host`, `Windows - EXAMPLE-HOST`, `Linux - example-host`, `FreeBSD - example-host`. An iPhone and an iPad name themselves without a prefix, by the name their user gave them where the platform lets the application read it and by their model name otherwise: `iPhone 16`, `iPad Pro 11-inch (M4)`. An Android tablet names itself with the prefix, `Android - Example Tablet`, and an Android phone by its device name without a prefix: the name its user gave it where the platform lets the application read it, and its model name otherwise. A sender whose name would be longer than 256 bytes shortens the device's name at a character boundary until it fits. The `platform` field names the sender's operating system, likewise 1 to 256 bytes and not blank. The operating system's name is its own: `macOS`, `Windows`, `Linux`, `FreeBSD`, `OpenBSD`, `iPadOS`, `Android`. The name is sent again at the start of every session (§7.1, `session.ready` and `session.hello`), so a renamed device's new name reaches its peer with its next session.
    - **Names identify nothing**: a display name is a label for people. No endpoint finds, matches, replaces or revokes a pairing by its display name, its platform or anything else the peer says about itself; a pairing is known only by its `pair_id` and keys.
    - Custodian verifies matching echoes. Any mismatch aborts with an authenticated protocol violation.
@@ -367,13 +367,13 @@ A `mode=pairing` record and a BLE advertisement carry nothing derived from the c
      ```text
      K_x = HKDF-SHA-256(salt = pair_id, IKM = X25519(local static private, peer static public), info, L = 32)
      ```
-     with `info` `"rapp-routing"` for routing tags (§2.2.1), `"rapp-discovery-hint"` for discovery hints (hierarchy specification §4.3), and `"rapp-withdrawal"` for withdrawal hints (§4.5). Both endpoints obtain the same agreement from their own private key and the peer's public key. An agreement equal to the identity point yields no key; such a pairing is never announced or routed. The `pair_keys` vectors of `vectors/rapp-routing-v26.12.27.json` pin the keys.
+     with `info` `"rapp-routing"` for routing tags (§2.2.1), `"rapp-discovery-hint"` for discovery hints (hierarchy specification §4.3), and `"rapp-withdrawal"` for withdrawal hints (§4.5). Both endpoints obtain the same agreement from their own private key and the peer's public key. An agreement equal to the identity point yields no key; such a pairing is never announced or routed. The `pair_keys` vectors of `vectors/rapp-routing-v26.12.28.json` pin the keys.
    - **Routing privacy**: A routing tag is fresh for every connection and computationally unlinkable without `K_route`, so an observer of preambles cannot tell whether two connections belong to the same pairing, and no routing value recurs. A replayed preamble is refused in the Routing phase while its nonce is in the Custodian's replay memory; a preamble replayed after its nonce has left the memory reaches `Noise_KK` message 1, which the replaying party cannot complete. That timing difference reveals only that some stored pairing once routed that preamble, which the observer already saw; it is mitigated by single-flight connection serialization and the pre-authentication limiter (§3.3).
    - Session Prologue:
      ```cddl
      session-prologue = [
        "rapp-session",
-       [26, 12, 27],                                                         ; wire version [Year, Month, Day]
+       [26, 12, 28],                                                         ; wire version [Year, Month, Day]
        "Noise_KK_25519_ChaChaPoly_SHA512",                              ; suite name
        pair_id,                                                         ; bstr .size 16
        grants_hash,                                                     ; bstr .size 32
@@ -401,7 +401,7 @@ An endpoint **withdraws** when it deliberately stops serving, or stops using, re
 
 2. **Withdrawal Hint**:
    $$\text{whint} = \text{first 8 bytes of }\text{HMAC-SHA-256}(K_{\text{wd}}, \text{len} \parallel \text{instance} \parallel \text{counter\_be64})$$
-   where $\text{instance}$ is the instance portion of the DNS-SD service instance name the Custodian publishes ([RFC 6763](https://www.rfc-editor.org/rfc/rfc6763.html) §4.1): the name exactly as published, without the service type (`_refineid-stream._tcp`) and the domain (`local.`), as UTF-8 octets, 1 to 63 octets (hierarchy specification §4.2). Instance names may contain dots; a value ending in a service type or domain suffix is a misuse and is refused. $\text{len}$ is its length as one octet, and $\text{counter} = \lfloor \text{unix\_time} / 60 \rfloor$ as an unsigned 64-bit big-endian integer. The `withdrawal_key` and `withdrawal_hint` vectors of `vectors/rapp-withdrawal-v26.12.27.json` pin the bytes.
+   where $\text{instance}$ is the instance portion of the DNS-SD service instance name the Custodian publishes ([RFC 6763](https://www.rfc-editor.org/rfc/rfc6763.html) §4.1): the name exactly as published, without the service type (`_refineid-stream._tcp`) and the domain (`local.`), as UTF-8 octets, 1 to 63 octets (hierarchy specification §4.2). Instance names may contain dots; a value ending in a service type or domain suffix is a misuse and is refused. $\text{len}$ is its length as one octet, and $\text{counter} = \lfloor \text{unix\_time} / 60 \rfloor$ as an unsigned 64-bit big-endian integer. The `withdrawal_key` and `withdrawal_hint` vectors of `vectors/rapp-withdrawal-v26.12.28.json` pin the bytes.
 
 3. **Custodian Order**:
    On withdrawal the Custodian, in this order:
@@ -474,7 +474,7 @@ An endpoint **revokes** a pairing when its user forgets it, when a pairing fails
 
 ### 4.7 Lifecycle
 
-The lifecycle of both endpoints is three machines above the pairing and session machines, and the presentation of the Custodian's pairing states. [rapp-state-machine-v26.12.27.yaml](rapp-state-machine-v26.12.27.yaml) states every state and event of each, with a transition, an ignored event or a reason why the event cannot happen in every cell; [rapp-state-machine.md](rapp-state-machine.md) explains them with diagrams; the `scenarios` of `vectors/rapp-lifecycle-v26.12.27.json` walk them.
+The lifecycle of both endpoints is three machines above the pairing and session machines, and the presentation of the Custodian's pairing states. [rapp-state-machine-v26.12.28.yaml](rapp-state-machine-v26.12.28.yaml) states every state and event of each, with a transition, an ignored event or a reason why the event cannot happen in every cell; [rapp-state-machine.md](rapp-state-machine.md) explains them with diagrams; the `scenarios` of `vectors/rapp-lifecycle-v26.12.28.json` walk them.
 
 | Machine | Instances | What it holds |
 | :--- | :--- | :--- |
@@ -483,7 +483,7 @@ The lifecycle of both endpoints is three machines above the pairing and session 
 | `custodian_service` | one per Custodian | remote access off, serving (with or without an offer up), withdrawing, limited by the operating system (§4.5 items 3 and 4) |
 | `pairing` (presentation) | one per stored pairing on a Custodian | how the holder sees each computer: connected, not connected, off after its withdrawal, or no longer listed (§4.5 item 9, §4.6) |
 
-**Presenting the Custodian on a Requester.** A Requester presents the Custodian only through its card. While a session confirms a card (§8.4) the identity is offered and shown; in every other state, whether the Custodian is out of sight, withdrawn, lost, being dialed or held, the Requester shows no remote card, exactly as if no phone were there, and names neither the Custodian's state nor a reason. Dialing, scanning and redialing run in the background within the bounds of §4.5 item 6 and §8.3 and are never shown, with one exception: a pairing ceremony its user has just completed. From the ceremony's completion (§4.3 item 4) until the Requester shows the Custodian's identity or a request for its card (§8.4), the Custodian reports that it holds no card, or `redial_window_ms` has passed, the Requester shows that it is connecting to the Custodian, named by the display name of its `pairing.hello` (§4.3 item 3), in place of the code entry; the ceremony's user is waiting for that connection and nothing else answers them. The one other line that names the Custodian is the notice, after a `"pairing_revoked"` close from it (§4.6 item 4), that the phone forgot this computer. In that state the user's actions are the ordinary ones: use a card in a reader attached to the computer, pair another phone, which replaces the pairing (§4.6 item 6), or turn remote use off.
+**Presenting the Custodian on a Requester.** Document selection may offer the scanner under §9.4 before any card is present. For login and signing a Requester presents the Custodian only through its card. While a session confirms a card (§8.4) the identity is offered and shown; in every other state, whether the Custodian is out of sight, withdrawn, lost, being dialed or held, the Requester shows no remote card, exactly as if no phone were there, and names neither the Custodian's state nor a reason. Dialing, scanning and redialing run in the background within the bounds of §4.5 item 6 and §8.3 and are never shown, with one exception: a pairing ceremony its user has just completed. From the ceremony's completion (§4.3 item 4) until the Requester shows the Custodian's identity or a request for its card (§8.4), the Custodian reports that it holds no card, or `redial_window_ms` has passed, the Requester shows that it is connecting to the Custodian, named by the display name of its `pairing.hello` (§4.3 item 3), in place of the code entry; the ceremony's user is waiting for that connection and nothing else answers them. The one other line that names the Custodian is the notice, after a `"pairing_revoked"` close from it (§4.6 item 4), that the phone forgot this computer. In that state the user's actions are the ordinary ones: use a card in a reader attached to the computer, pair another phone, which replaces the pairing (§4.6 item 6), or turn remote use off.
 
 **Turning the Custodian's remote access off** is withdrawal and only withdrawal (§4.5 items 3 and 4): every pairing is kept, and turning it on again serves at once under a fresh instance name. **Turning the Requester's remote use off** forgets its pairing (§4.6 item 6). The Requester's switch goes off only by its user's action: a revocation from the Custodian or idle expiry leaves it on and offers the code entry (hierarchy specification §5.2).
 
@@ -552,14 +552,14 @@ A reassembled frame goes to the handler of the phase the connection is in, the R
 
 ### 6. Normative Cryptographic Protocols
 
-RAPP v26.12.27 specifies three normative cryptographic protocols:
+RAPP v26.12.28 specifies three normative cryptographic protocols:
 1. **`CPaceRistretto255`**: the PAKE of the pairing ceremony (§6.1).
 2. **`Noise_XXpsk3`**: the pairing handshake that turns the PAKE result into a stored pairing (§6.2).
 3. **`Noise_KK`**: the session handshake between paired endpoints (§6.3).
 
 ### 6.1 CPaceRistretto255 KC2 Profile (draft-irtf-cfrg-cpace-21, RFC 9496, RFC 5869)
 
-RAPP v26.12.27 specifies the **`CPaceRistretto255-KC2`** application profile over [draft-irtf-cfrg-cpace-21](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-cpace-21), [RFC 9496](https://www.rfc-editor.org/rfc/rfc9496.html), and [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html):
+RAPP v26.12.28 specifies the **`CPaceRistretto255-KC2`** application profile over [draft-irtf-cfrg-cpace-21](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-cpace-21), [RFC 9496](https://www.rfc-editor.org/rfc/rfc9496.html), and [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html):
 
 #### 6.1.1 Cryptographic Suite Definition
 - **Group**: Prime-order Ristretto255 group (order $q = 2^{252} + 27742317777372353535851937790883648493$).
@@ -575,7 +575,7 @@ RAPP v26.12.27 specifies the **`CPaceRistretto255-KC2`** application profile ove
   ```cddl
   pairing-context = [
     "rapp-pairing-context",
-    [26, 12, 27],                                                              ; wire version [Year, Month, Day]
+    [26, 12, 28],                                                              ; wire version [Year, Month, Day]
     "CPACE-RISTR255-SHA512-RAPP-KC2 + Noise_XXpsk3_25519_ChaChaPoly_SHA512", ; full suite literal
     tstr,                                                                    ; transport profile of the connection (§2.2)
     tstr,                                                                    ; candidate_id of its offer entry (§4.2)
@@ -708,7 +708,7 @@ The generator point $G$ is derived from the password-related string (PRS), the 6
 
 ### 6.4 Session Handshake Vectors
 
-The entries `"session-kk-fixed-transcript-ble"` and `"session-kk-fixed-transcript-stream"` of `Documentation/protocols/vectors/rapp-v26.12.27.json` pin, for fixed static and ephemeral keys and a fixed session prologue, both handshake messages, the final handshake hash $h$, the directional keys $c_1$ and $c_2$ and the `session_id` of §6.3, one entry per transport profile. An implementation reproduces them byte for byte.
+The entries `"session-kk-fixed-transcript-ble"` and `"session-kk-fixed-transcript-stream"` of `Documentation/protocols/vectors/rapp-v26.12.28.json` pin, for fixed static and ephemeral keys and a fixed session prologue, both handshake messages, the final handshake hash $h$, the directional keys $c_1$ and $c_2$ and the `session_id` of §6.3, one entry per transport profile. An implementation reproduces them byte for byte.
 
 ---
 
@@ -719,7 +719,7 @@ Every message inside the Noise pairing phase or the Noise session phase is a det
 
 ```cddl
 rapp-message = {
-  "version": [26, 12, 27],
+  "version": [26, 12, 28],
   "session_id": bstr .size 16,
   "sequence": uint,
   message
@@ -737,6 +737,7 @@ message //= ( "type": "liveness.pong",      "body": liveness-pong-body )
 message //= ( "type": "operation.request",  "body": operation-request-body )
 message //= ( "type": "operation.result",   "body": operation-result-body )
 message //= ( "type": "operation.progress", "body": operation-progress-body )
+message //= ( "type": "travel.chunk",       "body": travel-chunk-body )
 message //= ( "type": "card.status",        "body": card-status-body )
 message //= ( "type": "error",              "body": error-body )
 
@@ -749,7 +750,7 @@ pairing-hello-body = {
 }
 
 negotiated-parameters = {
-  "version": [26, 12, 27],
+  "version": [26, 12, 28],
   "suite": "CPACE-RISTR255-SHA512-RAPP-KC2 + Noise_XXpsk3_25519_ChaChaPoly_SHA512",
   "offer_hash": bstr .size 32,
   "transport_profile": tstr,   ; transport profile of the connection (§2.2)
@@ -784,7 +785,7 @@ session-hello-body = {
 }
 
 session-parameters = {
-  "version": [26, 12, 27],
+  "version": [26, 12, 28],
   "suite": "Noise_KK_25519_ChaChaPoly_SHA512",
   "transport_profile": tstr,   ; transport profile of the connection (§2.2)
   "candidate_id": tstr,        ; its registered candidate_id (§2.2)
@@ -843,18 +844,30 @@ operation-status-val =
 ; 11. Operation Progress
 operation-progress-body = {
   "operation_id": bstr .size 16,
-  "event": progress-event-val
+  "event": progress-event-val,
+  ? "accepted": uint,    ; both counts iff event = travel_read (§9.4)
+  ? "total": uint
 }
 
 progress-event-val =
-    "queued"            ; another session's operation holds the card (§8.2)
+    "travel_read"
+  / "queued"            ; another session's operation holds the card (§8.2)
   / "consent_shown"
   / "waiting_for_card"
   / "card_wait_ended"
   / "waiting_for_unlock" ; the Custodian's device is locked (§8.2 item 3); added 2026-11-07
 
-; 12. Card Presence
+; 12. Travel transfer and card presence
+travel-chunk-body = {
+  "operation_id": bstr .size 16,
+  "field": "portrait" / "signature",
+  "offset": uint,
+  "total": 1..1048576,
+  "data": bstr .size (1..8192)
+}
+
 card-status-body = {
+  "travel": bool,        ; scanner available independently of card presence (§9.4)
   "card_present": bool,
   "signing": "available" / "on_demand" / "unavailable" / "pin2_change_required",
   "reader_attached": bool,                   ; a contact card reader is connected to the Custodian (§8.4 item 1)
@@ -875,12 +888,13 @@ card-status-body = {
 8. **`liveness.ping`** and **`liveness.pong`**: Keepalive sent by either endpoint with a fresh 32-byte `challenge`, echoed exactly by the peer.
 9. **`operation.request`**: Sent by the Requester to start a credential action under a registered profile (§8, §9).
 10. **`operation.result`**: Sent by the Custodian with the outcome of the operation: its status and the response, or the error (§8).
-11. **`operation.progress`**: Sent by the Custodian while an operation is pending, for every change of its state: queued behind another session's operation, waiting for the holder to unlock the Custodian's device, a PIN prompt on screen, waiting for the card, card found (§8.2). A Requester shows each event to its user: feedback is never withheld in the name of security.
-12. **`card.status`**: Sent by the Custodian once right after `session.ready` and again whenever the card it holds changes (present or absent, and which card, by the fingerprint of its authentication certificate), signing availability changes or a card reader is attached to it or detached (§8.4).
+11. **`operation.progress`**: Sent by the Custodian while an operation is pending, for every change of its state: queued behind another session's operation, waiting for the holder to unlock the Custodian's device, a PIN or travel consent prompt on screen, waiting for the card, card found (§8.2), and chip byte counts (§9.4). A Requester shows each event to its user: feedback is never withheld in the name of security.
+12. **`card.status`**: Sent by the Custodian once right after `session.ready` and again whenever the card it holds changes (present or absent, and which card, by the fingerprint of its authentication certificate), signing or travel scanner availability changes or a card reader is attached to it or detached (§8.4).
 13. **`error`**: Sent on a protocol condition that is not an operation outcome, such as a second request while one operation of the session is live; schema and codes in §10.3.
+14. **`travel.chunk`** carries one authenticated fragment of an approved image. The Requester releases nothing before validated completion (§9.4).
 
 ### 7.2 Envelope Rules
-1. **Version**: `version` is `[26, 12, 27]`, as `[Year, Month, Day]`. A version mismatch in a Noise prologue fails the handshake's AEAD: the link drops and stored pairings stay. An authenticated envelope with any other version closes the session.
+1. **Version**: `version` is `[26, 12, 28]`, as `[Year, Month, Day]`. A version mismatch in a Noise prologue fails the handshake's AEAD: the link drops and stored pairings stay. An authenticated envelope with any other version closes the session.
 2. **Session**: `session_id` is the identifier derived from the handshake hash of the phase the envelope belongs to, the pairing `session_id` of §6.2 or the operational `session_id` of §6.3. An envelope with another `session_id` closes the session.
 3. **Sequence**: `sequence` starts at 0 in each direction and increases by exactly 1 per envelope; it equals the nonce of the Noise cipher state that encrypted the envelope. The first envelope received in a direction has `sequence` 0 and each accepted envelope raises the expected value by 1. An envelope whose `sequence` is not the expected value closes the session. A session ends as §8.3 says; the counter never wraps in practice, and an endpoint that would exceed $2^{64}-1$ closes the session with reason `"normal"`.
 4. **Encapsulation**: The `rapp-message` is encoded as deterministic CBOR (RFC 8949 Section 4.2) and encrypted with ChaCha20-Poly1305 under the direction's Noise cipher state, giving the ciphertext and a 16-byte tag. The ciphertext is one transport frame (§2.2).
@@ -889,22 +903,22 @@ card-status-body = {
 
 ## 8. Operations
 
-An operation is one credential action, an authentication signature, a document signature or a read, carried out on the card for one Requester. It lives inside the session that carried it.
+An operation is an authentication signature, a document signature or a read carried out for one Requester. It lives inside the session that carried it.
 
 ### 8.1 Operation Lifetime
 
 1. **Request**: The Requester sends `operation.request` with a fresh 16-byte `operation_id`, the profile and action (§9), the context and payload maps, and `expires_after_ms` if it has a deadline of its own. An `operation_id` the session has already seen is rejected with `error` `"duplicate_operation"`. A session carries one operation at a time: a request that arrives while another is live on the session is rejected with `error` `"busy"`.
-2. **Deadline**: `expires_after_ms`, if present, is above 0; 0 is rejected with `"invalid_lifetime"`. If absent, the Custodian uses 300,000 ms. The Custodian takes the deadline on a clock that keeps running while the device sleeps and the process is suspended (`CLOCK_BOOTTIME`, `mach_continuous_time`, `SystemClock.elapsedRealtime`). An operation whose deadline passes before the card has been commanded is cancelled: `operation.result` with `status` `"cancelled"` and `error` `"operation_expired"`, and its PIN prompt, if any, is taken down or never shown. A Custodian that wakes from suspension checks every pending operation against the clock before showing anything.
+2. **Deadline**: Travel reads also enforce §9.4 through transfer. `expires_after_ms`, if present, is above 0; 0 is rejected with `"invalid_lifetime"`. If absent, the Custodian uses 300,000 ms. The Custodian takes the deadline on a clock that keeps running while the device sleeps and the process is suspended (`CLOCK_BOOTTIME`, `mach_continuous_time`, `SystemClock.elapsedRealtime`). An operation whose deadline passes before the card has been commanded is cancelled: `operation.result` with `status` `"cancelled"` and `error` `"operation_expired"`, and its PIN prompt, if any, is taken down or never shown. A Custodian that wakes from suspension checks every pending operation against the clock before showing anything.
 3. **End**: An operation ends with its `operation.result`, or with the session. When the session closes, every operation of it is over: one that has not yet commanded the card is dropped, one whose card command is in progress runs to the card's answer, since a card command is never interrupted, and the answer is discarded. The Custodian remembers nothing of an operation once it is over. A Requester that did not receive a result starts a new operation with a new `operation_id` if it still needs one.
 
 ### 8.2 Execution
 
 1. **Authorization**: The requested profile must be among the pairing's `granted_profiles`; otherwise `operation.result` with `status` `"rejected"` and `error` `"unauthorized"`.
 2. **Queue**: The card serves one operation at a time, across every session the Custodian holds. Operations take the card in the order they arrived. While an operation of another session holds the card, the Custodian sends the waiting operation `operation.progress` with event `"queued"`, once when it joins the queue; when its turn comes it proceeds. An operation that expires in the queue is cancelled as §8.1 item 2 says.
-3. **PIN**: A credential action (§9) runs only while the Custodian's device is unlocked. While its lock screen is up, whatever secures it, the Custodian starts no credential command: it sends `operation.progress` with event `"waiting_for_unlock"`, shows the request on the lock screen (which computer asks, and whether it is a login with PIN 1 or a signature with PIN 2), and continues when the holder unlocks within the operation's deadline (§8.1 item 2); only `browser_authenticate` may use a held PIN 1. A card command already sent when the device locks runs to its answer (§8.1 item 3): the holder who approved and then locked the phone gets the result. A device with no lock screen configured is never locked; that is the holder's choice. An action that needs a PIN (§9) takes it on the Custodian. When the Custodian does not hold the PIN, it asks the holder on its own screen and, once the prompt is on screen, sends `operation.progress` with event `"consent_shown"`: entering the PIN is the holder's consent, and there is no other consent view; a TLS login whose PIN 1 the Custodian holds (§11 item 2) runs without a prompt. The prompt renders from a snapshot of the request taken at admission; nothing that arrives later changes it. If the holder declines, the operation ends with `status` `"rejected"` and `error` `"user_cancelled"`; no card command is sent.
-4. **Card**: The Custodian checks the retry floor (§10.2) and commands the card over NFC or through its reader. While it waits for the holder to present the card it sends `operation.progress` with event `"waiting_for_card"`, and `"card_wait_ended"` when the card is found or the wait is over.
+3. **PIN**: For consented travel reads apply §9.4 instead of this item. A credential action (§9) runs only while the Custodian's device is unlocked. While its lock screen is up, whatever secures it, the Custodian starts no credential command: it sends `operation.progress` with event `"waiting_for_unlock"`, shows the request on the lock screen (which computer asks, and whether it is a login with PIN 1 or a signature with PIN 2), and continues when the holder unlocks within the operation's deadline (§8.1 item 2); only `browser_authenticate` may use a held PIN 1. A card command already sent when the device locks runs to its answer (§8.1 item 3): the holder who approved and then locked the phone gets the result. A device with no lock screen configured is never locked; that is the holder's choice. An action that needs a PIN (§9) takes it on the Custodian. When the Custodian does not hold the PIN, it asks the holder on its own screen and, once the prompt is on screen, sends `operation.progress` with event `"consent_shown"`: entering the PIN is the holder's consent, and there is no other consent view; a TLS login whose PIN 1 the Custodian holds (§11 item 2) runs without a prompt. The prompt renders from a snapshot of the request taken at admission; nothing that arrives later changes it. If the holder declines, the operation ends with `status` `"rejected"` and `error` `"user_cancelled"`; no card command is sent.
+4. **Card**: The Custodian checks the retry floor (§10.2) for PIN actions and commands the card over NFC or through its reader. While it waits for the holder to present the card it sends `operation.progress` with event `"waiting_for_card"`, and `"card_wait_ended"` when the card is found or the wait is over.
 5. **Result**: The Custodian sends `operation.result` with `status` `"completed"` and the response, `"rejected"` with the error, or `"cancelled"` with the error.
-6. **Reads**: A read-only action (`inspect_card`, `read_identity`, `read_certificate`) commands no private key and no PIN. It takes its turn in the queue without a consent prompt or PIN entry. A deferred certificate read may require presenting the card, with the progress events of item 4.
+6. **Reads**: A safe read (`inspect_card`, `read_identity`, `read_certificate`) commands no private key and no PIN. It takes its turn in the queue without a consent prompt or PIN entry. A deferred certificate read may require presenting the card, with the progress events of item 4.
 
 ### 8.3 Session Lifetime
 
@@ -922,7 +936,9 @@ No dial runs on a timer outside the redial window, and none while the Custodian 
 A Requester that offers the Custodian's credentials to local consumers (a browser's certificate chooser, a CryptoTokenKit or Public-Key Cryptography Standards (PKCS)#11 token) makes a claim on the Custodian's behalf: that the card can answer when asked. The claim rests on the Custodian's own word on an authenticated session, never on discovery, and follows it eventually: a card that is gone leaves every Requester within the grace of item 3.
 
 1. **`card.status`**:
-   On every session the Custodian sends `card.status` once right after `session.ready`, and again whenever the card it holds changes, signing availability changes or a card reader is attached to it or detached. `card_present` is true while the Custodian holds a card: a card in its reader, from insertion until removal, or an NFC card the holder has added to the Custodian, from adding until the holder removes it there. An operation that ends without the card answering (no card within the card wait, the card lost before a command was transmitted, the field lost) ends with `"card_error"` and leaves presence unchanged; the next operation asks the holder to present the card again. A card busy with another session's operation is present: the queue of §8.2 item 2 holds the waiting operation, and `card.status` does not change. `reader_attached` is true while a contact card reader is connected to the Custodian: a reader built into it, or one attached to its Universal Serial Bus (USB) or Lightning port. It is false otherwise, including on a Custodian that reads cards only over NFC. Attaching or detaching a reader leaves `card_present` as it is, except that detaching a reader removes the card in it; an NFC card the holder has added stays present.
+   On every session the Custodian sends `card.status` once right after `session.ready`, and again whenever the card it holds changes, signing or travel scanner availability changes or a card reader is attached to it or detached. `card_present` is true while the Custodian holds a card: a card in its reader, from insertion until removal, or an NFC card the holder has added to the Custodian, from adding until the holder removes it there. An operation that ends without the card answering (no card within the card wait, the card lost before a command was transmitted, the field lost) ends with `"card_error"` and leaves presence unchanged; the next operation asks the holder to present the card again. A card busy with another session's operation is present: the queue of §8.2 item 2 holds the waiting operation, and `card.status` does not change. `reader_attached` is true while a contact card reader is connected to the Custodian: a reader built into it, or one attached to its Universal Serial Bus (USB) or Lightning port. It is false otherwise, including on a Custodian that reads cards only over NFC. Attaching or detaching a reader leaves `card_present` as it is, except that detaching a reader removes the card in it; an NFC card the holder has added stays present.
+   The mandatory Boolean `travel` reports scanner availability under §9.4. Set it to false unless the Custodian can serve this action. A standalone scan makes no claim of authentication card presence and has no identity grace period.
+
    The mandatory field `signing` reports qualified document signing capability. Reject missing or unregistered values. An absent card MUST report `unavailable`. For a present card report `pin2_change_required` only with evidence of a mandatory first-use change, `available` only with evidence of a usable signing credential, and `unavailable` for known restrictions or insufficient evidence. Never send PINs or counters.
 
    `on_demand` is a distinct offer to check the qualified leaf later. It is permitted only for an activated, registered card with a known signing profile, positive evidence of usable PIN 2 status and no known signing restriction. The Custodian can retrieve the leaf on demand without spending a PIN attempt. An unchecked or missing credential state cannot establish this offer. The Requester may accept a document for this check. It MUST NOT request the deferred certificate until a document is selected for signing. Pairing, browser login, identity discovery and a status report alone MUST NOT trigger this check.
@@ -937,7 +953,7 @@ A Requester that offers the Custodian's credentials to local consumers (a browse
 4. **Privacy**:
    `card.status` travels only inside the AEAD-encrypted session. No discovery record, advertisement, or plaintext frame reflects the card's presence or the Custodian's card reader.
 5. **Ending the Session**:
-   A Custodian that can no longer serve any card for the rest of the session closes it with reason `"card_unavailable"`; a Custodian that expects the card back keeps the session open and reports presence through `card.status`. A Requester that receives a `"card_unavailable"` close withdraws the Custodian's identity at once, does not redial, and waits for the Custodian's next announcement (§4.5 item 6). A Custodian that closed sessions with `"card_unavailable"` announces itself again when it can serve a card once more: it registers its stream service under a fresh instance name in place of the current one and restarts its BLE advertisement, so every Requester sees it appear (§8.3).
+   A Custodian that can no longer serve any card or scanner for the rest of the session closes it with reason `"card_unavailable"`; a Custodian that expects the card back keeps the session open and reports presence through `card.status`. A Requester that receives a `"card_unavailable"` close withdraws the Custodian's identity at once, does not redial, and waits for the Custodian's next announcement (§4.5 item 6). A Custodian that closed sessions with `"card_unavailable"` announces itself again when it can serve a card once more: it registers its stream service under a fresh instance name in place of the current one and restarts its BLE advertisement, so every Requester sees it appear (§8.3).
 6. **Asking for the Card**:
    A Requester that asks its user for the card names the Custodian's card reader only while the latest `card.status` on an open session reports the card absent and `reader_attached` true, and then asks for the card in that reader. Otherwise it asks the user to present the card to the Custodian. `reader_attached` changes no offer: item 3 alone governs offering and withdrawal.
 
@@ -949,7 +965,7 @@ The profiles a pairing can grant (§4.3), and the actions of each:
 
 | Profile | Purpose | Card commands |
 | :--- | :--- | :--- |
-| `"fi.refineid.card-status"` | Answer to reset (ATR), identity | Reads only |
+| `"fi.refineid.card-status"` | Answer to reset (ATR), identity, consented travel scan (§9.4) | Reads only |
 | `"fi.refineid.authentication"` | Workstation/browser authentication signatures | PIN 1 verify & private-key signature |
 | `"fi.refineid.document-signing"` | Qualified Electronic Signatures (QES) | PIN 2 verify & private-key signature |
 
@@ -1050,6 +1066,101 @@ The profiles a pairing can grant (§4.3), and the actions of each:
 
 ---
 
+### 9.4 Consented travel read under `"fi.refineid.card-status"`
+
+A Custodian sends the mandatory `travel` Boolean in its initial encrypted
+`card.status` and every update, including on changes of scanner availability.
+True means it can serve this action now, even before a tap and with
+`card_present: false`. No discovery advertisement, login identity or signing
+selection follows from this flag. A Requester offers a scan only on a live
+session granting this profile with the flag true. Peers use exactly this wire
+version (§10.1). Never infer support from a certificate or a cached offer.
+
+`read_travel_document` uses empty context and these maps.
+
+```cddl
+travel-payload = {
+  "fields": 1..15,
+  ? "certificate_fingerprint": bstr .size 32
+}
+travel-response = {
+  "verification": "sod_hashes",
+  ? "portrait": 1..1048576,
+  ? "signature": 1..1048576,
+  ? "holder_name": tstr .size (1..128),
+  ? "document_number": tstr .size (1..32)
+}
+```
+
+1. **Selection.** Add only the requested bits. Portrait (1) is the
+   extracted DG2 face, signature (2) the DG7 displayed handwritten signature
+   image when available, holder name (4) and document number (8) the parsed
+   DG1 values. Text follows the nonblank single-line rules of §11 item 1.
+   The response MUST contain exactly these fields and the verification
+   label, except that an unavailable signature is omitted. An identity view
+   asks for 3 and supplies its nonzero authentication leaf fingerprint.
+   Both peers require that exact current §8.4 report continuously. The
+   Custodian also checks the live leaf or its securely registered full chip
+   serial on the same insertion before disclosure. Never send the serial.
+   Without a fingerprint the request is a standalone scan, including a
+   passport without a login certificate. Never attach it to a login name.
+2. **Consent.** Following admission and queueing, before any scan, an
+   unlocked Custodian displays the paired requesting device and all and only
+   the fields in this request, sends `consent_shown` exactly once and requires
+   explicit approval of this snapshot. No PIN, held authorization, background
+   refresh or pairing approval suffices. Decline with `rejected/user_cancelled`.
+   Keep the CAN, access secrets, NFC session, keys and commands local.
+   Do not change `read_identity` or read images for presence or login.
+3. **Reading.** After approval, count distinct accepted encoded bytes of
+   the fixed file set being metered, including retained headers, excluding
+   retries, duplicate bytes and transport overhead. Send `operation.progress`
+   with `event: "travel_read"` and both counts. Total is fixed in 1..16777216.
+   Accepted increases strictly within 0..total. Coalesce updates, showing
+   floor(100 × accepted / total). A final equal pair is mandatory before
+   any chunk or success. This reports chip reading only. Before transfer,
+   the Custodian parses the document, checks its consistency and matches DG1
+   and every disclosed group's bytes against EF.SOD hashes (ICAO Doc 9303
+   Parts 10 and 11). The label reports only this local check. It conveys
+   neither issuer trust, proof of possession nor independent verification
+   by the Requester. No other document data or evidence travels.
+4. **Transfer.** Send zero or more `travel.chunk` envelopes (§7.1) followed
+   by one `operation.result`. Each uses the current authenticated session,
+   sequence and operation identifier. Complete portrait before signature.
+   Each image starts at byte offset zero and keeps a fixed total. Send
+   exactly min(8192, total − offset) bytes per chunk at the next contiguous
+   offset. Transport framing and BLE SAR apply to each envelope unchanged.
+   Image fields in the response count exact encoded bytes transferred.
+   Accept JPEG (prefix FF D8 FF), boxed JPEG 2000 (00 00 00 0C 6A 50 20 20
+   0D 0A 87 0A) or JPEG 2000 codestream (FF 4F FF 51). These prefixes
+   identify the encoding only. Before rendering or exporting any field,
+   check each image with a bounded decoder, enforcing dimensions 1..4096
+   per axis before allocation. Reject the entire result on decode failure.
+   Never expose partial content. Wrong session, out-of-order, duplicate,
+   oversized, incomplete at success or otherwise malformed transfers are
+   protocol violations (§10.1).
+5. **End.** Both peers enforce the §8.1 deadline throughout transfer,
+   capped at 300,000 ms on their own continuous clocks. On expiry the
+   Custodian sends `cancelled/operation_expired` when the clock passes the deadline. Refuse unavailable
+   capability with `unsupported_parameter`, a mismatched or changed card with `card_error`
+   and failed checks with `operation_failed`. Abort on lock, replacement,
+   capability or selected identity withdrawal. When a status change
+   invalidates a live request, the Custodian stops the prompt or read,
+   discards pending material, sends the new `card.status` first and
+   immediately follows it with `operation.result` for the same operation,
+   `rejected/unsupported_parameter` if the scanner is unavailable and
+   otherwise `rejected/card_error`. The Requester applies that report
+   immediately, without identity grace, discards buffered data and waits
+   only for that rejection within the original deadline. Requester
+   cancellation or timeout closes the session. Discard all pending material on any failure,
+   cancellation, withdrawal or disconnect. Ignore late completions and never
+   resume on a redial. Release the validated answer only to the requesting
+   foreground workflow. A successful tap may end. Clear on dismissal,
+   loss of app activity or removal from a continuous local reader. No logs,
+   persistent copies, offers, grace periods or clipboard writes except a
+   holder's explicit export of the chosen image. Prefer local expiring copy.
+
+---
+
 ## 10. Failure Semantics, Error Handling, and Retry Protection
 
 ### 10.1 Failure Handling
@@ -1083,10 +1194,10 @@ The same names appear in the `error` field of `operation.result`, except `"busy"
 | `"busy"` | A request arrived while another operation of the session is live (§8.1 item 1). |
 | `"duplicate_operation"` | The `operation_id` was already used on this session (§8.1 item 1). |
 | `"invalid_lifetime"` | `expires_after_ms` of 0 (§8.1 item 2). |
-| `"operation_expired"` | The deadline passed before the card was commanded (§8.1 item 2). |
+| `"operation_expired"` | The deadline passed before the card was commanded (§8.1 item 2), or during a travel read or transfer (§9.4). |
 | `"unauthorized"` | The profile is not granted to the pairing (§8.2 item 1). |
 | `"unsupported_parameter"` | Unsupported key profile, algorithm or parameter value (§9). |
-| `"user_cancelled"` | The holder declined the PIN prompt (§8.2 item 3). |
+| `"user_cancelled"` | The holder declined disclosure (§9.4) or the PIN prompt (§8.2 item 3). |
 | `"retry_floor"` | The card reports one remaining attempt for the PIN, or its counter cannot be read, and no verification was sent; or the PIN has no tries left or is blocked (§10.2). |
 | `"card_error"` | The card did not answer: no card within the wait, the field lost, a transmission fault. |
 | `"operation_failed"` | The Custodian could not carry the operation out for a reason of its own. |

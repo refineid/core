@@ -87,12 +87,23 @@ pub struct RappBridgeAction {
     pub operation: Option<RappOperationDescriptor>,
     /// Opaque encrypted frame for the transport.
     pub frame: Option<Vec<u8>>,
+    /// After scanner or selected identity withdrawal, stop the named prompt
+    /// or read and send this rejection immediately after the status frame.
+    pub follow_up_frame: Option<Vec<u8>>,
     /// The answer of a completed requester operation.
     pub result: Option<RappOperationResult>,
     /// Why an operation ended without completing.
     pub terminal_reason: Option<RappTerminalReason>,
     /// Progress event.
     pub progress_event: Option<RappProgressEvent>,
+    /// Current travel scanner availability on a card report.
+    pub travel: Option<bool>,
+    /// Distinct chip bytes accepted for travel progress.
+    pub accepted: Option<u64>,
+    /// Fixed count of chip bytes for travel progress.
+    pub total: Option<u64>,
+    /// Send this frame before asking for the next travel frame.
+    pub more_travel_frames: bool,
     /// Whether the custodian can serve a card now, on a card-status action.
     pub card_present: Option<bool>,
     /// SHA-256 of the present card's authentication certificate.
@@ -139,9 +150,14 @@ impl RappBridgeAction {
             operation_id: None,
             operation: None,
             frame: None,
+            follow_up_frame: None,
             result: None,
             terminal_reason: None,
             progress_event: None,
+            travel: None,
+            accepted: None,
+            total: None,
+            more_travel_frames: false,
             card_present: None,
             certificate_fingerprint: None,
             card_reader: None,

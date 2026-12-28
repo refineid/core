@@ -10,6 +10,8 @@ use refineid_apdu::{CommandDataError, StatusWord, TransportOutcome};
 /// Failures that can occur during eMRTD application operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmrtdError<TransportError> {
+    /// The caller stopped the read.
+    Cancelled,
     /// Transport-level fault when communicating with the card.
     Transport(TransportError),
     /// The card slot is empty or the card was removed.
@@ -40,6 +42,7 @@ pub enum EmrtdError<TransportError> {
 impl<E: fmt::Display> fmt::Display for EmrtdError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Cancelled => f.write_str("read cancelled"),
             Self::Transport(err) => write!(f, "transport error: {err}"),
             Self::NoCard => f.write_str("card is not present in the field"),
             Self::ProtocolDesync => f.write_str("protocol desynchronization with card"),

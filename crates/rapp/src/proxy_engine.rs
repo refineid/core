@@ -1,9 +1,11 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
-//! Custodian-side operations of one session (RAPP v26.12.27 section 8).
+//! Custodian-side operations of one session (RAPP v26.12.28 section 8).
 
+mod travel;
 use core::fmt;
 use std::collections::BTreeSet;
+pub use travel::TravelStep;
 
 use super::{
     AuthorizationStage, AuthorizationTransaction, AuthorizedCardCommand, AuthorizedSafeRead,
@@ -14,7 +16,7 @@ use super::{
 };
 
 /// Most operation identifiers one session remembers for the duplicate check
-/// of RAPP v26.12.27 section 8.1 item 1. A local resource bound: one session
+/// of RAPP v26.12.28 section 8.1 item 1. A local resource bound: one session
 /// is one workstation, and a requester that starts more operations than this
 /// on one session has its session closed.
 pub const MAX_SEEN_OPERATION_IDS: usize = 4_096;
@@ -26,16 +28,22 @@ pub const MAX_SEEN_OPERATION_IDS: usize = 4_096;
 pub struct ProxyOperationEngine {
     granted_profiles: Vec<ProfileName>,
     live: Option<AuthorizationTransaction>,
+    status: Option<CardStatusMessage>,
+    read: crate::travel::ReadState,
+    outgoing: Option<crate::travel::Outgoing>,
     seen: BTreeSet<OperationId>,
 }
 
 impl ProxyOperationEngine {
     /// Create a dispatcher bound to the profiles the pairing granted.
     #[must_use]
-    pub const fn new(granted_profiles: Vec<ProfileName>) -> Self {
+    pub fn new(granted_profiles: Vec<ProfileName>) -> Self {
         Self {
             granted_profiles,
             live: None,
+            status: None,
+            read: crate::travel::ReadState::default(),
+            outgoing: None,
             seen: BTreeSet::new(),
         }
     }
@@ -62,6 +70,7 @@ impl ProxyOperationEngine {
                 )))
             }
             TypedMessage::OperationResult(_)
+            | TypedMessage::TravelChunk(_)
             | TypedMessage::OperationProgress(_)
             | TypedMessage::CardStatus(_) => Err(ProxyEngineError::AuthenticatedProtocolViolation(
                 ProxyViolation::CustodianOnlyMessage,
@@ -70,9 +79,9 @@ impl ProxyOperationEngine {
         }
     }
 
-    /// The operation has the card and its prerequisite reads are done. An
+    /// The operation has its turn. For travel, do not read before consent. An
     /// action that needs the holder's authorization goes to consent; a read
-    /// skips consent and runs (section 8.2 items 3 and 6). An operation whose
+    /// classified as safe skips consent (section 8.2 items 3 and 6). An operation whose
     /// deadline has passed is cancelled instead (section 8.1 item 2). `now_ms`
     /// is the continuous clock.
     ///
@@ -114,6 +123,9 @@ impl ProxyOperationEngine {
         now_ms: u64,
         maximum_lifetime_ms: u64,
     ) -> Result<ProxyDispatch, ProxyEngineError> {
+        if self.travel_request().is_some() && !self.read.shown {
+            return Err(ProxyEngineError::InvalidLocalTransition);
+        }
         let operation = self.live_mut(operation_id)?;
         if operation.stage() == AuthorizationStage::AwaitingConsent
             && operation.is_expired(now_ms, maximum_lifetime_ms)
@@ -147,7 +159,9 @@ impl ProxyOperationEngine {
             operation.stage(),
             AuthorizationStage::Requested | AuthorizationStage::AwaitingConsent
         );
-        if !waiting || !operation.is_expired(now_ms, maximum_lifetime_ms) {
+        if (!waiting && self.travel_request().is_none())
+            || !operation.is_expired(now_ms, maximum_lifetime_ms)
+        {
             return Ok(None);
         }
         let operation_id = operation.operation_id();
@@ -165,6 +179,9 @@ impl ProxyOperationEngine {
         operation_id: OperationId,
         result: OperationResultMessage,
     ) -> Result<ProxyDispatch, ProxyEngineError> {
+        if self.travel_request().is_some() {
+            return Err(ProxyEngineError::InvalidLocalTransition);
+        }
         self.live_mut(operation_id)?
             .finish_completed(&result)
             .map_err(|_| ProxyEngineError::InvalidLocalTransition)?;
@@ -185,6 +202,7 @@ impl ProxyOperationEngine {
         self.live_mut(operation_id)?
             .finish_failure(&result)
             .map_err(|_| ProxyEngineError::InvalidLocalTransition)?;
+        self.outgoing = None;
         Ok(ProxyDispatch::Send(TypedMessage::OperationResult(result)))
     }
 
@@ -221,10 +239,21 @@ impl ProxyOperationEngine {
         self.finish_completed(operation_id, result)
     }
 
-    /// The card-status notice for the session (section 8.4).
+    /// Send the status first, then any rejection immediately (§9.4). Stop
+    /// the named consent prompt or read before sending either message.
     #[must_use]
-    pub const fn report_card_status(status: CardStatusMessage) -> TypedMessage {
-        TypedMessage::CardStatus(status)
+    pub fn report_card_status(
+        &mut self,
+        status: CardStatusMessage,
+    ) -> (TypedMessage, Option<OperationResultMessage>) {
+        self.status = Some(status);
+        let rejection = self.travel_request().and_then(|scan| {
+            let failure = scan.unavailable(self.status)?;
+            let id = self.live.take()?.operation_id();
+            self.outgoing = None;
+            Some(OperationResultMessage::failure(id, failure))
+        });
+        (TypedMessage::CardStatus(status), rejection)
     }
 
     /// A progress message for the live operation.
@@ -233,7 +262,7 @@ impl ProxyOperationEngine {
     /// [`ProxyEngineError`] on an unknown operation or one that has its
     /// result.
     pub fn report_progress(
-        &self,
+        &mut self,
         operation_id: OperationId,
         event: ProgressEvent,
     ) -> Result<TypedMessage, ProxyEngineError> {
@@ -241,6 +270,19 @@ impl ProxyOperationEngine {
             Some(operation) if operation.operation_id() == operation_id => {
                 if operation.is_terminal() {
                     return Err(ProxyEngineError::InvalidLocalTransition);
+                }
+                if matches!(event, ProgressEvent::TravelRead(_)) {
+                    return Err(ProxyEngineError::InvalidLocalTransition);
+                }
+                if self.travel_request().is_some() {
+                    if event == ProgressEvent::ConsentShown
+                        && operation.stage() != AuthorizationStage::AwaitingConsent
+                    {
+                        return Err(ProxyEngineError::InvalidLocalTransition);
+                    }
+                    self.read
+                        .report(event)
+                        .map_err(|_| ProxyEngineError::InvalidLocalTransition)?;
                 }
                 Ok(TypedMessage::OperationProgress(OperationProgressMessage {
                     operation_id,
@@ -256,6 +298,8 @@ impl ProxyOperationEngine {
     /// discarded; anything else is dropped.
     pub fn session_closed(&mut self) -> Option<ProxySessionCloseAction> {
         self.seen.clear();
+        self.outgoing = None;
+        self.status = None;
         let operation = self.live.take()?;
         let operation_id = operation.operation_id();
         match operation.stage() {
@@ -277,10 +321,20 @@ impl ProxyOperationEngine {
         if let Some(answer) = self.admission_refusal(operation_id)? {
             return Ok(answer);
         }
-        if !self.granted_profiles.contains(&request.profile) {
+        if request.profile != request.operation.required_profile()
+            || !self.granted_profiles.contains(&request.profile)
+        {
             return Ok(ProxyDispatch::Send(TypedMessage::OperationResult(
                 OperationResultMessage::failure(operation_id, ProxyFailure::Unauthorized),
             )));
+        }
+        if let crate::CardOperation::ReadTravelDocument(scan) = request.operation {
+            if let Some(failure) = scan.unavailable(self.status) {
+                return Ok(ProxyDispatch::Send(TypedMessage::OperationResult(
+                    OperationResultMessage::failure(operation_id, failure),
+                )));
+            }
+            self.read = crate::travel::ReadState::default();
         }
         self.live = Some(AuthorizationTransaction::prepare(request));
         Ok(ProxyDispatch::InspectPrerequisites(operation_id))

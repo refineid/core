@@ -279,6 +279,7 @@ fn unauthenticated_ciphertext_failure_closes_only_session() {
     let (pair_id, mut sender, receiver, _) = raw_established_channels();
     let mut receiver = healthy_proxy(pair_id, receiver);
     let message = TypedMessage::CardStatus(refineid_rapp::CardStatusMessage {
+        travel: false,
         card: refineid_rapp::CardPresence::Absent,
         reader: refineid_rapp::CardReader::Absent,
     });

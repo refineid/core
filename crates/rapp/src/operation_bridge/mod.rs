@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Closed generated binding for the operations of one RAPP session
-//! (RAPP v26.12.27 section 8).
+//! (RAPP v26.12.28 section 8).
 //!
 //! The platform transports only opaque encrypted frames and receives bounded
 //! semantic actions. It never receives a generic decrypted protocol message,
@@ -15,6 +15,7 @@ mod descriptor;
 mod dispatch;
 mod proxy;
 mod requester;
+mod travel;
 mod types;
 
 pub(crate) use action::EndedOperation;
