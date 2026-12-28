@@ -8,16 +8,16 @@ use refineid_auth::{
     ActivationScheme, CardPinLengths, PinChangeRecord, PinManageOps as _, PinOps as _,
     PinReferenceScheme, PinSlot, PinStatus, Puk,
 };
-use refineid_pcsc::{ReaderAccessCap, ReaderBackend, ReaderFilter};
-use refineid_pkcs15::{ChipSerial, Pkcs15Ops as _, PrintedSerial, derive_printed_serial};
+use refineid_pcsc::{ReaderBackend, ReaderFilter};
+use refineid_pkcs15::{ChipSerial, PrintedSerial};
 
 use crate::backend::CardOpsBackend;
 use crate::pin::{
-    ActivateOptions, ActivateReport, ActivationEvidence, CardPinError, ChangePinCredentials,
-    ChangePinReport, PinActivation, QualifiedApplication, UnblockPinReport, UnblockPinTarget,
-    activate, change_pin, classify_card_for_activation, ensure_serial, judge_activation,
-    pin2_requires_change, probe_pin_change_record, re_verify_session,
-    restore_pkcs15_after_qualified_application, select_qualified_application_for_pin2, unblock_pin,
+    ActivateOptions, ActivateReport, ActivationEvidence, BoundCardSession, CardPinError,
+    ChangePinCredentials, ChangePinReport, PinActivation, QualifiedApplication, UnblockPinReport,
+    UnblockPinTarget, activate, change_pin, ensure_serial, judge_activation, pin2_requires_change,
+    probe_pin_change_record, restore_pkcs15_after_qualified_application,
+    select_qualified_application_for_pin2, unblock_pin,
 };
 use crate::reader_pick::CredentialIdentity;
 
@@ -114,11 +114,11 @@ pub(super) const fn pin_change_record_flag(record: PinChangeRecord) -> Option<bo
 }
 
 /// Falls back to the scheme's profile bounds if reading card PIN lengths fails.
-pub(super) fn lengths_or_scheme_bounds<E>(
-    read: Result<CardPinLengths, E>,
+pub(super) fn lengths_or_scheme_bounds(
+    read: Option<CardPinLengths>,
     numbering: PinReferenceScheme,
 ) -> CardPinLengths {
-    read.unwrap_or_else(|_| CardPinLengths::not_listed(numbering))
+    read.unwrap_or_else(|| CardPinLengths::not_listed(numbering))
 }
 
 /// Inspects one contact FINEID or Estonian eID card without sending any
@@ -131,21 +131,30 @@ pub fn inspect<B: CardOpsBackend>(
     backend: &B,
     reader_filter: Option<&ReaderFilter>,
 ) -> Result<CardSnapshot, CardPinError> {
-    let context = classify_card_for_activation(backend, reader_filter)?;
-    let mut transport = backend
-        .open_exclusive(&context.reader_id, ReaderAccessCap::Read)
-        .map_err(B::map_error)?;
-    transport
-        .select_pkcs15_application()
-        .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
-    re_verify_session(&mut transport, &context.bound_serial)?;
+    crate::document::DocumentRegistry::default().inspect_contact(backend, reader_filter)
+}
 
+impl crate::document::DocumentRegistry {
+    /// Inspect a selected local insertion in a credential-free document session.
+    ///
+    /// # Errors
+    /// Reject ambiguous readers, failed public reads and a changed insertion.
+    pub fn inspect_contact<B: CardOpsBackend>(
+        &mut self,
+        backend: &B,
+        filter: Option<&ReaderFilter>,
+    ) -> Result<CardSnapshot, CardPinError> {
+        self.read_maintenance(backend, filter, |session, tx| snapshot(session, tx))
+    }
+}
+
+fn snapshot(
+    context: BoundCardSession,
+    mut transport: impl refineid_apdu::CardTransport,
+) -> CardSnapshot {
     let numbering = context.numbering;
     let scheme = context.scheme;
-    let lengths = lengths_or_scheme_bounds(
-        transport.read_card_pin_lengths_with_scheme(numbering),
-        numbering,
-    );
+    let lengths = lengths_or_scheme_bounds(context.lengths, numbering);
     let pin1 = transport
         .pin_status_with_scheme(numbering, PinSlot::Pin1)
         .ok();
@@ -178,7 +187,7 @@ pub fn inspect<B: CardOpsBackend>(
 
     let pin1_changed = pin_change_record_flag(pin1_record);
     let pin2_changed = pin_change_record_flag(pin2_record);
-    let activation_code_length = context.expected_activation_pin_length();
+    let activation_code_length = scheme.map(ActivationScheme::activation_entry_digit_count);
     let pin1_activation = scheme.map_or(PinActivation::Activated, |activation_scheme| {
         PinActivation::judge(activation_scheme, pin1_record, pin1)
     });
@@ -186,15 +195,10 @@ pub fn inspect<B: CardOpsBackend>(
         PinActivation::judge(activation_scheme, pin2_record, pin2)
     });
     let activation = judge_activation(pin1_activation, pin2_activation);
-    let context = context.into_session();
-    let printed_serial = context
-        .identity
-        .printed_serial
-        .clone()
-        .or_else(|| derive_printed_serial(&context.bound_serial));
+    let printed_serial = context.identity.printed_serial.clone();
     let person = context.identity.holder_line();
 
-    Ok(CardSnapshot {
+    CardSnapshot {
         reader: context.reader_id.as_str().to_owned(),
         serial: context.bound_serial.clone(),
         printed_serial,
@@ -214,7 +218,7 @@ pub fn inspect<B: CardOpsBackend>(
         pin1_changed,
         pin2_changed,
         session: context,
-    })
+    }
 }
 
 /// Activates the displayed card using its original insertion.

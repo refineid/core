@@ -134,11 +134,11 @@ pub fn contactless_lookup_atr<B: CardOpsBackend>(
 fn read_protected_auth_cert<T: CardTransport>(
     transport: &mut SmTransport<T, OpenedByCan>,
     numbering: PinReferenceScheme,
-) -> Result<Vec<u8>, CardPinError>
+) -> Result<OwnedCert, CardPinError>
 where
     T::Error: core::fmt::Display,
 {
-    if numbering == PinReferenceScheme::Estonian {
+    let parsed = if numbering == PinReferenceScheme::Estonian {
         let standard_aid = Aid::from_slice(PKCS15_AID).map_err(|error| {
             CardPinError::Transport(format!("standard PKCS#15 AID invalid: {error}"))
         })?;
@@ -147,17 +147,16 @@ where
             .map_err(|error| {
                 CardPinError::Transport(format!("protected auth cert discovery: {error}"))
             })?;
-        return transport
+        transport
             .read_certificate_at(profile.auth_cert_path())
-            .map(|cert| cert.as_bytes().to_vec())
-            .map_err(|error| {
-                CardPinError::Transport(format!("protected auth cert read: {error}"))
-            });
+            .map(|cert| OwnedCert::from_der(cert.as_bytes()))
+    } else {
+        transport
+            .read_certificate(CoreCertSlot::Authentication)
+            .map(|cert| OwnedCert::from_der(cert.as_bytes()))
     }
-    transport
-        .read_certificate(CoreCertSlot::Authentication)
-        .map(|cert| cert.as_bytes().to_vec())
-        .map_err(|error| CardPinError::Transport(format!("protected auth cert read: {error}")))
+    .map_err(|error| CardPinError::Transport(format!("protected auth cert read: {error}")))?;
+    parsed.map_err(|error| CardPinError::Transport(format!("protected auth cert parse: {error}")))
 }
 
 fn open_contactless_pace<T: CardSessionTransport>(
@@ -253,10 +252,7 @@ pub fn inspect_contactless<B: CardOpsBackend>(
             .resolve_pin_reference_scheme()
             .map_err(auth_to_card_pin)?;
 
-        let auth_der = read_protected_auth_cert(&mut transport, numbering)?;
-        let cert_owned = OwnedCert::from_der(&auth_der).map_err(|error| {
-            CardPinError::Transport(format!("protected auth cert parse: {error}"))
-        })?;
+        let cert_owned = read_protected_auth_cert(&mut transport, numbering)?;
         let cert = cert_owned.view();
         let scheme = match numbering {
             PinReferenceScheme::Estonian => None,

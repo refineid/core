@@ -154,6 +154,13 @@ impl CardSessionTransport for ContactlessCard {
     }
 }
 
+impl refineid_pcsc::DocumentSession for ContactlessCard {
+    type Channel<'a> = Self;
+    fn read_document<R>(self, body: impl FnOnce(Self::Channel<'_>) -> R) -> Result<R, Self::Error> {
+        Ok(body(self))
+    }
+}
+
 impl CardTransport for ContactlessCard {
     type Error = String;
 
@@ -275,19 +282,12 @@ fn lengths_that_do_not_read_take_the_scheme_bounds() {
         PinReferenceScheme::Organizational,
         PinReferenceScheme::Estonian,
     ] {
-        let failed: Result<CardPinLengths, &str> = Err("synthetic transport failure");
-        assert_eq!(
-            lengths_or_scheme_bounds(failed, numbering),
-            CardPinLengths::not_listed(numbering)
-        );
-        let read: Result<CardPinLengths, &str> = Ok(CardPinLengths::not_listed(numbering));
-        assert_eq!(
-            lengths_or_scheme_bounds(read, numbering),
-            CardPinLengths::not_listed(numbering)
-        );
+        let fallback = CardPinLengths::not_listed(numbering);
+        for observed in [None, Some(fallback)] {
+            assert_eq!(lengths_or_scheme_bounds(observed, numbering), fallback);
+        }
     }
-    let estonian =
-        lengths_or_scheme_bounds::<&str>(Err("unreadable"), PinReferenceScheme::Estonian);
+    let estonian = lengths_or_scheme_bounds(None, PinReferenceScheme::Estonian);
     let pin2_range = estonian.pin2().accepted().expect("EstEID PIN 2 fallback");
     assert_eq!(pin2_range.min(), ESTONIAN_PIN2_MIN);
     assert_eq!(pin2_range.max(), PIN_MAX);

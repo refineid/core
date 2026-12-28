@@ -145,6 +145,11 @@ pub enum ReaderPickError {
         /// non-FINEID tokens.
         available: Vec<String>,
     },
+    /// A public transaction failed, so selection cannot exclude this reader.
+    ReadFailed {
+        /// Reader whose inspection could not be completed.
+        reader: ReaderId,
+    },
     /// Every card-present reader reported `SCARD_STATE_MUTE` (the card
     /// is physically seated but failed to answer power-up/ATR reset, e.g.
     /// wrong orientation, dirty pads, or unresponsive chip).
@@ -187,6 +192,9 @@ impl core::fmt::Display for ReaderPickError {
                  but none accepted SELECT PKCS#15: [{}]",
                 available.join(", ")
             ),
+            Self::ReadFailed { reader } => {
+                write!(f, "card inspection failed on {}", reader.as_str())
+            }
             Self::CardMute { available } => write!(
                 f,
                 "card is physically present but did not answer reset (MUTE) \

@@ -12,10 +12,16 @@ use refineid_ber::{
 use crate::chip_serial::{ChipSerial, hex_encode};
 
 /// One complete serialNumber from EF.CIAInfo (FINEID S4-1 section 8.1.3).
-/// Compare these octets before rendering. An ASCII spelling and packed
+/// Keep their lossless canonical hex encoding before rendering. An ASCII spelling and packed
 /// binary can have the same display text. A match grants no key access.
-#[derive(PartialEq, Eq)]
-pub struct TokenSerial(Box<[u8]>);
+#[derive(Clone, PartialEq, Eq)]
+pub struct TokenSerial(ChipSerial);
+
+impl core::fmt::Debug for TokenSerial {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("TokenSerial(..)")
+    }
+}
 
 impl TokenSerial {
     /// First read of EF.CIAInfo on supported FINEID citizen cards.
@@ -49,16 +55,20 @@ impl TokenSerial {
             .next()
             .ok_or(BerError::Truncated)??
             .expect::<OctetString>()?;
-        if serial.value().is_empty() {
+        Self::from_octets(serial.value())
+    }
+
+    fn from_octets(bytes: &[u8]) -> Result<Self, BerError> {
+        if bytes.is_empty() {
             return Err(BerError::Empty);
         }
-        Ok(Self(serial.value().into()))
+        Ok(Self(ChipSerial::new(hex_encode(bytes))))
     }
 
     /// Same display form as the full TokenInfo reader.
     #[must_use]
     pub fn rendered(&self) -> ChipSerial {
-        crate::render_chip_serial(ChipSerial::new(hex_encode(&self.0)))
+        crate::render_chip_serial(self.0.clone())
     }
 }
 
@@ -81,7 +91,7 @@ const VERSION_OCTETS: usize = core::mem::size_of::<u32>();
 #[derive(Debug, Clone)]
 pub struct TokenInfo {
     version: u32,
-    serial_number_hex: Option<ChipSerial>,
+    serial: Option<TokenSerial>,
     manufacturer_id: Option<String>,
     label: Option<String>,
 }
@@ -98,7 +108,13 @@ impl TokenInfo {
     /// certificate serials by the typed form.
     #[must_use]
     pub fn serial_number_hex(&self) -> Option<&ChipSerial> {
-        self.serial_number_hex.as_ref()
+        self.serial.as_ref().map(|serial| &serial.0)
+    }
+
+    /// Take the complete serial for exact token continuity checks.
+    #[must_use]
+    pub fn into_serial(self) -> Option<TokenSerial> {
+        self.serial
     }
 
     /// `TokenInfo.manufacturerID`, when present.
@@ -146,10 +162,10 @@ impl TokenInfo {
         next += 1;
 
         // serialNumber: OPTIONAL OCTET STRING.
-        let serial_number_hex = match children.get(next) {
+        let serial = match children.get(next) {
             Some(tlv) if tlv.tag() == <OctetString as BerTag>::TAG => {
                 next += 1;
-                Some(ChipSerial::new(hex_encode(tlv.value())))
+                Some(TokenSerial::from_octets(tlv.value())?)
             }
             _ => None,
         };
@@ -179,7 +195,7 @@ impl TokenInfo {
 
         Ok(Self {
             version,
-            serial_number_hex,
+            serial,
             manufacturer_id,
             label,
         })

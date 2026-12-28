@@ -6,14 +6,13 @@
 
 use core::fmt;
 
-use super::reader::{Gate, Maintenance, perform};
+use super::reader::{Maintenance, perform, read_gate};
 use refineid_apdu::{CardTransport, StatusWord};
 use refineid_auth::{
     FlooredCredential, ManageOutcome, Pin1, Pin2, PinManageOps as _, PinOps as _, PinStatus, Puk,
     check_retry_floor_with_scheme,
 };
 use refineid_pkcs15::Pkcs15Ops as _;
-use refineid_remote::DocumentReader;
 
 use crate::backend::CardOpsBackend;
 
@@ -221,19 +220,13 @@ pub fn probe_change_gate<B: CardOpsBackend>(
     ctx: &PinManagementCardContext,
     slot: PinManageSlot,
 ) -> Result<PinStatus, CardPinError> {
-    let mut transport = Gate {
-        backend,
-        source: ctx.insertion(),
-        prompt: &ctx.session.prompt,
-        serial: ctx.bound_serial(),
-    }
-    .bind(())
-    .run()?;
-    select_pin2_application_if_needed(&mut transport, ctx, slot.as_pin_slot())?;
-    let status = require_activated(&mut transport, ctx, slot)?;
-    check_retry_floor_with_scheme(slot.as_pin_slot().into(), status, ctx.numbering())
-        .map_err(CardPinError::RetryFloor)?;
-    Ok(status)
+    read_gate(backend, &ctx.session, |mut transport| {
+        select_pin2_application_if_needed(&mut transport, ctx, slot.as_pin_slot())?;
+        let status = require_activated(&mut transport, ctx, slot)?;
+        check_retry_floor_with_scheme(slot.as_pin_slot().into(), status, ctx.numbering())
+            .map_err(CardPinError::RetryFloor)?;
+        Ok(status)
+    })
 }
 
 /// Runs the counter-safe pre-prompt gate for [`unblock_pin`] on a read-only
@@ -247,22 +240,16 @@ pub fn probe_unblock_gate<B: CardOpsBackend>(
     backend: &B,
     ctx: &PinManagementCardContext,
 ) -> Result<PinStatus, CardPinError> {
-    let mut transport = Gate {
-        backend,
-        source: ctx.insertion(),
-        prompt: &ctx.session.prompt,
-        serial: ctx.bound_serial(),
-    }
-    .bind(())
-    .run()?;
-    refineid_auth::activation::require_recovery(&mut transport, ctx.numbering())
-        .map_err(auth_to_card_pin)?;
-    let status = transport
-        .probe_puk_status_with_scheme(ctx.numbering())
-        .unwrap_or(PinStatus::NoInfo);
-    check_retry_floor_with_scheme(FlooredCredential::Puk, status, ctx.numbering())
-        .map_err(CardPinError::RetryFloor)?;
-    Ok(status)
+    read_gate(backend, &ctx.session, |mut transport| {
+        refineid_auth::activation::require_recovery(&mut transport, ctx.numbering())
+            .map_err(auth_to_card_pin)?;
+        let status = transport
+            .probe_puk_status_with_scheme(ctx.numbering())
+            .unwrap_or(PinStatus::NoInfo);
+        check_retry_floor_with_scheme(FlooredCredential::Puk, status, ctx.numbering())
+            .map_err(CardPinError::RetryFloor)?;
+        Ok(status)
+    })
 }
 
 /// As [`probe_unblock_gate`], also reporting the target PIN slot's current
@@ -276,32 +263,26 @@ pub fn probe_unblock_gate_for_slot<B: CardOpsBackend>(
     ctx: &PinManagementCardContext,
     slot: PinManageSlot,
 ) -> Result<UnblockGateReport, CardPinError> {
-    let mut transport = Gate {
-        backend,
-        source: ctx.insertion(),
-        prompt: &ctx.session.prompt,
-        serial: ctx.bound_serial(),
-    }
-    .bind(())
-    .run()?;
-    refineid_auth::activation::require_recovery_for_slot(
-        &mut transport,
-        ctx.numbering(),
-        Some(slot.as_pin_slot()),
-    )
-    .map_err(auth_to_card_pin)?;
-    let puk_status = transport
-        .probe_puk_status_with_scheme(ctx.numbering())
-        .unwrap_or(PinStatus::NoInfo);
-    check_retry_floor_with_scheme(FlooredCredential::Puk, puk_status, ctx.numbering())
-        .map_err(CardPinError::RetryFloor)?;
-    select_pin2_application_if_needed(&mut transport, ctx, slot.as_pin_slot())?;
-    let target_status = transport
-        .pin_status_with_scheme(ctx.numbering(), slot.as_pin_slot())
-        .ok();
-    Ok(UnblockGateReport {
-        puk_status,
-        target_status,
+    read_gate(backend, &ctx.session, |mut transport| {
+        refineid_auth::activation::require_recovery_for_slot(
+            &mut transport,
+            ctx.numbering(),
+            Some(slot.as_pin_slot()),
+        )
+        .map_err(auth_to_card_pin)?;
+        let puk_status = transport
+            .probe_puk_status_with_scheme(ctx.numbering())
+            .unwrap_or(PinStatus::NoInfo);
+        check_retry_floor_with_scheme(FlooredCredential::Puk, puk_status, ctx.numbering())
+            .map_err(CardPinError::RetryFloor)?;
+        select_pin2_application_if_needed(&mut transport, ctx, slot.as_pin_slot())?;
+        let target_status = transport
+            .pin_status_with_scheme(ctx.numbering(), slot.as_pin_slot())
+            .ok();
+        Ok(UnblockGateReport {
+            puk_status,
+            target_status,
+        })
     })
 }
 
@@ -392,7 +373,7 @@ impl Maintenance for ChangePinCredentials {
         let numbering = ctx.numbering();
         tx.select_pkcs15_application()
             .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
-        re_verify_session(tx, ctx.bound_serial())?;
+        re_verify_session(tx, &ctx.session.token)?;
         let lengths = tx
             .read_card_pin_lengths_with_scheme(numbering)
             .map_err(auth_to_card_pin)?;
@@ -403,7 +384,7 @@ impl Maintenance for ChangePinCredentials {
             .map_err(CardPinError::RetryFloor)?;
 
         restore_pkcs15_if_pin2_selected(tx, ctx, slot)?;
-        re_verify_session(tx, ctx.bound_serial())?;
+        re_verify_session(tx, &ctx.session.token)?;
         select_pin2_application_if_needed(tx, ctx, slot)?;
 
         match credentials {
@@ -434,7 +415,7 @@ impl Maintenance for Recovery {
         let numbering = ctx.numbering();
         tx.select_pkcs15_application()
             .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
-        re_verify_session(tx, ctx.bound_serial())?;
+        re_verify_session(tx, &ctx.session.token)?;
         let lengths = tx
             .read_card_pin_lengths_with_scheme(numbering)
             .map_err(auth_to_card_pin)?;
@@ -445,7 +426,7 @@ impl Maintenance for Recovery {
         check_retry_floor_with_scheme(FlooredCredential::Puk, puk_status, numbering)
             .map_err(CardPinError::RetryFloor)?;
 
-        re_verify_session(tx, ctx.bound_serial())?;
+        re_verify_session(tx, &ctx.session.token)?;
         select_pin2_application_if_needed(tx, ctx, manage_slot.as_pin_slot())?;
 
         match new_pin {

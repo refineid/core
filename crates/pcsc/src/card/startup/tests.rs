@@ -180,3 +180,14 @@ fn bounded_fuzz_of_reordered_and_repeated_selects() {
         }
     }
 }
+
+#[test]
+fn identical_rejected_reader_answers_allow_continuity_but_never_classify_a_card() {
+    use crate::card::ReaderAtr;
+    let empty = ReaderAtr::observe(&[]);
+    let short = ReaderAtr::observe(&[0]);
+    assert!(short.parsed().is_err());
+    assert!(short == ReaderAtr::observe(&[0]));
+    assert!(empty != short);
+    assert!(short != ReaderAtr::observe(&[1]));
+}

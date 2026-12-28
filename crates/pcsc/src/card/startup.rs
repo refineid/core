@@ -3,7 +3,7 @@
 
 //! Windows public discovery on a newly connected, owned PC/SC handle.
 
-use super::{PcscCard, PcscError, ReaderAccessCap, STATUS_NAMES_BUFFER_BYTES};
+use super::{PcscCard, PcscError, ReaderAccessCap, connection_status};
 use pcsc::{Disposition, Protocol, Protocols, ShareMode};
 use refineid_apdu::{Aid, CommandApdu, StatusWord, TransportOutcome, iso7816::SelectByAidNoFci};
 use refineid_apdu::{FileId, iso7816::SelectEfNoFci};
@@ -120,10 +120,8 @@ impl PcscCard {
         // or eligibility; the adapter still checks the insertion.
         self.card
             .reconnect(ShareMode::Shared, Protocols::T1, Disposition::ResetCard)?;
-        let mut names = [0_u8; STATUS_NAMES_BUFFER_BYTES];
-        let mut atr = [0_u8; pcsc::MAX_ATR_SIZE];
-        let status = self.card.status2(&mut names, &mut atr)?;
-        if status.protocol2() != Some(self.protocol) || status.atr() != self.atr_bytes() {
+        let (atr, protocol) = connection_status(&self.card)?;
+        if protocol != self.protocol || self.atr != atr {
             return Err(PcscError::Pcsc(pcsc::Error::RemovedCard));
         }
         Ok(())

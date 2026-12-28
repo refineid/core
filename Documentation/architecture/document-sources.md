@@ -27,6 +27,14 @@ session. Neither client borrows readiness from another insertion.
 `DocumentSession::read_document` keeps file selection and public reads
 inside one PC/SC transaction. Its channel rejects credentials and leaves
 the card powered on release. A separate PIN sequence ends with a reset.
+
+`DocumentRegistry::inspect_contact` selects by the complete `TokenSerial`
+in a public session. A transaction error cannot exclude a second reader.
+Inside a second public session it checks the selected serial before
+rendering it, then reads the authentication identity, policy and status
+together. It checks the insertion again after release. A failed release
+or changed insertion invalidates the snapshot.
+
 The transport assembles fragmented replies on T=0 and T=1. For example,
 after the first 256 bytes of an RSA-3072 signature, status `61 80` asks
 for 128 more bytes. Only `GET RESPONSE` is sent for that continuation.

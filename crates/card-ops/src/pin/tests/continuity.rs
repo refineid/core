@@ -240,3 +240,88 @@ fn management_requires_the_exact_reader_and_chip_shown_by_the_platform() {
         Err(CardPinError::CardSessionRevoked { .. })
     ));
 }
+
+#[test]
+fn contact_inspection_releases_every_public_connection_without_credentials() {
+    let backend = OwnedMockBackend::new(CardState::organizational());
+    let snapshot = crate::document::DocumentRegistry::default()
+        .inspect_contact(&backend, None)
+        .expect("organizational inspection");
+    assert_eq!(
+        snapshot.numbering,
+        super::PinReferenceScheme::Organizational
+    );
+    let state = backend.state.borrow();
+    const SELECTION_AND_INSPECTION: usize = 2;
+    assert_eq!(state.read_opens, SELECTION_AND_INSPECTION);
+    assert_eq!(state.read_releases, state.read_opens);
+    assert_eq!(state.pin_sequences_run, 0);
+    assert!(state.credential_ins_sent.is_empty());
+}
+
+#[test]
+fn contact_inspection_rechecks_the_chip_even_with_an_unchanged_event_counter() {
+    let mut state = CardState::organizational();
+    state.on_release = Some(|card| {
+        card.serial = SWAPPED_CARD_SERIAL.to_vec();
+        Ok(())
+    });
+    let backend = OwnedMockBackend::new(state);
+    assert!(matches!(
+        crate::inspect::inspect(&backend, None),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    let state = backend.state.borrow();
+    assert_eq!(state.read_opens, state.read_releases);
+    assert!(state.credential_ins_sent.is_empty());
+}
+
+#[test]
+fn contact_inspection_discards_the_snapshot_when_release_fails() {
+    let mut state = CardState::organizational();
+    state.on_release = Some(|card| {
+        card.on_release = Some(|_| Err("public transaction failed to close".into()));
+        Ok(())
+    });
+    let backend = OwnedMockBackend::new(state);
+    assert!(matches!(
+        crate::inspect::inspect(&backend, None),
+        Err(CardPinError::Transport(_))
+    ));
+}
+
+#[test]
+fn contact_inspection_refuses_two_different_tokens_with_the_same_display_serial() {
+    let mut state = CardState::organizational();
+    // The packed token renders as hex. The other token stores that text literally.
+    const PACKED_TOKEN: &[u8] = b"\x12\x34";
+    state.serial = hex::encode_upper(PACKED_TOKEN).into_bytes();
+    state.on_release = Some(|card| {
+        card.serial = PACKED_TOKEN.to_vec();
+        Ok(())
+    });
+    let backend = OwnedMockBackend::new(state);
+    assert!(matches!(
+        crate::inspect::inspect(&backend, None),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+}
+
+#[test]
+fn same_display_serial_cannot_inherit_a_pending_credential_request() {
+    const PACKED_TOKEN: &[u8] = b"\x12\x34";
+    let mut state = CardState::organizational();
+    state.serial = hex::encode_upper(PACKED_TOKEN).into_bytes();
+    let backend = OwnedMockBackend::new(state);
+    let ctx = establish_card_session(&backend, None)
+        .expect("bound")
+        .into_pin_management_context();
+    backend.state.borrow_mut().serial = PACKED_TOKEN.to_vec();
+    assert!(matches!(
+        probe_unblock_gate(&backend, &ctx),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    let state = backend.state.borrow();
+    assert_eq!(state.read_opens, state.read_releases);
+    assert!(state.credential_ins_sent.is_empty());
+}

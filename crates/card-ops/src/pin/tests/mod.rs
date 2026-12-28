@@ -61,6 +61,8 @@ const CITIZEN_CARD_SERIAL: &[u8] = b"1122334455";
 /// Synthetic chip serial for the mock organizational card.
 const ORGANIZATIONAL_CARD_SERIAL: &[u8] = b"9988776655";
 
+type OnReadRelease = fn(&mut CardState) -> Result<(), String>;
+
 #[derive(Clone)]
 struct CardState {
     atr: Vec<u8>,
@@ -76,6 +78,9 @@ struct CardState {
     credential_ins_sent: Vec<u8>,
     pin_sequences_run: usize,
     swap_serial_on_tx: Option<Vec<u8>>,
+    read_opens: usize,
+    read_releases: usize,
+    on_release: Option<OnReadRelease>,
     fail_reset: bool,
     reinsert_after_command: bool,
     swap_after_command: Option<Vec<u8>>,
@@ -103,6 +108,9 @@ impl CardState {
             credential_ins_sent: Vec::new(),
             pin_sequences_run: 0,
             swap_serial_on_tx: None,
+            read_opens: 0,
+            read_releases: 0,
+            on_release: None,
             fail_reset: false,
             reinsert_after_command: false,
             swap_after_command: None,
@@ -126,6 +134,9 @@ impl CardState {
             credential_ins_sent: Vec::new(),
             pin_sequences_run: 0,
             swap_serial_on_tx: None,
+            read_opens: 0,
+            read_releases: 0,
+            on_release: None,
             fail_reset: false,
             reinsert_after_command: false,
             swap_after_command: None,
@@ -311,6 +322,20 @@ impl CardSessionTransport for OwnedMockCard {
     }
 }
 
+impl refineid_pcsc::DocumentSession for OwnedMockCard {
+    type Channel<'a> = Self;
+    fn read_document<R>(self, body: impl FnOnce(Self::Channel<'_>) -> R) -> Result<R, Self::Error> {
+        let state = std::rc::Rc::clone(&self.state);
+        let result = body(self);
+        let mut state = state.borrow_mut();
+        state.read_releases += 1;
+        if let Some(release) = state.on_release.take() {
+            release(&mut state)?;
+        }
+        Ok(result)
+    }
+}
+
 impl CardTransport for OwnedMockCard {
     type Error = String;
 
@@ -383,10 +408,13 @@ impl ReaderBackend for OwnedMockBackend {
     fn open_exclusive(
         &self,
         reader: &ReaderId,
-        _access: ReaderAccessCap,
+        access: ReaderAccessCap,
     ) -> Result<Self::Transport, Self::Error> {
         if reader.as_str() != self.reader {
             return Err("unknown reader".to_owned());
+        }
+        if access == ReaderAccessCap::Read {
+            self.state.borrow_mut().read_opens += 1;
         }
         Ok(OwnedMockCard {
             state: std::rc::Rc::clone(&self.state),

@@ -9,15 +9,12 @@ use refineid_atr::fineid::FineidCardModel;
 use refineid_auth::{
     ActivationScheme, CardPinLengths, PinManageOps as _, PinOps as _, PinReferenceScheme, PinSlot,
 };
-use refineid_cms::x509::{DateTime, OwnedCert};
-use refineid_pcsc::{ReaderAccessCap, ReaderFilter, ReaderId};
-use refineid_pkcs15::{
-    CertSlot as CoreCertSlot, ChipSerial, PKCS15_AID, Pkcs15Error, Pkcs15Ops as _,
-    render_chip_serial,
-};
+use refineid_cms::x509::DateTime;
+use refineid_pcsc::{DocumentSession, ReaderAccessCap, ReaderFilter, ReaderId};
+use refineid_pkcs15::{ChipSerial, PKCS15_AID, Pkcs15Error, Pkcs15Ops as _};
 
 use crate::backend::{CardOpsBackend, CardSessionTransport as _};
-use crate::reader_pick::{CredentialIdentity, FineidReaderPick};
+use crate::reader_pick::{ContactIdentity, CredentialIdentity};
 
 use super::continuity::ensure_serial;
 use super::error::{CardPinError, auth_to_card_pin};
@@ -46,6 +43,7 @@ pub enum QualifiedApplication {
 #[derive(Debug, Clone)]
 pub struct BoundCardSession {
     pub(super) prompt: super::prompt::Prompt,
+    pub(super) token: refineid_pkcs15::TokenSerial,
     insertion: refineid_pcsc::CardInsertion,
     details: CardDetails,
 }
@@ -59,8 +57,7 @@ pub struct CardDetails {
     pub reader_id: ReaderId,
     /// Person identity extracted from the auth cert's subject DN.
     pub identity: CredentialIdentity,
-    /// PKCS#15 chip serial bound at session open; re-verified before every
-    /// modifying APDU.
+    /// Display serial for the selected chip. The session keeps the exact token separately.
     pub bound_serial: ChipSerial,
     /// ATR-classified FINEID card model; `None` for organizational and
     /// Estonian eID cards.
@@ -183,10 +180,6 @@ impl core::ops::Deref for ActivationCardContext {
 }
 
 impl ActivationCardContext {
-    pub(crate) fn into_session(self) -> BoundCardSession {
-        self.session
-    }
-
     pub(super) const fn insertion(&self) -> &refineid_pcsc::CardInsertion {
         self.session.insertion()
     }
@@ -212,8 +205,7 @@ impl ActivationCardContext {
 ///
 /// # Errors
 /// Returns [`CardPinError::CardModelNotSupported`] if a citizen FINEID card's
-/// ATR is not recognized, [`CardPinError::CardSerialUnavailable`] if
-/// `EF.TokenInfo` publishes no serial, or reader/PC/SC/PKCS#15/cert failures.
+/// ATR is not recognized, or a reader, chip identity, profile or certificate error.
 pub fn establish_card_session<B: CardOpsBackend>(
     backend: &B,
     reader_filter: Option<&ReaderFilter>,
@@ -262,95 +254,101 @@ impl crate::document::DocumentRegistry {
         backend: &B,
         reader_filter: Option<&ReaderFilter>,
     ) -> Result<BoundCardSession, CardPinError> {
-        let (
-            FineidReaderPick {
-                reader_id,
-                identity,
-            },
-            insertion,
-        ) = self.pick_fineid_insertion(backend, reader_filter)?;
-        let mut transport = backend
-            .open_exclusive(&reader_id, ReaderAccessCap::Read)
+        self.read_maintenance(backend, reader_filter, |session, _| session)
+    }
+
+    /// Keep status probes on the same public channel as the confirmed chip.
+    /// No snapshot escapes a failed transaction or a changed insertion.
+    pub(crate) fn read_maintenance<B: CardOpsBackend, R>(
+        &mut self,
+        backend: &B,
+        reader_filter: Option<&ReaderFilter>,
+        finish: impl FnOnce(BoundCardSession, <B::Transport as DocumentSession>::Channel<'_>) -> R,
+    ) -> Result<R, CardPinError> {
+        let (insertion, contact) =
+            self.pick_fineid_insertion(backend, reader_filter, |_, serial| serial)?;
+        let reader_id = insertion.reader().clone();
+        let card = backend
+            .open_session(&reader_id, ReaderAccessCap::Read)
             .map_err(B::map_error)?;
+        let atr = card.atr();
+        let result = card
+            .read_document(|mut transport| {
+                let atr =
+                    atr.map_err(|e| CardPinError::Transport(format!("ATR parse failed: {e}")))?;
+                let classified = FineidCardModel::from_atr(&atr);
+                let ContactIdentity {
+                    serial: bound_serial,
+                    identity,
+                    primary_start,
+                } = ContactIdentity::confirmed(&mut transport, &contact)?;
+                transport
+                    .select_pkcs15_application()
+                    .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
+                let numbering = transport
+                    .resolve_pin_reference_scheme()
+                    .map_err(auth_to_card_pin)?;
+                let model = match (classified, numbering) {
+                    (Ok(model), _) => Some(model),
+                    (Err(_), PinReferenceScheme::Organizational | PinReferenceScheme::Estonian) => {
+                        None
+                    }
+                    (Err(e), PinReferenceScheme::Citizen) => {
+                        return Err(CardPinError::CardModelNotSupported(e));
+                    }
+                };
+                let (validity_start, scheme) = match numbering {
+                    PinReferenceScheme::Organizational => {
+                        let scheme =
+                            activation_scheme_for_card(numbering, None).ok_or_else(|| {
+                                CardPinError::Transport(
+                                    "organization activation scheme unavailable".to_owned(),
+                                )
+                            })?;
+                        (None, Some(scheme))
+                    }
+                    PinReferenceScheme::Citizen => {
+                        let not_before = primary_start.ok_or_else(|| {
+                            CardPinError::Transport(
+                                "primary authentication certificate unavailable".into(),
+                            )
+                        })?;
+                        let scheme = activation_scheme_for_card(numbering, Some(not_before))
+                            .ok_or_else(|| {
+                                CardPinError::Transport(
+                                    "auth cert gives no validity start".to_owned(),
+                                )
+                            })?;
+                        (Some(not_before), Some(scheme))
+                    }
+                    PinReferenceScheme::Estonian => (None, None),
+                };
 
-        let atr = transport
-            .atr()
-            .map_err(|e| CardPinError::Transport(format!("ATR parse failed: {e}")))?;
-        let classified = FineidCardModel::from_atr(&atr);
+                let qualified_application =
+                    discover_qualified_application(&mut transport, numbering)?;
+                let lengths = transport.read_card_pin_lengths_with_scheme(numbering).ok();
 
-        transport
-            .select_pkcs15_application()
-            .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
-
-        let token = transport
-            .read_token_info()
-            .map_err(|e| CardPinError::Transport(format!("EF.TokenInfo read: {e}")))?;
-        let bound_serial = match token.serial_number_hex().cloned() {
-            Some(hex) => render_chip_serial(hex),
-            None => {
-                return Err(CardPinError::CardSerialUnavailable {
-                    description:
-                        "card did not publish a PKCS#15 serial; can't pin session identity"
-                            .to_owned(),
-                });
-            }
-        };
-
-        transport
-            .select_pkcs15_application()
-            .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
-        let numbering = transport
-            .resolve_pin_reference_scheme()
-            .map_err(auth_to_card_pin)?;
-        let model = match (classified, numbering) {
-            (Ok(model), _) => Some(model),
-            (Err(_), PinReferenceScheme::Organizational | PinReferenceScheme::Estonian) => None,
-            (Err(e), PinReferenceScheme::Citizen) => {
-                return Err(CardPinError::CardModelNotSupported(e));
-            }
-        };
-        let (validity_start, scheme) = match numbering {
-            PinReferenceScheme::Organizational => {
-                let scheme = activation_scheme_for_card(numbering, None).ok_or_else(|| {
-                    CardPinError::Transport("organization activation scheme unavailable".to_owned())
-                })?;
-                (None, Some(scheme))
-            }
-            PinReferenceScheme::Citizen => {
-                let der = transport
-                    .read_certificate(CoreCertSlot::Authentication)
-                    .map_err(|e| CardPinError::Transport(format!("auth cert read: {e}")))?;
-                let cert = OwnedCert::from_der(der.as_bytes())
-                    .map_err(|e| CardPinError::Transport(format!("auth cert parse: {e}")))?;
-                let not_before = cert.view().not_before;
-                let scheme =
-                    activation_scheme_for_card(numbering, Some(not_before)).ok_or_else(|| {
-                        CardPinError::Transport("auth cert gives no validity start".to_owned())
-                    })?;
-                (Some(not_before), Some(scheme))
-            }
-            PinReferenceScheme::Estonian => (None, None),
-        };
-
-        let qualified_application = discover_qualified_application(&mut transport, numbering)?;
-        let lengths = transport.read_card_pin_lengths_with_scheme(numbering).ok();
-
+                let session = BoundCardSession {
+                    prompt: super::prompt::Prompt::capture(&reader_id)?,
+                    token: contact,
+                    insertion: insertion.clone(),
+                    details: CardDetails {
+                        reader_id,
+                        identity,
+                        bound_serial,
+                        model,
+                        numbering,
+                        validity_start,
+                        scheme,
+                        qualified_application,
+                        lengths,
+                    },
+                };
+                Ok::<_, CardPinError>(finish(session, transport))
+            })
+            .map_err(B::map_error)??;
         super::reader::confirm(backend, &insertion)?;
-        Ok(BoundCardSession {
-            prompt: super::prompt::Prompt::capture(&reader_id)?,
-            insertion,
-            details: CardDetails {
-                reader_id,
-                identity,
-                bound_serial,
-                model,
-                numbering,
-                validity_start,
-                scheme,
-                qualified_application,
-                lengths,
-            },
-        })
+        Ok(result)
     }
 }
 
