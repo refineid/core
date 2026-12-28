@@ -11,8 +11,7 @@ use super::{
 use crate::backend::{CardOpsBackend, PinSequenceTransport};
 use core::fmt::{Debug, Display};
 use refineid_apdu::TransportErrorExt;
-use refineid_pcsc::{CardInsertion, ReaderAccessCap};
-use refineid_pkcs15::{ChipSerial, Pkcs15Ops as _};
+use refineid_pcsc::{CardInsertion, DocumentSession, ReaderAccessCap};
 use refineid_remote::DocumentReader;
 
 pub(super) fn confirm<B: CardOpsBackend>(
@@ -149,30 +148,53 @@ pub(super) fn perform_on<B: CardOpsBackend, M: Maintenance>(
 }
 
 // A read-only probe returns evidence for prompting. It cannot grant a write.
-pub(super) struct Gate<'a, B> {
-    pub(super) backend: &'a B,
-    pub(super) prompt: &'a Prompt,
-    pub(super) source: &'a CardInsertion,
-    pub(super) serial: &'a ChipSerial,
+struct Gate<'a, B, F> {
+    backend: &'a B,
+    session: &'a super::BoundCardSession,
+    read: F,
 }
 
-impl<B: CardOpsBackend> DocumentReader for Gate<'_, B> {
+impl<B, F, R> DocumentReader for Gate<'_, B, F>
+where
+    B: CardOpsBackend,
+    F: Fn(<B::Transport as DocumentSession>::Channel<'_>) -> Result<R, CardPinError>,
+{
     type Request = ();
-    type Output = B::Transport;
+    type Output = R;
     type Error = CardPinError;
 
-    fn execute(&mut self, _: Self::Request) -> Result<Self::Output, Self::Error> {
-        self.prompt.check()?;
-        let mut transport = self
+    fn execute(&mut self, _: Self::Request) -> Result<R, Self::Error> {
+        let session = self.session;
+        let source = session.insertion();
+        session.prompt.check()?;
+        confirm(self.backend, source)?;
+        let card = self
             .backend
-            .open_exclusive(self.source.reader(), ReaderAccessCap::Read)
+            .open_session(source.reader(), ReaderAccessCap::Read)
             .map_err(B::map_error)?;
-        confirm(self.backend, self.source)?;
-        transport
-            .select_pkcs15_application()
-            .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
-        re_verify_session(&mut transport, self.serial)?;
-        self.prompt.check()?;
-        Ok(transport)
+        let result = card
+            .read_document(|mut tx| {
+                re_verify_session(&mut tx, &session.token)?;
+                session.prompt.check()?;
+                (self.read)(tx)
+            })
+            .map_err(B::map_error)??;
+        confirm(self.backend, source)?;
+        session.prompt.check()?;
+        Ok(result)
     }
+}
+
+pub(super) fn read_gate<B: CardOpsBackend, R>(
+    backend: &B,
+    session: &super::BoundCardSession,
+    read: impl Fn(<B::Transport as DocumentSession>::Channel<'_>) -> Result<R, CardPinError>,
+) -> Result<R, CardPinError> {
+    Gate {
+        backend,
+        session,
+        read,
+    }
+    .bind(())
+    .run()
 }

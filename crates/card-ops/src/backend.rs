@@ -8,7 +8,7 @@ use refineid_apdu::{
     CardTransport, CommandApdu, CredentialCommand, TransportErrorExt, TransportOutcome,
 };
 use refineid_atr::{Atr, AtrError};
-use refineid_pcsc::{PcscBackend, PcscCard, PcscError, ReaderBackend};
+use refineid_pcsc::{DocumentSession, PcscBackend, PcscCard, PcscError, ReaderBackend};
 
 use crate::pin::CardPinError;
 
@@ -83,7 +83,10 @@ impl<E: core::fmt::Debug + core::fmt::Display + TransportErrorExt> CardTransport
 /// Reader backend capable of card inspection (ATR, read sessions, contactless
 /// power resets) and transactional PIN-bearing command sequences.
 pub trait CardOpsBackend:
-    ReaderBackend<Transport: CardSessionTransport, Error: TransportErrorExt>
+    ReaderBackend<
+        Transport: CardSessionTransport + DocumentSession<Error = Self::Error>,
+        Error: TransportErrorExt,
+    >
 {
     /// Runs `body` inside one exclusive card transaction on the supplied connection that
     /// resets the card on every path out of `body`.

@@ -3,14 +3,13 @@
 
 //! FINEID factory activation pre-flight gate and transactional activation flow.
 
-use super::reader::{Gate, Maintenance, perform};
+use super::reader::{Maintenance, perform, read_gate};
 use refineid_apdu::CardTransport;
 use refineid_auth::{
     ActivationScheme, FlooredCredential, PinManageOps as _, PinReferenceScheme, PinSlot, PinStatus,
     check_retry_floor_with_scheme,
 };
 use refineid_pkcs15::Pkcs15Ops as _;
-use refineid_remote::DocumentReader;
 
 use crate::backend::CardOpsBackend;
 
@@ -173,50 +172,43 @@ pub fn probe_activation_gate<B: CardOpsBackend>(
     _allow_reactivate: bool,
 ) -> Result<Option<ActivateReport>, CardPinError> {
     let scheme = require_activation_scheme(ctx)?;
-    let mut transport = Gate {
-        backend,
-        source: ctx.insertion(),
-        prompt: &ctx.session.prompt,
-        serial: &ctx.bound_serial,
-    }
-    .bind(())
-    .run()?;
+    read_gate(backend, &ctx.session, |mut transport| {
+        let (pin1_status, pin1_verdict) =
+            probe_pin_activation(&mut transport, ctx.numbering, Some(scheme), PinSlot::Pin1);
+        let (pin2_status, pin2_verdict) =
+            probe_pin_activation(&mut transport, ctx.numbering, Some(scheme), PinSlot::Pin2);
+        let preflight = classify_preflight(mode, target, pin1_verdict, pin2_verdict);
+        let other_looks_unactivated = match target {
+            ActivationTarget::Both => false,
+            ActivationTarget::One(PinManageSlot::Pin1) => {
+                matches!(pin2_verdict, PinActivation::AwaitsActivation)
+            }
+            ActivationTarget::One(PinManageSlot::Pin2) => {
+                matches!(pin1_verdict, PinActivation::AwaitsActivation)
+            }
+        };
 
-    let (pin1_status, pin1_verdict) =
-        probe_pin_activation(&mut transport, ctx.numbering, Some(scheme), PinSlot::Pin1);
-    let (pin2_status, pin2_verdict) =
-        probe_pin_activation(&mut transport, ctx.numbering, Some(scheme), PinSlot::Pin2);
-    let preflight = classify_preflight(mode, target, pin1_verdict, pin2_verdict);
-    let other_looks_unactivated = match target {
-        ActivationTarget::Both => false,
-        ActivationTarget::One(PinManageSlot::Pin1) => {
-            matches!(pin2_verdict, PinActivation::AwaitsActivation)
+        if preflight.looks_activated() {
+            return Ok(Some(ActivateReport {
+                reader: ctx.reader_id.as_str().to_owned(),
+                target,
+                other_looks_unactivated,
+                preflight,
+                pin1_outcome: None,
+                pin2_outcome: None,
+            }));
         }
-        ActivationTarget::One(PinManageSlot::Pin2) => {
-            matches!(pin1_verdict, PinActivation::AwaitsActivation)
-        }
-    };
 
-    if preflight.looks_activated() {
-        return Ok(Some(ActivateReport {
-            reader: ctx.reader_id.as_str().to_owned(),
+        check_activation_retry_floors(
+            &mut transport,
+            ctx.numbering,
+            scheme,
             target,
-            other_looks_unactivated,
-            preflight,
-            pin1_outcome: None,
-            pin2_outcome: None,
-        }));
-    }
-
-    check_activation_retry_floors(
-        &mut transport,
-        ctx.numbering,
-        scheme,
-        target,
-        pin1_status,
-        pin2_status,
-    )?;
-    Ok(None)
+            pin1_status,
+            pin2_status,
+        )?;
+        Ok(None)
+    })
 }
 
 /// Runs the FINEID factory activation flow inside a single transactional PIN
@@ -315,7 +307,7 @@ impl Maintenance for Activation {
         tx.select_pkcs15_application()
             .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
 
-        re_verify_session(tx, &ctx.bound_serial)?;
+        re_verify_session(tx, &ctx.session.token)?;
         let lengths = tx
             .read_card_pin_lengths_with_scheme(ctx.numbering)
             .map_err(auth_to_card_pin)?;
@@ -369,13 +361,13 @@ impl Maintenance for Activation {
         check_activation_retry_floors(tx, ctx.numbering, scheme, target, pin1_status, pin2_status)?;
 
         recheck()?;
-        re_verify_session(tx, &ctx.bound_serial)?;
+        re_verify_session(tx, &ctx.session.token)?;
         let mut pin1_set = false;
         let outcomes = tx
             .activate_bound(&lengths, activation_code, new_pin1, new_pin2, |channel| {
                 pin1_set = true;
                 recheck()?;
-                re_verify_session(channel, &ctx.bound_serial)
+                re_verify_session(channel, &ctx.session.token)
             })
             .map_err(|cause| {
                 if pin1_set {

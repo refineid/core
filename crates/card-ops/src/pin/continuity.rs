@@ -5,7 +5,7 @@
 
 use super::CardPinError;
 use refineid_apdu::CardTransport;
-use refineid_pkcs15::{ChipSerial, Pkcs15Ops as _, render_chip_serial};
+use refineid_pkcs15::{ChipSerial, Pkcs15Ops as _, TokenSerial};
 
 /// Verifies that the card currently displayed to the operator matches the live
 /// card serial.
@@ -21,42 +21,38 @@ pub fn ensure_serial(expected: &ChipSerial, live: &ChipSerial) -> Result<(), Car
     })
 }
 
-/// Re-verifies the bound card session by re-reading `EF.TokenInfo` and
-/// checking that the physical card's [`ChipSerial`] still matches
-/// `bound_serial`.
+/// Compare the complete token identity before a credential command.
+/// Different encodings can have identical display text.
 ///
 /// # Errors
-/// Returns [`CardPinError::CardSessionRevoked`] on any divergence or read
-/// failure.
+/// A changed or unreadable token revokes this session.
 pub fn re_verify_session<T: CardTransport>(
     transport: &mut T,
-    bound_serial: &ChipSerial,
+    expected: &TokenSerial,
 ) -> Result<(), CardPinError> {
-    ensure_serial(bound_serial, &live_chip_serial(transport)?)
+    let current = transport
+        .read_token_info()
+        .ok()
+        .and_then(|token| token.into_serial());
+    if current.as_ref() == Some(expected) {
+        return Ok(());
+    }
+    Err(CardPinError::CardSessionRevoked {
+        reason: "the selected token has changed or is no longer readable".into(),
+    })
 }
 
-/// Read the full chip identity inside an existing card transaction.
+/// Read the chip's display serial inside a card transaction.
 ///
 /// # Errors
 /// A missing or unreadable serial cannot establish credential continuity.
 pub fn live_chip_serial<T: CardTransport>(transport: &mut T) -> Result<ChipSerial, CardPinError> {
-    let token = transport
+    transport
         .read_token_info()
-        .map_err(|e| CardPinError::CardSessionRevoked {
-            reason: format!("re-read EF.TokenInfo failed: {e}"),
-        })?;
-    let now_serial =
-        token
-            .serial_number_hex()
-            .cloned()
-            .ok_or_else(|| CardPinError::CardSessionRevoked {
-                reason: "card no longer publishes EF.TokenInfo serial".to_owned(),
-            })?;
-    let current_full = render_chip_serial(now_serial);
-    if current_full.as_str().is_empty() {
-        return Err(CardPinError::CardSessionRevoked {
-            reason: "empty chip serial".to_owned(),
-        });
-    }
-    Ok(current_full)
+        .ok()
+        .and_then(|token| token.into_serial())
+        .map(|serial| serial.rendered())
+        .ok_or_else(|| CardPinError::CardSessionRevoked {
+            reason: "card no longer publishes a readable EF.TokenInfo serial".into(),
+        })
 }

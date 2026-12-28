@@ -38,6 +38,7 @@ const TWO_READERS: usize = 2;
 #[derive(Clone, Copy)]
 enum ScriptedKind {
     Fineid,
+    ReleaseFailure,
     Contactless,
     OtherToken,
 }
@@ -105,6 +106,19 @@ fn encode_card_access() -> Vec<u8> {
     refineid_ber::tlv(set_tag, &info).expect("set")
 }
 
+impl refineid_pcsc::DocumentSession for MockTransport {
+    type Channel<'a> = Self;
+    fn read_document<R>(self, body: impl FnOnce(Self::Channel<'_>) -> R) -> Result<R, Self::Error> {
+        let fail = matches!(self.kind, ScriptedKind::ReleaseFailure);
+        let result = body(self);
+        if fail {
+            Err("release failed".into())
+        } else {
+            Ok(result)
+        }
+    }
+}
+
 impl CardTransport for MockTransport {
     type Error = String;
 
@@ -143,7 +157,7 @@ impl CardTransport for MockTransport {
 
         match self.kind {
             ScriptedKind::OtherToken => Ok(status_response(StatusWord::FileNotFound)),
-            ScriptedKind::Fineid => {
+            ScriptedKind::Fineid | ScriptedKind::ReleaseFailure => {
                 if bytes == select_pkcs15.as_bytes() {
                     self.selected_token_info = false;
                     Ok(ok_response(Vec::new()))
@@ -335,4 +349,20 @@ fn valid_card_access_from_a_different_insertion_does_not_identify_a_reader() {
     assert!(super::probe_card_access(&backend, &info));
     info.card_events = info.card_events.wrapping_add(1);
     assert!(!super::probe_card_access(&backend, &info));
+}
+
+#[test]
+fn failed_release_cannot_make_another_reader_unique() {
+    let backend = MockBackend {
+        readers: vec![
+            ("selected".into(), true, ScriptedKind::Fineid),
+            ("unavailable".into(), true, ScriptedKind::ReleaseFailure),
+        ],
+    };
+    assert!(matches!(
+        pick_fineid_reader(&backend, None),
+        Err(ReaderPickError::ReadFailed { reader }) if reader.as_str() == "unavailable"
+    ));
+    let filter = ReaderFilter::new("selected");
+    assert!(pick_fineid_reader(&backend, Some(&filter)).is_ok());
 }

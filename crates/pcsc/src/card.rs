@@ -152,21 +152,82 @@ pub(crate) fn connect(
         Ok(None) => return Ok(None),
         Err(e) => return Err(e),
     };
-    let mut names_buf = [0_u8; STATUS_NAMES_BUFFER_BYTES];
-    let mut atr_buf = [0_u8; pcsc::MAX_ATR_SIZE];
-    let status = card.status2(&mut names_buf, &mut atr_buf)?;
-    let atr = status.atr().to_vec();
-    let protocol = status
-        .protocol2()
-        .ok_or_else(|| PcscError::Transport("connected card has no active protocol".into()))?;
+    let (atr, protocol) = match connection_status(&card) {
+        Ok(status) => status,
+        Err(error) => {
+            // No command or credential has run on this connection.
+            let _ = release_public(card);
+            return Err(error);
+        }
+    };
     Ok(Some(PcscCard {
         #[cfg(windows)]
-        startup: startup::PublicRead::qualify(access, protocol, Atr::new(&atr).ok().as_ref()),
+        startup: startup::PublicRead::qualify(access, protocol, atr.parsed().ok()),
         card,
         atr,
         protocol,
         access,
     }))
+}
+
+/// A failed disconnect hands ownership back. Request LeaveCard again for
+/// cleanup rather than immediately invoking the reset-on-drop fallback.
+/// Never replay an APDU or report the failed read as successful.
+fn release_public(card: Card) -> Result<(), PcscError> {
+    card.disconnect(Disposition::LeaveCard)
+        .map_err(|(pending, error)| {
+            let _ = pending.disconnect(Disposition::LeaveCard);
+            error.into()
+        })
+}
+
+/// A contactless reader can report a pseudo-ATR that is not ISO 7816.
+/// Retain a rejected response only for detecting a change on warm start.
+/// It never qualifies the card for a profile.
+#[derive(PartialEq, Eq)]
+enum ReaderAtr {
+    Parsed(Atr),
+    Rejected {
+        reason: AtrError,
+        response: [u8; pcsc::MAX_ATR_SIZE],
+        used: usize,
+    },
+}
+
+impl ReaderAtr {
+    fn observe(bytes: &[u8]) -> Self {
+        match Atr::new(bytes) {
+            Ok(atr) => Self::Parsed(atr),
+            Err(reason) => {
+                let mut response = [0; pcsc::MAX_ATR_SIZE];
+                response[..bytes.len()].copy_from_slice(bytes);
+                Self::Rejected {
+                    reason,
+                    response,
+                    used: bytes.len(),
+                }
+            }
+        }
+    }
+
+    fn parsed(&self) -> Result<&Atr, AtrError> {
+        match self {
+            Self::Parsed(atr) => Ok(atr),
+            Self::Rejected { reason, .. } => Err(*reason),
+        }
+    }
+}
+
+/// Decode each new PC/SC observation once. An invalid ATR cannot identify a
+/// card, but it does not prevent the caller from releasing its connection.
+fn connection_status(card: &Card) -> Result<(ReaderAtr, Protocol), PcscError> {
+    let mut names = [0_u8; STATUS_NAMES_BUFFER_BYTES];
+    let mut bytes = [0_u8; pcsc::MAX_ATR_SIZE];
+    let status = card.status2(&mut names, &mut bytes)?;
+    let protocol = status
+        .protocol2()
+        .ok_or_else(|| PcscError::Transport("connected card has no active protocol".into()))?;
+    Ok((ReaderAtr::observe(status.atr()), protocol))
 }
 
 /// The single-protocol `Protocols` mask for an already-negotiated
@@ -212,10 +273,8 @@ pub struct PcscCard {
     startup: Option<startup::PublicRead>,
     /// Owned `pcsc::Card` handle.
     pub(super) card: Card,
-    /// Card's Answer-To-Reset bytes, captured at connect time
-    /// via `SCardStatus`. Cached so the ATR-classification
-    /// step doesn't have to re-call into the PC/SC service mid-session.
-    atr: Vec<u8>,
+    /// Validated answer to reset, or the admission error from this connection.
+    atr: ReaderAtr,
     /// Active protocol captured from `SCardStatus`.
     pub(super) protocol: Protocol,
     /// What the session was opened for; decides whether a PIN
@@ -295,28 +354,16 @@ impl PcscCard {
             }
             Err(e) => return Err(e.into()),
         }
-        let mut names_buf = [0_u8; STATUS_NAMES_BUFFER_BYTES];
-        let mut atr_buf = [0_u8; pcsc::MAX_ATR_SIZE];
-        let status = self.card.status2(&mut names_buf, &mut atr_buf)?;
-        self.atr = status.atr().to_vec();
-        self.protocol = status.protocol2().ok_or_else(|| {
-            PcscError::Transport("reconnected card has no active protocol".into())
-        })?;
+        (self.atr, self.protocol) = connection_status(&self.card)?;
         Ok(())
     }
 
-    /// Parse the card's Answer-to-Reset bytes.
+    /// The answer to reset observed on connection or reset.
     ///
     /// # Errors
-    /// [`AtrError`] when the ATR structure or checksum is invalid.
+    /// Returns the original ATR validation error.
     pub fn atr(&self) -> Result<Atr, AtrError> {
-        Atr::new(&self.atr)
-    }
-
-    /// Borrow the raw ATR bytes.
-    #[must_use]
-    pub fn atr_bytes(&self) -> &[u8] {
-        &self.atr
+        self.atr.parsed().cloned()
     }
 }
 
@@ -324,7 +371,7 @@ impl core::fmt::Debug for PcscCard {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PcscCard")
             .field("card", &"<pcsc handle>")
-            .field("atr_len", &self.atr.len())
+            .field("atr_valid", &self.atr.parsed().is_ok())
             .field("protocol", &self.protocol)
             .finish()
     }
@@ -342,6 +389,21 @@ impl crate::DocumentSession for PcscCard {
                 "public read requires a read session".into(),
             ));
         }
+        // End the public connection explicitly even if preparation or the
+        // transaction fails. Dropping a raw pcsc::Card requests a reset.
+        let result = self.public_transaction(body);
+        let release = release_public(self.card);
+        let value = result?;
+        release?;
+        Ok(value)
+    }
+}
+
+impl PcscCard {
+    fn public_transaction<R>(
+        &mut self,
+        body: impl FnOnce(crate::PcscReadCard<'_>) -> R,
+    ) -> Result<R, PcscError> {
         // Only a cold Cosmo contact card may need its first public SELECT
         // repeated after a warm reset. Do that before locking the sequence.
         #[cfg(windows)]
@@ -357,9 +419,6 @@ impl crate::DocumentSession for PcscCard {
         let tx = self.card.transaction()?;
         let result = body(crate::PcscReadCard::new(&tx, self.protocol));
         tx.end(Disposition::LeaveCard).map_err(|(_, error)| error)?;
-        self.card
-            .disconnect(Disposition::LeaveCard)
-            .map_err(|(_, error)| error)?;
         Ok(result)
     }
 }
