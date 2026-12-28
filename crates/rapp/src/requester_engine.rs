@@ -1,6 +1,6 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
-//! Requester-side operations of one session (RAPP v26.12.27 section 8).
+//! Requester-side operations of one session (RAPP v26.12.28 section 8).
 
 use core::fmt;
 use std::collections::BTreeSet;
@@ -16,6 +16,9 @@ use super::{
 #[derive(Debug, Default)]
 pub struct RequesterOperationEngine {
     live: Option<OperationRequest>,
+    status: Option<CardStatusMessage>,
+    incoming: Option<crate::travel::Incoming>,
+    withdrawal: Option<ResultError>,
     used: BTreeSet<OperationId>,
 }
 
@@ -25,6 +28,9 @@ impl RequesterOperationEngine {
     pub const fn new() -> Self {
         Self {
             live: None,
+            status: None,
+            incoming: None,
+            withdrawal: None,
             used: BTreeSet::new(),
         }
     }
@@ -47,13 +53,21 @@ impl RequesterOperationEngine {
         request
             .validate()
             .map_err(RequesterEngineError::InvalidLocalRequest)?;
+        if let crate::CardOperation::ReadTravelDocument(scan) = request.operation {
+            if !scan.available(self.status) {
+                return Err(RequesterEngineError::InvalidLocalRequest(
+                    CardOperationError::InvalidField("travel"),
+                ));
+            }
+            self.incoming = Some(crate::travel::Incoming::new(scan));
+        }
         self.used.insert(request.operation_id);
         self.live = Some(request.clone());
         Ok(TypedMessage::OperationRequest(request))
     }
 
     /// Stop waiting for the live operation; nothing travels. A result that
-    /// arrives for it later is ignored.
+    /// arrives for it later is ignored. For a travel read, also close the session (§9.4).
     ///
     /// # Errors
     /// [`RequesterEngineError::UnknownLocalOperation`] when it is not live.
@@ -61,11 +75,23 @@ impl RequesterOperationEngine {
         if self.live_id() != Some(operation_id) {
             return Err(RequesterEngineError::UnknownLocalOperation);
         }
+        self.incoming = None;
         self.live = None;
+        self.withdrawal = None;
         Ok(())
     }
 
-    /// Classify one authenticated inbound message.
+    /// Check during silence as well as on incoming messages (§9.4).
+    #[must_use]
+    pub fn travel_expired(&self, now_ms: u64) -> bool {
+        (self.incoming.is_some() || self.withdrawal.is_some())
+            && self.live.as_ref().is_some_and(|r| {
+                r.local_deadline_ms(crate::DEFAULT_OPERATION_LIFETIME_MS)
+                    .is_ok_and(|end| now_ms > end)
+            })
+    }
+
+    /// Classify one authenticated inbound message at the continuous time supplied.
     ///
     /// # Errors
     /// [`RequesterEngineError::AuthenticatedProtocolViolation`] when the
@@ -73,13 +99,74 @@ impl RequesterOperationEngine {
     /// does not answer the live request; the session closes.
     pub fn receive(
         &mut self,
+        now_ms: u64,
         message: TypedMessage,
     ) -> Result<RequesterDispatch, RequesterEngineError> {
+        if self.travel_expired(now_ms)
+            && !matches!(message, TypedMessage::CardStatus(_))
+            && let Some(id) = self.session_closed()
+        {
+            return Ok(RequesterDispatch::TravelInterrupted(id));
+        }
+        let result = self.dispatch(message);
+        if result.is_err() {
+            self.incoming = None;
+        }
+        result
+    }
+
+    fn dispatch(
+        &mut self,
+        message: TypedMessage,
+    ) -> Result<RequesterDispatch, RequesterEngineError> {
+        let invalid =
+            RequesterEngineError::AuthenticatedProtocolViolation(RequesterViolation::InvalidResult);
+        if let Some(error) = self.withdrawal {
+            if !matches!(&message, TypedMessage::OperationResult(result)
+                if Some(result.operation_id) == self.live_id() && result.error == Some(error))
+            {
+                return Err(invalid);
+            }
+            self.withdrawal = None;
+        }
         match message {
-            TypedMessage::CardStatus(status) => Ok(RequesterDispatch::CardStatus(status)),
+            TypedMessage::CardStatus(status) => {
+                self.status = Some(status);
+                if let Some(failure) = self
+                    .incoming
+                    .as_ref()
+                    .and_then(|i| i.request.unavailable(self.status))
+                {
+                    // Apply the authenticated status immediately, even if the
+                    // custodian disconnects before its required rejection.
+                    self.incoming = None;
+                    self.withdrawal = Some(failure.error());
+                }
+                Ok(RequesterDispatch::CardStatus(status))
+            }
+            TypedMessage::TravelChunk(chunk) => {
+                let id = chunk.operation_id;
+                if self.live_id() != Some(id) {
+                    if self.used.contains(&id) {
+                        return Ok(RequesterDispatch::Ignored(id));
+                    }
+                    return Err(invalid);
+                }
+                self.incoming
+                    .as_mut()
+                    .ok_or(invalid)?
+                    .append(&chunk)
+                    .map_err(|_| invalid)?;
+                Ok(RequesterDispatch::Buffered)
+            }
             TypedMessage::Error(error) => Ok(self.receive_error(error)),
             TypedMessage::OperationProgress(progress) => {
                 Ok(if self.live_id() == Some(progress.operation_id) {
+                    if let Some(incoming) = self.incoming.as_mut() {
+                        incoming.read.report(progress.event).map_err(|_| invalid)?;
+                    } else if matches!(progress.event, ProgressEvent::TravelRead(_)) {
+                        return Err(invalid);
+                    }
                     RequesterDispatch::Progress {
                         operation_id: progress.operation_id,
                         event: progress.event,
@@ -94,6 +181,7 @@ impl RequesterOperationEngine {
                 else {
                     return Ok(RequesterDispatch::Ignored(operation_id));
                 };
+                let incoming = self.incoming.take();
                 result
                     .validate_for(operation_id, &request.operation)
                     .map_err(|_| {
@@ -105,11 +193,12 @@ impl RequesterOperationEngine {
                     (ResultStatus::Completed, Some(response), None) => {
                         RequesterDispatch::Completed {
                             operation_id,
-                            result: response.typed_for(&request.operation).map_err(|_| {
-                                RequesterEngineError::AuthenticatedProtocolViolation(
-                                    RequesterViolation::InvalidResult,
-                                )
-                            })?,
+                            result: if let Some(incoming) = incoming {
+                                incoming.finish(response.fields())
+                            } else {
+                                response.typed_for(&request.operation)
+                            }
+                            .map_err(|_| invalid)?,
                         }
                     }
                     (status, None, Some(error)) => RequesterDispatch::Ended {
@@ -136,12 +225,16 @@ impl RequesterOperationEngine {
     /// The session closed: the live operation, if any, is lost with it.
     pub fn session_closed(&mut self) -> Option<OperationId> {
         self.used.clear();
+        self.incoming = None;
+        self.status = None;
+        self.withdrawal = None;
         self.live.take().map(|request| request.operation_id)
     }
 
     fn receive_error(&mut self, error: ProtocolErrorMessage) -> RequesterDispatch {
         match error.operation_id {
             Some(operation_id) if self.live_id() == Some(operation_id) => {
+                self.incoming = None;
                 self.live = None;
                 RequesterDispatch::Refused {
                     operation_id,
@@ -153,6 +246,11 @@ impl RequesterOperationEngine {
         }
     }
 
+    #[cfg(feature = "bindings")]
+    pub(crate) fn withdrawn_operation(&self) -> Option<OperationId> {
+        self.withdrawal.and(self.live_id())
+    }
+
     fn live_id(&self) -> Option<OperationId> {
         self.live.as_ref().map(|request| request.operation_id)
     }
@@ -161,6 +259,10 @@ impl RequesterOperationEngine {
 /// What an inbound message means to the requester.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RequesterDispatch {
+    /// A valid fragment was buffered. No data may leave the engine.
+    Buffered,
+    /// The deadline lapsed. Close the session and drop the named operation.
+    TravelInterrupted(OperationId),
     /// The custodian's card, present with its fingerprint or absent, and
     /// whether a card reader is attached to the custodian (section 8.4).
     CardStatus(CardStatusMessage),

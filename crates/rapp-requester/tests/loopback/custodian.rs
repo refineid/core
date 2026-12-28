@@ -49,7 +49,11 @@ impl<T: FrameTransport> Custodian<T> {
 
     pub(crate) fn report_card(&mut self, status: CardStatusMessage) {
         if self.first_close.is_none() {
-            self.send(&ProxyOperationEngine::report_card_status(status));
+            let (message, rejection) = self.operations.report_card_status(status);
+            self.send(&message);
+            if let Some(result) = rejection {
+                self.send(&TypedMessage::OperationResult(result));
+            }
         }
     }
 

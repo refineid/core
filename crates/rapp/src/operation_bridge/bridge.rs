@@ -157,8 +157,14 @@ impl RappOperationBridge {
                             return Ok(action.ending(ended));
                         }
                     };
-                    match engine.receive(message) {
-                        Ok(dispatch) => requester_dispatch(dispatch),
+                    match engine.receive(now_ms, message) {
+                        Ok(dispatch) => {
+                            let mut action = requester_dispatch(dispatch);
+                            if let Some(id) = engine.withdrawn_operation() {
+                                action.operation_id = Some(id.as_bytes().to_vec());
+                            }
+                            action
+                        }
                         Err(RequesterEngineError::AuthenticatedProtocolViolation(violation)) => {
                             let notice = violation_notice(runtime.close_for_operation_violation(
                                 OperationViolation::Requester(violation),
@@ -239,6 +245,11 @@ impl RappOperationBridge {
         }
         self.ending_from_peer(self.serving(|| {
             let mut state = self.lock_state()?;
+            if let OperationBridgeState::Requester { engine, .. } = &*state
+                && engine.travel_expired(now_ms)
+            {
+                return Ok(RappBridgeAction::session_closed(close_down(&mut state)));
+            }
             let decision = match &mut *state {
                 OperationBridgeState::Requester { runtime, .. }
                 | OperationBridgeState::Proxy { runtime, .. } => runtime

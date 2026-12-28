@@ -159,15 +159,22 @@ pub enum Action {
     SendResultUnsupportedParameter,
     /// Send operation.progress queued, once.
     SendProgressQueued,
-    /// Ask the holder for a PIN the custodian does not hold, showing the
-    /// admitted request.
+    /// Show the admitted request for PIN entry or explicit disclosure approval.
     PresentConsent,
-    /// Send operation.progress consent_shown once a PIN prompt is on screen.
+    /// Send operation.progress consent_shown once the prompt is on screen.
     SendProgressConsentShown,
-    /// Remove the PIN prompt.
+    /// Remove the consent prompt.
     DismissConsent,
     /// Run the read-only card commands.
     ExecuteRead,
+    /// Send fixed-denominator travel progress.
+    SendTravelProgress,
+    /// Send the next approved image fragment.
+    SendTravelChunk,
+    /// Buffer the next checked travel fragment without releasing any field.
+    BufferTravelChunk,
+    /// Discard all unfinished travel data.
+    DiscardTravel,
     /// Read the remaining attempts of the PIN the command needs.
     CheckRetryFloor,
     /// Consume the one-shot card command.

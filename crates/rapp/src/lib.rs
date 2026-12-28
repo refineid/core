@@ -4,7 +4,7 @@
 //! Transport-independent Remote Authorization Proxy Protocol core.
 //!
 //! This crate implements the ownership and state boundaries of RAPP
-//! v26.12.27. Network transports, platform key stores, presentation, and card
+//! v26.12.28. Network transports, platform key stores, presentation, and card
 //! drivers are injected by adapters. They do not get to reinterpret protocol
 //! state or repeat credential commands.
 
@@ -45,6 +45,8 @@ mod session_flow;
 mod state;
 mod stream;
 mod transport;
+mod travel;
+pub use travel::{RappTravelDocument, TravelChunk, TravelDocument, TravelProgress, TravelRequest};
 mod txt;
 mod types;
 mod wire;
@@ -122,7 +124,7 @@ pub use pairing_flow::{
 };
 pub use proxy_engine::{
     MAX_SEEN_OPERATION_IDS, ProxyDispatch, ProxyEngineError, ProxyOperationEngine,
-    ProxySessionCloseAction, ProxyViolation,
+    ProxySessionCloseAction, ProxyViolation, TravelStep,
 };
 pub use requester_card::{CardBinding, RequesterCard};
 pub use requester_engine::{

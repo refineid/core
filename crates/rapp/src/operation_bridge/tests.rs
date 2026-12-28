@@ -35,7 +35,10 @@ fn progress_events_convert_both_ways() {
         RappProgressEvent::WaitingForCard,
         RappProgressEvent::CardWaitEnded,
     ] {
-        assert_eq!(RappProgressEvent::from(ProgressEvent::from(event)), event);
+        assert_eq!(
+            RappProgressEvent::from(ProgressEvent::try_from(event).expect("unit progress")),
+            event
+        );
     }
 }
 
@@ -50,6 +53,7 @@ fn card_readers_convert_both_ways() {
 fn a_present_card_reports_its_fingerprint() {
     let fingerprint = CertificateFingerprint::of_certificate(b"certificate");
     let action = requester_dispatch(RequesterDispatch::CardStatus(CardStatusMessage {
+        travel: false,
         card: CardPresence::Present(
             fingerprint,
             crate::RappSigningAvailability::Pin2ChangeRequired,
@@ -73,6 +77,7 @@ fn a_present_card_reports_its_fingerprint() {
 fn a_deferred_offer_stays_distinct_at_the_adapter_boundary() {
     let fingerprint = CertificateFingerprint::of_certificate(b"certificate");
     let action = requester_dispatch(RequesterDispatch::CardStatus(CardStatusMessage {
+        travel: false,
         card: CardPresence::Present(fingerprint, crate::RappSigningAvailability::OnDemand),
         reader: CardReader::Absent,
     }));
@@ -94,6 +99,7 @@ fn an_absent_card_reports_the_custodians_reader() {
         (CardReader::Absent, RappCardReader::Absent),
     ] {
         let action = requester_dispatch(RequesterDispatch::CardStatus(CardStatusMessage {
+            travel: false,
             card: CardPresence::Absent,
             reader,
         }));

@@ -58,6 +58,16 @@ pub enum OperationEvent {
     UserDenied,
     /// The holder approved.
     UserApproved,
+    /// The holder authorized exactly the displayed travel fields.
+    TravelApproved,
+    /// Distinct bytes accepted in a consented read.
+    TravelProgress,
+    /// The next approved fragment is ready.
+    TravelChunkReady,
+    /// The transfer or read reached its deadline.
+    TravelExpired,
+    /// A valid fragment arrived for a current travel read.
+    TravelChunkReceived,
     /// The custodian waits for the holder to present the card.
     WaitingForCard,
     /// The card was found.
@@ -196,6 +206,45 @@ impl OperationState {
                 Transition {
                     state: Self::Executing,
                     actions: &[A::DismissConsent, A::CheckRetryFloor, A::ConsumeCardCommand],
+                }
+            }
+            (Self::AwaitingConsent, E::TravelApproved) => {
+                require_role(role, EndpointRole::Proxy)?;
+                Transition {
+                    state: Self::Executing,
+                    actions: &[A::DismissConsent, A::ConsumeCardCommand],
+                }
+            }
+            (Self::Executing, E::TravelProgress) => {
+                require_role(role, EndpointRole::Proxy)?;
+                Transition {
+                    state: Self::Executing,
+                    actions: &[A::SendTravelProgress],
+                }
+            }
+            (Self::Executing, E::TravelChunkReady) => {
+                require_role(role, EndpointRole::Proxy)?;
+                Transition {
+                    state: Self::Executing,
+                    actions: &[A::SendTravelChunk],
+                }
+            }
+            (Self::Executing, E::TravelExpired) => {
+                require_role(role, EndpointRole::Proxy)?;
+                Transition {
+                    state: Self::Cancelled,
+                    actions: &[
+                        A::DiscardTravel,
+                        A::SendResultOperationExpired,
+                        A::ReleaseCard,
+                    ],
+                }
+            }
+            (Self::Requested, E::TravelChunkReceived) => {
+                require_role(role, EndpointRole::Requester)?;
+                Transition {
+                    state: Self::Requested,
+                    actions: &[A::BufferTravelChunk],
                 }
             }
             (Self::Executing, E::WaitingForCard) => {

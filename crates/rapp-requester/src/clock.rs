@@ -42,6 +42,28 @@ pub fn monotonic_ms() -> u64 {
     InstantClock.now_ms()
 }
 
+/// Session deadlines (§8.1) must advance through system suspend. Linux,
+/// Android and OpenBSD need the boot clock, since their monotonic clock
+/// excludes sleep. Darwin's monotonic clock and Windows QPC include it.
+#[cfg(unix)]
+pub(crate) fn session_time() -> std::time::Duration {
+    use rustix::time::{ClockId, clock_gettime};
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "openbsd"))]
+    let clock = ClockId::Boottime;
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "openbsd")))]
+    let clock = ClockId::Monotonic;
+
+    clock_gettime(clock)
+        .try_into()
+        .unwrap_or(std::time::Duration::MAX)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn session_time() -> std::time::Duration {
+    PROCESS_START.elapsed()
+}
+
 /// Milliseconds since the Unix epoch on the wall clock, for record
 /// timestamps such as pairing creation, last session, or revocation.
 #[must_use]

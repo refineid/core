@@ -275,3 +275,208 @@ fn a_result_that_does_not_answer_its_request_closes_the_session_and_keeps_the_pa
         PairingState::PairedDisconnected
     );
 }
+
+#[test]
+fn standalone_travel_scan_streams_only_after_consent() {
+    use crate::{
+        custodian::custodian_session,
+        harness::{CANDIDATE, DEADLINE, absent},
+    };
+    use refineid_rapp::{
+        CardReader, ProgressEvent, RappTravelDocument, TravelProgress, TravelRequest, TravelStep,
+    };
+    use refineid_rapp_requester::transport::MemoryTransport;
+
+    const MULTIFRAME_BYTES: usize = 70_001;
+    const TEST_JPEG: &[u8] = b"\xff\xd8\xffsynthetic";
+    const COUNT: u64 = 70_200;
+    let mut requester = test_requester();
+    let (pair_id, record) = paired(&mut requester, &[ProfileName::CardStatus]);
+    let (here, there) = MemoryTransport::pair(CANDIDATE, DEADLINE);
+    let scan = TravelRequest::reconstruct(
+        TravelRequest::PORTRAIT | TravelRequest::SIGNATURE | TravelRequest::HOLDER_NAME,
+        None,
+    )
+    .expect("selection");
+    let mut portrait = TEST_JPEG.to_vec();
+    portrait.resize(MULTIFRAME_BYTES, b'p');
+    let document = RappTravelDocument {
+        portrait: Some(portrait),
+        signature: Some(TEST_JPEG.to_vec()),
+        holder_name: Some("Synthetic".into()),
+        document_number: None,
+    };
+    let sent = document.clone();
+    let peer = std::thread::spawn(move || {
+        let mut phone = custodian_session(&record, there);
+        let mut status = absent(CardReader::Absent);
+        status.travel = true;
+        phone.report_card(status);
+        let request = phone.admit();
+        let id = request.operation_id;
+        assert_eq!(request.operation, CardOperation::ReadTravelDocument(scan));
+        let waiting = phone
+            .operations
+            .prerequisites_complete(id, SESSION_START_MS, LIFETIME_MS)
+            .expect("consent");
+        assert!(matches!(waiting, ProxyDispatch::AwaitConsent(_)));
+        let approval = UserApproval::for_request(&request, SESSION_START_MS);
+        assert!(
+            phone
+                .operations
+                .approve(id, approval, SESSION_START_MS, LIFETIME_MS)
+                .is_err()
+        );
+        let prompt = phone
+            .operations
+            .report_progress(id, ProgressEvent::ConsentShown)
+            .expect("prompt");
+        phone.send(&prompt);
+        let mut other = request.clone();
+        other.operation = CardOperation::ReadTravelDocument(
+            TravelRequest::reconstruct(TravelRequest::PORTRAIT, None).expect("narrower selection"),
+        );
+        let other_approval = UserApproval::for_request(&other, SESSION_START_MS);
+        assert!(
+            phone
+                .operations
+                .approve(id, other_approval, SESSION_START_MS, LIFETIME_MS)
+                .is_err()
+        );
+        let progress = TravelProgress::reconstruct(COUNT, COUNT).expect("final counts");
+        assert!(
+            phone
+                .operations
+                .travel_step(
+                    id,
+                    TravelStep::Progress(progress),
+                    SESSION_START_MS,
+                    LIFETIME_MS
+                )
+                .is_err()
+        );
+        let authorized = phone
+            .operations
+            .approve(id, approval, SESSION_START_MS, LIFETIME_MS)
+            .expect("approved");
+        let ProxyDispatch::ExecuteCardCommand { command, .. } = authorized else {
+            fail("no approved read");
+        };
+        command.execute(|read| assert_eq!(read.operation(), &request.operation));
+        let counts = phone
+            .operations
+            .travel_step(
+                id,
+                TravelStep::Progress(progress),
+                SESSION_START_MS,
+                LIFETIME_MS,
+            )
+            .expect("counts");
+        phone.send_dispatch(counts);
+        let mut step = TravelStep::Complete(sent);
+        loop {
+            let frame = phone
+                .operations
+                .travel_step(id, step, SESSION_START_MS, LIFETIME_MS)
+                .expect("next frame");
+            let last = matches!(frame, ProxyDispatch::Send(TypedMessage::OperationResult(_)));
+            phone.send_dispatch(frame);
+            if last {
+                break;
+            }
+            step = TravelStep::Next;
+        }
+        assert!(
+            phone
+                .operations
+                .travel_step(id, TravelStep::Next, SESSION_START_MS, LIFETIME_MS)
+                .is_err()
+        );
+        phone.receive_close();
+    });
+    let mut session = requester.connect(pair_id, here).expect("paired link");
+    assert!(
+        requester
+            .await_card_report(&mut session, DEADLINE)
+            .expect("report")
+    );
+    assert_eq!(session.card_present(), Some(false));
+    assert!(session.can_read_travel(scan));
+    let mut seen = Vec::new();
+    let outcome = requester
+        .read_travel_document(&mut session, scan, LIFETIME_MS, |event| {
+            seen.extend(event);
+            true
+        })
+        .expect("read");
+    let OperationOutcome::Completed(CardOperationResult::TravelDocument(result)) = outcome else {
+        fail("expected disclosure");
+    };
+    assert_eq!(result.fields(), &document);
+    assert_eq!(
+        seen,
+        [
+            ProgressEvent::ConsentShown,
+            ProgressEvent::TravelRead(TravelProgress::reconstruct(COUNT, COUNT).expect("progress"))
+        ]
+    );
+    requester.disconnect(&mut session, CloseReason::Complete);
+    peer.join().expect("phone");
+}
+
+#[test]
+fn travel_withdrawal_updates_the_live_card_and_rejects_pending_consent() {
+    use crate::{
+        custodian::custodian_session,
+        harness::{CANDIDATE, DEADLINE, present},
+    };
+    use refineid_rapp::{CertificateFingerprint, TravelRequest};
+    use refineid_rapp_requester::transport::MemoryTransport;
+
+    let scan = TravelRequest::reconstruct(
+        TravelRequest::PORTRAIT | TravelRequest::SIGNATURE,
+        Some(CertificateFingerprint::of_certificate(CERTIFICATE)),
+    )
+    .expect("identity selection");
+    let mut initial = present(CERTIFICATE);
+    initial.travel = true;
+    let mut replacement = present(b"replacement");
+    replacement.travel = true;
+    for (status, error) in [
+        (replacement, ResultError::CardError),
+        (present(CERTIFICATE), ResultError::UnsupportedParameter),
+    ] {
+        let mut requester = test_requester();
+        let (pair_id, record) = paired(&mut requester, &[ProfileName::CardStatus]);
+        let (here, there) = MemoryTransport::pair(CANDIDATE, DEADLINE);
+        let peer = std::thread::spawn(move || {
+            let mut phone = custodian_session(&record, there);
+            phone.report_card(initial);
+            let request = phone.admit();
+            let id = request.operation_id;
+            let waiting = phone
+                .operations
+                .prerequisites_complete(id, SESSION_START_MS, LIFETIME_MS)
+                .expect("consent");
+            assert!(matches!(waiting, ProxyDispatch::AwaitConsent(_)));
+            phone.report_card(status);
+            let approval = UserApproval::for_request(&request, SESSION_START_MS);
+            assert!(
+                phone
+                    .operations
+                    .approve(id, approval, SESSION_START_MS, LIFETIME_MS)
+                    .is_err()
+            );
+            phone.receive_close();
+        });
+        let mut session = requester.connect(pair_id, here).expect("paired link");
+        let outcome = requester
+            .read_travel_document(&mut session, scan, LIFETIME_MS, |_| true)
+            .expect("read");
+        assert_eq!(outcome, OperationOutcome::Rejected(error));
+        assert_eq!(session.card_status(), Some(status));
+        assert!(!session.can_read_travel(scan));
+        requester.disconnect(&mut session, CloseReason::Complete);
+        peer.join().expect("phone");
+    }
+}

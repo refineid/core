@@ -119,6 +119,7 @@ fn a_closing_endpoint_ignores_everything_but_the_echo() {
         .endpoint_mut()
         .send(&TypedMessage::CardStatus(
             refineid_rapp::CardStatusMessage {
+                travel: false,
                 card: refineid_rapp::CardPresence::Absent,
                 reader: refineid_rapp::CardReader::Absent,
             },

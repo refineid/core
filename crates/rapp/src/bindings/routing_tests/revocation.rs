@@ -247,6 +247,7 @@ fn a_requester_receiving_on_a_revoked_pairing_closes_with_pairing_revoked() {
                 None,
                 RappCardReader::Absent,
                 crate::RappSigningAvailability::Unavailable,
+                false,
             )
             .expect("custodian reports its card"),
     );

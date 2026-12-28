@@ -23,6 +23,8 @@ pub enum CardOperation {
     InspectCard,
     /// Read the public identity fields displayed by `RefineID`.
     ReadIdentity,
+    /// Per-request travel disclosure. Explicit consent, no PIN (§9.4).
+    ReadTravelDocument(crate::TravelRequest),
     /// Read a public certificate.
     ReadCertificate {
         /// Which certificate to read.
@@ -147,6 +149,7 @@ impl CardOperation {
         match self {
             Self::InspectCard => "inspect_card",
             Self::ReadIdentity => "read_identity",
+            Self::ReadTravelDocument(_) => "read_travel_document",
             Self::ReadCertificate { .. } => "read_certificate",
             Self::BrowserAuthenticate { .. } => "browser_authenticate",
             Self::WebEidAuthenticate { .. } => "web_eid_authenticate",
@@ -155,13 +158,13 @@ impl CardOperation {
         }
     }
 
-    /// Whether this action commands a private key behind a PIN, and so needs
-    /// the holder's consent (section 8.2 item 3).
+    /// Whether the holder must authorize a private key command or disclosure.
     #[must_use]
     pub const fn is_consequential(&self) -> bool {
         matches!(
             self,
-            Self::BrowserAuthenticate { .. }
+            Self::ReadTravelDocument(_)
+                | Self::BrowserAuthenticate { .. }
                 | Self::WebEidAuthenticate { .. }
                 | Self::SignDocument { .. }
                 | Self::BatchSignDocuments { .. }
@@ -181,7 +184,9 @@ impl CardOperation {
     #[must_use]
     pub const fn required_profile(&self) -> ProfileName {
         match self {
-            Self::InspectCard | Self::ReadIdentity => ProfileName::CardStatus,
+            Self::InspectCard | Self::ReadIdentity | Self::ReadTravelDocument(_) => {
+                ProfileName::CardStatus
+            }
             Self::ReadCertificate {
                 kind: CertificateKind::Authentication,
             }
@@ -262,6 +267,7 @@ impl CardOperation {
         let mut payload = BTreeMap::new();
         match self {
             Self::InspectCard | Self::ReadIdentity => {}
+            Self::ReadTravelDocument(request) => payload = request.payload(),
             Self::ReadCertificate { kind } => {
                 payload.insert("kind".into(), WireValue::Text(kind.wire_name().into()));
             }
@@ -371,6 +377,9 @@ impl CardOperation {
         let operation = match action {
             "inspect_card" => Self::InspectCard,
             "read_identity" => Self::ReadIdentity,
+            "read_travel_document" => {
+                Self::ReadTravelDocument(crate::TravelRequest::parse(&mut payload)?)
+            }
             "read_certificate" => Self::ReadCertificate {
                 kind: CertificateKind::parse(&take_text(&mut payload, "kind")?)?,
             },

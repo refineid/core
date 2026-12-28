@@ -96,7 +96,7 @@ impl<Store: PairingStore> Requester<Store> {
         let endpoint = authentication
             .into_established()
             .map_err(|_| SessionError::EngineFault)?;
-        let started = Instant::now();
+        let started = crate::clock::session_time();
         Ok(Session {
             transport,
             runtime: EstablishedSessionRuntime::new(endpoint, 0),

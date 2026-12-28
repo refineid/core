@@ -10,12 +10,12 @@ use crate::{
     CardOperationResult, CardReader, CloseReason, ProgressEvent, RequesterSessionEnd, ResultError,
 };
 
-/// Progress events exposed to platform callers (RAPP v26.12.27 section 8.2).
+/// Progress events exposed to platform callers (RAPP v26.12.28 section 8.2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum RappProgressEvent {
     /// Another session's operation holds the card.
     Queued,
-    /// A PIN prompt is on the custodian's screen.
+    /// A PIN or travel disclosure prompt is on the custodian’s screen.
     ConsentShown,
     /// The custodian waits for the holder to present the card.
     WaitingForCard,
@@ -24,23 +24,28 @@ pub enum RappProgressEvent {
     /// The custodian's device is locked; the holder is told on the lock
     /// screen and the operation waits for the unlock.
     WaitingForUnlock,
+    /// Read counts in the bridge action (§9.4).
+    TravelRead,
 }
 
-impl From<RappProgressEvent> for ProgressEvent {
-    fn from(value: RappProgressEvent) -> Self {
-        match value {
+impl TryFrom<RappProgressEvent> for ProgressEvent {
+    type Error = crate::bindings::RappBindingError;
+    fn try_from(value: RappProgressEvent) -> Result<Self, Self::Error> {
+        Ok(match value {
+            RappProgressEvent::TravelRead => return Err(Self::Error::InvalidInput),
             RappProgressEvent::Queued => Self::Queued,
             RappProgressEvent::ConsentShown => Self::ConsentShown,
             RappProgressEvent::WaitingForCard => Self::WaitingForCard,
             RappProgressEvent::CardWaitEnded => Self::CardWaitEnded,
             RappProgressEvent::WaitingForUnlock => Self::WaitingForUnlock,
-        }
+        })
     }
 }
 
 impl From<ProgressEvent> for RappProgressEvent {
     fn from(value: ProgressEvent) -> Self {
         match value {
+            ProgressEvent::TravelRead(_) => Self::TravelRead,
             ProgressEvent::Queued => Self::Queued,
             ProgressEvent::ConsentShown => Self::ConsentShown,
             ProgressEvent::WaitingForCard => Self::WaitingForCard,
@@ -51,7 +56,7 @@ impl From<ProgressEvent> for RappProgressEvent {
 }
 
 /// Whether a contact card reader is connected to the custodian (RAPP
-/// v26.12.27 section 8.4 item 1).
+/// v26.12.28 section 8.4 item 1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum RappCardReader {
     /// A contact card reader is connected: built in, or attached to a port.
@@ -242,6 +247,8 @@ pub enum RappResultKind {
     Inspection,
     /// Cardholder identity read.
     Identity,
+    /// Entire travel response with custodian-reported hash checks (§9.4).
+    TravelDocument,
     /// Certificate read.
     Certificate,
     /// Private-key signature.
@@ -255,6 +262,8 @@ pub enum RappResultKind {
 pub struct RappOperationResult {
     /// Registered result shape.
     pub kind: RappResultKind,
+    /// Present only on completed travel disclosure.
+    pub travel_document: Option<crate::RappTravelDocument>,
     /// The card's answer to reset, or its historical bytes; empty when the
     /// custodian's platform exposes neither.
     pub answer_to_reset: Vec<u8>,
@@ -280,6 +289,7 @@ impl RappOperationResult {
     const fn empty(kind: RappResultKind) -> Self {
         Self {
             kind,
+            travel_document: None,
             answer_to_reset: Vec::new(),
             holder_name: None,
             card_id: None,
@@ -295,6 +305,10 @@ impl RappOperationResult {
 impl From<CardOperationResult> for RappOperationResult {
     fn from(result: CardOperationResult) -> Self {
         match result {
+            CardOperationResult::TravelDocument(value) => Self {
+                travel_document: Some(value.fields().clone()),
+                ..Self::empty(RappResultKind::TravelDocument)
+            },
             CardOperationResult::Inspection(value) => Self {
                 answer_to_reset: value.answer_to_reset,
                 ..Self::empty(RappResultKind::Inspection)

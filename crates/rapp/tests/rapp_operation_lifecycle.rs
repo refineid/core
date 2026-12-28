@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Operation lifecycles of RAPP v26.12.27 section 8, with the requester and
+//! Operation lifecycles of RAPP v26.12.28 section 8, with the requester and
 //! custodian engines exchanging messages through their wire encoding.
 
 #![expect(
@@ -156,7 +156,9 @@ fn a_read_answers_without_consent() {
             .expect("completion"),
     );
     assert_eq!(
-        requester.receive(across(&result)).expect("result"),
+        requester
+            .receive(START_MS, across(&result))
+            .expect("result"),
         RequesterDispatch::Completed {
             operation_id: request.operation_id,
             result: answer,
@@ -195,7 +197,9 @@ fn an_approved_signature_reaches_the_requester() {
             .expect("completion"),
     );
     assert_eq!(
-        requester.receive(across(&result)).expect("result"),
+        requester
+            .receive(START_MS, across(&result))
+            .expect("result"),
         RequesterDispatch::Completed {
             operation_id: request.operation_id,
             result: answer,
@@ -248,7 +252,9 @@ fn a_late_approval_cancels_without_a_card_command() {
             .expect("dispatch"),
     );
     assert_eq!(
-        requester.receive(across(&result)).expect("result"),
+        requester
+            .receive(START_MS, across(&result))
+            .expect("result"),
         RequesterDispatch::Ended {
             operation_id: request.operation_id,
             status: ResultStatus::Cancelled,
@@ -277,7 +283,9 @@ fn the_retry_floor_reaches_the_requester_as_a_rejection() {
             .expect("refusal"),
     );
     assert_eq!(
-        requester.receive(across(&result)).expect("result"),
+        requester
+            .receive(START_MS, across(&result))
+            .expect("result"),
         RequesterDispatch::Ended {
             operation_id: request.operation_id,
             status: ResultStatus::Rejected,
@@ -296,7 +304,9 @@ fn a_second_request_while_one_is_live_is_busy() {
     let wire = other_requester.begin(second.clone()).expect("begin");
     let refusal = sent(engine.receive(across(&wire)).expect("dispatch"));
     assert_eq!(
-        other_requester.receive(across(&refusal)).expect("refusal"),
+        other_requester
+            .receive(START_MS, across(&refusal))
+            .expect("refusal"),
         RequesterDispatch::Refused {
             operation_id: second.operation_id,
             error: ResultError::Busy,
@@ -340,7 +350,9 @@ fn a_batch_completes_only_with_every_signature_in_order() {
             .expect("complete"),
     );
     assert_eq!(
-        requester.receive(across(&result)).expect("result"),
+        requester
+            .receive(START_MS, across(&result))
+            .expect("result"),
         RequesterDispatch::Completed {
             operation_id: request.operation_id,
             result: CardOperationResult::Signatures(signatures),

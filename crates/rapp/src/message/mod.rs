@@ -67,6 +67,8 @@ pub enum TypedMessage {
     OperationResult(OperationResultMessage),
     /// Operation progress update.
     OperationProgress(OperationProgressMessage),
+    /// An authenticated image fragment (§9.4).
+    TravelChunk(crate::TravelChunk),
     /// The card the custodian holds, and whether a card reader is attached.
     CardStatus(CardStatusMessage),
     /// Protocol error.
@@ -120,6 +122,9 @@ impl TypedMessage {
                 OperationProgressMessage::from_wire_body(envelope.body)
                     .map_err(MessageError::Operation)?,
             ),
+            MessageType::TravelChunk => Self::TravelChunk(
+                crate::TravelChunk::parse(envelope.body).map_err(MessageError::Operation)?,
+            ),
             MessageType::CardStatus => Self::CardStatus(card_status_from_body(envelope.body)?),
             MessageType::Error => Self::Error(error_from_body(envelope.body)?),
         };
@@ -144,6 +149,7 @@ impl TypedMessage {
             }
             Self::OperationResult(_) => MessageType::OperationResult,
             Self::OperationProgress(_) => MessageType::OperationProgress,
+            Self::TravelChunk(_) => MessageType::TravelChunk,
             Self::CardStatus(_) => MessageType::CardStatus,
             Self::Error(_) => MessageType::Error,
         }
@@ -167,6 +173,7 @@ impl TypedMessage {
             Self::OperationRequestRefused(_) => Err(MessageError::InvalidField("operation")),
             Self::OperationResult(value) => value.to_wire_body().map_err(MessageError::Operation),
             Self::OperationProgress(value) => Ok(value.to_wire_body()),
+            Self::TravelChunk(chunk) => Ok(chunk.body()),
             Self::CardStatus(value) => Ok(card_status_to_body(*value)),
             Self::Error(value) => Ok(error_to_body(*value)),
         }

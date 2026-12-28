@@ -57,7 +57,7 @@ personal identity.
 ## Registered NFC identities on the Custodian
 
 An unlocked phone may serve the selected personal NFC identity while
-its registration lasts (RAPP v26.12.27 §§8.4 and 9.2). Keep its holder
+its registration lasts (RAPP v26.12.28 §§8.4 and 9.2). Keep its holder
 leaves with their roles and the full chip serial from a single protected
 setup session in device-local secure storage. Refresh or remove the
 binding as one generation. Remove it when the holder forgets the card.

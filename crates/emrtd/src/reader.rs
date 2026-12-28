@@ -56,6 +56,21 @@ pub fn read_emrtd_file<T: CardTransport + ?Sized>(
     transport: &mut T,
     sfi: Sfi,
 ) -> Result<Vec<u8>, EmrtdError<T::Error>> {
+    let file = probe(transport, sfi)?;
+    finish(transport, file, false, |_| true)
+}
+
+/// The retained beginning of one file in a secure channel.
+pub(super) struct ProbedFile {
+    sfi: Sfi,
+    pub(super) total: usize,
+    pub(super) prefix: Vec<u8>,
+}
+
+pub(super) fn probe<T: CardTransport + ?Sized>(
+    transport: &mut T,
+    sfi: Sfi,
+) -> Result<ProbedFile, EmrtdError<T::Error>> {
     let header_cmd = ReadBinary {
         class: ApduClass::Plain,
         offset: ReadBinaryOffset::BySfi {
@@ -66,7 +81,7 @@ pub fn read_emrtd_file<T: CardTransport + ?Sized>(
     }
     .into_apdu();
 
-    let header = match transport
+    let (header, eof) = match transport
         .transmit(&header_cmd)
         .map_err(EmrtdError::Transport)?
     {
@@ -77,7 +92,8 @@ pub fn read_emrtd_file<T: CardTransport + ?Sized>(
                     sw: response.status_word(),
                 });
             }
-            response.body
+            let eof = response.status_word() == StatusWord::EndOfFile;
+            (response.body, eof)
         }
         non_response => return Err(EmrtdError::from(non_response)),
     };
@@ -97,6 +113,30 @@ pub fn read_emrtd_file<T: CardTransport + ?Sized>(
     let mut buffer = header;
     buffer.truncate(total_expected_length);
 
+    if eof && buffer.len() < total_expected_length {
+        return Err(EmrtdError::MalformedData);
+    }
+    Ok(ProbedFile {
+        sfi,
+        total: total_expected_length,
+        prefix: buffer,
+    })
+}
+
+/// When another probe selected a different file, the first chunk both
+/// reselects this SFI and resumes after the retained prefix. ISO/IEC
+/// 7816-4 section 11.2.3 permits a one-octet offset in this form.
+pub(super) fn finish<T: CardTransport + ?Sized>(
+    transport: &mut T,
+    file: ProbedFile,
+    mut reselect: bool,
+    mut accept: impl FnMut(usize) -> bool,
+) -> Result<Vec<u8>, EmrtdError<T::Error>> {
+    let ProbedFile {
+        sfi,
+        total: total_expected_length,
+        prefix: mut buffer,
+    } = file;
     while buffer.len() < total_expected_length {
         let remaining = total_expected_length - buffer.len();
         let want = u8::try_from(min(usize::from(READ_CHUNK_MAX_LENGTH), remaining))
@@ -106,9 +146,18 @@ pub fn read_emrtd_file<T: CardTransport + ?Sized>(
             .and_then(|offset| DirectOffset15::try_new(offset).ok())
             .ok_or(EmrtdError::MalformedData)?;
 
+        let address = if reselect {
+            reselect = false;
+            ReadBinaryOffset::BySfi {
+                sfi,
+                offset: u8::try_from(buffer.len()).map_err(|_| EmrtdError::MalformedData)?,
+            }
+        } else {
+            ReadBinaryOffset::Direct(offset)
+        };
         let chunk_cmd = ReadBinary {
             class: ApduClass::Plain,
-            offset: ReadBinaryOffset::Direct(offset),
+            offset: address,
             le: want,
         }
         .into_apdu();
@@ -137,6 +186,9 @@ pub fn read_emrtd_file<T: CardTransport + ?Sized>(
         }
         buffer.extend_from_slice(&chunk_response.body);
 
+        if !accept(chunk_response.body.len()) {
+            return Err(EmrtdError::Cancelled);
+        }
         if sw == StatusWord::EndOfFile {
             break;
         }

@@ -176,6 +176,7 @@ pub(crate) fn signing_operation() -> CardOperation {
 /// `certificate` over NFC, with no card reader attached.
 pub(crate) fn present(certificate: &[u8]) -> CardStatusMessage {
     CardStatusMessage {
+        travel: false,
         card: CardPresence::Present(
             CertificateFingerprint::of_certificate(certificate),
             refineid_rapp::RappSigningAvailability::Available,
@@ -188,6 +189,7 @@ pub(crate) fn present(certificate: &[u8]) -> CardStatusMessage {
 /// reader stands.
 pub(crate) const fn absent(reader: CardReader) -> CardStatusMessage {
     CardStatusMessage {
+        travel: false,
         card: CardPresence::Absent,
         reader,
     }

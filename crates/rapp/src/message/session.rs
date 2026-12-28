@@ -72,6 +72,8 @@ pub enum CardReader {
 /// The custodian's card and card reader (section 8.4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CardStatusMessage {
+    /// A consented travel scan can start on this session, even before a tap.
+    pub travel: bool,
     /// The card the custodian holds.
     pub card: CardPresence,
     /// Whether a contact card reader is connected to the custodian.
@@ -122,7 +124,7 @@ pub struct LivenessMessage {
     pub challenge: PingChallenge,
 }
 
-/// An `error` message (RAPP v26.12.27 sections 7.1 and 10.3): a registered
+/// An `error` message (RAPP v26.12.28 sections 7.1 and 10.3): a registered
 /// name and, when it concerns one, the operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProtocolErrorMessage {
@@ -189,6 +191,7 @@ pub(super) fn card_status_to_body(value: CardStatusMessage) -> BTreeMap<String, 
         CardReader::Absent => false,
     };
     BTreeMap::from([
+        ("travel".into(), WireValue::Bool(value.travel)),
         ("card_present".into(), WireValue::Bool(present)),
         ("signing".into(), WireValue::Text(signing.wire().into())),
         ("reader_attached".into(), WireValue::Bool(reader_attached)),
@@ -203,6 +206,7 @@ pub(super) fn card_status_from_body(
     mut body: BTreeMap<String, WireValue>,
 ) -> Result<CardStatusMessage, MessageError> {
     let signing = RappSigningAvailability::parse(&take_text(&mut body, "signing")?)?;
+    let travel = take_bool(&mut body, "travel")?;
     let card_present = take_bool(&mut body, "card_present")?;
     let reader_attached = take_bool(&mut body, "reader_attached")?;
     let fingerprint =
@@ -224,7 +228,11 @@ pub(super) fn card_status_from_body(
     } else {
         CardReader::Absent
     };
-    Ok(CardStatusMessage { card, reader })
+    Ok(CardStatusMessage {
+        card,
+        reader,
+        travel,
+    })
 }
 
 pub(super) fn session_ready_to_body(

@@ -11,8 +11,8 @@ use super::{
 };
 use crate::{
     CardIdentity, CardInspection, CardOperationResult, CardPresence, CardStatusMessage,
-    CertificateFingerprint, OperationResultMessage, ProxyEngineError, ProxyFailure,
-    ProxyOperationEngine, UserApproval, bindings::RappBindingError,
+    CertificateFingerprint, OperationResultMessage, ProxyEngineError, ProxyFailure, UserApproval,
+    bindings::RappBindingError,
 };
 
 #[uniffi::export]
@@ -62,7 +62,8 @@ impl RappOperationBridge {
     }
 
     /// Approve exactly the admitted request: the holder entered the PIN
-    /// on the prompt it rendered, or the custodian holds PIN 1.
+    /// on the prompt it rendered, the custodian holds PIN 1 for TLS, or
+    /// the holder explicitly approved the displayed travel fields.
     ///
     /// # Errors
     /// [`RappBindingError`] on invalid input or the wrong protocol phase.
@@ -191,7 +192,7 @@ impl RappOperationBridge {
     /// authentication certificate of a present card, or `None` when the
     /// custodian holds no card, and the reader's attachment. Call it once
     /// right after `begin_proxy` and again whenever the card, its presence
-    /// signing availability or the reader's attachment changes; a card busy with another
+    /// signing availability, travel scanner or reader attachment changes; a card busy with another
     /// session's operation is present, and detaching a reader removes the
     /// card in it.
     ///
@@ -203,6 +204,7 @@ impl RappOperationBridge {
         authentication_certificate: Option<Vec<u8>>,
         card_reader: RappCardReader,
         signing: crate::RappSigningAvailability,
+        travel: bool,
     ) -> Result<RappBridgeAction, RappBindingError> {
         let card = match authentication_certificate {
             Some(der) if der.is_empty() => return Err(RappBindingError::InvalidInput),
@@ -215,23 +217,42 @@ impl RappOperationBridge {
             None => CardPresence::Absent,
         };
         let status = CardStatusMessage {
+            travel,
             card,
             reader: card_reader.into(),
         };
         self.serving(|| {
             let mut state = self.lock_state()?;
             let OperationBridgeState::Proxy {
-                runtime, engine, ..
+                runtime,
+                engine,
+                live_request,
             } = &mut *state
             else {
                 return Err(RappBindingError::WrongPhase);
             };
-            let action = send_proxy(
-                runtime,
-                engine,
-                None,
-                &ProxyOperationEngine::report_card_status(status),
-            );
+            let (report, rejection) = engine.report_card_status(status);
+            let mut action = send_proxy(runtime, engine, None, &report);
+            if let Some(result) = rejection {
+                *live_request = None;
+                let id = result.operation_id;
+                let reason = result.error;
+                if action.kind == RappBridgeActionKind::SendFrame {
+                    let terminal = send_proxy(
+                        runtime,
+                        engine,
+                        Some(id),
+                        &crate::TypedMessage::OperationResult(result),
+                    );
+                    if terminal.kind == RappBridgeActionKind::SendFrame {
+                        action.follow_up_frame = terminal.frame;
+                    } else {
+                        action = terminal;
+                    }
+                }
+                action.operation_id = Some(id.as_bytes().to_vec());
+                action.terminal_reason = reason.map(Into::into);
+            }
             if action.kind == RappBridgeActionKind::SessionClosed {
                 *state = OperationBridgeState::Closed;
             }
@@ -259,7 +280,7 @@ impl RappOperationBridge {
                 return Err(RappBindingError::WrongPhase);
             };
             let message = engine
-                .report_progress(operation_id, event.into())
+                .report_progress(operation_id, event.try_into()?)
                 .map_err(|error| match error {
                     ProxyEngineError::UnknownLocalOperation => RappBindingError::UnknownOperation,
                     _ => RappBindingError::WrongPhase,

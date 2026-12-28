@@ -14,16 +14,21 @@ use super::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UserApproval {
     operation_id: OperationId,
+    travel: Option<crate::TravelRequest>,
     approved_at_ms: u64,
 }
 
 impl UserApproval {
     /// Approval of `request`, the admitted request a PIN prompt rendered or
-    /// the held PIN 1 authorizes.
+    /// the held PIN 1 authorizes, or explicit travel disclosure consent.
     #[must_use]
     pub const fn for_request(request: &OperationRequest, approved_at_ms: u64) -> Self {
         Self {
             operation_id: request.operation_id,
+            travel: match request.operation {
+                CardOperation::ReadTravelDocument(scan) => Some(scan),
+                _ => None,
+            },
             approved_at_ms,
         }
     }
@@ -95,7 +100,7 @@ impl<C> PendingCardCommand<C> {
     }
 }
 
-/// One operation of a session from admission to its result (RAPP v26.12.27
+/// One operation of a session from admission to its result (RAPP v26.12.28
 /// section 8). It lives in memory only and ends with the session.
 #[derive(Debug)]
 pub struct AuthorizationTransaction {
@@ -174,7 +179,9 @@ impl AuthorizationTransaction {
         if self.stage != AuthorizationStage::AwaitingConsent {
             return Err(AuthorizationError::WrongStage(self.stage));
         }
-        if approval.operation_id != self.request.operation_id {
+        // The visible field set and the live identity are part of the approval.
+        // Another action with a matching identifier cannot authorize disclosure.
+        if approval != UserApproval::for_request(&self.request, approval.approved_at_ms) {
             return Err(AuthorizationError::ApprovalMismatch);
         }
         let deadline = self
@@ -295,8 +302,7 @@ impl AuthorizationTransaction {
 pub enum AuthorizationStage {
     /// Admitted; the reads that precede the PIN have not completed.
     Requested,
-    /// The custodian takes the PIN, asking the holder when it does not
-    /// hold it; only an action that needs a PIN comes here.
+    /// Awaiting the applicable PIN or explicit travel disclosure consent.
     AwaitingConsent,
     /// A registered read is running.
     ExecutingSafeRead,
@@ -317,12 +323,12 @@ pub enum PrerequisitesOutcome {
 }
 
 /// A change of an operation's state that the custodian reports while it is
-/// pending (RAPP v26.12.27 section 8.2).
+/// pending (RAPP v26.12.28 section 8.2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProgressEvent {
     /// Another session's operation holds the card.
     Queued,
-    /// A PIN prompt is on the custodian's screen.
+    /// A PIN or travel disclosure prompt is on the custodian’s screen.
     ConsentShown,
     /// The custodian waits for the holder to present the card.
     WaitingForCard,
@@ -331,6 +337,8 @@ pub enum ProgressEvent {
     /// The custodian's device is locked; the holder is told on the lock
     /// screen and the operation waits for the unlock (section 8.2 item 3).
     WaitingForUnlock,
+    /// Distinct chip bytes read (§9.4).
+    TravelRead(crate::TravelProgress),
 }
 
 impl ProgressEvent {
@@ -338,6 +346,7 @@ impl ProgressEvent {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::TravelRead(_) => "travel_read",
             Self::Queued => "queued",
             Self::ConsentShown => "consent_shown",
             Self::WaitingForCard => "waiting_for_card",
@@ -375,13 +384,18 @@ impl OperationProgressMessage {
     /// Encode the wire body.
     #[must_use]
     pub fn to_wire_body(self) -> BTreeMap<String, WireValue> {
-        BTreeMap::from([
+        let mut body = BTreeMap::from([
             (
                 "operation_id".into(),
                 WireValue::Bytes(self.operation_id.as_bytes().to_vec()),
             ),
             ("event".into(), WireValue::Text(self.event.as_str().into())),
-        ])
+        ]);
+        if let ProgressEvent::TravelRead(p) = self.event {
+            body.insert("accepted".into(), WireValue::Unsigned(p.accepted()));
+            body.insert("total".into(), WireValue::Unsigned(p.total()));
+        }
+        body
     }
 
     /// Decode the wire body after envelope schema validation.
@@ -398,6 +412,9 @@ impl OperationProgressMessage {
             _ => return Err(CardOperationError::InvalidField("operation_id")),
         };
         let event = match body.remove("event") {
+            Some(WireValue::Text(value)) if value == "travel_read" => {
+                ProgressEvent::TravelRead(crate::TravelProgress::parse(&mut body)?)
+            }
             Some(WireValue::Text(value)) => ProgressEvent::parse(&value)?,
             _ => return Err(CardOperationError::InvalidField("event")),
         };

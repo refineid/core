@@ -245,7 +245,7 @@ impl RappOperationBridge {
 }
 
 impl RappOperationBridge {
-    fn begin_operation(
+    pub(super) fn begin_operation(
         &self,
         operation_id: &[u8],
         local_start_ms: u64,

@@ -46,9 +46,13 @@ fn a_completed_result_ends_the_operation() {
         answer_to_reset: SAMPLE_ATR_BYTES.to_vec(),
     });
     let dispatch = engine
-        .receive(TypedMessage::OperationResult(
-            OperationResultMessage::completed(request.operation_id, &answer),
-        ))
+        .receive(
+            START_MS,
+            TypedMessage::OperationResult(OperationResultMessage::completed(
+                request.operation_id,
+                &answer,
+            )),
+        )
         .expect("result");
     assert_eq!(
         dispatch,
@@ -70,9 +74,13 @@ fn a_failure_result_ends_the_operation_with_its_error() {
     engine.begin(request.clone()).expect("begin");
     assert_eq!(
         engine
-            .receive(TypedMessage::OperationResult(
-                OperationResultMessage::failure(request.operation_id, ProxyFailure::UserDenied)
-            ))
+            .receive(
+                START_MS,
+                TypedMessage::OperationResult(OperationResultMessage::failure(
+                    request.operation_id,
+                    ProxyFailure::UserDenied
+                ))
+            )
             .expect("result"),
         RequesterDispatch::Ended {
             operation_id: request.operation_id,
@@ -92,9 +100,10 @@ fn busy_refuses_the_live_request() {
     engine.begin(request.clone()).expect("begin");
     assert_eq!(
         engine
-            .receive(TypedMessage::Error(ProtocolErrorMessage::busy(
-                request.operation_id
-            )))
+            .receive(
+                START_MS,
+                TypedMessage::Error(ProtocolErrorMessage::busy(request.operation_id))
+            )
             .expect("error"),
         RequesterDispatch::Refused {
             operation_id: request.operation_id,
@@ -110,9 +119,13 @@ fn a_result_for_another_operation_is_ignored() {
     let other = OperationId::from_array([FOREIGN_OPERATION_ID_BYTE; OPERATION_ID_SIZE]);
     assert_eq!(
         engine
-            .receive(TypedMessage::OperationResult(
-                OperationResultMessage::failure(other, ProxyFailure::UserDenied)
-            ))
+            .receive(
+                START_MS,
+                TypedMessage::OperationResult(OperationResultMessage::failure(
+                    other,
+                    ProxyFailure::UserDenied
+                ))
+            )
             .expect("result"),
         RequesterDispatch::Ignored(other)
     );
