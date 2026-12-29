@@ -118,7 +118,7 @@ pub struct RappOperationDescriptor {
     /// Registered operation name.
     pub kind: RappOperationKind,
     /// Exact fields to show on the consent screen (§9.4).
-    pub travel_fields: Option<u8>,
+    pub travel_fields: Option<u16>,
     /// Requester-asserted text: the document name shown to the authorizer,
     /// for a package the package's own name; or a browser authentication's
     /// `origin`, which the authorizer does not show (section 11 item 1).

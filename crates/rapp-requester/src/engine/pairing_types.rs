@@ -75,7 +75,7 @@ impl core::fmt::Display for PairingError {
 
 impl core::error::Error for PairingError {}
 
-/// Why a typed code paired with no custodian (RAPP v26.12.28 section 4.2,
+/// Why a typed code paired with no custodian (RAPP v26.12.29 section 4.2,
 /// "Trying Each Custodian in Pairing Mode").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PairingSearchError {
@@ -111,7 +111,7 @@ impl core::error::Error for PairingSearchError {}
 /// Where a requester finds the custodians a typed code is tried with.
 ///
 /// A source names the endpoints it finds in pairing mode and opens a
-/// pairing connection to one (RAPP v26.12.28 section 4.2, "Trying Each
+/// pairing connection to one (RAPP v26.12.29 section 4.2, "Trying Each
 /// Custodian in Pairing Mode").
 pub trait PairingCandidateSource {
     /// How the source names an endpoint it found.
@@ -141,7 +141,7 @@ pub trait PairingCandidateSource {
 }
 
 /// What a custodian in pairing mode answered on a pairing connection
-/// (RAPP v26.12.28 section 4.2, "Bootstrap Read Flow" item 3).
+/// (RAPP v26.12.29 section 4.2, "Bootstrap Read Flow" item 3).
 #[derive(Debug)]
 pub enum PairingConnection<Transport> {
     /// Discard this connection without submitting a pairing code. Continue

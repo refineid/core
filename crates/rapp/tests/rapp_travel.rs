@@ -11,13 +11,14 @@ use refineid_rapp::{
 };
 use serde::Deserialize;
 
-const VECTORS: &str = "../../Documentation/protocols/vectors/rapp-travel-v26.12.28.json";
+const VECTORS: &str = "../../Documentation/protocols/vectors/rapp-travel-v26.12.29.json";
 const START_MS: u64 = 1000;
 
 #[derive(Deserialize)]
 struct Trace {
     name: String,
     frames: Vec<String>,
+    request: Option<String>,
     outcome: String,
 }
 
@@ -64,11 +65,31 @@ fn evaluate(id: SessionId, request: &OperationRequest, trace: &Trace) -> Result<
                 result: CardOperationResult::TravelDocument(doc),
                 ..
             } => {
-                assert!(doc.fields().portrait.is_some());
+                let fields = doc.fields();
+                assert_eq!(fields.portrait.is_some(), trace.name != "text-only");
                 assert_eq!(
-                    doc.fields().signature.is_some(),
-                    trace.name == "both-images"
+                    fields.signature.is_some(),
+                    matches!(trace.name.as_str(), "both-images" | "all-fields")
                 );
+                if trace.request.is_some() {
+                    let optional = trace.name != "no-optional-values";
+                    assert_eq!(fields.surname.as_deref(), Some("SAMPLE"));
+                    assert_eq!(
+                        fields.given_names.as_deref(),
+                        optional.then_some("ALPHA BETA")
+                    );
+                    assert_eq!(fields.date_of_birth.as_deref(), Some("2000-02-29"));
+                    assert_eq!(fields.sex.as_deref(), Some("X"));
+                    assert_eq!(
+                        fields.personal_number.as_deref(),
+                        optional.then_some("A1+2-3")
+                    );
+                    assert_eq!(fields.nationality.as_deref(), Some("UTO"));
+                    assert_eq!(fields.issuing_country.as_deref(), Some("UTO"));
+                    assert_eq!(fields.document_type.as_deref(), Some("TD3"));
+                    assert_eq!(fields.document_number.as_deref(), Some("TEST123"));
+                    assert_eq!(fields.date_of_expiry.as_deref(), Some("2032-12-31"));
+                }
                 terminal = Some("completed");
             }
             RequesterDispatch::Ended {
@@ -97,23 +118,54 @@ fn shared_travel_traces() {
             .expect("travel corpus");
     let id = SessionId::reconstruct(&hex::decode(corpus.session_id).expect("session id"))
         .expect("session");
-    let bytes = hex::decode(corpus.request).expect("request");
-    let envelope = Envelope::decode(&bytes).expect("request envelope");
-    assert_eq!(envelope.session_id, id);
-    let request = OperationRequest::from_wire_body(envelope.body.clone(), START_MS)
-        .expect("travel selection");
-    assert!(matches!(
-        request.operation,
-        CardOperation::ReadTravelDocument(_)
-    ));
-    assert_eq!(request.to_wire_body().expect("request body"), envelope.body);
     assert!(!corpus.cases.is_empty());
     for trace in corpus.cases {
+        let bytes =
+            hex::decode(trace.request.as_ref().unwrap_or(&corpus.request)).expect("request");
+        let envelope = Envelope::decode(&bytes).expect("request envelope");
+        assert_eq!(envelope.session_id, id);
+        let request = OperationRequest::from_wire_body(envelope.body.clone(), START_MS)
+            .expect("travel selection");
+        assert!(matches!(
+            request.operation,
+            CardOperation::ReadTravelDocument(_)
+        ));
+        assert_eq!(request.to_wire_body().expect("request body"), envelope.body);
         assert_eq!(
             evaluate(id, &request, &trace).unwrap_or("violation"),
             trace.outcome,
             "{}",
             trace.name
         );
+    }
+}
+
+#[test]
+fn travel_selection_defines_twelve_independent_bits() {
+    use refineid_rapp::TravelRequest as Field;
+
+    let mut bit = 1_u16;
+    for field in [
+        Field::PORTRAIT,
+        Field::SIGNATURE,
+        Field::SURNAME,
+        Field::GIVEN_NAMES,
+        Field::DATE_OF_BIRTH,
+        Field::SEX,
+        Field::PERSONAL_NUMBER,
+        Field::NATIONALITY,
+        Field::ISSUING_COUNTRY,
+        Field::DOCUMENT_TYPE,
+        Field::DOCUMENT_NUMBER,
+        Field::DATE_OF_EXPIRY,
+    ] {
+        assert_eq!(field, bit);
+        let request = Field::reconstruct(field, None).expect("single field");
+        assert_eq!(request.fields(), bit);
+        bit <<= 1;
+    }
+    assert_eq!(Field::ALL, bit - 1);
+    for invalid in [0, bit, bit | Field::SURNAME, u16::MAX] {
+        assert!(Field::reconstruct(invalid, None).is_err());
     }
 }

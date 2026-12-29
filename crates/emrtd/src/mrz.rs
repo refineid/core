@@ -16,8 +16,6 @@ const DOC_TYPE_OFFSET: usize = 0;
 const DOC_TYPE_END: usize = 2;
 const ISSUING_COUNTRY_OFFSET: usize = 2;
 const ISSUING_COUNTRY_END: usize = 5;
-const DOC_NUMBER_OFFSET: usize = 5;
-const DOC_NUMBER_END: usize = 14;
 
 const DOB_OFFSET: usize = 0;
 const DOB_END: usize = 6;
@@ -34,7 +32,7 @@ pub struct ParsedMrzTd1 {
     pub document_type: String,
     /// Issuing state or organization (3-letter code, e.g. "FIN").
     pub issuing_country: String,
-    /// Document number (9 characters).
+    /// Verified full document number, including any TD1 continuation.
     pub document_number: String,
     /// Cardholder date of birth (YYMMDD).
     pub date_of_birth: String,
@@ -74,7 +72,7 @@ impl ParsedMrzTd1 {
 
         let line1_bytes = mrz_bytes.get(0..TD1_LINE_LEN)?;
         let line2_bytes = mrz_bytes.get(LINE_TWO_OFFSET..LINE_THREE_OFFSET)?;
-        crate::dg::verify_td1_check_digits(line1_bytes, line2_bytes).ok()?;
+        let doc_number = crate::dg::verify_td1_check_digits(line1_bytes, line2_bytes).ok()?;
 
         let line1 = core::str::from_utf8(line1_bytes).ok()?;
         let line2 = core::str::from_utf8(line2_bytes).ok()?;
@@ -88,11 +86,6 @@ impl ParsedMrzTd1 {
             .get(ISSUING_COUNTRY_OFFSET..ISSUING_COUNTRY_END)?
             .trim_matches('<')
             .to_string();
-        let doc_number = line1
-            .get(DOC_NUMBER_OFFSET..DOC_NUMBER_END)?
-            .trim_matches('<')
-            .to_string();
-
         let dob = line2.get(DOB_OFFSET..DOB_END)?.to_string();
         let sex = line2.chars().nth(SEX_CHAR_INDEX)?;
         let expiry = line2.get(EXPIRY_OFFSET..EXPIRY_END)?.to_string();

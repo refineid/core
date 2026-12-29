@@ -13,7 +13,7 @@ use crate::{
     },
 };
 
-const IMAGES: u8 = 3;
+const IMAGES: u16 = 3;
 const TEST_CERT: &[u8] = b"selected synthetic card";
 const OTHER_CERT: &[u8] = b"different synthetic card";
 const READ_TOTAL: u64 = 500;
@@ -96,12 +96,10 @@ fn disclosure_stays_bound_through_the_last_frame() {
         );
         let document = RappTravelDocument {
             portrait: Some(IMAGE.to_vec()),
-            signature: None,
-            holder_name: None,
-            document_number: None,
+            ..RappTravelDocument::default()
         };
         let excess = RappTravelDocument {
-            holder_name: Some("Synthetic".into()),
+            surname: Some("SYNTHETIC".into()),
             ..document.clone()
         };
         assert!(

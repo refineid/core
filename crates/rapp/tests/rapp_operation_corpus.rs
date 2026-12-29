@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Byte-exact replay of the RAPP v26.12.28 operation-message corpus.
+//! Byte-exact replay of the RAPP v26.12.29 operation-message corpus.
 //!
 //! Every body decodes into its typed message and re-encodes to the identical
 //! bytes, so an independently written peer and this crate put the same bytes
@@ -24,7 +24,7 @@ use refineid_rapp::{
 };
 use serde::Deserialize;
 
-const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-operation-v26.12.28.json";
+const CORPUS_REL_PATH: &str = "../../Documentation/protocols/vectors/rapp-operation-v26.12.29.json";
 const SESSION_ID: SessionId = SessionId::from_array([0xbb; SESSION_ID_SIZE]);
 
 #[derive(Deserialize)]
@@ -182,7 +182,7 @@ fn expect_pairing_hello(message: TypedMessage) -> refineid_rapp::PairingHelloMes
 fn corpus_names_this_protocol_version() {
     let corpus = corpus();
     assert_eq!(corpus.format, "fi.refineid.rapp.operation-vectors");
-    assert_eq!(corpus.protocol_document_version, "26.12.28");
+    assert_eq!(corpus.protocol_document_version, "26.12.29");
 }
 
 #[test]

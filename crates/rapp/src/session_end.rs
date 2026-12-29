@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! How a requester treats the end of a session to its custodian (RAPP
-//! v26.12.28 section 4.5 item 6, "How a session ends").
+//! v26.12.29 section 4.5 item 6, "How a session ends").
 
 use super::CloseReason;
 

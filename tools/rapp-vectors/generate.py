@@ -28,9 +28,9 @@ from primitives import (  # noqa: E402
 )
 
 # The wire version triple: bumped whenever the wire vocabulary changes
-# (RAPP v26.12.28 section 10.1 item 4). The corpora keep the document's name.
-VERSION = [26, 12, 28]
-DOCUMENT = "26.12.28"
+# (RAPP v26.12.29 section 10.1 item 4). The corpora keep the document's name.
+VERSION = [26, 12, 29]
+DOCUMENT = "26.12.29"
 OFFER_TTL_MS = 300000
 BUSY_RETRY_AFTER_MIN_MS = 1
 BUSY_RETRY_AFTER_MAX_MS = 5000
@@ -716,10 +716,14 @@ def travel_corpus(_):
                        "candidate_id": CANDIDATE[STREAM], "grants_hash": bytes([136]) * 32},
         "nonce": bytes([153]) * 32, "display_name": "Scanner"})
 
-    def case(name, outcome, *frames, available=True):
+    def case(name, outcome, *frames, available=True, fields=None):
         first = envelope(1, "card.status", dict(status, travel=available))
-        cases.append({"name": name, "outcome": outcome,
-                      "frames": [confirmed, first] + [envelope(i, *frame) for i, frame in enumerate(frames, 2)]})
+        trace = {"name": name, "outcome": outcome,
+                 "frames": [confirmed, first] + [envelope(i, *frame) for i, frame in enumerate(frames, 2)]}
+        if fields is not None:
+            selection = dict(request, payload={"fields": fields})
+            trace["request"] = envelope(1, "operation.request", selection)
+        cases.append(trace)
 
     def progress(event, **counts):
         return "operation.progress", dict(operation_id=op, event=event, **counts)
@@ -728,9 +732,12 @@ def travel_corpus(_):
         body = dict(operation_id=op, field="portrait", offset=0, total=len(image), data=image)
         return "travel.chunk", dict(body, **changes)
 
+    def completed(**fields):
+        response = dict({"verification": "sod_hashes"}, **fields)
+        return "operation.result", dict(operation_id=op, status="completed", response=response)
+
     def success(**changes):
-        response = dict(verification="sod_hashes", portrait=len(image))
-        return "operation.result", dict(operation_id=op, status="completed", response=dict(response, **changes))
+        return completed(**dict({"portrait": len(image)}, **changes))
 
     consent = progress("consent_shown")
     started = progress("travel_read", accepted=1, total=len(image))
@@ -738,6 +745,28 @@ def travel_corpus(_):
     ready = (consent, started, end)
     case("scanner-without-card", "completed", *ready, chunk(), success())
     case("both-images", "completed", *ready, chunk(), chunk(field="signature"), success(signature=len(image)))
+    details = dict(surname="SAMPLE", given_names="ALPHA BETA", date_of_birth="2000-02-29", sex="X",
+                   personal_number="A1+2-3", nationality="UTO", issuing_country="UTO",
+                   document_type="TD3", document_number="TEST123", date_of_expiry="2032-12-31")
+    case("all-fields", "completed", *ready, chunk(), chunk(field="signature"),
+         success(signature=len(image), **details), fields=4095)
+    required = {key: value for key, value in details.items() if key not in ("given_names", "personal_number")}
+    case("no-optional-values", "completed", *ready, chunk(), success(**required), fields=4095)
+    case("text-only", "completed", *ready, completed(**details), fields=4092)
+    for name, key, invalid in [
+            ("surname-filler", "surname", "SAMPLE<NAME"),
+            ("given-names-spacing", "given_names", "ALPHA  BETA"),
+            ("birth-not-leap", "date_of_birth", "1900-02-29"),
+            ("unknown-sex", "sex", "<"),
+            ("personal-number-filler", "personal_number", "A1<2"),
+            ("lowercase-nationality", "nationality", "uto"),
+            ("short-country", "issuing_country", "UT"),
+            ("unknown-format", "document_type", "TD2"),
+            ("document-number-symbol", "document_number", "TEST-123"),
+            ("expiry-not-date", "date_of_expiry", "2032-04-31")]:
+        case(name, "violation", *ready, completed(**dict(details, **{key: invalid})), fields=4092)
+    case("missing-surname", "violation", *ready, completed(), fields=4)
+    case("unselected-optional", "violation", *ready, completed(surname="SAMPLE", given_names="ALPHA"), fields=4)
     case("unsupported", "unsupported", available=False)
     case("denied", "rejected", consent,
          ("operation.result", dict(operation_id=op, status="rejected", error="user_cancelled")))
@@ -757,20 +786,20 @@ def travel_corpus(_):
     case("oversized", "violation", *ready, chunk(total=1048577, data=bytes(8192)))
     case("bad-format", "violation", *ready, chunk(data=bytes(len(image))), success())
     case("length-mismatch", "violation", *ready, chunk(), success(portrait=1))
-    case("extra-field", "violation", *ready, chunk(), success(holder_name="Synthetic"))
+    case("extra-field", "violation", *ready, chunk(), success(surname="SAMPLE"))
     case("wrong-evidence", "violation", *ready, chunk(), success(verification="trusted"))
     return {"version": VERSION, "session_id": sid.hex(),
             "request": envelope(1, "operation.request", request), "cases": cases}
 
 
 CORPORA = {
-    "rapp-travel-v26.12.28.json": travel_corpus,
-    "rapp-v26.12.28.json": main_corpus,
-    "rapp-routing-v26.12.28.json": routing_corpus,
-    "rapp-withdrawal-v26.12.28.json": withdrawal_corpus,
-    "rapp-ble-sar-v26.12.28.json": ble_sar_corpus,
-    "rapp-operation-v26.12.28.json": operation_corpus,
-    "rapp-lifecycle-v26.12.28.json": lifecycle_corpus,
+    "rapp-travel-v26.12.29.json": travel_corpus,
+    "rapp-v26.12.29.json": main_corpus,
+    "rapp-routing-v26.12.29.json": routing_corpus,
+    "rapp-withdrawal-v26.12.29.json": withdrawal_corpus,
+    "rapp-ble-sar-v26.12.29.json": ble_sar_corpus,
+    "rapp-operation-v26.12.29.json": operation_corpus,
+    "rapp-lifecycle-v26.12.29.json": lifecycle_corpus,
 }
 
 

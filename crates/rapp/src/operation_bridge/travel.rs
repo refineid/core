@@ -19,7 +19,7 @@ impl RappOperationBridge {
     pub fn begin_read_travel_document(
         &self,
         operation_id: Vec<u8>,
-        fields: u8,
+        fields: u16,
         certificate_fingerprint: Option<Vec<u8>>,
         local_start_ms: u64,
         expires_after_ms: u64,
@@ -66,7 +66,11 @@ impl RappOperationBridge {
         document: RappTravelDocument,
         now_ms: u64,
     ) -> Result<RappBridgeAction, RappBindingError> {
-        self.send_travel_step(&operation_id, TravelStep::Complete(document), now_ms)
+        self.send_travel_step(
+            &operation_id,
+            TravelStep::Complete(Box::new(document)),
+            now_ms,
+        )
     }
 
     /// Recheck the source and request each subsequent frame in send order.

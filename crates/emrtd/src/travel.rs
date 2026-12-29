@@ -4,6 +4,7 @@
 //! Explicit, bounded travel read over an established secure channel.
 //! ICAO Doc 9303 Part 10 defines the data groups and EF.SOD inventory.
 
+mod details;
 mod image;
 
 use refineid_apdu::CardTransport;

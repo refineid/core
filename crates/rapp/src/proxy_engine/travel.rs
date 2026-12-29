@@ -13,7 +13,7 @@ pub enum TravelStep {
     /// Distinct chip bytes read.
     Progress(TravelProgress),
     /// The local adapter verified DG1 and all disclosed groups against EF.SOD.
-    Complete(RappTravelDocument),
+    Complete(Box<RappTravelDocument>),
     /// Ready to send the next frame, still on the same insertion.
     Next,
 }
@@ -61,7 +61,7 @@ impl ProxyOperationEngine {
                 )));
             }
             TravelStep::Complete(document) if self.outgoing.is_none() && self.read.finished() => {
-                self.outgoing = Some(Outgoing::new(scan, document).map_err(|_| invalid)?);
+                self.outgoing = Some(Outgoing::new(scan, *document).map_err(|_| invalid)?);
             }
             TravelStep::Complete(_) => return Err(invalid),
             TravelStep::Next => (),
