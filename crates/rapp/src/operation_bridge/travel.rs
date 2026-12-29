@@ -3,7 +3,7 @@
 
 use super::{
     OperationBridgeState, RappBridgeAction, RappBridgeActionKind, RappOperationBridge,
-    dispatch::{decode_operation_id, proxy_dispatch},
+    dispatch::{decode_operation_id, live, proxy_dispatch},
 };
 use crate::{
     CardOperation, CertificateFingerprint, RappTravelDocument, TravelProgress, TravelRequest,
@@ -12,6 +12,30 @@ use crate::{
 
 #[uniffi::export]
 impl RappOperationBridge {
+    /// Local monotonic deadline for the admitted travel disclosure (§9.4).
+    /// Capture this before approval and check it through transport completion.
+    /// A deadline is never evidence that a request is live or authorized.
+    ///
+    /// # Errors
+    /// Refuses a different operation, non-travel request or non-proxy session.
+    pub fn travel_consent_deadline_ms(
+        &self,
+        operation_id: Vec<u8>,
+    ) -> Result<u64, RappBindingError> {
+        let operation_id = decode_operation_id(&operation_id)?;
+        let state = self.lock_state()?;
+        let OperationBridgeState::Proxy { live_request, .. } = &*state else {
+            return Err(RappBindingError::WrongPhase);
+        };
+        let request = live(live_request.as_ref(), operation_id)?;
+        if !matches!(request.operation, CardOperation::ReadTravelDocument(_)) {
+            return Err(RappBindingError::WrongPhase);
+        }
+        request
+            .local_deadline_ms(self.maximum_lifetime_ms)
+            .map_err(|_| RappBindingError::InvalidInput)
+    }
+
     /// Ask for selected fields on a currently advertised scanner (§9.4).
     ///
     /// # Errors

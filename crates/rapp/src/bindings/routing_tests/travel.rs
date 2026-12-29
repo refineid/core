@@ -57,6 +57,20 @@ fn disclosure_stays_bound_through_the_last_frame() {
             .receive_frame(frame(start(TEST_CERT).expect("selected")), NOW_MS)
             .expect("admitted");
         let descriptor = request.operation.expect("travel request");
+        assert_eq!(
+            phone
+                .travel_consent_deadline_ms(operation_id())
+                .expect("local disclosure deadline"),
+            NOW_MS + LIFETIME_MS
+        );
+        assert!(
+            requester
+                .travel_consent_deadline_ms(operation_id())
+                .is_err()
+        );
+        let mut other = operation_id();
+        other[0] ^= 1;
+        assert!(phone.travel_consent_deadline_ms(other).is_err());
         assert_eq!(descriptor.kind, RappOperationKind::ReadTravelDocument);
         assert_eq!(descriptor.travel_fields, Some(IMAGES));
         assert_eq!(

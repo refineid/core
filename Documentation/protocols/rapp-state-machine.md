@@ -637,6 +637,10 @@ closes.
 For `read_travel_document` (§9.4), the current session's scanner flag
 and card-status grant allow a request before a tap. The Custodian
 shows the peer and fields and requires explicit approval without PIN.
+The same visible, cancellable disclosure can proceed without another
+tap for an image already approved on demand under §9.4. This requires
+the same uninterrupted session, pairing, document and binding. Losing
+card presence, foreground activity or the unlocked state ends permission.
 While executing it reports byte counts and then transfers bounded
 chunks. The Requester buffers until validated completion. Both peers
 discard pending data on any other exit, including selection loss,
