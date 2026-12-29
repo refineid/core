@@ -15,6 +15,7 @@ rewrites the corpora.
 """
 
 import copy
+import hashlib
 import json
 import os
 import struct
@@ -602,6 +603,8 @@ def operation_corpus(d):
         ("session-ready-missing-grants-hash", "SessionReady", session_ready_body(include_grants_hash=False)),
         ("session-ready-extra-field", "SessionReady", {**session_ready_body(), "extra": True}),
     ]
+    scs_vectors, scs_refused = scs_requests(request, f, fingerprint, auth, sign)
+    vectors.extend(scs_vectors)
     d["vectors"] = [{"name": n, "message_type": m, "body_hex": cbor(b).hex()} for n, m, b in vectors]
     d["rejected"] = [{"name": n, "message_type": m, "body_hex": cbor(b).hex()} for n, m, b in rejected]
     # Well-formed requests the custodian answers with a rejected result rather than a closed session.
@@ -646,11 +649,161 @@ def operation_corpus(d):
                  package_context(f["package_name"], f["package_files"] + ["n" * (DISPLAY_NAME_LIMIT + 1)]),
                  package_payload)),
     ]
+    refused.extend(scs_refused)
     d["refused"] = [{"name": n, "message_type": m, "body_hex": cbor(b).hex(), "error": "unsupported_parameter"}
                     for n, m, b in refused]
     d["rejected_by_frame_bound"] = [package_over_one_frame(
         f["package_over_one_frame"], lambda context: request(sign, "sign_document", context, package_payload))]
     return d
+
+
+def scs_cms_attributes(document_digest, leaf_digest):
+    """Section 9.5 SHA-384 signed attributes, independently encoded under X.690."""
+    # X.690 §§8.1, 8.6, 8.15, 8.19, 8.21 and 11.6. This fixture needs
+    # at most one subsequent length octet and has no implicit [0] tag.
+    octets, identifier, sequence, set_of = 4, 6, 48, 49
+    long_form, one_length_octet = 128, 129
+    radix, first_arc_factor = 128, 40
+
+    def der(tag, value):
+        size = len(value)
+        prefix = (tag, size) if size < long_form else (tag, one_length_octet, size)
+        return bytes(prefix) + value
+
+    def oid(dotted):
+        first, second, *tail = map(int, dotted.split("."))
+        body = bytearray()
+        for arc in [first * first_arc_factor + second, *tail]:
+            digits = [arc % radix]
+            while arc >= radix:
+                arc //= radix
+                digits.append(radix + arc % radix)
+            body.extend(reversed(digits))
+        return der(identifier, body)
+
+    def attribute(name, value):
+        return der(sequence, oid(name) + der(set_of, value))
+
+    # RFC 5754 §2 and RFC 5035 §3. Parameters, issuerSerial and policies absent.
+    algorithm = der(sequence, oid("2.16.840.1.101.3.4.2.2"))
+    cert_id = der(sequence, algorithm + der(octets, leaf_digest))
+    certificate = der(sequence, der(sequence, cert_id))
+    # RFC 5652 §§5.4 and 11.1–2 and RFC 5035 §3.
+    attributes = [
+        attribute("1.2.840.113549.1.9.3", oid("1.2.840.113549.1.7.1")),
+        attribute("1.2.840.113549.1.9.4", der(octets, document_digest)),
+        attribute("1.2.840.113549.1.9.16.2.47", certificate),
+    ]
+    return der(set_of, b"".join(sorted(attributes)))
+
+
+def scs_requests(request, f, fingerprint, auth, sign):
+    """Section 9.5 wire cases. Synthetic JWS segments have no service authority.
+
+    The operation corpus exercises the wire syntax. Only a custodian with
+    the live agreement can check an execute digest against its server key
+    or signed attributes.
+    """
+    context = {"origin": f["origin"]}
+    leaf = b"synthetic qualified leaf"
+    signing = sha256(leaf)
+    agreement = h(f["operation_id_result"])
+    nonce = b" synthetic nonce" * 4
+    service = b"eyJhbGciOiJFUzI1NiJ9.e30.c2FtcGxl"
+    response = b"eyJhbGciOiJFUzI1NiJ9.e30"
+
+    def sha384(data):
+        return hashlib.sha384(data).digest()
+
+    def challenge_hash(value):
+        return sha512(f["origin"].encode() + b";" + value)
+
+    def payload(form, kind, key_profile, algorithm, digest, **fields):
+        return dict(form=form, kind=kind, key_profile=key_profile, algorithm=algorithm, digest=digest,
+                    authentication_fingerprint=fingerprint,
+                    certificate_fingerprint=fingerprint if kind == "authentication" else signing, **fields)
+
+    def begin(kind, key, algorithm, data, hash_fn):
+        return payload("begin", kind, key, algorithm, hash_fn(data), service_request=service, signing_input=data)
+
+    challenge = payload("challenge", "authentication", "rsa_3072", "rsa_pkcs1_sha512",
+                        challenge_hash(nonce), nonce=nonce)
+    document = payload("document", "signature", "rsa_3072", "rsa_pkcs1_sha384", h(f["digest_sha384"]))
+    auth_begin = begin("authentication", "ecdsa_p256", "ecdsa_sha256", response, sha256)
+    sign_begin = begin("signature", "ecdsa_p384", "ecdsa_sha384", b"eyJhbGciOiJFUzM4NCJ9.e30", sha384)
+    rsa_begin = begin("authentication", "rsa_2048", "rsa_pkcs1_sha256", b"eyJhbGciOiJSUzI1NiJ9.e30", sha256)
+    execute_auth = payload("execute_challenge", "authentication", "ecdsa_p256", "ecdsa_sha256",
+                           sha256(f["origin"].encode() + b";" + nonce + b";syntheticKey"),
+                           agreement=agreement, nonce=nonce)
+    execute_doc = payload("execute_document", "signature", "ecdsa_p384", "ecdsa_sha512",
+                          sha512(b"synthetic document"), agreement=agreement)
+    document_digest = sha384(b"synthetic document")
+    attributes = scs_cms_attributes(document_digest, sha384(leaf))
+    execute_cms = payload("execute_cms", "signature", "ecdsa_p384", "ecdsa_sha384",
+                          sha384(attributes), agreement=agreement, document_digest=document_digest)
+
+    def case(name, profile, data, origin=context):
+        return "request-scs-" + name, "OperationRequest", request(profile, "scs_sign", origin, data)
+
+    vectors = [
+        case("challenge", auth, challenge),
+        case("document", sign, document),
+        case("begin-authentication", auth, auth_begin),
+        case("begin-signature", sign, sign_begin),
+        case("begin-rsa", auth, rsa_begin),
+        case("execute-challenge", auth, execute_auth),
+        case("execute-document", sign, execute_doc),
+        case("execute-cms", sign, execute_cms),
+    ]
+    refused = [
+        case("missing-origin", sign, document, {}),
+        case("invalid-origin", sign, document, {"origin": "http://example.test"}),
+        case("extra-context", sign, document, dict(context, document_name=f["document_name"])),
+        case("substituted-origin", auth, challenge, {"origin": "https://other.example"}),
+        case("wrong-grant", auth, document),
+        case("wrong-kind", auth, dict(document, kind="authentication", certificate_fingerprint=fingerprint)),
+        case("wrong-challenge-kind", sign, dict(challenge, kind="signature", certificate_fingerprint=signing)),
+        case("unknown-form", sign, dict(document, form="batch")),
+        case("absent-authentication", sign, dict(document, authentication_fingerprint=bytes(len(fingerprint)))),
+        case("absent-leaf", sign, dict(document, certificate_fingerprint=bytes(len(signing)))),
+        case("short-leaf", sign, dict(document, certificate_fingerprint=signing[:-1])),
+        case("short-authentication", sign, dict(document, authentication_fingerprint=fingerprint[:-1])),
+        case("unbound-authentication", auth, dict(challenge, certificate_fingerprint=signing)),
+        case("same-leaf", sign, dict(document, certificate_fingerprint=fingerprint)),
+        case("wrong-key", sign, dict(document, key_profile="ecdsa_p384")),
+        case("short-digest", sign, dict(document, digest=document["digest"][:-1])),
+        case("pss", sign, dict(document, algorithm="rsa_pss_sha256", digest=h(f["digest_sha256"]))),
+        case("sha224", sign, dict(execute_doc, algorithm="ecdsa_sha224", digest=hashlib.sha224(b"sample").digest())),
+        case("unexpected-nonce", sign, dict(document, nonce=nonce)),
+        case("unexpected-agreement", auth, dict(challenge, agreement=agreement)),
+        case("extra-payload", sign, dict(document, content=b"sample")),
+        case("wrong-challenge-digest", auth, dict(challenge, digest=sha512(nonce))),
+        case("nonce-text", auth, dict(challenge, nonce=nonce.decode())),
+        case("begin-empty-segment", auth, dict(auth_begin, service_request=b"e30..e30")),
+        case("begin-signature-missing", auth, dict(auth_begin, service_request=response)),
+        case("begin-padded", auth, dict(auth_begin, service_request=service + b"=")),
+        case("begin-service-length", auth, dict(auth_begin, service_request=b"e30.e30.A")),
+        case("begin-service-tail", auth, dict(auth_begin, service_request=b"e30.e31.YQ")),
+        case("begin-input-length", auth, dict(auth_begin, signing_input=b"A.e30", digest=sha256(b"A.e30"))),
+        case("begin-input-tail", auth, dict(auth_begin, signing_input=b"e30.YR", digest=sha256(b"e30.YR"))),
+        case("begin-bad-alphabet", auth, dict(auth_begin, signing_input=response + b"+", digest=sha256(response + b"+"))),
+        case("begin-extra-segment", auth, dict(auth_begin, signing_input=service, digest=sha256(service))),
+        case("begin-wrong-digest", auth, dict(auth_begin, digest=sha256(service))),
+        case("begin-wrong-curve", auth, dict(auth_begin, key_profile="ecdsa_p384")),
+        case("begin-rsa-wrong-hash", auth, dict(rsa_begin, algorithm="rsa_pkcs1_sha384",
+                                               digest=sha384(rsa_begin["signing_input"]))),
+        case("missing-agreement", sign, dict(document, form="execute_document")),
+        case("short-agreement", auth, dict(execute_auth, agreement=agreement[:-1])),
+        case("reused-operation-id", sign, dict(execute_doc, agreement=h(f["operation_id_request"]))),
+        case("execute-missing-nonce", auth, {k: v for k, v in execute_auth.items() if k != "nonce"}),
+        case("execute-extra-digest", sign, dict(execute_cms, form="execute_document")),
+        case("cms-missing-digest", sign, dict(execute_doc, form="execute_cms")),
+        case("cms-digest-size", sign, dict(execute_cms, document_digest=h(f["digest_sha256"]))),
+    ]
+    for name, value in [("short", nonce[:-1]), ("separator", nonce + b";"), ("control", nonce + b"\n"),
+                        ("non-ascii", nonce + "ä".encode())]:
+        refused.append(case("nonce-" + name, auth, dict(challenge, nonce=value, digest=challenge_hash(value))))
+    return vectors, refused
 
 
 # The longest name the custodian shows (sections 9.2 and 9.3): origin, document_name,

@@ -127,47 +127,54 @@ pub(super) fn proxy_dispatch(
     live_request: Option<&OperationRequest>,
     dispatch: ProxyDispatch,
 ) -> RappBridgeAction {
-    match dispatch {
-        ProxyDispatch::InspectPrerequisites(operation_id) => RappBridgeAction {
-            operation: live_request
-                .filter(|request| request.operation_id == operation_id)
-                .map(|request| (&request.operation).into()),
-            ..RappBridgeAction::for_operation(
-                RappBridgeActionKind::InspectPrerequisites,
-                operation_id,
-            )
-        },
-        ProxyDispatch::AwaitConsent(operation_id) => RappBridgeAction {
-            operation: live_request
-                .filter(|request| request.operation_id == operation_id)
-                .map(|request| (&request.operation).into()),
-            ..RappBridgeAction::for_operation(RappBridgeActionKind::AwaitUserApproval, operation_id)
-        },
-        ProxyDispatch::ExecuteSafeRead { operation_id, read } => RappBridgeAction {
-            operation: Some(read.operation().into()),
-            ..RappBridgeAction::for_operation(RappBridgeActionKind::ExecuteSafeRead, operation_id)
-        },
+    let descriptor = |id| {
+        live_request
+            .filter(|request| request.operation_id == id)
+            .and_then(|request| (&request.operation).try_into().ok())
+    };
+    let (kind, id, operation) = match dispatch {
+        ProxyDispatch::InspectPrerequisites(id) => (
+            RappBridgeActionKind::InspectPrerequisites,
+            id,
+            descriptor(id),
+        ),
+        ProxyDispatch::AwaitConsent(id) => {
+            (RappBridgeActionKind::AwaitUserApproval, id, descriptor(id))
+        }
+        ProxyDispatch::ExecuteSafeRead { operation_id, read } => (
+            RappBridgeActionKind::ExecuteSafeRead,
+            operation_id,
+            read.operation().try_into().ok(),
+        ),
         ProxyDispatch::ExecuteCardCommand {
             operation_id,
             command,
         } => {
             let operation = command.execute(AuthorizedCardCommand::into_operation);
-            RappBridgeAction {
-                operation: Some((&operation).into()),
-                ..RappBridgeAction::for_operation(
-                    RappBridgeActionKind::ExecuteCardCommand,
-                    operation_id,
-                )
-            }
+            (
+                RappBridgeActionKind::ExecuteCardCommand,
+                operation_id,
+                (&operation).try_into().ok(),
+            )
         }
         ProxyDispatch::Send(message) => {
             let operation_id = referenced_operation_id(&message);
             let mut action = send_proxy(runtime, engine, operation_id, &message);
             action.more_travel_frames = matches!(message, TypedMessage::TravelChunk(_))
                 && action.kind == RappBridgeActionKind::SendFrame;
-            action
+            return action;
         }
-        ProxyDispatch::NotOperation(_) => RappBridgeAction::simple(RappBridgeActionKind::NoAction),
+        ProxyDispatch::NotOperation(_) => {
+            return RappBridgeAction::simple(RappBridgeActionKind::NoAction);
+        }
+    };
+    if operation.is_none() {
+        runtime.close_session();
+        return RappBridgeAction::session_closed(EndedOperation::proxy(engine));
+    }
+    RappBridgeAction {
+        operation,
+        ..RappBridgeAction::for_operation(kind, id)
     }
 }
 

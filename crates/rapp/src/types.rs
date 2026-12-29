@@ -172,7 +172,7 @@ public_identifier!(
 public_identifier!(
     CertificateFingerprint,
     CERTIFICATE_FINGERPRINT_SIZE,
-    "SHA-256 of the DER encoding of a card's authentication certificate (section 8.4)."
+    "SHA-256 of a card certificate's DER encoding (sections 8.4 and 9.5)."
 );
 
 impl CertificateFingerprint {

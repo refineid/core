@@ -8,6 +8,7 @@
 
 mod definition;
 mod request;
+mod scs;
 mod types;
 mod web_eid;
 
@@ -15,6 +16,7 @@ pub use definition::{CardOperation, ContainedFiles};
 pub use request::{
     DEFAULT_OPERATION_LIFETIME_MS, OperationRequest, OperationRequestRefusal, RequestError,
 };
+pub use scs::{ScsForm, ScsRequest, UnvalidatedScsRequest};
 pub use types::{
     CardIdentity, CardInspection, CardKeyProfile, CardOperationError, CardOperationResult,
     CertificateKind, CredentialKind, SignatureAlgorithm,

@@ -9,12 +9,10 @@ certificate backed by a local card or, when supported, a paired phone.
 Only the selected card operation crosses RAPP. The website sees the
 same SCS response in either case.
 
-**Current support.** macOS, Windows and Unix have local SCS backends.
-iPadOS has no SCS host. [RAPP §9](../protocols/rapp-v26.12.29.md)
-defines no SCS action. A paired login over TLS or Web eID therefore
-does not establish SCS support. Keep the paired route unavailable
-until both implementations enforce the contract below. This design
-allocates no action, grant, field or wire version.
+**Wire contract.** [RAPP §9.5](../protocols/rapp-v26.12.29.md#95-signature-creation-service-scs_sign)
+defines `scs_sign` under the selected role's profile. An implementation
+must enforce both the profile and the SCS constraints before enabling
+the route. A TLS login or Web eID extension cannot establish that support.
 
 ## Follow one request
 

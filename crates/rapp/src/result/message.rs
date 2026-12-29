@@ -238,6 +238,7 @@ fn result_matches_operation(result: &CardOperationResult, operation: &CardOperat
             CardOperationResult::Signature(_),
             CardOperation::BrowserAuthenticate { .. }
                 | CardOperation::WebEidAuthenticate { .. }
+                | CardOperation::ScsSign(_)
                 | CardOperation::SignDocument { .. }
         )
     )
@@ -339,6 +340,13 @@ fn result_from_wire(
         }
         CardOperation::ReadCertificate { .. } => {
             CardOperationResult::Certificate(take_bytes(&mut body, "certificate")?)
+        }
+        CardOperation::ScsSign(request) => {
+            let signature = take_bytes(&mut body, "signature")?;
+            if signature.len() != request.fields().key_profile.signature_size() {
+                return Err(CardOperationError::InvalidField("signature"));
+            }
+            CardOperationResult::Signature(signature)
         }
         CardOperation::BrowserAuthenticate { .. }
         | CardOperation::WebEidAuthenticate { .. }

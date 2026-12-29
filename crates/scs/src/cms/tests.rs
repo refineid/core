@@ -28,6 +28,33 @@ fn prepare(
 }
 
 #[test]
+fn rapp_execute_cms_hashes_the_canonical_three_attribute_set() {
+    use crate::der;
+    use refineid_cms::oid::known;
+
+    // RAPP §9.5, request-scs-execute-cms in the independent operation corpus.
+    // The synthetic leaf is opaque input to the certificate hash only.
+    const EXPECTED_SHA384: &str =
+        "PX2GZm3J61CnlCWhU44jfZnmpFVWNrJfCvnRxty/ZCBz8kXFckoydh8mEXYcgm/N";
+    let hash = HashAlg::Sha384;
+    let document = hash.digest(b"synthetic document");
+    let leaf = hash.digest(b"synthetic qualified leaf");
+    let content_type = der::oid(known::DATA.as_bytes()).expect("id-data");
+    let message_digest = der::octet_string(document.as_bytes()).expect("document digest");
+    let certificate = super::signing_certificate_v2(leaf).expect("SigningCertificateV2");
+    let attributes = der::set(&[
+        &super::attribute(known::SIGNING_CERTIFICATE_V2.as_bytes(), &certificate).expect("leaf"),
+        &super::attribute(known::CONTENT_TYPE.as_bytes(), &content_type).expect("content type"),
+        &super::attribute(known::MESSAGE_DIGEST.as_bytes(), &message_digest).expect("digest"),
+    ])
+    .expect("signed attributes");
+    assert_eq!(
+        crate::base64::encode(hash.digest(&attributes).as_bytes()),
+        EXPECTED_SHA384
+    );
+}
+
+#[test]
 fn supplied_digest_keeps_its_algorithm_and_rejects_wrong_width() {
     for hash in [HashAlg::Sha256, HashAlg::Sha384, HashAlg::Sha512] {
         let expected = hash.digest(b"consent");

@@ -134,6 +134,96 @@ fn pairing_and_fresh_session_interoperate_end_to_end() {
 }
 
 #[test]
+fn encrypted_scs_request_reaches_the_custodian_and_gets_a_terminal_refusal() {
+    use refineid_rapp::{
+        CardKeyProfile, CertificateFingerprint, CertificateKind, DisplayText, ProxyDispatch,
+        ProxyOperationEngine, ResultError, ResultStatus, ScsForm, ScsRequest, SignatureAlgorithm,
+        UnvalidatedScsRequest,
+    };
+    use sha2::{Digest, Sha256};
+
+    let (requester_record, proxy_record) = paired_records();
+    let (mut requester, mut proxy) = authenticating_sessions(&requester_record, &proxy_record);
+    let ready = proxy
+        .send_ready(ready_nonce(), &name(CUSTODIAN_NAME))
+        .expect("ready");
+    requester
+        .receive_ready(&ready, READY_AT_MS)
+        .expect("verify ready");
+    let hello = requester.send_hello(&name(REQUESTER_NAME)).expect("hello");
+    let mut requester = requester.into_established().expect("requester");
+    let mut proxy = proxy.into_established().expect("custodian");
+    assert!(matches!(
+        proxy.receive(&hello, READY_AT_MS),
+        Ok(ReceiveOutcome::Message(TypedMessage::SessionHello(_)))
+    ));
+
+    let origin = "https://example.test";
+    let nonce = b" synthetic nonce".repeat(SCS_NONCE_BLOCKS);
+    let fingerprint = CertificateFingerprint::of_certificate(b"synthetic leaf");
+    let scs = ScsRequest::reconstruct(UnvalidatedScsRequest {
+        origin: DisplayText::reconstruct(origin.into()).expect("origin"),
+        authentication_fingerprint: fingerprint,
+        certificate_fingerprint: fingerprint,
+        kind: CertificateKind::Authentication,
+        key_profile: CardKeyProfile::EcdsaP256,
+        algorithm: SignatureAlgorithm::EcdsaSha256,
+        digest: Sha256::new()
+            .chain_update(origin)
+            .chain_update(b";")
+            .chain_update(&nonce)
+            .finalize()
+            .to_vec(),
+        form: ScsForm::Challenge { nonce },
+    })
+    .expect("SCS challenge");
+    let operation_id = OperationId::from_array(*b"sample-challenge");
+    let request = OperationRequest::reconstruct(
+        operation_id,
+        ProfileName::Authentication,
+        READ_OP_START_MS,
+        READ_OP_LIFETIME_MS,
+        CardOperation::ScsSign(scs),
+    )
+    .expect("request");
+    let mut server = ProxyOperationEngine::new(proxy_record.profiles().to_vec());
+    // Simulate an SCS-capable peer without a local card or credentials.
+    let frame = requester
+        .send(&TypedMessage::OperationRequest(request))
+        .expect("seal request");
+    let received = match proxy
+        .receive(&frame, READ_OP_RECEIVED_AT_MS)
+        .expect("open request")
+    {
+        ReceiveOutcome::Message(message @ TypedMessage::OperationRequest(_)) => Some(message),
+        _ => None,
+    }
+    .expect("authenticated typed request");
+    let refusal = match server.receive(received).expect("dispatch") {
+        ProxyDispatch::Send(message) => Some(message),
+        _ => None,
+    }
+    .expect("answer without reading a card");
+    let frame = proxy.send(&refusal).expect("seal refusal");
+    let response = match requester
+        .receive(&frame, READ_OP_RECEIVED_AT_MS)
+        .expect("open refusal")
+    {
+        ReceiveOutcome::Message(TypedMessage::OperationResult(result)) => Some(result),
+        _ => None,
+    }
+    .expect("authenticated refusal");
+    assert_eq!(response.operation_id, operation_id);
+    assert_eq!(response.status, ResultStatus::Rejected);
+    assert_eq!(response.error, Some(ResultError::UnsupportedParameter));
+    assert!(requester.state().operation_admission_permitted());
+    assert!(proxy.state().operation_admission_permitted());
+}
+
+/// Four synthetic ASCII blocks reach the minimum SCS nonce length (§9.5).
+const SCS_NONCE_BLOCKS: usize = 4;
+
+#[test]
 fn an_authenticated_wrong_phase_message_closes_the_session_and_keeps_the_pairing() {
     let (pair_id, mut sender, receiver, grants_hash) = raw_established_channels();
     let mut receiver = healthy_proxy(pair_id, receiver);

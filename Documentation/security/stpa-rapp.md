@@ -870,6 +870,18 @@ availability as approval for a later image request (CC-128, CC-129).
 | UCA-130 (N) Omit completion checks | The last progress update appears to establish trust in a truncated or substituted result | CC-130 Enforce ordered bounded transfer and final counts, validate each text field and image, and report only the Custodian's hash checks. |
 | UCA-131 (D) Keep scan data in a token offer | A later visitor sees an earlier holder's data | CC-131 Clear the volatile workflow on dismissal or inactivity. Keep verified local data in RAM only for the open document under §9.4. Erase delivery copies on USB session binding loss. Never log, persist or copy automatically. An explicit export can outlive the view. |
 
+### Signature Creation Service (§9.5)
+
+The browser host selects the source. The phone owns the live card and
+the authorization decision. Each reports its decision for a single
+session operation. A missing response leaves the outcome uncertain.
+
+| Unsafe action | Loss scenario | Controller constraint |
+| --- | --- | --- |
+| UCA-132 (P) Present a document as login or silently accept a handshake | The holder authorizes an unintended signature | CC-132 Bind the reported site, role and form to the actual challenge, JWT or document digest. Check the grant and live leaf. Obtain fresh consent and the role's PIN for each phase. |
+| UCA-133 (T) Reuse begin after reader or session change | A different document answers the pending request | CC-133 Bind execute to the verified public agreement, session, offer and both fingerprints. Consume once and expire independently of new traffic. |
+| UCA-134 (D) Release a stale result or retry a lost response | The service accepts the wrong signature or spends another retry | CC-134 Recheck operation ID, selection and signature before completion. Drop late replies. Never resubmit or fall back on failure. |
+
 ### Retired identifiers
 
 | ID | The rule in force |

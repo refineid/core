@@ -60,6 +60,13 @@ impl RequesterOperationEngine {
         request
             .validate()
             .map_err(RequesterEngineError::InvalidLocalRequest)?;
+        // A generic request has no continuous offer binding or single-use
+        // agreement with an inherited deadline. It cannot start SCS (§9.5).
+        if matches!(request.operation, crate::CardOperation::ScsSign(_)) {
+            return Err(RequesterEngineError::InvalidLocalRequest(
+                CardOperationError::InvalidField("scs_sign"),
+            ));
+        }
         if let crate::CardOperation::ReadTravelDocument(scan) = request.operation {
             if !scan.available(self.status) {
                 return Err(RequesterEngineError::InvalidLocalRequest(

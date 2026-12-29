@@ -1151,6 +1151,7 @@ dependencies = [
 name = "refineid-rapp"
 version = "26.12.29"
 dependencies = [
+ "base64ct",
  "chacha20poly1305",
  "curve25519-dalek",
  "getrandom",
