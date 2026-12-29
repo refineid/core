@@ -35,8 +35,8 @@ const PAD_FILLER: u8 = 0x00;
 /// Expected-length byte requesting every available response byte.
 pub(super) const SM_LE_ANY: u8 = 0x00;
 
-/// Largest READ BINARY length the protected channel issues on the
-/// wire. A wrapped response carries the cryptogram object, the
+/// Largest protected READ BINARY length for one short-form exchange.
+/// A wrapped response carries the cryptogram object, the
 /// two-byte protected status, and the eight-byte authentication tag,
 /// so a 224-byte span wraps to 258 response bytes: more than one
 /// short-APDU response holds. The card answers 61F2 and the recovered

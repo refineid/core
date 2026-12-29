@@ -42,6 +42,15 @@ fn dg2(templates: &[u8]) -> Vec<u8> {
     tlv(DG2, &tlv2(BIOMETRIC_GROUP, templates).expect("group")).expect("dg2")
 }
 
+pub(in crate::travel) fn portrait_file(image: &[u8]) -> Vec<u8> {
+    dg2(&[ONE, &template(1, &block(image))].concat())
+}
+
+pub(in crate::travel) fn signature_file(image: &[u8]) -> Vec<u8> {
+    let first = tlv2(DISPLAYED_SIGNATURE, image).expect("signature");
+    tlv(DG7, &[ONE, &first].concat()).expect("dg7")
+}
+
 #[test]
 fn first_face_excludes_header_later_faces_and_other_templates() {
     const FACE_COUNT: u16 = 2;

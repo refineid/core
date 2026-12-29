@@ -575,6 +575,34 @@ The holder can inspect the result after the NFC session closes. The
 workflow clears the in-memory result on dismissal or loss of app activity.
 A phone offer's grace period never extends the lifetime of scan data.
 
+### Local passport image reads
+
+After an explicit foreground scan finds no eID application, an Android NFC
+reader with extended APDU support can use `read_foreground_passport` on
+the current CAN channel. The reader guards every exchange against a stale
+scan and discards the session at completion. Other readers and remote
+requests keep their existing field selection.
+
+The reader checks DG1 against EF.SOD and validates the machine-readable
+zone before considering images. A TD3 document with a passport code
+starting with P and issuing state FIN qualifies. The same EF.SOD supplies
+the inventory and hashes for the portrait (DG2) and displayed signature
+(DG7), as defined by ICAO Doc 9303 Part 10 sections 4.6.2, 4.7.2 and 4.7.7.
+Hash consistency alone establishes no signer trust.
+
+The first progress update includes the basic document and retained image
+headers. Once the encoded file lengths are known, the total stays fixed.
+Each protected read adds at most 4,096 new bytes. The ISO/IEC 7816-4 case
+4E command authenticates the two-octet expected length under BSI TR-03110-3
+Annex F.3. Short tails use the ordinary protected reader.
+
+| Unsafe action | Loss scenario | Constraint and feedback |
+|---|---|---|
+| Read images before identifying the document | An unrelated card discloses additional data | Require a foreground scan, checked Finnish TD3 passport and listed group before selecting each image. |
+| Treat transfer completion as image validation | An invalid image appears or is reused | Check the complete encoded group against its inventory hash and parse the image before retaining it. Only retained groups contribute to `verified_bytes()` alongside DG1 and EF.SOD. |
+| Treat an unread signature as absent | A later scan silently omits a provisioned signature | Check `signature_listed()` to distinguish inventory absence from read failure. |
+| Continue after field loss or cancellation | A result outlives its document or scan | End transfers on channel failure. Keep previously checked fields only while the same foreground scan is live. Cancellation discards the result. |
+
 See the [Apple platform mapping](https://github.com/refineid/apple/blob/main/Documentation/design/document-sources.md)
 for window selection, PIN management and system integration.
 

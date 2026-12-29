@@ -127,4 +127,4 @@ fn encoded(value: &[u8]) -> Option<DocumentImage> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -129,8 +129,43 @@ pub(super) fn probe<T: CardTransport + ?Sized>(
 pub(super) fn finish<T: CardTransport + ?Sized>(
     transport: &mut T,
     file: ProbedFile,
+    reselect: bool,
+    accept: impl FnMut(usize) -> bool,
+) -> Result<Vec<u8>, EmrtdError<T::Error>> {
+    finish_with(transport, file, reselect, accept, short_read)
+}
+
+pub(super) fn short_read<T: CardTransport + ?Sized>(
+    transport: &mut T,
+    offset: ReadBinaryOffset,
+    remaining: usize,
+) -> Result<(usize, TransportOutcome), EmrtdError<T::Error>> {
+    let le = u8::try_from(min(usize::from(READ_CHUNK_MAX_LENGTH), remaining))
+        .map_err(|_| EmrtdError::MalformedData)?;
+    let command = ReadBinary {
+        class: ApduClass::Plain,
+        offset,
+        le,
+    }
+    .into_apdu();
+    let outcome = transport
+        .transmit(&command)
+        .map_err(EmrtdError::Transport)?;
+    Ok((usize::from(le), outcome))
+}
+
+/// Keep offset checks, SFI resumption and byte accounting independent
+/// of the transport's choice of short or extended commands.
+pub(super) fn finish_with<T: CardTransport + ?Sized>(
+    transport: &mut T,
+    file: ProbedFile,
     mut reselect: bool,
     mut accept: impl FnMut(usize) -> bool,
+    mut read: impl FnMut(
+        &mut T,
+        ReadBinaryOffset,
+        usize,
+    ) -> Result<(usize, TransportOutcome), EmrtdError<T::Error>>,
 ) -> Result<Vec<u8>, EmrtdError<T::Error>> {
     let ProbedFile {
         sfi,
@@ -139,8 +174,6 @@ pub(super) fn finish<T: CardTransport + ?Sized>(
     } = file;
     while buffer.len() < total_expected_length {
         let remaining = total_expected_length - buffer.len();
-        let want = u8::try_from(min(usize::from(READ_CHUNK_MAX_LENGTH), remaining))
-            .map_err(|_| EmrtdError::MalformedData)?;
         let offset = u16::try_from(buffer.len())
             .ok()
             .and_then(|offset| DirectOffset15::try_new(offset).ok())
@@ -155,16 +188,7 @@ pub(super) fn finish<T: CardTransport + ?Sized>(
         } else {
             ReadBinaryOffset::Direct(offset)
         };
-        let chunk_cmd = ReadBinary {
-            class: ApduClass::Plain,
-            offset: address,
-            le: want,
-        }
-        .into_apdu();
-
-        let outcome = transport
-            .transmit(&chunk_cmd)
-            .map_err(EmrtdError::Transport)?;
+        let (want, outcome) = read(transport, address, remaining)?;
         let chunk_response = match outcome {
             TransportOutcome::Response(response) => response,
             non_response => return Err(EmrtdError::from(non_response)),
@@ -181,7 +205,7 @@ pub(super) fn finish<T: CardTransport + ?Sized>(
             break;
         }
 
-        if chunk_response.body.len() > usize::from(want) {
+        if chunk_response.body.len() > want || want > remaining {
             return Err(EmrtdError::MalformedData);
         }
         buffer.extend_from_slice(&chunk_response.body);

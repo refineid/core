@@ -14,6 +14,9 @@ use core::fmt;
 use crate::command::{APDU_HEADER_LEN, ApduClass, CommandApdu, LC_LEN, LE_LEN};
 use crate::primitives::{Aid, FileId, Sfi};
 
+mod extended;
+pub use extended::ExtendedReadBinary;
+
 /// SELECT by application identifier without response data, per FINEID S1
 /// v4.2 section 3.1 and ISO 7816-4 section 8.2.1.2: a case-3 command
 /// whose data field is the AID and whose P2 suppresses the file control
