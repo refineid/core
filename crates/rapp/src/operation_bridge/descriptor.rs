@@ -140,9 +140,14 @@ pub struct RappOperationDescriptor {
     pub digests: Vec<Vec<u8>>,
 }
 
-impl From<&CardOperation> for RappOperationDescriptor {
-    fn from(operation: &CardOperation) -> Self {
-        match operation {
+impl TryFrom<&CardOperation> for RappOperationDescriptor {
+    type Error = crate::ProxyFailure;
+
+    fn try_from(operation: &CardOperation) -> Result<Self, Self::Error> {
+        Ok(match operation {
+            CardOperation::ScsSign(_) => {
+                return Err(crate::ProxyFailure::RequestInvalidOrUnsupported);
+            }
             CardOperation::InspectCard => Self {
                 travel_fields: None,
                 kind: RappOperationKind::InspectCard,
@@ -159,7 +164,7 @@ impl From<&CardOperation> for RappOperationDescriptor {
                 kind: RappOperationKind::ReadTravelDocument,
                 travel_fields: Some(scan.fields()),
                 certificate_fingerprint: scan.fingerprint().map(|id| id.as_bytes().to_vec()),
-                ..Self::from(&CardOperation::ReadIdentity)
+                ..Self::try_from(&CardOperation::ReadIdentity)?
             },
             CardOperation::ReadIdentity => Self {
                 travel_fields: None,
@@ -275,6 +280,6 @@ impl From<&CardOperation> for RappOperationDescriptor {
                     .collect(),
                 digests: digests.clone(),
             },
-        }
+        })
     }
 }

@@ -103,7 +103,7 @@ pub use operation::{
     CardIdentity, CardInspection, CardKeyProfile, CardOperation, CardOperationError,
     CardOperationResult, CertificateKind, ContainedFiles, CredentialKind,
     DEFAULT_OPERATION_LIFETIME_MS, OperationRequest, OperationRequestRefusal, RequestError,
-    SignatureAlgorithm,
+    ScsForm, ScsRequest, SignatureAlgorithm, UnvalidatedScsRequest,
 };
 pub use pair_keys::{DegenerateAgreement, PAIR_KEY_SIZE};
 pub(crate) use pair_keys::{derive_pair_key, mac as pair_key_mac};

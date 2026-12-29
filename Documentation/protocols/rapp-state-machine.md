@@ -16,6 +16,13 @@ Web eID checks (§9.2). Only an actual prompt sends `consent_shown`.
 Removal, reader disconnect or NFC field loss invalidates the hold and
 outstanding checkouts immediately, even for a registered NFC identity.
 
+For `scs_sign` (§9.5) each signature requires its own visible prompt and
+fresh entry. Begin and execute are separate operations. A successful begin
+leaves one agreement scoped to the session, origin, role and document offer.
+Execute consumes it before approval. A change of offer, cancellation,
+disconnect or the 60-second deadline discards it. No agreement or PIN hold
+can replace the prompt.
+
 ## 1. Purpose
 
 This document explains the lifecycle of a custodian (the phone that serves its

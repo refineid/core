@@ -14,7 +14,7 @@ pub enum CredentialKind {
     Pin2,
 }
 
-/// Certificate selected for a public-data read.
+/// Certificate selected for a public-data read or SCS signature.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CertificateKind {
     /// Authentication certificate associated with PIN 1.
@@ -142,7 +142,21 @@ impl SignatureAlgorithm {
         }
     }
 
-    pub(super) const fn supports(self, profile: CardKeyProfile) -> bool {
+    pub(super) fn validate_digest(
+        self,
+        profile: CardKeyProfile,
+        digest: &[u8],
+    ) -> Result<(), CardOperationError> {
+        if digest.len() != self.digest_size() {
+            return Err(CardOperationError::WrongDigestLength);
+        }
+        if !self.supports(profile) {
+            return Err(CardOperationError::KeyAlgorithmMismatch);
+        }
+        Ok(())
+    }
+
+    const fn supports(self, profile: CardKeyProfile) -> bool {
         matches!(
             (self, profile),
             (

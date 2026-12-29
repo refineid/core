@@ -328,6 +328,16 @@ impl ProxyOperationEngine {
                 OperationResultMessage::failure(operation_id, ProxyFailure::Unauthorized),
             )));
         }
+        // This custodian has no SCS agreement or evidence verifier (§9.5).
+        // Refuse before any adapter sees a card read or a consent request.
+        if matches!(request.operation, crate::CardOperation::ScsSign(_)) {
+            return Ok(ProxyDispatch::Send(TypedMessage::OperationResult(
+                OperationResultMessage::failure(
+                    operation_id,
+                    ProxyFailure::RequestInvalidOrUnsupported,
+                ),
+            )));
+        }
         if let crate::CardOperation::ReadTravelDocument(scan) = request.operation {
             if let Some(failure) = scan.unavailable(self.status) {
                 return Ok(ProxyDispatch::Send(TypedMessage::OperationResult(

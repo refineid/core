@@ -59,6 +59,8 @@ pub enum CardOperation {
         /// Already-hashed challenge.
         digest: Vec<u8>,
     },
+    /// One SCS signature with its own per-request authorization (§9.5).
+    ScsSign(super::ScsRequest),
     /// Sign a document digest after local authorizer consent.
     SignDocument {
         /// Human-readable document name shown by the authorizer; for a
@@ -153,6 +155,7 @@ impl CardOperation {
             Self::ReadCertificate { .. } => "read_certificate",
             Self::BrowserAuthenticate { .. } => "browser_authenticate",
             Self::WebEidAuthenticate { .. } => "web_eid_authenticate",
+            Self::ScsSign(_) => "scs_sign",
             Self::SignDocument { .. } => "sign_document",
             Self::BatchSignDocuments { .. } => "batch_sign_documents",
         }
@@ -166,6 +169,7 @@ impl CardOperation {
             Self::ReadTravelDocument(_)
                 | Self::BrowserAuthenticate { .. }
                 | Self::WebEidAuthenticate { .. }
+                | Self::ScsSign(_)
                 | Self::SignDocument { .. }
                 | Self::BatchSignDocuments { .. }
         )
@@ -184,6 +188,10 @@ impl CardOperation {
     #[must_use]
     pub const fn required_profile(&self) -> ProfileName {
         match self {
+            Self::ScsSign(request) => match request.fields().kind {
+                CertificateKind::Authentication => ProfileName::Authentication,
+                CertificateKind::Signature => ProfileName::DocumentSigning,
+            },
             Self::InspectCard | Self::ReadIdentity | Self::ReadTravelDocument(_) => {
                 ProfileName::CardStatus
             }
@@ -213,7 +221,7 @@ impl CardOperation {
                 if !valid_web_origin(origin.as_str()) {
                     return Err(CardOperationError::InvalidDisplayContext);
                 }
-                validate_named_digest(*key_profile, *algorithm, digest)?;
+                algorithm.validate_digest(*key_profile, digest)?;
                 if certificate_fingerprint.as_bytes().iter().all(|&b| b == 0) {
                     return Err(CardOperationError::InvalidField("certificate_fingerprint"));
                 }
@@ -230,14 +238,14 @@ impl CardOperation {
                 key_profile,
                 algorithm,
                 digest,
-            } => validate_named_digest(*key_profile, *algorithm, digest),
-            Self::SignDocument {
+            }
+            | Self::SignDocument {
                 document_name: _,
                 contained_files: _,
                 key_profile,
                 algorithm,
                 digest,
-            } => validate_named_digest(*key_profile, *algorithm, digest),
+            } => algorithm.validate_digest(*key_profile, digest),
             Self::BatchSignDocuments {
                 document_names,
                 key_profile,
@@ -248,7 +256,7 @@ impl CardOperation {
                     return Err(CardOperationError::InvalidField("digests"));
                 }
                 for digest in digests {
-                    validate_named_digest(*key_profile, *algorithm, digest)?;
+                    algorithm.validate_digest(*key_profile, digest)?;
                 }
                 ensure_batch_result_fits_one_frame(digests.len(), *key_profile)
             }
@@ -268,6 +276,13 @@ impl CardOperation {
         match self {
             Self::InspectCard | Self::ReadIdentity => {}
             Self::ReadTravelDocument(request) => payload = request.payload(),
+            Self::ScsSign(request) => {
+                context.insert(
+                    "origin".into(),
+                    WireValue::Text(request.fields().origin.as_str().into()),
+                );
+                payload = request.payload();
+            }
             Self::ReadCertificate { kind } => {
                 payload.insert("kind".into(), WireValue::Text(kind.wire_name().into()));
             }
@@ -403,6 +418,7 @@ impl CardOperation {
                 algorithm: SignatureAlgorithm::parse(&take_text(&mut payload, "algorithm")?)?,
                 digest: take_bytes(&mut payload, "digest")?,
             },
+            "scs_sign" => Self::ScsSign(super::ScsRequest::parse(&mut context, &mut payload)?),
             "sign_document" => Self::SignDocument {
                 document_name: DisplayText::reconstruct(take_text(&mut context, "document_name")?)
                     .map_err(|_| CardOperationError::InvalidDisplayContext)?,
@@ -439,20 +455,6 @@ impl CardOperation {
         operation.validate()?;
         Ok(operation)
     }
-}
-
-fn validate_named_digest(
-    key_profile: CardKeyProfile,
-    algorithm: SignatureAlgorithm,
-    digest: &[u8],
-) -> Result<(), CardOperationError> {
-    if digest.len() != algorithm.digest_size() {
-        return Err(CardOperationError::WrongDigestLength);
-    }
-    if !algorithm.supports(key_profile) {
-        return Err(CardOperationError::KeyAlgorithmMismatch);
-    }
-    Ok(())
 }
 
 /// Check that the completed result of a batch of `count` signatures of

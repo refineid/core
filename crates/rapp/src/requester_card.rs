@@ -93,7 +93,12 @@ impl RequesterCard {
     /// Admit a reconstructed request after checking the pairing grant.
     /// A signing operation needs a successful qualified leaf read on this
     /// uninterrupted offer. Other profiles are independent of PIN 2 readiness.
+    /// The generic card selection cannot bind an SCS transaction to its
+    /// evidence, agreement and selected leaf (§9.5).
     pub fn begin(&mut self, request: &OperationRequest) -> Option<CardBinding> {
+        if matches!(request.operation, CardOperation::ScsSign(_)) {
+            return None;
+        }
         if request.operation.required_profile() != ProfileName::DocumentSigning {
             return Some(CardBinding(None));
         }

@@ -7,5 +7,5 @@ pub use crate::card_operation::{
     CardIdentity, CardInspection, CardKeyProfile, CardOperation, CardOperationError,
     CardOperationResult, CertificateKind, ContainedFiles, CredentialKind,
     DEFAULT_OPERATION_LIFETIME_MS, OperationRequest, OperationRequestRefusal, RequestError,
-    SignatureAlgorithm,
+    ScsForm, ScsRequest, SignatureAlgorithm, UnvalidatedScsRequest,
 };
