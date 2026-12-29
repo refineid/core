@@ -94,16 +94,24 @@ impl TravelRequest {
         self.unavailable(status).is_none()
     }
 
-    pub(crate) fn unavailable(
-        self,
-        status: Option<CardStatusMessage>,
-    ) -> Option<crate::ProxyFailure> {
-        let Some(report) = status.filter(|s| s.travel) else {
-            return Some(crate::ProxyFailure::RequestInvalidOrUnsupported);
+    /// Rejection for this exact choice, shared by requesters and custodians (§9.4).
+    #[must_use]
+    pub fn unavailable(self, status: Option<CardStatusMessage>) -> Option<crate::ProxyFailure> {
+        use crate::ProxyFailure::{CardError, RequestInvalidOrUnsupported};
+        let Some(report) = status else {
+            return Some(RequestInvalidOrUnsupported);
         };
-        self.fingerprint.filter(|expected| {
-            !matches!(report.card, CardPresence::Present(actual, _) if actual == *expected)
-        }).map(|_| crate::ProxyFailure::CardError)
+        match self.fingerprint {
+            None => (!report.travel).then_some(RequestInvalidOrUnsupported),
+            Some(expected) => match report.card {
+                CardPresence::Present(actual, _, _) if actual == expected => report
+                    .card
+                    .travel_card()
+                    .is_none()
+                    .then_some(RequestInvalidOrUnsupported),
+                CardPresence::Present(..) | CardPresence::Absent => Some(CardError),
+            },
+        }
     }
 
     pub(crate) fn payload(self) -> Body {
@@ -176,22 +184,40 @@ impl TravelProgress {
     }
 }
 
+#[derive(Default, Debug)]
+enum Consent {
+    #[default]
+    Requested,
+    Waiting,
+    Shown,
+}
+
 /// Shared ordering checks on the sending and receiving sides.
 #[derive(Default, Debug)]
 pub(crate) struct ReadState {
-    pub(crate) shown: bool,
+    consent: Consent,
     progress: Option<TravelProgress>,
 }
 
 impl ReadState {
+    pub(crate) const fn admitted(&self) -> bool {
+        !matches!(self.consent, Consent::Requested)
+    }
+
+    pub(crate) const fn shown(&self) -> bool {
+        matches!(self.consent, Consent::Shown)
+    }
+
     pub(crate) fn report(&mut self, event: ProgressEvent) -> Result<(), Error> {
         match event {
-            ProgressEvent::ConsentShown if !self.shown => self.shown = true,
-            ProgressEvent::Queued | ProgressEvent::WaitingForUnlock if !self.shown => (),
+            ProgressEvent::ConsentShown if !self.shown() => self.consent = Consent::Shown,
+            ProgressEvent::Queued | ProgressEvent::WaitingForUnlock if !self.shown() => {
+                self.consent = Consent::Waiting
+            }
             ProgressEvent::WaitingForCard | ProgressEvent::CardWaitEnded
-                if self.shown && self.progress.is_none() => {}
+                if self.shown() && self.progress.is_none() => {}
             ProgressEvent::TravelRead(next)
-                if self.shown
+                if self.shown()
                     && self.progress.is_none_or(|last| {
                         last.total == next.total && last.accepted < next.accepted
                     }) =>

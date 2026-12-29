@@ -91,8 +91,8 @@ pub use liveness::{
 pub use message::{
     CardPresence, CardReader, CardStatusMessage, LivenessMessage, MessageError,
     NegotiatedParameters, PairingAbortMessage, PairingConfirmMessage, PairingHelloMessage,
-    PairingStoredMessage, ProtocolErrorMessage, RappSigningAvailability, SessionCloseMessage,
-    SessionHelloMessage, SessionParameters, SessionReadyMessage, TypedMessage,
+    PairingStoredMessage, ProtocolErrorMessage, RappCardTravel, RappSigningAvailability,
+    SessionCloseMessage, SessionHelloMessage, SessionParameters, SessionReadyMessage, TypedMessage,
 };
 pub use offer::{
     BootstrapAnswer, MAX_OFFER_SIZE, PAIRING_BUSY_RETRY_AFTER_MAX_MS,

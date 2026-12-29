@@ -96,8 +96,10 @@ pub struct RappBridgeAction {
     pub terminal_reason: Option<RappTerminalReason>,
     /// Progress event.
     pub progress_event: Option<RappProgressEvent>,
-    /// Current travel scanner availability on a card report.
+    /// Standalone travel scanner availability on a card report.
     pub travel: Option<bool>,
+    /// Capability of the reported card, absent when there is no card.
+    pub card_travel: Option<crate::RappCardTravel>,
     /// Distinct chip bytes accepted for travel progress.
     pub accepted: Option<u64>,
     /// Fixed count of chip bytes for travel progress.
@@ -155,6 +157,7 @@ impl RappBridgeAction {
             terminal_reason: None,
             progress_event: None,
             travel: None,
+            card_travel: None,
             accepted: None,
             total: None,
             more_travel_frames: false,

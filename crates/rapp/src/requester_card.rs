@@ -34,7 +34,7 @@ impl RequesterCard {
     /// Record every authenticated report, including intervening withdrawals.
     /// A reader attachment change alone does not replace the card.
     pub fn report(&mut self, status: CardStatusMessage) {
-        if self.status.map(|old| old.card) != Some(status.card) {
+        if self.status.and_then(|old| old.card.credential()) != status.card.credential() {
             self.selection = Selection::None;
         }
         self.status = Some(status);
@@ -57,6 +57,7 @@ impl RequesterCard {
             CardPresence::Present(
                 id,
                 RappSigningAvailability::Available | RappSigningAvailability::OnDemand,
+                _,
             ) => Some(id),
             CardPresence::Present(..) | CardPresence::Absent => None,
         }
@@ -66,8 +67,8 @@ impl RequesterCard {
     #[must_use]
     pub fn signing_card(&self) -> Option<CertificateFingerprint> {
         match self.status?.card {
-            CardPresence::Present(id, RappSigningAvailability::Available) => Some(id),
-            CardPresence::Present(id, RappSigningAvailability::OnDemand)
+            CardPresence::Present(id, RappSigningAvailability::Available, _) => Some(id),
+            CardPresence::Present(id, RappSigningAvailability::OnDemand, _)
                 if matches!(self.selection, Selection::Selected(_)) =>
             {
                 Some(id)
@@ -99,7 +100,7 @@ impl RequesterCard {
         if matches!(request.operation, CardOperation::ReadCertificate { .. }) {
             if !matches!(
                 self.status?.card,
-                CardPresence::Present(_, RappSigningAvailability::Available)
+                CardPresence::Present(_, RappSigningAvailability::Available, _)
             ) {
                 return None;
             }

@@ -57,6 +57,7 @@ fn a_present_card_reports_its_fingerprint() {
         card: CardPresence::Present(
             fingerprint,
             crate::RappSigningAvailability::Pin2ChangeRequired,
+            crate::RappCardTravel::Unavailable,
         ),
         reader: CardReader::Absent,
     }));
@@ -78,7 +79,11 @@ fn a_deferred_offer_stays_distinct_at_the_adapter_boundary() {
     let fingerprint = CertificateFingerprint::of_certificate(b"certificate");
     let action = requester_dispatch(RequesterDispatch::CardStatus(CardStatusMessage {
         travel: false,
-        card: CardPresence::Present(fingerprint, crate::RappSigningAvailability::OnDemand),
+        card: CardPresence::Present(
+            fingerprint,
+            crate::RappSigningAvailability::OnDemand,
+            crate::RappCardTravel::Unavailable,
+        ),
         reader: CardReader::Absent,
     }));
     assert_eq!(action.kind, RappBridgeActionKind::CardStatus);

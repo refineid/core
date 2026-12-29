@@ -37,13 +37,14 @@ fn disclosure_stays_bound_through_the_last_frame() {
                 LIFETIME_MS,
             )
         };
-        let report = |cert: &[u8]| {
+        let report = |cert: &[u8], standalone, bound| {
             let status = phone
                 .report_card_status(
                     Some(cert.to_vec()),
                     RappCardReader::Attached,
                     RappSigningAvailability::Unavailable,
-                    true,
+                    standalone,
+                    bound,
                 )
                 .expect("status");
             requester
@@ -51,11 +52,37 @@ fn disclosure_stays_bound_through_the_last_frame() {
                 .expect("scanner offer")
         };
         assert!(start(TEST_CERT).is_err());
-        assert_eq!(report(TEST_CERT).travel, Some(true));
+        assert!(
+            phone
+                .report_card_status(
+                    None,
+                    RappCardReader::Absent,
+                    RappSigningAvailability::Unavailable,
+                    true,
+                    crate::RappCardTravel::Available
+                )
+                .is_err()
+        );
+        let scanner = report(TEST_CERT, true, crate::RappCardTravel::Unavailable);
+        assert_eq!(scanner.travel, Some(true));
+        assert_eq!(
+            scanner.card_travel,
+            Some(crate::RappCardTravel::Unavailable)
+        );
+        assert!(start(TEST_CERT).is_err());
+        let offered = report(TEST_CERT, false, crate::RappCardTravel::Available);
+        assert_eq!(offered.travel, Some(false));
+        assert_eq!(offered.card_travel, Some(crate::RappCardTravel::Available));
         assert!(start(OTHER_CERT).is_err());
         let request = phone
             .receive_frame(frame(start(TEST_CERT).expect("selected")), NOW_MS)
             .expect("admitted");
+        // An unrelated scanner appearing and disappearing cannot end this card read.
+        for standalone in [true, false] {
+            let update = report(TEST_CERT, standalone, crate::RappCardTravel::Available);
+            assert_eq!(update.kind, Action::CardStatus);
+            assert_eq!(update.travel, Some(standalone));
+        }
         let descriptor = request.operation.expect("travel request");
         assert_eq!(
             phone
@@ -136,7 +163,8 @@ fn disclosure_stays_bound_through_the_last_frame() {
                     Some(OTHER_CERT.to_vec()),
                     RappCardReader::Attached,
                     RappSigningAvailability::Unavailable,
-                    true,
+                    false,
+                    crate::RappCardTravel::Available,
                 )
                 .expect("replacement");
             assert_eq!(action.operation_id, Some(operation_id()));
@@ -193,6 +221,7 @@ fn travel_withdrawal_keeps_deadline_on_silence_and_late_receipt() {
                     RappCardReader::Absent,
                     RappSigningAvailability::Unavailable,
                     travel,
+                    crate::RappCardTravel::Unavailable,
                 )
                 .expect("offer")
         };

@@ -14,7 +14,7 @@ use refineid_rapp_requester::store::PairingStore;
 use crate::custodian::connected;
 use crate::harness::{
     CERTIFICATE, LIFETIME_MS, SESSION_START_MS, authentication_operation, fail, paired,
-    test_requester,
+    test_requester, travel_card,
 };
 
 /// A synthetic answer to reset.
@@ -319,6 +319,11 @@ fn standalone_travel_scan_streams_only_after_consent() {
         let request = phone.admit();
         let id = request.operation_id;
         assert_eq!(request.operation, CardOperation::ReadTravelDocument(scan));
+        // A separate identity cannot acquire or interrupt this standalone read.
+        let mut both = travel_card(CERTIFICATE);
+        both.travel = true;
+        phone.report_card(both);
+        phone.report_card(status);
         let waiting = phone
             .operations
             .prerequisites_complete(id, SESSION_START_MS, LIFETIME_MS)
@@ -442,12 +447,15 @@ fn travel_withdrawal_updates_the_live_card_and_rejects_pending_consent() {
         Some(CertificateFingerprint::of_certificate(CERTIFICATE)),
     )
     .expect("identity selection");
-    let mut initial = present(CERTIFICATE);
-    initial.travel = true;
-    let mut replacement = present(b"replacement");
-    replacement.travel = true;
+    let initial = travel_card(CERTIFICATE);
+    let replacement = travel_card(b"replacement");
+    let standalone = refineid_rapp::CardStatusMessage {
+        travel: true,
+        ..present(CERTIFICATE)
+    };
     for (status, error) in [
         (replacement, ResultError::CardError),
+        (standalone, ResultError::UnsupportedParameter),
         (present(CERTIFICATE), ResultError::UnsupportedParameter),
     ] {
         let mut requester = test_requester();

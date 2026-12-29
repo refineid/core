@@ -141,6 +141,7 @@ fn restored_readiness_does_not_revive_a_pending_qualified_read() {
         restricted.card = CardPresence::Present(
             CertificateFingerprint::of_certificate(CERTIFICATE),
             RappSigningAvailability::Unavailable,
+            refineid_rapp::RappCardTravel::Unavailable,
         );
         c.report_card(restricted);
         c.report_card(ready);
@@ -187,6 +188,7 @@ fn signing_needs_a_positive_report_before_sending_a_request() {
         status.card = CardPresence::Present(
             CertificateFingerprint::of_certificate(CERTIFICATE),
             RappSigningAvailability::Pin2ChangeRequired,
+            refineid_rapp::RappCardTravel::Unavailable,
         );
         custodian.report_card(status);
         assert_eq!(custodian.receive_close(), CloseReason::Normal);

@@ -123,7 +123,7 @@ impl ProxyOperationEngine {
         now_ms: u64,
         maximum_lifetime_ms: u64,
     ) -> Result<ProxyDispatch, ProxyEngineError> {
-        if self.travel_request().is_some() && !self.read.shown {
+        if self.travel_request().is_some() && !self.read.shown() {
             return Err(ProxyEngineError::InvalidLocalTransition);
         }
         let operation = self.live_mut(operation_id)?;

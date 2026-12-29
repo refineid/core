@@ -473,7 +473,7 @@ def operation_corpus(d):
         return body
 
     def card_status(card_present, reader_attached, certificate_fingerprint, signing="unavailable"):
-        return {"travel": False, "card_present": card_present, "reader_attached": reader_attached, "signing": signing,
+        return {"travel": False, "card_travel": False, "card_present": card_present, "reader_attached": reader_attached, "signing": signing,
                 "certificate_fingerprint": certificate_fingerprint}
 
     fingerprint = sha256(h(f["certificate_der"]))
@@ -562,11 +562,17 @@ def operation_corpus(d):
         ("card-status-absent-with-fingerprint", "CardStatus",
          card_status(False, True, fingerprint)),
         ("card-status-missing-reader-attached", "CardStatus",
-         {"travel": False, "card_present": False, "signing": "unavailable", "certificate_fingerprint": bytes(len(fingerprint))}),
+         {"travel": False, "card_travel": False, "card_present": False, "signing": "unavailable", "certificate_fingerprint": bytes(len(fingerprint))}),
         ("card-status-missing-signing", "CardStatus",
-         {"travel": False, "card_present": True, "reader_attached": True, "certificate_fingerprint": fingerprint}),
+         {"travel": False, "card_travel": False, "card_present": True, "reader_attached": True, "certificate_fingerprint": fingerprint}),
         ("card-status-missing-travel", "CardStatus",
-         {"card_present": True, "reader_attached": True, "signing": "unavailable", "certificate_fingerprint": fingerprint}),
+         {"card_travel": False, "card_present": True, "reader_attached": True, "signing": "unavailable", "certificate_fingerprint": fingerprint}),
+        ("card-status-missing-card-travel", "CardStatus",
+         {"travel": True, "card_present": True, "reader_attached": True, "signing": "unavailable", "certificate_fingerprint": fingerprint}),
+        ("card-status-card-travel-not-boolean", "CardStatus",
+         dict(card_status(True, False, fingerprint), card_travel=1)),
+        ("card-status-absent-card-travel", "CardStatus",
+         dict(card_status(False, False, bytes(len(fingerprint))), card_travel=True)),
         ("card-status-unknown-signing", "CardStatus",
          card_status(True, True, fingerprint, "unknown")),
         ("card-status-absent-can-sign", "CardStatus",
@@ -697,7 +703,7 @@ def travel_corpus(_):
     op = b"synthetic-read-1"
     request = {"operation_id": op, "profile": "fi.refineid.card-status", "context": {},
                "action": "read_travel_document", "payload": {"fields": 3}, "expires_after_ms": 300000}
-    status = {"travel": True, "card_present": False, "reader_attached": False,
+    status = {"travel": True, "card_travel": False, "card_present": False, "reader_attached": False,
               "certificate_fingerprint": bytes(32), "signing": "unavailable"}
 
     def envelope(seq, kind, body, session=sid):
@@ -716,12 +722,15 @@ def travel_corpus(_):
                        "candidate_id": CANDIDATE[STREAM], "grants_hash": bytes([136]) * 32},
         "nonce": bytes([153]) * 32, "display_name": "Scanner"})
 
-    def case(name, outcome, *frames, available=True, fields=None):
-        first = envelope(1, "card.status", dict(status, travel=available))
+    def case(name, outcome, *frames, available=True, fields=None, report=None, bound=None):
+        first = envelope(1, "card.status", report or dict(status, travel=available))
         trace = {"name": name, "outcome": outcome,
                  "frames": [confirmed, first] + [envelope(i, *frame) for i, frame in enumerate(frames, 2)]}
-        if fields is not None:
-            selection = dict(request, payload={"fields": fields})
+        if fields is not None or bound is not None:
+            payload = dict(request["payload"]) if fields is None else {"fields": fields}
+            if bound is not None:
+                payload["certificate_fingerprint"] = bound
+            selection = dict(request, payload=payload)
             trace["request"] = envelope(1, "operation.request", selection)
         cases.append(trace)
 
@@ -744,6 +753,32 @@ def travel_corpus(_):
     end = progress("travel_read", accepted=len(image), total=len(image))
     ready = (consent, started, end)
     case("scanner-without-card", "completed", *ready, chunk(), success())
+    leaf = sha256(b"synthetic authentication certificate")
+    standalone = dict(status, card_present=True, certificate_fingerprint=leaf)
+    bound_only = dict(standalone, travel=False, card_travel=True)
+    both = dict(standalone, card_travel=True)
+    case("standalone-beside-card", "completed", *ready, chunk(), success(), report=standalone)
+    case("standalone-cannot-bind", "unsupported", report=standalone, bound=leaf)
+    case("bound-cannot-scan-standalone", "unsupported", report=bound_only)
+    case("bound-without-standalone", "completed", *ready, chunk(), success(), report=bound_only, bound=leaf)
+    lost = ("card.status", dict(standalone, travel=False))
+    unrelated = ("card.status", standalone)
+    case("crossed-scanner-update", "rejected", lost, unrelated,
+         ("operation.result", dict(operation_id=op, status="rejected", error="unsupported_parameter")),
+         report=bound_only, bound=leaf)
+    case("crossed-card-loss", "rejected", lost, ("card.status", status),
+         ("operation.result", dict(operation_id=op, status="rejected", error="card_error")),
+         report=bound_only, bound=leaf)
+    case("crossed-card-return", "interrupted", lost, ("card.status", both),
+         report=bound_only, bound=leaf)
+    case("withdrawn-after-buffering", "violation", *ready, chunk(), lost, success(),
+         report=bound_only, bound=leaf)
+    case("status-after-admitted-withdrawal", "violation", consent, lost, ("card.status", status),
+         ("operation.result", dict(operation_id=op, status="rejected", error="card_error")),
+         report=bound_only, bound=leaf)
+    case("both-can-bind", "completed", *ready, chunk(), success(), report=both, bound=leaf)
+    case("both-can-scan-standalone", "completed", *ready, chunk(), success(), report=both)
+    case("wrong-card", "card_error", report=both, bound=sha256(b"other card"))
     case("both-images", "completed", *ready, chunk(), chunk(field="signature"), success(signature=len(image)))
     details = dict(surname="SAMPLE", given_names="ALPHA BETA", date_of_birth="2000-02-29", sex="X",
                    personal_number="A1+2-3", nationality="UTO", issuing_country="UTO",

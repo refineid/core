@@ -192,7 +192,7 @@ impl RappOperationBridge {
     /// authentication certificate of a present card, or `None` when the
     /// custodian holds no card, and the reader's attachment. Call it once
     /// right after `begin_proxy` and again whenever the card, its presence
-    /// signing availability, travel scanner or reader attachment changes; a card busy with another
+    /// signing, standalone or card-bound travel availability or reader attachment changes; a card busy with another
     /// session's operation is present, and detaching a reader removes the
     /// card in it.
     ///
@@ -205,13 +205,18 @@ impl RappOperationBridge {
         card_reader: RappCardReader,
         signing: crate::RappSigningAvailability,
         travel: bool,
+        card_travel: crate::RappCardTravel,
     ) -> Result<RappBridgeAction, RappBindingError> {
         let card = match authentication_certificate {
             Some(der) if der.is_empty() => return Err(RappBindingError::InvalidInput),
-            Some(der) => {
-                CardPresence::Present(CertificateFingerprint::of_certificate(&der), signing)
-            }
-            None if signing != crate::RappSigningAvailability::Unavailable => {
+            Some(der) => CardPresence::Present(
+                CertificateFingerprint::of_certificate(&der),
+                signing,
+                card_travel,
+            ),
+            None if signing != crate::RappSigningAvailability::Unavailable
+                || card_travel != crate::RappCardTravel::Unavailable =>
+            {
                 return Err(RappBindingError::InvalidInput);
             }
             None => CardPresence::Absent,

@@ -51,16 +51,31 @@ fn evaluate(id: SessionId, request: &OperationRequest, trace: &Trace) -> Result<
         match engine.receive(START_MS, message).map_err(|_| ())? {
             RequesterDispatch::CardStatus(status) if index == 1 => {
                 let started = engine.begin(request.clone());
-                if !status.travel {
-                    assert!(started.is_err());
-                    return Ok("unsupported");
+                if matches!(trace.outcome.as_str(), "unsupported" | "card_error") {
+                    let CardOperation::ReadTravelDocument(scan) = request.operation else {
+                        return Err(());
+                    };
+                    assert!(started.is_err(), "{}", trace.name);
+                    return match scan.unavailable(Some(status)) {
+                        Some(refineid_rapp::ProxyFailure::CardError) => Ok("card_error"),
+                        Some(refineid_rapp::ProxyFailure::RequestInvalidOrUnsupported) => {
+                            Ok("unsupported")
+                        }
+                        _ => Err(()),
+                    };
                 }
                 assert_eq!(
                     started.expect("available"),
                     TypedMessage::OperationRequest(request.clone())
                 );
             }
-            RequesterDispatch::Progress { .. } | RequesterDispatch::Buffered => (),
+            RequesterDispatch::CardStatus(_)
+            | RequesterDispatch::Progress { .. }
+            | RequesterDispatch::Buffered => (),
+            RequesterDispatch::TravelInterrupted(id) => {
+                assert_eq!(id, request.operation_id);
+                terminal = Some("interrupted");
+            }
             RequesterDispatch::Completed {
                 result: CardOperationResult::TravelDocument(doc),
                 ..
@@ -71,7 +86,8 @@ fn evaluate(id: SessionId, request: &OperationRequest, trace: &Trace) -> Result<
                     fields.signature.is_some(),
                     matches!(trace.name.as_str(), "both-images" | "all-fields")
                 );
-                if trace.request.is_some() {
+                if matches!(request.operation, CardOperation::ReadTravelDocument(scan) if scan.fields() & refineid_rapp::TravelRequest::SURNAME != 0)
+                {
                     let optional = trace.name != "no-optional-values";
                     assert_eq!(fields.surname.as_deref(), Some("SAMPLE"));
                     assert_eq!(

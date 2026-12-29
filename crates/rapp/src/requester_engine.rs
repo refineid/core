@@ -18,8 +18,15 @@ pub struct RequesterOperationEngine {
     live: Option<OperationRequest>,
     status: Option<CardStatusMessage>,
     incoming: Option<crate::travel::Incoming>,
-    withdrawal: Option<ResultError>,
+    withdrawal: Option<Withdrawal>,
     used: BTreeSet<OperationId>,
+}
+
+/// Only a request without progress can still be crossing a status report.
+#[derive(Clone, Copy, Debug)]
+enum Withdrawal {
+    InFlight(ResultError),
+    Admitted(ResultError),
 }
 
 impl RequesterOperationEngine {
@@ -103,7 +110,6 @@ impl RequesterOperationEngine {
         message: TypedMessage,
     ) -> Result<RequesterDispatch, RequesterEngineError> {
         if self.travel_expired(now_ms)
-            && !matches!(message, TypedMessage::CardStatus(_))
             && let Some(id) = self.session_closed()
         {
             return Ok(RequesterDispatch::TravelInterrupted(id));
@@ -121,7 +127,26 @@ impl RequesterOperationEngine {
     ) -> Result<RequesterDispatch, RequesterEngineError> {
         let invalid =
             RequesterEngineError::AuthenticatedProtocolViolation(RequesterViolation::InvalidResult);
-        if let Some(error) = self.withdrawal {
+        if let Some(withdrawal) = self.withdrawal {
+            // Status reports may cross the outbound request before the phone
+            // admits it. They cannot restore a withdrawn read (§9.4).
+            if let Withdrawal::InFlight(_) = withdrawal
+                && let TypedMessage::CardStatus(status) = message
+            {
+                let Some(crate::CardOperation::ReadTravelDocument(scan)) =
+                    self.live.as_ref().map(|request| &request.operation)
+                else {
+                    return Err(invalid);
+                };
+                if let Some(reason) = scan.unavailable(Some(status)) {
+                    self.status = Some(status);
+                    self.withdrawal = Some(Withdrawal::InFlight(reason.error()));
+                    return Ok(RequesterDispatch::CardStatus(status));
+                }
+                let id = self.session_closed().ok_or(invalid)?;
+                return Ok(RequesterDispatch::TravelInterrupted(id));
+            }
+            let (Withdrawal::InFlight(error) | Withdrawal::Admitted(error)) = withdrawal;
             if !matches!(&message, TypedMessage::OperationResult(result)
                 if Some(result.operation_id) == self.live_id() && result.error == Some(error))
             {
@@ -132,15 +157,17 @@ impl RequesterOperationEngine {
         match message {
             TypedMessage::CardStatus(status) => {
                 self.status = Some(status);
-                if let Some(failure) = self
-                    .incoming
-                    .as_ref()
-                    .and_then(|i| i.request.unavailable(self.status))
+                if let Some(transfer) = self.incoming.as_ref()
+                    && let Some(failure) = transfer.request.unavailable(self.status)
                 {
                     // Apply the authenticated status immediately, even if the
                     // custodian disconnects before its required rejection.
+                    self.withdrawal = Some(if transfer.read.admitted() {
+                        Withdrawal::Admitted(failure.error())
+                    } else {
+                        Withdrawal::InFlight(failure.error())
+                    });
                     self.incoming = None;
-                    self.withdrawal = Some(failure.error());
                 }
                 Ok(RequesterDispatch::CardStatus(status))
             }
@@ -261,7 +288,7 @@ impl RequesterOperationEngine {
 pub enum RequesterDispatch {
     /// A valid fragment was buffered. No data may leave the engine.
     Buffered,
-    /// The deadline lapsed. Close the session and drop the named operation.
+    /// The deadline lapsed or a withdrawn selection returned. Close the session and drop the operation.
     TravelInterrupted(OperationId),
     /// The custodian's card, present with its fingerprint or absent, and
     /// whether a card reader is attached to the custodian (section 8.4).
