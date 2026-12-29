@@ -1192,9 +1192,10 @@ optional data as a personal number. Never send raw machine-readable zone
    completes the send of the verified successful `operation.result`
    on the same live session, with approval and continuity still valid.
    Queueing the frame is insufficient. No peer acknowledgement is needed.
-   As a narrow exception to §8.1 item 3, keep only the session permission
-   and the minimum binding needed to match the document. Discard completed
-   operation state, including the result, as usual.
+   As a narrow exception to §8.1 item 3, keep the session permission,
+   the minimum binding needed to match the document and, optionally,
+   the verified images described below. Discard completed operation
+   state, including the result and all wire frames.
 
    A later request for one image plus issuing country, document type
    and document number (1793 or 1794) may then proceed without another
@@ -1206,7 +1207,27 @@ optional data as a personal number. Never send raw machine-readable zone
    The original selection, progress, validation and transfer rules apply
    separately to each request. No permission or credential travels.
 
-   Discard this permission on removal, field loss, uncertain continuity,
+   **Repeated image.** For a continuously monitored USB insertion, the
+   Custodian may keep one verified portrait and one verified handwritten
+   signature in RAM under this permission. Read each only on demand.
+   Keep its original encoded bytes and verified final byte count only
+   after successful delivery of that approved image as defined above.
+   A local view, an unmonitored reader or a separate NFC tap cannot
+   populate this cache.
+
+   For an identical covered request (1793 or 1794), recheck the live
+   grant, insertion, document and certificate binding. Use the verified
+   issuing country, document type and document number from that binding.
+   The original read on this uninterrupted insertion satisfies the live
+   check in item 1 and the parsing and hash checks in item 3.
+   The Custodian may then use that image without another chip read or
+   approval tap. Report its original completed count once (item 3).
+   Send a new response for this operation under the usual delivery checks.
+   Without a cached image, perform the approved read as usual.
+
+   A different session cannot use this permission. Erase both images
+   whenever permission ends, including on a new travel decision for
+   any peer. Discard this permission on removal, field loss, uncertain continuity,
    replacement, lock, backgrounding, withdrawal, cancellation, failure
    or session end. Require continuity through the last send of each
    automatically approved read. Revoke outstanding uses immediately,
@@ -1221,7 +1242,9 @@ optional data as a personal number. Never send raw machine-readable zone
    with `event: "travel_read"` and both counts. Total is fixed in 1..16777216.
    Accepted increases strictly within 0..total. Coalesce updates, showing
    floor(100 × accepted / total). A final equal pair is mandatory before
-   any chunk or success. This reports chip reading only. Before transfer,
+   any chunk or success. This reports chip reading only. On reuse under
+   item 2 send only the final equal pair from that verified read. Never
+   estimate progress or count bytes sent over the network. Before transfer,
    the Custodian parses the document, checks its consistency and matches DG1
    and every disclosed group's bytes against EF.SOD hashes (ICAO Doc 9303
    Parts 10 and 11). The label reports only this local check. It conveys

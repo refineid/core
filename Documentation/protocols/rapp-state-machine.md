@@ -646,6 +646,10 @@ The same visible, cancellable disclosure can proceed without another
 tap for an image already approved on demand under §9.4. This requires
 the same uninterrupted session, pairing, document and binding. Losing
 card presence, foreground activity or the unlocked state ends permission.
+During the same monitored USB insertion the Custodian may reuse a
+verified image delivered under this permission for the identical request.
+It reports the original final byte count once and sends fresh frames.
+Erase the RAM copies as soon as the permission ends (§9.4).
 While executing it reports byte counts and then transfers bounded
 chunks. The Requester buffers until validated completion. Both peers
 discard pending data on any other exit, including selection loss,
