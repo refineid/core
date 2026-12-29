@@ -1152,10 +1152,21 @@ optional data as a personal number. Never send raw machine-readable zone
 2. **Consent.** Before each scan the unlocked, foreground Custodian
    displays the paired device and exactly the requested fields. Send
    `consent_shown` once when this disclosure is visible. Require explicit
-   approval unless the following narrow exception applies. Decline with
-   `rejected/user_cancelled`. A CAN, PIN, pairing or background refresh
-   never authorizes disclosure. Keep access secrets, the NFC session,
-   keys and card commands local. Never read images for presence or login.
+   approval unless the following narrow exception applies.
+
+   When the holder must enter a CAN, they approve the displayed
+   request by completing its CAN field. Start the read on the last digit.
+   Do not ask for a second confirmation. Open an empty field for that
+   request only. Dismissal, replacement or loss of foreground activity
+   clears the entry and cancels that request. Decline with
+   `rejected/user_cancelled`.
+
+   When no entry is needed, including when the Custodian already holds
+   a usable CAN locally, a single sharing action approves the request.
+   A stored CAN, a CAN entered for another task, a PIN, pairing or a
+   background refresh grants no permission. Keep access secrets, the NFC
+   session, keys and card commands local. Never read images for presence
+   or login.
 
    For all text details alone (4092), the Custodian may explicitly include
    the portrait and handwritten signature **on demand** in the same
