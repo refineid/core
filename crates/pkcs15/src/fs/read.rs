@@ -141,6 +141,27 @@ pub(super) fn read_binary_to_end<T: CardTransport + ?Sized>(
     Ok(collected)
 }
 
+/// Transfer counts for a single bounded DER certificate file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CertificateProgress {
+    accepted: usize,
+    total: usize,
+}
+
+impl CertificateProgress {
+    /// Bytes retained so far, excluding file padding.
+    #[must_use]
+    pub const fn accepted(self) -> usize {
+        self.accepted
+    }
+
+    /// Encoded length of the complete DER object, including its header.
+    #[must_use]
+    pub const fn total(self) -> usize {
+        self.total
+    }
+}
+
 /// Read exactly one DER object from the currently selected EF.
 ///
 /// The first chunk supplies the DER header; once the declared total
@@ -157,6 +178,7 @@ pub(super) fn read_binary_to_end<T: CardTransport + ?Sized>(
 pub(super) fn read_binary_der_object<T: CardTransport + ?Sized>(
     transport: &mut T,
     what: &'static str,
+    mut progress: impl FnMut(CertificateProgress),
 ) -> Result<Vec<u8>, Pkcs15Error<T::Error>> {
     let mut collected: Vec<u8> = Vec::new();
     let mut total_length: Option<usize> = None;
@@ -200,11 +222,15 @@ pub(super) fn read_binary_der_object<T: CardTransport + ?Sized>(
             }
         }
 
-        if let Some(total) = total_length
-            && collected.len() >= total
-        {
+        if let Some(total) = total_length {
             collected.truncate(total);
-            return Ok(collected);
+            progress(CertificateProgress {
+                accepted: collected.len(),
+                total,
+            });
+            if collected.len() == total {
+                return Ok(collected);
+            }
         }
 
         if end_of_file {

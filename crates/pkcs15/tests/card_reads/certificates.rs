@@ -49,9 +49,44 @@ fn authentication_certificate_reads_across_chunks() {
         ),
     ]);
 
-    let cert = transport
-        .read_certificate(CertSlot::Authentication)
-        .expect("scripted read succeeds");
+    let mut counts = Vec::new();
+    let cert = refineid_pkcs15::read_certificate_with_progress(
+        &mut transport,
+        CertSlot::Authentication,
+        |p| {
+            counts.push((p.accepted(), p.total()));
+        },
+    )
+    .expect("scripted read succeeds");
+    assert_eq!(counts, [(first_chunk.len(), total), (total, total)]);
+    assert_eq!(cert.as_bytes(), der.as_slice());
+    transport.assert_drained();
+}
+
+#[test]
+fn split_header_and_padding_count_only_the_declared_certificate() {
+    let der = certificate_fixture(ONE_CHUNK_CONTENT_LEN);
+    let mut padded = der[1..].to_vec();
+    padded.extend_from_slice(&[FILLER; OVERLONG_EXTRA_BYTES]);
+    let mut transport = ScriptedTransport::new(vec![
+        (select_app_wire(), ok_response(&[])),
+        (
+            select_ef_wire(CertSlot::Authentication.fid()),
+            ok_response(&[]),
+        ),
+        (read_wire(0, READ_CHUNK_LEN), ok_response(&der[..1])),
+        (read_wire(1, READ_CHUNK_LEN), ok_response(&padded)),
+    ]);
+    let mut counts = Vec::new();
+    let cert = refineid_pkcs15::read_certificate_with_progress(
+        &mut transport,
+        CertSlot::Authentication,
+        |p| {
+            counts.push((p.accepted(), p.total()));
+        },
+    )
+    .expect("one object");
+    assert_eq!(counts, [(der.len(), der.len())]);
     assert_eq!(cert.as_bytes(), der.as_slice());
     transport.assert_drained();
 }
@@ -186,9 +221,14 @@ fn oversized_declared_object_is_rejected() {
         (read_wire(0, READ_CHUNK_LEN), ok_response(&oversized_header)),
     ]);
 
-    let error = transport
-        .read_certificate(CertSlot::Authentication)
-        .expect_err("oversized object must not read");
+    let mut reported = false;
+    let error = refineid_pkcs15::read_certificate_with_progress(
+        &mut transport,
+        CertSlot::Authentication,
+        |_| reported = true,
+    )
+    .expect_err("oversized object must not read");
+    assert!(!reported);
     assert!(matches!(error, Pkcs15Error::TooLarge));
     transport.assert_drained();
 }

@@ -164,7 +164,7 @@ pub trait Pkcs15Ops: CardTransport {
     where
         Self: Sized,
     {
-        read::read_binary_der_object(self, what)
+        read::read_binary_der_object(self, what, |_| {})
     }
 
     /// Read one certificate slot, routing through the SELECT chain its
@@ -182,7 +182,7 @@ pub trait Pkcs15Ops: CardTransport {
     where
         Self: Sized,
     {
-        objects::read_certificate(self, slot)
+        objects::read_certificate_with_progress(self, slot, |_| {})
     }
 
     /// SELECT a file addressed by a parsed [`Pkcs15Path`].

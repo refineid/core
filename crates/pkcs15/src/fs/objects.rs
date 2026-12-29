@@ -28,9 +28,16 @@ const DOCUMENT_NUMBER_PROBE_CAP: usize = crate::DOCUMENT_NUMBER_CHARS + OVERLONG
 
 /// Read one certificate slot, routing through the SELECT chain its
 /// directory position requires.
-pub(super) fn read_certificate<T: CardTransport>(
+/// Report distinct DER bytes as the file arrives. Transfer completion
+/// says nothing about certificate validity.
+///
+/// # Errors
+///
+/// The same selection and file errors as [`Pkcs15Ops::read_certificate`].
+pub fn read_certificate_with_progress<T: CardTransport>(
     ops: &mut T,
     slot: CertSlot,
+    progress: impl FnMut(super::CertificateProgress),
 ) -> Result<UnvalidatedCertificate, Pkcs15Error<T::Error>> {
     match slot.path() {
         SlotPath::UnderPkcs15App => ops.select_pkcs15_application()?,
@@ -38,7 +45,7 @@ pub(super) fn read_certificate<T: CardTransport>(
         SlotPath::UnderMf => ops.select_mf()?,
     }
     ops.select_ef(slot.fid())?;
-    let bytes = ops.read_binary_der_object(slot.label())?;
+    let bytes = super::read::read_binary_der_object(ops, slot.label(), progress)?;
     Ok(UnvalidatedCertificate::new(bytes))
 }
 
