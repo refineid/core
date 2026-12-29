@@ -250,7 +250,7 @@ impl WithdrawnRecord {
     /// Parses the TXT key/value pairs of a discovered record.
     ///
     /// # Errors
-    /// [`WithdrawnRecordError`] for anything but exactly `v=1`,
+    /// [`WithdrawnRecordError`] for anything but exactly `v=26.12.29`,
     /// `mode=withdrawn` and eight lowercase entries in `withdrawn=`.
     pub fn parse(entries: &[(&str, &str)]) -> Result<Self, WithdrawnRecordError> {
         let [version, mode, list] = values(entries, [VERSION_KEY, MODE_KEY, TXT_WITHDRAWN_KEY])

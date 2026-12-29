@@ -141,13 +141,20 @@ Because mDNS discovery broadcasts on multicast UDP port 5353 (IPv4 `224.0.0.251`
 ### 4.3 DNS-SD TXT Record Formats and Discovery Modes
 TXT keys compare case-insensitively ([RFC 6763](https://www.rfc-editor.org/rfc/rfc6763.html) §6.4); a key that appears twice in any case is a repeated key and makes the record malformed. Values compare exactly, and hint lists are lowercase hexadecimal only. A record whose keys are not exactly those its mode lists is malformed. Records are parsed by `refineid-rapp`, never by platform code.
 
+Every mode carries the one RAPP stamp in the TXT attribute `v`, as
+`YY.MM.DD` with exactly two decimal digits per component. Publish and require
+`v=26.12.29` for this revision. Ignore records with a missing, repeated or
+different stamp. A discovery record cannot authorize a session or invalidate a
+stored pairing. The authenticated protocol independently requires the same
+stamp in its three-integer representation.
+
 The Custodian publishes three distinct discovery modes:
 
 1. **Pairing Mode (`mode=pairing`)**:
    - Active strictly during an explicit user-initiated pairing ceremony on the phone, bounded by the 5-minute offer time to live (TTL).
    - TXT Attributes:
      ```text
-     v=1
+     v=26.12.29
      mode=pairing
      ```
    - Nothing derived from the pairing code or the offer is published. The Requester obtains the offer over the connection (RAPP v26.12.29 §4.2).
@@ -156,7 +163,7 @@ The Custodian publishes three distinct discovery modes:
    - Active when "Allow Remote Card Reader" is enabled and the phone is ready for operational card requests.
    - **Default Minimal Record (Maximum Privacy)**:
      ```text
-     v=1
+     v=26.12.29
      mode=session
      ```
      No pairing values, hashes, or hints are published. Requesters on the local subnet that hold a usable pairing connect to the advertised endpoint and present a fresh session routing preamble inside the point-to-point stream in the Routing phase (RAPP v26.12.29 §2.2.1). If no stored pairing keyed its tag, the TCP connection is immediately closed.
@@ -176,7 +183,7 @@ The Custodian publishes three distinct discovery modes:
    - Published for 2 to 10 seconds on the current service instance after the user turns remote access off or quits the application, once open sessions are closed and connections are no longer accepted, by replacing the instance's TXT record in place; the service is then unregistered (RAPP v26.12.29 §4.5).
    - TXT Attributes, and no others:
      ```text
-     v=1
+     v=26.12.29
      mode=withdrawn
      withdrawn=<entry_1>,<entry_2>,...,<entry_8>
      ```

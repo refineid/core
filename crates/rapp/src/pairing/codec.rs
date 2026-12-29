@@ -15,22 +15,17 @@ use crate::{
     decode_deterministic_cbor, encode_deterministic_cbor,
 };
 
-/// Format of encoded pairing records, named by the RAPP version that last
-/// changed the record's layout: `[Year, Month, Day]`, stored as a
-/// three-element array like the wire version.
-pub const PAIR_RECORD_FORMAT_VERSION: (u16, u16, u16) = (26, 12, 12);
-
 /// Map key of the peer's display name in the stored form.
 const PEER_DISPLAY_NAME_KEY: &str = "peer_display_name";
 
 /// Map key of the static private key in the stored form.
 pub(super) const LOCAL_STATIC_PRIVATE_KEY: &str = "local_static_private";
 
-fn pair_record_format_value() -> WireValue {
+fn wire_version_value() -> WireValue {
     WireValue::Array(vec![
-        WireValue::Unsigned(u64::from(PAIR_RECORD_FORMAT_VERSION.0)),
-        WireValue::Unsigned(u64::from(PAIR_RECORD_FORMAT_VERSION.1)),
-        WireValue::Unsigned(u64::from(PAIR_RECORD_FORMAT_VERSION.2)),
+        WireValue::Unsigned(u64::from(crate::WIRE_VERSION.0)),
+        WireValue::Unsigned(u64::from(crate::WIRE_VERSION.1)),
+        WireValue::Unsigned(u64::from(crate::WIRE_VERSION.2)),
     ])
 }
 
@@ -41,7 +36,7 @@ pub enum PairRecordCodecError {
     InvalidInput,
     /// Serialization failed.
     ProtocolFailure,
-    /// The format version is unsupported.
+    /// The pairing belongs to another RAPP stamp.
     UnsupportedVersion,
     /// Record invariants failed.
     InvalidRecord(PairRecordError),
@@ -53,7 +48,7 @@ impl fmt::Display for PairRecordCodecError {
             Self::InvalidInput => formatter.write_str("invalid pairing record input"),
             Self::ProtocolFailure => formatter.write_str("failed to encode pairing record"),
             Self::UnsupportedVersion => {
-                formatter.write_str("unsupported pairing record format version")
+                formatter.write_str("pairing belongs to a different RAPP version")
             }
             Self::InvalidRecord(err) => write!(formatter, "invalid record contents: {err}"),
         }
@@ -75,7 +70,7 @@ pub fn encode_pair_record(record: &PairRecord) -> Result<EncodedPairRecord, Pair
         EndpointRole::Proxy => "proxy",
     };
     let mut value = Zeroizing::new(WireValue::Map(BTreeMap::from([
-        ("format_version".to_owned(), pair_record_format_value()),
+        ("format_version".to_owned(), wire_version_value()),
         (
             "pair_id".to_owned(),
             WireValue::Bytes(record.pair_id().as_bytes().to_vec()),
@@ -166,7 +161,7 @@ pub fn decode_pair_record(encoded: &EncodedPairRecord) -> Result<PairRecord, Pai
     if map.keys().any(|key| !expected.contains(&key.as_str())) {
         return Err(PairRecordCodecError::InvalidInput);
     }
-    if take_value(map, "format_version")? != pair_record_format_value() {
+    if take_value(map, "format_version")? != wire_version_value() {
         return Err(PairRecordCodecError::UnsupportedVersion);
     }
     let pair_id = PairId::reconstruct(&take_bytes(map, "pair_id")?)

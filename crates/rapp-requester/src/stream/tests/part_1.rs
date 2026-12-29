@@ -26,7 +26,7 @@ fn a_remembered_responder_is_asked_directly() {
         let (_, asker) = responder.recv_from(&mut query).expect("recv query");
         responder
             .send_to(
-                &response("refineid-0b9e44d1", &["v=1", "mode=session"]),
+                &response("refineid-0b9e44d1", &["v=26.12.29", "mode=session"]),
                 asker,
             )
             .expect("send response");
@@ -155,12 +155,12 @@ fn browse_reads_direct_answers_under_steady_shared_port_traffic() {
 fn browse_joins_records_and_reads_the_mode() {
     let mut records = MdnsRecords::default();
     parse_mdns_response(
-        &response("refineid-7f2a1c84", &["v=1", "mode=pairing"]),
+        &response("refineid-7f2a1c84", &["v=26.12.29", "mode=pairing"]),
         None,
         &mut records,
     );
     parse_mdns_response(
-        &response("refineid-0b9e44d1", &["v=1", "mode=session"]),
+        &response("refineid-0b9e44d1", &["v=26.12.29", "mode=session"]),
         None,
         &mut records,
     );
@@ -191,7 +191,7 @@ fn a_record_without_version_one_is_not_a_custodian() {
 #[test]
 fn truncated_responses_are_ignored() {
     let mut records = MdnsRecords::default();
-    let packet = response("refineid-7f2a1c84", &["v=1", "mode=pairing"]);
+    let packet = response("refineid-7f2a1c84", &["v=26.12.29", "mode=pairing"]);
     for cut in 0..packet.len() {
         parse_mdns_response(&packet[..cut], None, &mut records);
     }
@@ -397,7 +397,7 @@ fn keys_compare_case_insensitively_and_values_exactly() {
     let now = TEST_EPOCH_MULTIPLIER * refineid_rapp::DISCOVERY_HINT_EPOCH_SECONDS;
     let hint = hex(&key.hint(discovery_epoch(now)));
     let mixed = service(&[
-        ("V", "1".to_owned()),
+        ("V", refineid_rapp::WIRE_VERSION_TEXT.to_owned()),
         ("Mode", "session".to_owned()),
         ("HINTS", hint.clone()),
     ]);
@@ -407,7 +407,7 @@ fn keys_compare_case_insensitively_and_values_exactly() {
     assert!(!upper.advertises(DiscoveryMode::Session));
     assert_eq!(upper.hint_match(&key, now), HintMatch::Other);
     let repeated = service(&[
-        ("v", "1".to_owned()),
+        ("v", refineid_rapp::WIRE_VERSION_TEXT.to_owned()),
         ("mode", "session".to_owned()),
         ("MODE", "session".to_owned()),
     ]);

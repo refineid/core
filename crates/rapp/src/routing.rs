@@ -179,7 +179,7 @@ impl DiscoveryRecord {
     /// Parses the TXT key/value pairs of a discovered record.
     ///
     /// # Errors
-    /// [`DiscoveryRecordError`] for anything but `v=1`, `mode=session` and an
+    /// [`DiscoveryRecordError`] for anything but `v=26.12.29`, `mode=session` and an
     /// optional `hints=` of one to four lowercase entries.
     pub fn parse(entries: &[(&str, &str)]) -> Result<Self, DiscoveryRecordError> {
         let [version, mode, hints] = values(entries, [VERSION_KEY, MODE_KEY, TXT_HINTS_KEY])

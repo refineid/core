@@ -151,11 +151,11 @@ fn a_session_record_round_trips_and_matches() {
     let parsed = DiscoveryRecord::parse(&pairs).expect("parse");
     assert!(requester.matches_record(&parsed, EPOCH));
     assert_eq!(
-        DiscoveryRecord::parse(&[("v", "1"), ("mode", "session")]),
+        DiscoveryRecord::parse(&[("v", crate::WIRE_VERSION_TEXT), ("mode", "session")]),
         Ok(DiscoveryRecord::default())
     );
     assert_eq!(
-        DiscoveryRecord::parse(&[("v", "1"), ("mode", "pairing")]),
+        DiscoveryRecord::parse(&[("v", crate::WIRE_VERSION_TEXT), ("mode", "pairing")]),
         Err(DiscoveryRecordError::WrongHeader)
     );
 }

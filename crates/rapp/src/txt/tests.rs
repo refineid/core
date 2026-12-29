@@ -31,11 +31,23 @@ fn the_most_recently_used_are_announced_with_ties_by_hint() {
 #[test]
 fn keys_match_without_regard_to_case_but_only_once() {
     assert_eq!(
-        values(&[("V", "1"), ("Mode", "session")], ["v", "mode"]),
-        Some([Some("1"), Some("session")])
+        values(
+            &[("V", crate::WIRE_VERSION_TEXT), ("Mode", "session")],
+            ["v", "mode"]
+        ),
+        Some([Some(crate::WIRE_VERSION_TEXT), Some("session")])
     );
-    assert_eq!(values(&[("v", "1"), ("V", "1")], ["v"]), None);
-    assert_eq!(values(&[("x", "1")], ["v"]), None);
+    assert_eq!(
+        values(
+            &[
+                ("v", crate::WIRE_VERSION_TEXT),
+                ("V", crate::WIRE_VERSION_TEXT)
+            ],
+            ["v"]
+        ),
+        None
+    );
+    assert_eq!(values(&[("x", crate::WIRE_VERSION_TEXT)], ["v"]), None);
 }
 
 #[test]

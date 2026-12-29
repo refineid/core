@@ -4,7 +4,7 @@
 Status: Stamped specification, reviewed by the owner\
 Document version: 26.12.29 (cited as "RAPP v26.12.29 section N")\
 Wire version: `[26, 12, 29]` (`[Year, Month, Day]`; bumped whenever the wire vocabulary changes, §10.1 item 4)\
-Versioning: the document version and the wire version are one stamp. A change of either moves both: the document, its state machine, its corpora and its models are renamed to the new stamp, and every citation follows\
+Versioning: the specification, wire messages, offers, DNS-SD TXT records and saved pairings share one RAPP stamp. A change of either moves both: the document, its state machine, its corpora and its models are renamed to the new stamp, and every citation follows\
 Offer version: `[26, 12, 29]`\
 Transport Profiles: `"fi.refineid.rapp.ble"`, `"fi.refineid.stream"` (§2.2)\
 Date: 2026-12-29\
@@ -416,7 +416,7 @@ An endpoint **withdraws** when it deliberately stops serving, or stops using, re
 
 4. **Withdrawn Record**:
    ```text
-   v=1
+   v=26.12.29
    mode=withdrawn
    withdrawn=<entry_1>,<entry_2>,...,<entry_8>
    ```
@@ -894,7 +894,14 @@ card-status-body = {
 14. **`travel.chunk`** carries one authenticated fragment of an approved image. The Requester releases nothing before validated completion (§9.4).
 
 ### 7.2 Envelope Rules
-1. **Version**: `version` is `[26, 12, 29]`, as `[Year, Month, Day]`. A version mismatch in a Noise prologue fails the handshake's AEAD: the link drops and stored pairings stay. An authenticated envelope with any other version closes the session.
+1. **Version**: `version` is `[26, 12, 29]`, as `[Year, Month, Day]`.
+   DNS-SD advertises the same stamp as `v=26.12.29` (hierarchy §4.3).
+   Both endpoints store the stamp with each pairing and require an exact
+   match before loading it. After a local stamp change, pair again. Never
+   relabel, migrate or use a pairing from another stamp. A discovery record
+   or failed handshake cannot erase a local pairing. A mismatch in a Noise
+   prologue fails the handshake's AEAD and drops the link. An authenticated
+   envelope with any other version closes the session.
 2. **Session**: `session_id` is the identifier derived from the handshake hash of the phase the envelope belongs to, the pairing `session_id` of §6.2 or the operational `session_id` of §6.3. An envelope with another `session_id` closes the session.
 3. **Sequence**: `sequence` starts at 0 in each direction and increases by exactly 1 per envelope; it equals the nonce of the Noise cipher state that encrypted the envelope. The first envelope received in a direction has `sequence` 0 and each accepted envelope raises the expected value by 1. An envelope whose `sequence` is not the expected value closes the session. A session ends as §8.3 says; the counter never wraps in practice, and an endpoint that would exceed $2^{64}-1$ closes the session with reason `"normal"`.
 4. **Encapsulation**: The `rapp-message` is encoded as deterministic CBOR (RFC 8949 Section 4.2) and encrypted with ChaCha20-Poly1305 under the direction's Noise cipher state, giving the ciphertext and a 16-byte tag. The ciphertext is one transport frame (§2.2).

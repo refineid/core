@@ -5,13 +5,28 @@ use core::fmt;
 use sha2::{Digest, Sha256};
 use zeroize::ZeroizeOnDrop;
 
-/// The RAPP wire version triple [Year, Month, Day], carried in channel
-/// envelopes, the pairing context and the handshake prologues.
-///
-/// RAPP v26.12.29 sections 9.2 and 10.1 bind Web eID to the selected
-/// authentication certificate and a live card. Peers require the same
-/// stamp for discovery, pairing and sessions.
-pub const WIRE_VERSION: (u16, u16, u16) = (26, 12, 29);
+/// The one RAPP stamp. DNS-SD publishes its exact dotted spelling.
+pub const WIRE_VERSION_TEXT: &str = "26.12.29";
+
+/// Year, month and day in local pairing-store headers.
+pub const WIRE_VERSION_BYTES: [u8; 3] = {
+    let &[y, yy, b'.', m, mm, b'.', d, dd] = WIRE_VERSION_TEXT.as_bytes() else {
+        panic!("RAPP stamp must be YY.MM.DD");
+    };
+    [component(y, yy), component(m, mm), component(d, dd)]
+};
+
+const fn component(tens: u8, units: u8) -> u8 {
+    const RADIX: u8 = 10;
+    assert!(tens.is_ascii_digit() && units.is_ascii_digit());
+    (tens - b'0') * RADIX + (units - b'0')
+}
+
+/// The same stamp in channel envelopes, offers, handshake prologues and pair records.
+pub const WIRE_VERSION: (u16, u16, u16) = {
+    let [year, month, day] = WIRE_VERSION_BYTES;
+    (year as u16, month as u16, day as u16)
+};
 /// Mandatory RAPP pairing Noise suite.
 pub const MANDATORY_PAIRING_SUITE: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA512";
 /// Mandatory RAPP session Noise suite (RAPP v26.12.29 section 6.3).
