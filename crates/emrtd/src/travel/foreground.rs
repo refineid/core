@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Local passport images on an extended-capable NFC connection.
+//! Local travel images on an extended-capable NFC connection.
 
 use refineid_apdu::iso7816::ExtendedReadBinary;
 use refineid_apdu::{CardTransport, TransportOutcome};
@@ -12,8 +12,8 @@ use super::{
 };
 use crate::reader::{finish_with, probe, short_read};
 use crate::{
-    DataGroupNumber, EmrtdError, MrzFormat, SFI_EF_DG2, SFI_EF_DG7, select_emrtd_application,
-    verify_sod_hashes,
+    DataGroupNumber, EmrtdError, MrzFormat, ParsedMrz, SFI_EF_DG2, SFI_EF_DG7,
+    select_emrtd_application, verify_sod_hashes,
 };
 
 /// Bound the time between foreground progress reports during NFC image transfer.
@@ -21,17 +21,41 @@ const IMAGE_CHUNK_BYTES: usize = 4096;
 /// ISO/IEC 7816-4 section 5.1, maximum short Le.
 const SHORT_MAX: usize = 256;
 
-/// Read a foreground passport after an unsuccessful eID application selection.
+/// Document the holder chose to read locally. The caller establishes the
+/// appropriate precondition on the same live NFC channel before the read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForegroundDocument {
+    /// A passport scan found no eID application.
+    Passport,
+    /// The holder opened travel details and the live authentication leaf
+    /// matches the selected identity card's fingerprint.
+    IdentityCard,
+}
+
+impl ForegroundDocument {
+    fn permits_images(self, mrz: &ParsedMrz) -> bool {
+        let (format, initial) = match self {
+            Self::Passport => (MrzFormat::Td3, 'P'),
+            Self::IdentityCard => (MrzFormat::Td1, 'I'),
+        };
+        mrz.issuing_country.as_str() == "FIN"
+            && mrz.format() == format
+            && mrz.document_type().starts_with(initial)
+    }
+}
+
+/// Read a local travel document in the foreground.
 /// Only call on an extended-capable local NFC connection, guarded for liveness
 /// before each exchange. Remote requests use [`super::read_travel_document`].
 ///
 /// The ordinary EF.SOD and DG1 checks precede any optional file selection.
-/// Only Finnish TD3 passports qualify. Each listed image must match the same
-/// inventory and pass the ICAO record and image wrapper checks. Android
-/// separately bounds and decodes each image before display. A failed
-/// optional transfer stops further reads and preserves previously verified
-/// data only while the foreground scan is live. Discard the channel after
-/// this operation.
+/// Only a Finnish TD3 passport or TD1 identity card matching the chosen
+/// workflow qualifies for images. Other documents yield only the basic
+/// result. Every retained image must match the same inventory and pass
+/// the ICAO record and image wrapper checks. Android separately bounds
+/// and decodes each image before display. A failed optional transfer stops
+/// further reads and preserves previously verified data only while the
+/// foreground scan is live. Discard the channel after this operation.
 ///
 /// Progress starts once the file lengths are known. It counts the retained
 /// basic read, the image headers and each subsequent accepted chunk once.
@@ -40,17 +64,25 @@ const SHORT_MAX: usize = 256;
 ///
 /// # Errors
 /// Returns an error on cancellation or failure to read or validate the basic
-/// document. The caller still checks the passport type before publishing it.
-pub fn read_foreground_passport<T: CardTransport>(
+/// document. The caller still checks the document type before publishing it.
+pub fn read_foreground_document<T: CardTransport>(
     channel: &mut SmTransport<T, OpenedByCan>,
+    expected: ForegroundDocument,
     progress: impl FnMut(TravelProgress) -> bool,
     live: impl Fn() -> bool,
 ) -> Result<TravelDocument, EmrtdError<SmError<T::Error>>> {
-    read(channel, progress, SmTransport::read_binary_extended, live)
+    read(
+        channel,
+        expected,
+        progress,
+        SmTransport::read_binary_extended,
+        live,
+    )
 }
 
 fn read<T: CardTransport>(
     transport: &mut T,
+    expected: ForegroundDocument,
     progress: impl FnMut(TravelProgress) -> bool,
     extended: impl FnMut(&mut T, ExtendedReadBinary) -> Result<TransportOutcome, T::Error>,
     live: impl Fn() -> bool,
@@ -58,7 +90,7 @@ fn read<T: CardTransport>(
     if !live() {
         return Err(EmrtdError::Cancelled);
     }
-    let result = read_current(transport, progress, extended, &live);
+    let result = read_current(transport, expected, progress, extended, &live);
     // A guarded exchange can signal NoCard for either cancellation or field
     // loss. Check the scan owner on every exit, including partial results.
     if !live() {
@@ -69,6 +101,7 @@ fn read<T: CardTransport>(
 
 fn read_current<T: CardTransport>(
     transport: &mut T,
+    expected: ForegroundDocument,
     mut progress: impl FnMut(TravelProgress) -> bool,
     mut extended: impl FnMut(&mut T, ExtendedReadBinary) -> Result<TransportOutcome, T::Error>,
     live: &impl Fn() -> bool,
@@ -80,16 +113,12 @@ fn read_current<T: CardTransport>(
         signature: false,
     };
     let (mut document, lds) = checked_document(transport, basic, &sod, Some(header), |_| live())?;
-    let mrz = document.mrz();
     let mut counts = TravelProgress {
         accepted: document.verified_bytes(),
         total: document.verified_bytes(),
     };
     let mut files = Vec::new();
-    if mrz.format() == MrzFormat::Td3
-        && mrz.document_type().starts_with('P')
-        && mrz.issuing_country.as_str() == "FIN"
-    {
+    if expected.permits_images(document.mrz()) {
         // Probe the portrait last so its large reads resume by direct
         // offset. The signature resumes once by SFI after the portrait.
         for (group, sfi) in [
@@ -144,7 +173,7 @@ fn read_current<T: CardTransport>(
                 if let TransportOutcome::Response(reply) = &outcome {
                     if !reply.is_ok() {
                         return Err(EmrtdError::Status {
-                            operation: "READ BINARY passport image",
+                            operation: "READ BINARY travel image",
                             sw: reply.status_word(),
                         });
                     }

@@ -61,5 +61,6 @@ mod proofs;
 
 mod travel;
 pub use travel::{
-    TravelDocument, TravelProgress, TravelSelection, read_foreground_passport, read_travel_document,
+    ForegroundDocument, TravelDocument, TravelProgress, TravelSelection, read_foreground_document,
+    read_travel_document,
 };

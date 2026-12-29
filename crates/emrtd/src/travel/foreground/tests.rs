@@ -12,7 +12,8 @@ use refineid_ber::tlv2;
 use refineid_cms::oid::known;
 use refineid_digest::Sha256;
 
-use super::{EmrtdError, TravelDocument, read};
+use super::ForegroundDocument::{IdentityCard, Passport};
+use super::{EmrtdError, ForegroundDocument, TravelDocument, read};
 use crate::travel::image::tests::{portrait_file, signature_file};
 
 // ISO 7816-4 SFI-form addressing and ICAO 9303 Part 10 file identifiers.
@@ -107,16 +108,29 @@ struct Card {
 }
 
 impl Card {
-    fn new(profile: &str, with_signature: bool) -> Self {
+    fn td3(profile: &str, with_signature: bool) -> Self {
         // ICAO 9303 Part 4 example with a selectable type and issuing state.
         const NAME: &str = "ERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<";
         const DOC: &str = "L898902C36UTO";
         const BIRTH: &str = "7408122";
         const SEX: &str = "F";
         const REST: &str = "1204159ZE184226B<<<<<10";
+        let line = format!("{profile}{NAME}{DOC}{BIRTH}{SEX}{REST}");
+        Self::from_mrz(&line, with_signature)
+    }
+
+    fn td1(profile: &str, with_signature: bool) -> Self {
+        // The document code and issuing state precede the checked fields.
+        const NUMBER: &str = "1234567897<<<<<<<<<<<<<<<";
+        const DATES: &str = "8507147<3102282FIN<<<<<<<<<<<8";
+        const NAME: &str = "MAEKI<<MATTI<JOHANNES<<<<<<<<<";
+        let line = format!("{profile}{NUMBER}{DATES}{NAME}");
+        Self::from_mrz(&line, with_signature)
+    }
+
+    fn from_mrz(line: &str, with_signature: bool) -> Self {
         const MRZ: u16 = 0x5F1F;
         const DG1_TAG: u8 = 0x61;
-        let line = format!("{profile}{NAME}{DOC}{BIRTH}{SEX}{REST}");
         let mrz = object(DG1_TAG, &tlv2(MRZ, line.as_bytes()).expect("MRZ"));
         let face = portrait_file(&jpeg(PORTRAIT_BODY));
         let signature = signature_file(&jpeg(SIGNATURE_BODY));
@@ -185,8 +199,8 @@ impl Card {
         reply
     }
 
-    fn scan(&mut self) -> TravelDocument {
-        read(self, |_| true, Card::extended, || true).expect("valid basic read")
+    fn scan(&mut self, expected: ForegroundDocument) -> TravelDocument {
+        read(self, expected, |_| true, Card::extended, || true).expect("valid basic read")
     }
 }
 
@@ -216,12 +230,19 @@ impl CardTransport for Card {
 
 #[test]
 fn reads_each_file_once_and_accounts_for_all_retained_bytes() {
-    let mut card = Card::new("P<FIN", true);
+    check_complete_read(Card::td3("P<FIN", true), Passport);
+    check_complete_read(Card::td3("PAFIN", true), Passport);
+    check_complete_read(Card::td1("I<FIN", true), IdentityCard);
+    check_complete_read(Card::td1("IDFIN", true), IdentityCard);
+}
+
+fn check_complete_read(mut card: Card, expected: ForegroundDocument) {
     let basic = card.sod.len() + card.mrz.len();
     let total = basic + card.face.len() + card.signature.len();
     let mut updates = Vec::new();
     let document = read(
         &mut card,
+        expected,
         |counts| {
             updates.push(counts);
             true
@@ -260,50 +281,66 @@ fn reads_each_file_once_and_accounts_for_all_retained_bytes() {
 
 #[test]
 fn unqualified_or_unverified_mrz_never_probes_images() {
-    for profile in ["P<UTO", "I<FIN"] {
-        let mut card = Card::new(profile, true);
-        let document = card.scan();
+    for (mut card, expected) in [
+        (Card::td3("P<UTO", true), Passport),
+        (Card::td3("I<FIN", true), Passport),
+        (Card::td1("P<FIN", true), Passport),
+        (Card::td1("IDFIN", true), Passport),
+        (Card::td1("IDUTO", true), IdentityCard),
+        (Card::td1("P<FIN", true), IdentityCard),
+        (Card::td3("IDFIN", true), IdentityCard),
+        (Card::td3("P<FIN", true), IdentityCard),
+    ] {
+        let document = card.scan(expected);
         assert!(document.portrait().is_none() && document.signature().is_none());
         assert_eq!(card.probes, [DG1, SOD]);
     }
-    let mut card = Card::new("P<FIN", true);
-    *card.mrz.last_mut().expect("MRZ") ^= 1;
-    assert!(matches!(
-        read(&mut card, |_| true, Card::extended, || true),
-        Err(EmrtdError::MalformedData)
-    ));
-    assert_eq!(card.probes, [DG1, SOD]);
+    for (mut card, expected) in [
+        (Card::td3("P<FIN", true), Passport),
+        (Card::td1("IDFIN", true), IdentityCard),
+    ] {
+        *card.mrz.last_mut().expect("MRZ") ^= 1;
+        assert!(matches!(
+            read(&mut card, expected, |_| true, Card::extended, || true),
+            Err(EmrtdError::MalformedData)
+        ));
+        assert_eq!(card.probes, [DG1, SOD]);
+    }
 }
 
 #[test]
 fn only_verified_images_contribute_to_the_result() {
-    let mut card = Card::new("P<FIN", true);
+    let mut card = Card::td3("P<FIN", true);
     *card.face.last_mut().expect("face") ^= 1;
-    let document = card.scan();
+    let document = card.scan(Passport);
     assert!(document.portrait().is_none() && document.signature().is_some());
     assert_eq!(
         document.verified_bytes(),
         card.sod.len() + card.mrz.len() + card.signature.len()
     );
 
-    let mut card = Card::new("P<FIN", false);
-    let document = card.scan();
-    assert!(document.portrait().is_some() && document.signature().is_none());
-    assert!(!document.signature_listed());
-    assert_eq!(card.probes, [DG1, SOD, DG2]);
+    for (mut card, expected) in [
+        (Card::td3("P<FIN", false), Passport),
+        (Card::td1("IDFIN", false), IdentityCard),
+    ] {
+        let document = card.scan(expected);
+        assert!(document.portrait().is_some() && document.signature().is_none());
+        assert!(!document.signature_listed());
+        assert_eq!(card.probes, [DG1, SOD, DG2]);
+    }
 }
 
 #[test]
 fn channel_failure_preserves_prior_checks_and_cancellation_stops_the_read() {
-    let mut card = Card::new("P<FIN", true);
+    let mut card = Card::td3("P<FIN", true);
     card.disconnect = Some(DG2);
-    let document = card.scan();
+    let document = card.scan(Passport);
     assert_eq!(document.verified_bytes(), card.sod.len() + card.mrz.len());
     assert_eq!(card.large, [(DG2, CHUNK)]);
 
-    let mut card = Card::new("P<FIN", true);
+    let mut card = Card::td3("P<FIN", true);
     card.disconnect = Some(DG7);
-    let document = card.scan();
+    let document = card.scan(Passport);
     assert!(document.portrait().is_some() && document.signature().is_none());
     assert!(document.signature_listed());
     assert_eq!(
@@ -311,10 +348,11 @@ fn channel_failure_preserves_prior_checks_and_cancellation_stops_the_read() {
         card.sod.len() + card.mrz.len() + card.face.len()
     );
 
-    let mut card = Card::new("P<FIN", true);
+    let mut card = Card::td3("P<FIN", true);
     let mut reports = 0;
     let result = read(
         &mut card,
+        Passport,
         |_| {
             reports += 1;
             reports == 1
@@ -329,10 +367,10 @@ fn channel_failure_preserves_prior_checks_and_cancellation_stops_the_read() {
 #[test]
 fn cancellation_during_an_optional_exchange_never_returns_a_partial_result() {
     for at in [(DG7, 0), (DG2, PROBE), (DG7, PROBE)] {
-        let mut card = Card::new("P<FIN", true);
+        let mut card = Card::td3("P<FIN", true);
         card.cancel_at = Some(at);
         let live = Rc::clone(&card.live);
-        let result = read(&mut card, |_| true, Card::extended, || live.get());
+        let result = read(&mut card, Passport, |_| true, Card::extended, || live.get());
         assert!(matches!(result, Err(EmrtdError::Cancelled)));
         assert!(!live.get());
     }
@@ -345,16 +383,16 @@ fn non_success_on_probe_or_chunk_stops_all_further_optional_commands() {
         StatusWord::SmDataObjectsIncorrect,
         StatusWord::EndOfFile,
     ] {
-        let mut card = Card::new("P<FIN", true);
+        let mut card = Card::td3("P<FIN", true);
         card.refusal = Some((DG7, 0, status));
-        let document = card.scan();
+        let document = card.scan(Passport);
         assert_eq!(card.probes, [DG1, SOD, DG7]);
         assert!(card.large.is_empty());
         assert_eq!(document.verified_bytes(), card.sod.len() + card.mrz.len());
 
-        let mut card = Card::new("P<FIN", true);
+        let mut card = Card::td3("P<FIN", true);
         card.refusal = Some((DG2, PROBE, status));
-        let document = card.scan();
+        let document = card.scan(Passport);
         assert_eq!(card.large, [(DG2, CHUNK)]);
         assert_eq!(document.verified_bytes(), card.sod.len() + card.mrz.len());
     }
@@ -362,10 +400,10 @@ fn non_success_on_probe_or_chunk_stops_all_further_optional_commands() {
 
 #[test]
 fn matching_hash_does_not_make_a_malformed_portrait_usable() {
-    let mut card = Card::new("P<FIN", true);
+    let mut card = Card::td3("P<FIN", true);
     card.face = portrait_file(b"invalid image wrapper");
     card.sod = inventory(&[(DG1, &card.mrz), (DG2, &card.face), (DG7, &card.signature)]);
-    let document = card.scan();
+    let document = card.scan(Passport);
     assert!(document.portrait().is_none() && document.signature().is_some());
     assert_eq!(
         document.verified_bytes(),

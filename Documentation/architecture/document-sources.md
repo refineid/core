@@ -575,19 +575,26 @@ The holder can inspect the result after the NFC session closes. The
 workflow clears the in-memory result on dismissal or loss of app activity.
 A phone offer's grace period never extends the lifetime of scan data.
 
-### Local passport image reads
+### Local passport and identity card images
 
-After an explicit foreground scan finds no eID application, an Android NFC
-reader with extended APDU support can use `read_foreground_passport` on
-the current CAN channel. The reader guards every exchange against a stale
-scan and discards the session at completion. Other readers and remote
-requests keep their existing field selection.
+On Android NFC with extended APDU support, `read_foreground_document`
+uses the current CAN channel. The caller chooses the workflow before
+selecting the travel application. Core checks DG1 against EF.SOD and
+validates the machine-readable zone before considering images.
 
-The reader checks DG1 against EF.SOD and validates the machine-readable
-zone before considering images. A TD3 document with a passport code
-starting with P and issuing state FIN qualifies. The same EF.SOD supplies
-the inventory and hashes for the portrait (DG2) and displayed signature
-(DG7), as defined by ICAO Doc 9303 Part 10 sections 4.6.2, 4.7.2 and 4.7.7.
+| Workflow | Android precondition | Required DG1 fields for images |
+|---|---|---|
+| `ForegroundDocument::Passport` | An explicit local scan found no eID application. | FIN issuing state, TD3 layout and a code starting with P. |
+| `ForegroundDocument::IdentityCard` | The holder opened the selected card's travel details. The authentication leaf read on this channel matches that card's fingerprint. | FIN issuing state, TD1 layout and a code starting with I, including I and ID. |
+
+The reader guards every exchange against a stale scan and discards the
+session at completion. Opening the identity card for login alone leaves
+its travel data untouched. Other readers and remote requests keep their
+existing field selection.
+
+The same EF.SOD supplies the inventory and hashes for the portrait (DG2)
+and displayed signature (DG7), as defined by ICAO Doc 9303 Part 10
+sections 4.6.2, 4.7.2 and 4.7.7.
 Hash consistency alone establishes no signer trust.
 
 The first progress update includes the basic document and retained image
@@ -598,8 +605,8 @@ Annex F.3. Short tails use the ordinary protected reader.
 
 | Unsafe action | Loss scenario | Constraint and feedback |
 |---|---|---|
-| Read images before identifying the document | An unrelated card discloses additional data | Require a foreground scan, checked Finnish TD3 passport and listed group before selecting each image. |
-| Treat transfer completion as image validation | An invalid image appears or is reused | Check the complete encoded group against its inventory hash and parse the image before retaining it. Only retained groups contribute to `verified_bytes()` alongside DG1 and EF.SOD. |
+| Read images before identifying the document | An unrelated card discloses additional data | Require the selected workflow's precondition, matching checked DG1 fields and a listed group before selecting each image. |
+| Treat transfer completion as image validation | An invalid image appears or is reused | Check the complete encoded group against its inventory hash and validate its image wrapper. Only retained groups contribute to `verified_bytes()` alongside DG1 and EF.SOD. Android applies a bounded decoder before display. |
 | Treat an unread signature as absent | A later scan silently omits a provisioned signature | Check `signature_listed()` to distinguish inventory absence from read failure. |
 | Continue after field loss or cancellation | A result outlives its document or scan | End transfers on channel failure. Keep previously checked fields only while the same foreground scan is live. Cancellation discards the result. |
 
