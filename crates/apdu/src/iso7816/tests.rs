@@ -96,6 +96,36 @@ const SFI_MODE_BIT: u8 = 0x80;
 /// Corrected Le for wrong-Le correction tests.
 const CORRECTED_LE: u8 = 0x2C;
 
+#[test]
+fn extended_read_enforces_the_complete_span_and_never_replays() {
+    use super::ExtendedReadBinary;
+
+    // ISO 7816-4 case 4E. Check both ends of a 257-byte direct read.
+    const SHORT_MAX: u16 = 256;
+    const FIRST_EXTENDED: u16 = 257;
+    const LAST_START: u16 = 0x7EFF;
+    const MAC_OCTETS: usize = 8;
+    const MAC: [u8; MAC_OCTETS] = *b"test mac";
+    let direct = |start| ReadBinaryOffset::Direct(DirectOffset15::try_new(start).expect("offset"));
+    assert!(ExtendedReadBinary::new(direct(0), 0).is_none());
+    assert!(ExtendedReadBinary::new(direct(0), SHORT_MAX).is_none());
+    assert!(ExtendedReadBinary::new(direct(LAST_START + 1), FIRST_EXTENDED).is_none());
+    let command = ExtendedReadBinary::new(direct(LAST_START), FIRST_EXTENDED)
+        .expect("exact boundary")
+        .into_apdu(MAC);
+    assert_eq!(command.as_t0_bytes(), command.as_bytes());
+    assert!(command.corrected_wrong_le(CORRECTED_LE).is_none());
+    let sfi = ReadBinaryOffset::BySfi {
+        sfi: Sfi::const_new(TEST_SFI),
+        offset: TEST_SFI_OFFSET,
+    };
+    let header = ExtendedReadBinary::new(sfi, FIRST_EXTENDED)
+        .expect("SFI reselect")
+        .header();
+    assert_eq!(header.p1, SFI_MODE_BIT | TEST_SFI);
+    assert_eq!(header.p2, TEST_SFI_OFFSET);
+}
+
 /// One identifier above the absolute-path cap.
 const OVER_PATH_CAP: usize = AbsolutePath::MAX_FIDS + 1;
 

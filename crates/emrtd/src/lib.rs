@@ -60,4 +60,7 @@ pub use sod::{
 mod proofs;
 
 mod travel;
-pub use travel::{TravelDocument, TravelProgress, TravelSelection, read_travel_document};
+pub use travel::{
+    ForegroundDocument, TravelDocument, TravelProgress, TravelSelection, read_foreground_document,
+    read_travel_document,
+};

@@ -4,6 +4,8 @@
 //! [`SmTransport`] implementation: command wrapping, response
 //! authentication/decryption, and [`CardTransport`] implementation.
 
+mod extended;
+
 use subtle::ConstantTimeEq as _;
 use zeroize::Zeroizing;
 
@@ -13,7 +15,7 @@ use refineid_apdu::{
 };
 use refineid_ber::BerTlvIter;
 
-use crate::crypto::container::{AesCbc, Ciphertext};
+use crate::crypto::container::{AesCbc, Ciphertext, CmacAesTruncated, Mac};
 use crate::crypto::symmetric::{
     AES_BLOCK, Aes256Key, aes256_cbc_decrypt_no_padding, aes256_cbc_encrypt_no_padding,
     aes256_cmac_truncated, aes256_ecb_encrypt_block,
@@ -218,24 +220,7 @@ impl<T: CardTransport, O> SmTransport<T, O> {
             None => Vec::new(),
         };
 
-        let sm_header_bytes = sm_header.to_bytes();
-        let mut mac_input = Vec::new();
-        mac_input.extend_from_slice(self.ssc.as_bytes());
-        mac_input.extend_from_slice(&iso7816_4_pad(&sm_header_bytes));
-        // BSI TR-03110-3 section F.3 / ISO/IEC 7816-4 section 10.2.3:
-        // pad the command header unconditionally, and pad the protected data
-        // objects (DO'87'/DO'85' and DO'97') only when at least one is present.
-        // A Case 1 command (such as an empty VERIFY status probe) has neither
-        // object; appending an extra padding block makes strict cards (Idemia
-        // Cosmo X) answer 6988.
-        let mac_input = if cryptogram.is_empty() && protected_le.is_empty() {
-            mac_input
-        } else {
-            mac_input.extend_from_slice(&cryptogram);
-            mac_input.extend_from_slice(&protected_le);
-            iso7816_4_pad(&mac_input)
-        };
-        let tag = aes256_cmac_truncated(self.k_mac.as_bytes(), &mac_input);
+        let tag = self.command_mac(sm_header, &cryptogram, &protected_le);
         let mac_object = refineid_ber::tlv(TAG_MAC, tag.as_bytes())
             .map_err(|_too_long| SmError::CommandTooLong)?;
 
@@ -249,6 +234,32 @@ impl<T: CardTransport, O> SmTransport<T, O> {
         body.extend_from_slice(&protected_le);
         body.extend_from_slice(&mac_object);
         Ok((sm_header, body))
+    }
+
+    fn command_mac(
+        &self,
+        sm_header: CommandHeader,
+        cryptogram: &[u8],
+        protected_le: &[u8],
+    ) -> Mac<CmacAesTruncated> {
+        let sm_header_bytes = sm_header.to_bytes();
+        let mut mac_input = Vec::new();
+        mac_input.extend_from_slice(self.ssc.as_bytes());
+        mac_input.extend_from_slice(&iso7816_4_pad(&sm_header_bytes));
+        // BSI TR-03110-3 section F.3 / ISO/IEC 7816-4 section 10.2.3:
+        // pad the command header unconditionally, and pad the protected data
+        // objects (DO'87'/DO'85' and DO'97') only when at least one is present.
+        // A Case 1 command (such as an empty VERIFY status probe) has neither
+        // object; appending an extra padding block makes strict cards (Idemia
+        // Cosmo X) answer 6988.
+        let mac_input = if cryptogram.is_empty() && protected_le.is_empty() {
+            mac_input
+        } else {
+            mac_input.extend_from_slice(cryptogram);
+            mac_input.extend_from_slice(protected_le);
+            iso7816_4_pad(&mac_input)
+        };
+        aes256_cmac_truncated(self.k_mac.as_bytes(), &mac_input)
     }
 
     /// Verify and decrypt a secure-messaging response body, returning the
@@ -394,7 +405,14 @@ impl<T: CardTransport, O> SmTransport<T, O> {
                 return Err(SmError::CommandTooLong);
             }
         };
-        let raw = match self.inner.transmit(&wrapped) {
+        self.transmit_wrapped(&wrapped)
+    }
+
+    fn transmit_wrapped(
+        &mut self,
+        wrapped: &CommandApdu,
+    ) -> Result<TransportOutcome, SmError<T::Error>> {
+        let raw = match self.inner.transmit(wrapped) {
             Ok(outcome) => outcome,
             Err(error) => {
                 self.poisoned = true;

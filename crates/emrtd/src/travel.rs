@@ -5,7 +5,10 @@
 //! ICAO Doc 9303 Part 10 defines the data groups and EF.SOD inventory.
 
 mod details;
+mod foreground;
 mod image;
+
+pub use foreground::{ForegroundDocument, read_foreground_document};
 
 use refineid_apdu::CardTransport;
 
@@ -53,6 +56,8 @@ pub struct TravelDocument {
     mrz: ParsedMrz,
     portrait: Option<DocumentImage>,
     signature: Option<DocumentImage>,
+    verified_bytes: usize,
+    signature_listed: bool,
 }
 
 impl TravelDocument {
@@ -72,6 +77,20 @@ impl TravelDocument {
     #[must_use]
     pub const fn signature(&self) -> Option<&DocumentImage> {
         self.signature.as_ref()
+    }
+
+    /// Encoded EF.SOD and DG1 sizes plus the complete encoded sizes of
+    /// images retained after both the hash and image-format checks.
+    #[must_use]
+    pub const fn verified_bytes(&self) -> usize {
+        self.verified_bytes
+    }
+
+    /// Whether this document's EF.SOD contains DG7. A listed signature
+    /// can still be unavailable when unselected or invalid.
+    #[must_use]
+    pub const fn signature_listed(&self) -> bool {
+        self.signature_listed
     }
 }
 
@@ -95,7 +114,18 @@ pub fn read_travel_document<T: CardTransport + ?Sized>(
         let (sod, header) = basic_inventory(transport, &mut progress)?;
         (sod, Some(header))
     };
-    let lds = EfSod::parse(&sod)
+    checked_document(transport, selection, &sod, mrz_header, progress).map(|(document, _)| document)
+}
+
+/// Retain the checked inventory for other groups in this same channel.
+fn checked_document<'a, T: CardTransport + ?Sized>(
+    transport: &mut T,
+    selection: TravelSelection,
+    sod: &'a [u8],
+    mrz_header: Option<ProbedFile>,
+    progress: impl FnMut(TravelProgress) -> bool,
+) -> Result<(TravelDocument, LdsSecurityObject<'a>), EmrtdError<T::Error>> {
+    let lds = EfSod::parse(sod)
         .ok()
         .and_then(|sod| sod.econtent_der)
         .and_then(|content| LdsSecurityObject::parse(content).ok())
@@ -118,15 +148,21 @@ pub fn read_travel_document<T: CardTransport + ?Sized>(
         .and_then(extract_dg1_mrz_string)
         .and_then(|text| ParsedMrz::parse_dg1_mrz(&text).ok())
         .ok_or(EmrtdError::MalformedData)?;
-    Ok(TravelDocument {
+    let document = TravelDocument {
         mrz,
+        verified_bytes: sod.len() + read.iter().map(|(_, bytes)| bytes.len()).sum::<usize>(),
+        signature_listed: lds
+            .data_group_hashes
+            .iter()
+            .any(|(dg, _)| *dg == DataGroupNumber::Dg7),
         portrait: file(DataGroupNumber::Dg2)
             .map(|bytes| image::portrait(bytes).ok_or(EmrtdError::MalformedData))
             .transpose()?,
         signature: file(DataGroupNumber::Dg7)
             .map(|bytes| image::signature(bytes).ok_or(EmrtdError::MalformedData))
             .transpose()?,
-    })
+    };
+    Ok((document, lds))
 }
 
 type Groups = Vec<(DataGroupNumber, Vec<u8>)>;

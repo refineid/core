@@ -19,6 +19,8 @@ mod part_1;
 
 mod part_2;
 
+mod extended;
+
 /// Non-sentinel test encryption key filler.
 // codeql[rust/hard-coded-cryptographic-value]: Deterministic unit-test key fixture.
 const K_ENC_FILL: u8 = 0x42;

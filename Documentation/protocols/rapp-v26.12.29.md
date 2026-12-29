@@ -1164,10 +1164,35 @@ optional data as a personal number. Never send raw machine-readable zone
    serial on the same insertion before disclosure. Never send the serial.
    Without a fingerprint the request is a standalone scan, including a
    passport without a login certificate. Never attach it to a login name.
-2. **Consent.** Before each scan the unlocked, foreground Custodian
+2. **Consent.** For a new scan the unlocked, foreground Custodian
    displays the paired device and exactly the requested fields. Send
    `consent_shown` once when this disclosure is visible. Require explicit
-   approval unless the following narrow exception applies.
+   approval as described below.
+
+   **Open passport.** When the holder deliberately reads a passport
+   locally with its CAN, that action may authorize its verified contents
+   for standalone requests from authenticated, paired Requesters with
+   the card-status grant. A Custodian supporting this mode may read DG2
+   and DG7 with DG1 on the same tap and keep the verified result in RAM
+   while that passport is open. Lifting the passport after the read does
+   not close it. A stored CAN, passive detection, a registration or a
+   previous remote operation cannot establish this permission.
+
+   For each such request, require the unlocked foreground passport,
+   unchanged document registration, live standalone offer, current
+   pairing and authenticated connection through final delivery. Serve
+   only the selected fields from the same verified read. No new prompt
+   or tap is required. In this case `consent_shown` marks the already
+   open passport, followed by its one final verified count (item 3).
+   Missing optional DG7 requires verified absence from the inventory.
+   A missing or unverified required field cannot be served this way.
+   Never use this exception for a fingerprint-bound request.
+
+   End a delivery on cancellation, withdrawal or disconnection. Each
+   connection must qualify independently. Close and erase the local
+   passport on dismissal, replacement, lock or loss of foreground.
+   Revoke unfinished deliveries immediately. This exception to §8.1
+   item 3 retains no operation results, frames or access credentials.
 
    When the holder must enter a CAN, they approve the displayed
    request by completing its CAN field. Start the read on the last digit.
@@ -1207,7 +1232,7 @@ optional data as a personal number. Never send raw machine-readable zone
    The original selection, progress, validation and transfer rules apply
    separately to each request. No permission or credential travels.
 
-   **Repeated image.** For a continuously monitored USB insertion, the
+   **Repeated image from a USB scan.** For a continuously monitored USB insertion, the
    Custodian may keep one verified portrait and one verified handwritten
    signature in RAM under this permission. Read each only on demand.
    Keep its original encoded bytes and verified final byte count only
