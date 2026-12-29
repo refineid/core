@@ -95,9 +95,12 @@ unlocks one qualified signature without a separate `VERIFY`).
 
 ## Web eID authentication
 
-RAPP v26.12.29 §9.2 requires fresh PIN1 for each Web eID operation.
-The custodian neither checks out a held PIN1 nor saves the entry.
-Activation, retry checks and invalidation on rejection still apply.
+RAPP v26.12.29 §§9.2 and 11 allow the same authenticated pairing to
+use a held PIN1 silently for TLS and Web eID across sites. The phone
+validates each Web eID origin, nonce hash, digest and authentication
+leaf even when no prompt appears. A new entry must be verified by
+the card. Never inherit a hold from another requester or a saved
+identity. A reader change or retap starts a new physical session.
 
 ## PIN1: held in memory while card is present
 
@@ -118,7 +121,7 @@ Authentication PIN1 is held in memory while the card stays present
   ID and PIN1 auth role only (no PIN management or PIN2).
 - **Destructive checkout:** atomically remove from held state -> run one
   operation -> restore only on card-confirmed success, or after a
-  transport/NFC glitch once a subsequent retry-counter probe confirms
+  transport glitch with proven continuous presence once a subsequent probe confirms
   the card did not decrement it. Dropped in-flight checkouts destroy the
   value.
 
@@ -134,8 +137,10 @@ lock screen configured is not policed.
 ## Mandatory invalidation
 
 Destroy held PIN1 immediately on:
-- card removal, token-ID mismatch, or PC/SC insertion/removal count
-  change;
+- card removal, reader disconnection, field loss, uncertain continuity,
+  token-ID mismatch or PC/SC insertion/removal count change. Invalidate
+  outstanding checkouts at the same time. Neither a late response nor
+  reinserting the same card can restore the old hold;
 - wrong, blocked, or malformed PIN response, or decremented retry count;
 - process exit, device restart, user clear, or forgotten RAPP identity
   (computer holds only a logged-in flag, never PIN1);

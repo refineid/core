@@ -1,13 +1,42 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::verify::PinOps;
+use crate::verify::{HeldPin1Use, PinOps};
 
 use super::{
     AuthError, FlooredCredential, PIN_STORED_LENGTH, PinPadByte, PinReferenceScheme, PinSlot,
     RETRIES_FLOOR, RETRIES_LOCKDOWN_IMMINENT, RetryFloorRefusal, StatusWord, THREE_RETRIES,
     VerifyOutcome, WIRE_DIGITS, WireRecorder, counter, pin1, pin2, verify_header,
 };
+
+#[test]
+fn held_authentication_pin_requires_verified_or_the_full_profile_counter() {
+    const FINEID_LIMIT: u8 = 5;
+    for (scheme, limit) in [
+        (PinReferenceScheme::Citizen, FINEID_LIMIT),
+        (PinReferenceScheme::Organizational, FINEID_LIMIT),
+        (PinReferenceScheme::Estonian, THREE_RETRIES),
+    ] {
+        for (status, expected) in [
+            (StatusWord::Success, HeldPin1Use::AlreadyVerified),
+            (counter(limit), HeldPin1Use::Presented(VerifyOutcome::Ok)),
+            (counter(limit - 1), HeldPin1Use::Discard),
+            (counter(RETRIES_LOCKDOWN_IMMINENT), HeldPin1Use::Discard),
+            (counter(limit + 1), HeldPin1Use::Discard),
+        ] {
+            let mut card = WireRecorder::answering(status, StatusWord::Success);
+            assert_eq!(
+                card.use_held_pin1_with_scheme(scheme, pin1(WIRE_DIGITS))
+                    .expect("scripted status"),
+                expected
+            );
+            assert_eq!(
+                card.credential.is_some(),
+                matches!(expected, HeldPin1Use::Presented(_))
+            );
+        }
+    }
+}
 
 #[test]
 fn estonian_verify_respects_the_three_try_scale_and_one_try_floor() {

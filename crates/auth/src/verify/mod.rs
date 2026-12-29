@@ -45,7 +45,7 @@ pub(crate) use exchange::{credential_exchange, credential_exchange_groups, verif
 pub(crate) use exchange::{
     probe_status_word_for_reference, verify_under_floor, write_credential_groups,
 };
-pub use ops::PinOps;
+pub use ops::{HeldPin1Use, PinOps};
 pub use parameters::{
     AodPinParametersError, CardPinParameters, Pin1Role, Pin2Role, PinParameterRole, PukRole,
 };
