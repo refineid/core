@@ -142,7 +142,7 @@ impl OperationResultMessage {
         }
         if let Some(response) = &self.response {
             if let CardOperation::ReadTravelDocument(request) = operation {
-                return crate::travel::validate_manifest(*request, &response.fields);
+                return crate::travel::validate_manifest(*request, &response.fields).map(|_| ());
             }
             let result = response.typed_for(operation)?;
             if !result_matches_operation(&result, operation) {

@@ -699,10 +699,13 @@ def package_over_one_frame(e, request):
 
 def travel_corpus(_):
     """Section 9.4. One confirmed session per case. Plaintext envelopes in receive order."""
+    # §9.4 selection masks. Image requests can also carry the document binding.
+    portrait, signature, surname = 1, 2, 4
+    binding_fields, text_fields, all_fields = 1792, 4092, 4095
     sid = b"synthetic-travel"
     op = b"synthetic-read-1"
     request = {"operation_id": op, "profile": "fi.refineid.card-status", "context": {},
-               "action": "read_travel_document", "payload": {"fields": 3}, "expires_after_ms": 300000}
+               "action": "read_travel_document", "payload": {"fields": portrait | signature}, "expires_after_ms": 300000}
     status = {"travel": True, "card_travel": False, "card_present": False, "reader_attached": False,
               "certificate_fingerprint": bytes(32), "signing": "unavailable"}
 
@@ -784,10 +787,28 @@ def travel_corpus(_):
                    personal_number="A1+2-3", nationality="UTO", issuing_country="UTO",
                    document_type="TD3", document_number="TEST123", date_of_expiry="2032-12-31")
     case("all-fields", "completed", *ready, chunk(), chunk(field="signature"),
-         success(signature=len(image), **details), fields=4095)
+         success(signature=len(image), **details), fields=all_fields)
     required = {key: value for key, value in details.items() if key not in ("given_names", "personal_number")}
-    case("no-optional-values", "completed", *ready, chunk(), success(**required), fields=4095)
-    case("text-only", "completed", *ready, completed(**details), fields=4092)
+    case("no-optional-values", "completed", *ready, chunk(), success(**required), fields=all_fields)
+    # §9.4. Only the complete text selection carries DG7 availability.
+    with_signature = dict(details, signature_available=True)
+    case("text-only", "completed", *ready, completed(**with_signature), fields=text_fields)
+    case("text-only-no-signature", "completed", *ready, completed(**details, signature_available=False),
+         fields=text_fields, report=bound_only, bound=leaf)
+    case("missing-availability", "violation", *ready, completed(**details), fields=text_fields)
+    case("integer-availability", "violation", *ready, completed(**details, signature_available=1),
+         fields=text_fields)
+    case("text-availability", "violation", *ready, completed(**details, signature_available="true"),
+         fields=text_fields)
+    case("availability-on-all-fields", "violation", *ready, chunk(), chunk(field="signature"),
+         success(signature=len(image), **with_signature), fields=all_fields)
+    case("availability-on-surname", "violation", *ready, completed(surname="SAMPLE", signature_available=False),
+         fields=surname)
+    identity = {key: details[key] for key in ("issuing_country", "document_type", "document_number")}
+    for image_bit, field in [(portrait, "portrait"), (signature, "signature")]:
+        for mask, extra in [(image_bit, {}), (binding_fields | image_bit, identity)]:
+            response = completed(**{field: len(image)}, **extra, signature_available=True)
+            case(f"availability-on-image-{mask}", "violation", *ready, chunk(field=field), response, fields=mask)
     for name, key, invalid in [
             ("surname-filler", "surname", "SAMPLE<NAME"),
             ("given-names-spacing", "given_names", "ALPHA  BETA"),
@@ -799,9 +820,9 @@ def travel_corpus(_):
             ("unknown-format", "document_type", "TD2"),
             ("document-number-symbol", "document_number", "TEST-123"),
             ("expiry-not-date", "date_of_expiry", "2032-04-31")]:
-        case(name, "violation", *ready, completed(**dict(details, **{key: invalid})), fields=4092)
-    case("missing-surname", "violation", *ready, completed(), fields=4)
-    case("unselected-optional", "violation", *ready, completed(surname="SAMPLE", given_names="ALPHA"), fields=4)
+        case(name, "violation", *ready, completed(**dict(with_signature, **{key: invalid})), fields=text_fields)
+    case("missing-surname", "violation", *ready, completed(), fields=surname)
+    case("unselected-optional", "violation", *ready, completed(surname="SAMPLE", given_names="ALPHA"), fields=surname)
     case("unsupported", "unsupported", available=False)
     case("denied", "rejected", consent,
          ("operation.result", dict(operation_id=op, status="rejected", error="user_cancelled")))

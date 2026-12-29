@@ -168,7 +168,7 @@ impl Incoming {
         if !self.read.finished() {
             return Err(INVALID);
         }
-        super::validate_manifest(self.request, body)?;
+        let signature_available = super::validate_manifest(self.request, body)?;
         for (field, length) in [
             ("portrait", self.portrait.total),
             ("signature", self.signature.total),
@@ -200,6 +200,7 @@ impl Incoming {
                 document_type: text("document_type"),
                 document_number: text("document_number"),
                 date_of_expiry: text("date_of_expiry"),
+                signature_available,
             },
         )?;
         Ok(CardOperationResult::TravelDocument(document))

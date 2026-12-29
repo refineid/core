@@ -858,6 +858,11 @@ or consent. The Custodian controls the reader and release. The holder
 sees the requesting computer and fields. The Requester receives byte
 counts and one terminal answer.
 
+On a complete text-only disclosure the Requester uses the DG7 inventory
+flag to hide an unavailable signature action. Derive it from the EF.SOD
+used to check DG1. Never infer absence from an unread image or use
+availability as approval for a later image request (CC-128, CC-129).
+
 | Unsafe control action | Loss scenario | Constraint |
 | --- | --- | --- |
 | UCA-128 (P) Start a scan on discovery or held PIN approval | A paired device harvests images without a holder decision | CC-128 Require the live capability for the requested scan and one explicit approval of the peer and every selected field. Selecting a name cannot authorize a personal number. Both peers enforce the approved mask and reject extra fields or raw MRZ data. Separate scanner and identity availability. |
