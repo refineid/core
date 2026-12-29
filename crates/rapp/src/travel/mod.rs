@@ -94,16 +94,24 @@ impl TravelRequest {
         self.unavailable(status).is_none()
     }
 
-    pub(crate) fn unavailable(
-        self,
-        status: Option<CardStatusMessage>,
-    ) -> Option<crate::ProxyFailure> {
-        let Some(report) = status.filter(|s| s.travel) else {
-            return Some(crate::ProxyFailure::RequestInvalidOrUnsupported);
+    /// Rejection for this exact choice, shared by requesters and custodians (§9.4).
+    #[must_use]
+    pub fn unavailable(self, status: Option<CardStatusMessage>) -> Option<crate::ProxyFailure> {
+        use crate::ProxyFailure::{CardError, RequestInvalidOrUnsupported};
+        let Some(report) = status else {
+            return Some(RequestInvalidOrUnsupported);
         };
-        self.fingerprint.filter(|expected| {
-            !matches!(report.card, CardPresence::Present(actual, _) if actual == *expected)
-        }).map(|_| crate::ProxyFailure::CardError)
+        match self.fingerprint {
+            None => (!report.travel).then_some(RequestInvalidOrUnsupported),
+            Some(expected) => match report.card {
+                CardPresence::Present(actual, _, _) if actual == expected => report
+                    .card
+                    .travel_card()
+                    .is_none()
+                    .then_some(RequestInvalidOrUnsupported),
+                CardPresence::Present(..) | CardPresence::Absent => Some(CardError),
+            },
+        }
     }
 
     pub(crate) fn payload(self) -> Body {

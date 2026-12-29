@@ -613,7 +613,7 @@ closes.
 | X-02 | a session enters `closing` | its operation receives `session_closed` |
 | X-03 | an operation is admitted | the pairing is `paired_connected`, the session `healthy`, and no other operation is live on it |
 | X-04 | an operation needs the card | one operation holds the card across every session, in arrival order |
-| X-05 | card presence, scanner availability or reader attachment changes | every healthy session receives `card.status` |
+| X-05 | card presence, either travel capability or reader attachment changes | every healthy session receives `card.status` |
 | X-06 | a requester receives `service_withdrawn` or matches a withdrawn record | its view enters `withdrawn` and dials, offers and holds nothing until `record_appeared` or `advertisement_appeared` |
 | X-07 | a requester dials | the dial follows an appearance, a consumer request, or a `redial_due` within `redial_window_ms` |
 | X-08 | a custodian's holder turns remote access off | every pairing is untouched and the withdrawal runs |
@@ -634,8 +634,10 @@ closes.
 
 ### 9.5 Consented travel read
 
-For `read_travel_document` (§9.4), the current session's scanner flag
-and card-status grant allow a request before a tap. The Custodian
+For `read_travel_document` (§9.4), require the current session’s card-status grant.
+A standalone scan requires `travel`. A read from a selected identity
+requires `card_travel` and its current fingerprint. Never substitute one
+for the other. The Custodian
 shows the peer and fields and requires explicit approval without PIN.
 The same visible, cancellable disclosure can proceed without another
 tap for an image already approved on demand under §9.4. This requires

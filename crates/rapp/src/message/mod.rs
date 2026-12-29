@@ -26,8 +26,8 @@ use pairing::{
 };
 pub use session::{
     CardPresence, CardReader, CardStatusMessage, LivenessMessage, ProtocolErrorMessage,
-    RappSigningAvailability, SessionCloseMessage, SessionHelloMessage, SessionParameters,
-    SessionReadyMessage,
+    RappCardTravel, RappSigningAvailability, SessionCloseMessage, SessionHelloMessage,
+    SessionParameters, SessionReadyMessage,
 };
 use session::{
     card_status_from_body, card_status_to_body, error_from_body, error_to_body, liveness_from_body,

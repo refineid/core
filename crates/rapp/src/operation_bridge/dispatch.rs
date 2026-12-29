@@ -49,14 +49,23 @@ pub(super) fn requester_dispatch(dispatch: RequesterDispatch) -> RappBridgeActio
             reader,
             travel,
         }) => {
-            let (card_present, certificate_fingerprint, signing) = match card {
-                CardPresence::Present(fingerprint, signing) => {
-                    (true, Some(fingerprint.as_bytes().to_vec()), signing)
-                }
-                CardPresence::Absent => (false, None, crate::RappSigningAvailability::Unavailable),
+            let (card_present, certificate_fingerprint, signing, card_travel) = match card {
+                CardPresence::Present(fingerprint, signing, capability) => (
+                    true,
+                    Some(fingerprint.as_bytes().to_vec()),
+                    signing,
+                    Some(capability),
+                ),
+                CardPresence::Absent => (
+                    false,
+                    None,
+                    crate::RappSigningAvailability::Unavailable,
+                    None,
+                ),
             };
             RappBridgeAction {
                 travel: Some(travel),
+                card_travel,
                 card_present: Some(card_present),
                 certificate_fingerprint,
                 card_reader: Some(reader.into()),

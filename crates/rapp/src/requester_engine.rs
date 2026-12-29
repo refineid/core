@@ -103,7 +103,6 @@ impl RequesterOperationEngine {
         message: TypedMessage,
     ) -> Result<RequesterDispatch, RequesterEngineError> {
         if self.travel_expired(now_ms)
-            && !matches!(message, TypedMessage::CardStatus(_))
             && let Some(id) = self.session_closed()
         {
             return Ok(RequesterDispatch::TravelInterrupted(id));
@@ -122,6 +121,22 @@ impl RequesterOperationEngine {
         let invalid =
             RequesterEngineError::AuthenticatedProtocolViolation(RequesterViolation::InvalidResult);
         if let Some(error) = self.withdrawal {
+            // Status reports may cross the outbound request before the phone
+            // admits it. They cannot restore a withdrawn read (§9.4).
+            if let TypedMessage::CardStatus(status) = message {
+                let Some(crate::CardOperation::ReadTravelDocument(scan)) =
+                    self.live.as_ref().map(|request| &request.operation)
+                else {
+                    return Err(invalid);
+                };
+                if let Some(reason) = scan.unavailable(Some(status)) {
+                    self.status = Some(status);
+                    self.withdrawal = Some(reason.error());
+                    return Ok(RequesterDispatch::CardStatus(status));
+                }
+                let id = self.session_closed().ok_or(invalid)?;
+                return Ok(RequesterDispatch::TravelInterrupted(id));
+            }
             if !matches!(&message, TypedMessage::OperationResult(result)
                 if Some(result.operation_id) == self.live_id() && result.error == Some(error))
             {
@@ -261,7 +276,7 @@ impl RequesterOperationEngine {
 pub enum RequesterDispatch {
     /// A valid fragment was buffered. No data may leave the engine.
     Buffered,
-    /// The deadline lapsed. Close the session and drop the named operation.
+    /// The deadline lapsed or a withdrawn selection returned. Close the session and drop the operation.
     TravelInterrupted(OperationId),
     /// The custodian's card, present with its fingerprint or absent, and
     /// whether a card reader is attached to the custodian (section 8.4).

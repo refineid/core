@@ -175,11 +175,20 @@ pub(crate) fn signing_operation() -> CardOperation {
 /// The card report of a phone serving the card whose certificate is
 /// `certificate` over NFC, with no card reader attached.
 pub(crate) fn present(certificate: &[u8]) -> CardStatusMessage {
+    card_report(certificate, refineid_rapp::RappCardTravel::Unavailable)
+}
+
+pub(crate) fn travel_card(certificate: &[u8]) -> CardStatusMessage {
+    card_report(certificate, refineid_rapp::RappCardTravel::Available)
+}
+
+fn card_report(certificate: &[u8], access: refineid_rapp::RappCardTravel) -> CardStatusMessage {
     CardStatusMessage {
         travel: false,
         card: CardPresence::Present(
             CertificateFingerprint::of_certificate(certificate),
             refineid_rapp::RappSigningAvailability::Available,
+            access,
         ),
         reader: CardReader::Absent,
     }

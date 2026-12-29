@@ -49,14 +49,49 @@ impl RappSigningAvailability {
     }
 }
 
+/// Travel access to the selected registry entry over its current reader (§9.4).
+/// Independent of the phone's ability to scan a separate document.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+pub enum RappCardTravel {
+    /// This card can serve a bound read.
+    Available,
+    /// The selected document or its current route cannot serve a bound read.
+    Unavailable,
+}
+
 /// The card the custodian holds (section 8.4 items 1 and 2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CardPresence {
     /// The custodian holds a card; the fingerprint of its authentication
     /// certificate.
-    Present(CertificateFingerprint, RappSigningAvailability),
+    Present(
+        CertificateFingerprint,
+        RappSigningAvailability,
+        RappCardTravel,
+    ),
     /// The custodian holds no card.
     Absent,
+}
+
+impl CardPresence {
+    /// Credential continuity is independent of travel availability.
+    #[must_use]
+    pub const fn credential(self) -> Option<(CertificateFingerprint, RappSigningAvailability)> {
+        match self {
+            Self::Present(id, signing, _) => Some((id, signing)),
+            Self::Absent => None,
+        }
+    }
+
+    /// The only identity a bound travel workflow may offer on this report.
+    #[must_use]
+    pub const fn travel_card(self) -> Option<CertificateFingerprint> {
+        match self {
+            Self::Present(id, _, RappCardTravel::Available) => Some(id),
+            Self::Present(..) | Self::Absent => None,
+        }
+    }
 }
 
 /// Whether a contact card reader is connected to the custodian (section 8.4
@@ -72,7 +107,7 @@ pub enum CardReader {
 /// The custodian's card and card reader (section 8.4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CardStatusMessage {
-    /// A consented travel scan can start on this session, even before a tap.
+    /// A standalone scan can start even before a tap. For an identity use [CardPresence::travel_card].
     pub travel: bool,
     /// The card the custodian holds.
     pub card: CardPresence,
@@ -179,7 +214,7 @@ impl ProtocolErrorMessage {
 /// bytes (section 8.4 item 2).
 pub(super) fn card_status_to_body(value: CardStatusMessage) -> BTreeMap<String, WireValue> {
     let (present, fingerprint, signing) = match value.card {
-        CardPresence::Present(fingerprint, signing) => (true, *fingerprint.as_bytes(), signing),
+        CardPresence::Present(fingerprint, signing, _) => (true, *fingerprint.as_bytes(), signing),
         CardPresence::Absent => (
             false,
             [0; CERTIFICATE_FINGERPRINT_SIZE],
@@ -192,6 +227,10 @@ pub(super) fn card_status_to_body(value: CardStatusMessage) -> BTreeMap<String, 
     };
     BTreeMap::from([
         ("travel".into(), WireValue::Bool(value.travel)),
+        (
+            "card_travel".into(),
+            WireValue::Bool(value.card.travel_card().is_some()),
+        ),
         ("card_present".into(), WireValue::Bool(present)),
         ("signing".into(), WireValue::Text(signing.wire().into())),
         ("reader_attached".into(), WireValue::Bool(reader_attached)),
@@ -207,6 +246,11 @@ pub(super) fn card_status_from_body(
 ) -> Result<CardStatusMessage, MessageError> {
     let signing = RappSigningAvailability::parse(&take_text(&mut body, "signing")?)?;
     let travel = take_bool(&mut body, "travel")?;
+    let card_travel = if take_bool(&mut body, "card_travel")? {
+        RappCardTravel::Available
+    } else {
+        RappCardTravel::Unavailable
+    };
     let card_present = take_bool(&mut body, "card_present")?;
     let reader_attached = take_bool(&mut body, "reader_attached")?;
     let fingerprint =
@@ -214,11 +258,16 @@ pub(super) fn card_status_from_body(
     require_empty(&body)?;
     let zero = fingerprint == [0; CERTIFICATE_FINGERPRINT_SIZE];
     let card = match (card_present, zero) {
-        (true, false) => {
-            CardPresence::Present(CertificateFingerprint::from_array(fingerprint), signing)
-        }
+        (true, false) => CardPresence::Present(
+            CertificateFingerprint::from_array(fingerprint),
+            signing,
+            card_travel,
+        ),
         (false, true) if signing != RappSigningAvailability::Unavailable => {
             return Err(MessageError::InvalidField("signing"));
+        }
+        (false, true) if card_travel == RappCardTravel::Available => {
+            return Err(MessageError::InvalidField("card_travel"));
         }
         (false, true) => CardPresence::Absent,
         _ => return Err(MessageError::InvalidField("certificate_fingerprint")),

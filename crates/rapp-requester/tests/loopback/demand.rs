@@ -41,6 +41,7 @@ fn on_demand_requires_its_own_completed_leaf_read() {
     deferred.card = CardPresence::Present(
         CertificateFingerprint::of_certificate(CERTIFICATE),
         RappSigningAvailability::OnDemand,
+        refineid_rapp::RappCardTravel::Unavailable,
     );
     let id = CertificateFingerprint::of_certificate(CERTIFICATE);
     assert_eq!(card.document_card(), None);
@@ -49,7 +50,8 @@ fn on_demand_requires_its_own_completed_leaf_read() {
         RappSigningAvailability::Pin2ChangeRequired,
     ] {
         let mut restricted = deferred;
-        restricted.card = CardPresence::Present(id, unavailable);
+        restricted.card =
+            CardPresence::Present(id, unavailable, refineid_rapp::RappCardTravel::Unavailable);
         card.report(restricted);
         assert_eq!(card.document_card(), None);
         assert!(card.begin_document_read(&read()).is_none());
@@ -73,6 +75,17 @@ fn on_demand_requires_its_own_completed_leaf_read() {
     assert!(card.complete(fresh));
     assert!(card.signing_card().is_some());
     assert!(card.begin(&read()).is_none());
+    let mut both = deferred;
+    both.travel = true;
+    both.card = CardPresence::Present(
+        id,
+        RappSigningAvailability::OnDemand,
+        refineid_rapp::RappCardTravel::Available,
+    );
+    card.report(both);
+    assert_eq!(card.signing_card(), Some(id));
+    card.report(deferred);
+    assert_eq!(card.signing_card(), Some(id));
     let pending = card.begin(&sign()).expect("leaf selected");
     card.report(absent(CardReader::Absent));
     assert_eq!(card.document_card(), None);
@@ -93,6 +106,7 @@ fn generic_discovery_never_prompts_the_phone_for_a_deferred_leaf() {
         deferred.card = CardPresence::Present(
             CertificateFingerprint::of_certificate(CERTIFICATE),
             RappSigningAvailability::OnDemand,
+            refineid_rapp::RappCardTravel::Unavailable,
         );
         c.report_card(deferred);
         let request = c.admit();

@@ -180,14 +180,8 @@ impl<Store: PairingStore> Requester<Store> {
             return Ok(OperationOutcome::Lost);
         }
         if let CardOperation::ReadTravelDocument(scan) = operation {
-            if !session.can_read_travel(*scan) {
-                return Ok(OperationOutcome::Rejected(
-                    if session.card_status().is_some_and(|s| s.travel) {
-                        ResultError::CardError
-                    } else {
-                        ResultError::UnsupportedParameter
-                    },
-                ));
+            if let Some(reason) = scan.unavailable(session.card_status()) {
+                return Ok(OperationOutcome::Rejected(reason.error()));
             }
             if !keep_reading(None) {
                 return Ok(OperationOutcome::Lost);

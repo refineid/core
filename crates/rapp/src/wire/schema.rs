@@ -87,6 +87,11 @@ pub(super) fn validate_body(
                 optional: false,
             },
             FieldSpec {
+                name: "card_travel",
+                field_type: F::Bool,
+                optional: false,
+            },
+            FieldSpec {
                 name: "card_present",
                 field_type: F::Bool,
                 optional: false,

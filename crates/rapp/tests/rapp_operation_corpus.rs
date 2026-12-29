@@ -308,7 +308,13 @@ fn card_status_carries_the_certificate_fingerprint_and_the_reader() {
     let certificate = hex::decode(&corpus.fixed_inputs.certificate_der).expect("valid hex");
     use refineid_rapp::RappSigningAvailability as Signing;
     let fingerprint = CertificateFingerprint::of_certificate(&certificate);
-    let present = |status| CardPresence::Present(fingerprint, status);
+    let present = |status| {
+        CardPresence::Present(
+            fingerprint,
+            status,
+            refineid_rapp::RappCardTravel::Unavailable,
+        )
+    };
     for (name, card, reader) in [
         (
             "card-status-present-reader-attached",

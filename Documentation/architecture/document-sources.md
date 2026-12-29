@@ -583,10 +583,13 @@ for window selection, PIN management and system integration.
 Use the paired session on a worker thread. Call
 `Requester::await_card_report` and offer the scanner in document
 selection only while `Session::can_read_travel(scan)` is true. This checks
-the profile grant and current report even for a passport without a login
-certificate. Use `None` for that standalone scan. For an identity view pass
-`Some(fingerprint)` of the selected authentication leaf and never fall back
-to a standalone read on mismatch.
+the profile grant and the requested capability in the current report.
+Pass `None` for a standalone passport scan (`travel`). For an identity view,
+pass `Some(fingerprint)` of the selected authentication leaf (`card_travel`).
+Never substitute one for the other. The phone resolves that document in
+its registry and checks `travel_access()` and current reader availability.
+An NFC phone can offer standalone scans alongside an organizational
+identity without making that identity a travel document.
 
 Combine only the requested `TravelRequest` flags in a `u16`. For example,
 `SURNAME | GIVEN_NAMES` selects the two name fields independently of the
