@@ -13,6 +13,10 @@ This is the project design for [Core #88](https://github.com/refineid/core/issue
 its current limits. The names below describe responsibilities in both
 Rust and Swift. They do not prescribe identical public methods.
 
+[SCS over RAPP](scs-over-rapp.md) applies the same model to the
+Signature Creation Service. The browser device owns the transaction.
+The selected reader owns credential entry and card access.
+
 ## Follow one request
 
 ```mermaid
