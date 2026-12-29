@@ -138,19 +138,26 @@ fn the_codec_keeps_the_stored_form_in_custody() {
 }
 
 #[test]
-fn a_record_of_another_format_is_refused() {
+fn a_pairing_for_another_rapp_stamp_is_refused() {
     let encoded = encode_pair_record(&test_record(TEST_RECORD_ID_BYTE)).expect("encode succeeds");
     let mut map = match crate::decode_deterministic_cbor(encoded.as_bytes()).expect("decodes") {
         crate::WireValue::Map(map) => Some(map),
         _ => None,
     }
     .expect("a pair record is a map");
-    let (year, month, _) = super::PAIR_RECORD_FORMAT_VERSION;
+    let (year, month, day) = crate::WIRE_VERSION;
+    let stamp = crate::WireValue::Array(vec![
+        crate::WireValue::Unsigned(u64::from(year)),
+        crate::WireValue::Unsigned(u64::from(month)),
+        crate::WireValue::Unsigned(u64::from(day)),
+    ]);
+    assert_eq!(map.get("format_version"), Some(&stamp));
     map.insert(
         "format_version".to_owned(),
         crate::WireValue::Array(vec![
             crate::WireValue::Unsigned(u64::from(year)),
             crate::WireValue::Unsigned(u64::from(month)),
+            crate::WireValue::Unsigned(u64::from(day.saturating_add(1))),
         ]),
     );
     let other = crate::encode_deterministic_cbor(&crate::WireValue::Map(map)).expect("encodes");

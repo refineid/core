@@ -20,7 +20,8 @@
 //! blob fails closed rather than yielding a half-built record.
 
 use refineid_rapp::{
-    EncodedPairRecord, PairRecordCodecError, decode_pair_record, encode_pair_record,
+    EncodedPairRecord, PairRecordCodecError, WIRE_VERSION_BYTES, decode_pair_record,
+    encode_pair_record,
 };
 use zeroize::Zeroizing;
 
@@ -29,40 +30,18 @@ use crate::store::{PairingRecord, RecordError};
 /// Format tag identifying a `RefineID` pairing-record blob.
 pub(crate) const PAIRING_BLOB_MAGIC: &[u8] = b"RAPP-pair-record";
 
-/// The one encoding revision this build writes. Records of earlier revisions
-/// belong to earlier protocol or format versions and are re-paired.
-pub(crate) const PAIRING_BLOB_VERSION: u8 = 13;
-
-/// The engine's pair record format this revision frames. A new engine
-/// format takes a new revision, so that records of the old one read as
-/// superseded.
-const FRAMED_PAIR_RECORD_FORMAT: (u16, u16, u16) = (26, 12, 12);
-const FRAMED_PAIR_RECORD_FORMAT_MATCHES: bool = {
-    let (expected_major, expected_minor, expected_patch) = FRAMED_PAIR_RECORD_FORMAT;
-    let (actual_major, actual_minor, actual_patch) = refineid_rapp::PAIR_RECORD_FORMAT_VERSION;
-    expected_major == actual_major
-        && expected_minor == actual_minor
-        && expected_patch == actual_patch
-};
-const _: () = assert!(
-    FRAMED_PAIR_RECORD_FORMAT_MATCHES,
-    "a new engine pair record format needs a new PAIRING_BLOB_VERSION"
-);
-
 /// Bytes of a length prefix: a big-endian `u32`.
 const LENGTH_PREFIX_BYTES: usize = 4;
-/// Bytes of the encoding revision.
-const VERSION_BYTES: usize = 1;
 
 /// Why a stored pairing blob could not be encoded or decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PairingCodecError {
     /// The blob did not begin with the pairing-record format tag.
     BadMagic,
-    /// The blob used an encoding revision this build does not understand.
+    /// The pairing belongs to another RAPP stamp.
     UnsupportedVersion {
-        /// The revision found in the blob.
-        found: u8,
+        /// The RAPP stamp stored with the pairing.
+        found: [u8; WIRE_VERSION_BYTES.len()],
     },
     /// The blob ended before a field was fully read.
     Truncated,
@@ -83,7 +62,11 @@ impl core::fmt::Display for PairingCodecError {
         match self {
             Self::BadMagic => formatter.write_str("blob is not a pairing record"),
             Self::UnsupportedVersion { found } => {
-                write!(formatter, "unsupported pairing-record revision {found}")
+                let [year, month, day] = found;
+                write!(
+                    formatter,
+                    "unsupported RAPP pairing stamp {year:02}.{month:02}.{day:02}"
+                )
             }
             Self::Truncated => formatter.write_str("pairing record ended mid-field"),
             Self::TrailingBytes => formatter.write_str("pairing record had trailing bytes"),
@@ -125,7 +108,7 @@ pub(crate) fn frame_pairing_record(
     platform: &str,
 ) -> Result<Zeroizing<Vec<u8>>, PairingCodecError> {
     let size = PAIRING_BLOB_MAGIC.len()
-        + VERSION_BYTES
+        + WIRE_VERSION_BYTES.len()
         + LENGTH_PREFIX_BYTES
         + pairing.len()
         + LENGTH_PREFIX_BYTES
@@ -134,29 +117,28 @@ pub(crate) fn frame_pairing_record(
     // discarded reallocation keeps them.
     let mut out = Zeroizing::new(Vec::with_capacity(size));
     out.extend_from_slice(PAIRING_BLOB_MAGIC);
-    out.push(PAIRING_BLOB_VERSION);
+    out.extend_from_slice(&WIRE_VERSION_BYTES);
     put_bytes(&mut out, pairing)?;
     put_bytes(&mut out, platform.as_bytes())?;
     Ok(out)
 }
 
-/// Whether `blob` is a pairing record of an earlier encoding revision,
-/// which this build no longer reads: such a record belongs to an earlier
-/// protocol version, and its holder re-pairs.
+/// A pairing from a previous RAPP stamp needs a fresh pairing ceremony.
+/// The header suffices for cleanup without loading any keys.
 #[must_use]
 pub fn is_superseded(blob: &[u8]) -> bool {
     let mut reader = Reader::new(blob);
     reader.take(PAIRING_BLOB_MAGIC.len()) == Ok(PAIRING_BLOB_MAGIC)
         && reader
-            .take_u8()
-            .is_ok_and(|version| version < PAIRING_BLOB_VERSION)
+            .take_array()
+            .is_ok_and(|stamp| stamp < WIRE_VERSION_BYTES)
 }
 
 /// Reconstructs a pairing record from a device-only blob.
 ///
 /// # Errors
 ///
-/// Fails when the blob is not a pairing record, uses an unknown revision, ends
+/// Fails when the blob is not a pairing record, belongs to another RAPP stamp, ends
 /// mid-field, carries trailing bytes, or holds a malformed field or engine
 /// record.
 pub fn decode_pairing_record(blob: &[u8]) -> Result<PairingRecord, PairingCodecError> {
@@ -164,8 +146,8 @@ pub fn decode_pairing_record(blob: &[u8]) -> Result<PairingRecord, PairingCodecE
     if reader.take(PAIRING_BLOB_MAGIC.len())? != PAIRING_BLOB_MAGIC {
         return Err(PairingCodecError::BadMagic);
     }
-    let found = reader.take_u8()?;
-    if found != PAIRING_BLOB_VERSION {
+    let found = reader.take_array()?;
+    if found != WIRE_VERSION_BYTES {
         return Err(PairingCodecError::UnsupportedVersion { found });
     }
     let pairing = EncodedPairRecord::from_stored(reader.take_length_prefixed()?.to_vec());
@@ -200,12 +182,6 @@ impl<'blob> Reader<'blob> {
         };
         self.remaining = tail;
         Ok(head)
-    }
-
-    /// Takes one byte.
-    fn take_u8(&mut self) -> Result<u8, PairingCodecError> {
-        let [byte] = self.take_array()?;
-        Ok(byte)
     }
 
     /// Takes a fixed-size array.

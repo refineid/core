@@ -13,10 +13,9 @@ pub const STREAM_SERVICE_TYPE: &str = "_refineid-stream._tcp.local";
 
 /// TXT key naming the discovery mode.
 const MODE_KEY: &str = "mode";
-/// TXT key naming the record format version.
+/// TXT key naming the RAPP stamp.
 const VERSION_KEY: &str = "v";
-/// The one TXT format version this requester understands.
-const SUPPORTED_TXT_VERSION: &str = "1";
+
 /// The `mode` value of a pairing ceremony.
 const MODE_PAIRING: &str = "pairing";
 
@@ -67,7 +66,9 @@ impl StreamService {
     pub fn advertises(&self, mode: DiscoveryMode) -> bool {
         match mode {
             DiscoveryMode::Pairing => {
-                self.value(VERSION_KEY) == Some(SUPPORTED_TXT_VERSION)
+                const PAIRING_FIELDS: usize = 2;
+                self.txt.len() == PAIRING_FIELDS
+                    && self.value(VERSION_KEY) == Some(refineid_rapp::WIRE_VERSION_TEXT)
                     && self.value(MODE_KEY) == Some(MODE_PAIRING)
             }
             DiscoveryMode::Session => DiscoveryRecord::parse(&self.entries()).is_ok(),

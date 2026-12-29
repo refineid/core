@@ -100,7 +100,7 @@ fn malformed_records_are_refused() {
     let seven = [entry; WITHDRAWN_RECORD_ENTRIES - 1].join(",");
     let nine = [entry; WITHDRAWN_RECORD_ENTRIES + 1].join(",");
     let upper = eight.to_uppercase();
-    let header = [("v", "1"), ("mode", "withdrawn")];
+    let header = [("v", crate::WIRE_VERSION_TEXT), ("mode", "withdrawn")];
     let with = |list: &str| {
         let mut pairs = header.to_vec();
         pairs.push(("withdrawn", list));
@@ -119,7 +119,11 @@ fn malformed_records_are_refused() {
         Err(WithdrawnRecordError::UnexpectedKey)
     );
     assert_eq!(
-        WithdrawnRecord::parse(&[("v", "1"), ("mode", "session"), ("withdrawn", &eight)]),
+        WithdrawnRecord::parse(&[
+            ("v", crate::WIRE_VERSION_TEXT),
+            ("mode", "session"),
+            ("withdrawn", &eight)
+        ]),
         Err(WithdrawnRecordError::WrongHeader)
     );
 }
@@ -148,15 +152,24 @@ fn pairings_beyond_the_eighth_are_not_announced() {
 fn keys_are_case_insensitive_but_values_are_not() {
     let eight = ["0123456789abcdef"; WITHDRAWN_RECORD_ENTRIES].join(",");
     assert!(
-        WithdrawnRecord::parse(&[("V", "1"), ("MODE", "withdrawn"), ("Withdrawn", &eight)]).is_ok()
+        WithdrawnRecord::parse(&[
+            ("V", crate::WIRE_VERSION_TEXT),
+            ("MODE", "withdrawn"),
+            ("Withdrawn", &eight)
+        ])
+        .is_ok()
     );
     assert_eq!(
-        WithdrawnRecord::parse(&[("v", "1"), ("mode", "WITHDRAWN"), ("withdrawn", &eight)]),
+        WithdrawnRecord::parse(&[
+            ("v", crate::WIRE_VERSION_TEXT),
+            ("mode", "WITHDRAWN"),
+            ("withdrawn", &eight)
+        ]),
         Err(WithdrawnRecordError::WrongHeader)
     );
     assert_eq!(
         WithdrawnRecord::parse(&[
-            ("v", "1"),
+            ("v", crate::WIRE_VERSION_TEXT),
             ("mode", "withdrawn"),
             ("withdrawn", &eight),
             ("WITHDRAWN", &eight)

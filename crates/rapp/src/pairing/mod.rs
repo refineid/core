@@ -18,7 +18,5 @@ use super::{DisplayName, EndpointRole, GrantsHash, PairId, ProfileName};
 #[cfg(test)]
 use codec::LOCAL_STATIC_PRIVATE_KEY;
 
-pub use codec::{
-    PAIR_RECORD_FORMAT_VERSION, PairRecordCodecError, decode_pair_record, encode_pair_record,
-};
+pub use codec::{PairRecordCodecError, decode_pair_record, encode_pair_record};
 pub use record::{EncodedPairRecord, PairRecord, PairRecordError, RecordStoreError};

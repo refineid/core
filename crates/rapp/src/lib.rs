@@ -108,8 +108,8 @@ pub use operation::{
 pub use pair_keys::{DegenerateAgreement, PAIR_KEY_SIZE};
 pub(crate) use pair_keys::{derive_pair_key, mac as pair_key_mac};
 pub use pairing::{
-    EncodedPairRecord, PAIR_RECORD_FORMAT_VERSION, PairRecord, PairRecordCodecError,
-    PairRecordError, RecordStoreError, decode_pair_record, encode_pair_record,
+    EncodedPairRecord, PairRecord, PairRecordCodecError, PairRecordError, RecordStoreError,
+    decode_pair_record, encode_pair_record,
 };
 pub use pairing_attempts::{
     CPACE_ATTEMPT_WINDOW_MS, CpaceAttemptSlot, POST_PAKE_CONFIRMATION_MS, POST_PAKE_HANDSHAKE_MS,
@@ -160,7 +160,8 @@ pub use types::{
     MAX_FRAME_SIZE, MINIMUM_REMAINING_ATTEMPTS, NOISE_TAG_SIZE, OFFER_ID_SIZE, OFFER_TTL_MS,
     OPERATION_ID_SIZE, OfferId, OperationId, PAIR_ID_SIZE, PAIRING_SECRET_SIZE, PairId,
     PairingSecret, ProfileName, QUIT_WITHDRAWAL_BOUND_MS, REDIAL_WINDOW_MS, SESSION_ID_SIZE,
-    SESSION_READY_NONCE_SIZE, SessionId, WIRE_VERSION, X25519_KEY_SIZE,
+    SESSION_READY_NONCE_SIZE, SessionId, WIRE_VERSION, WIRE_VERSION_BYTES, WIRE_VERSION_TEXT,
+    X25519_KEY_SIZE,
 };
 pub use wire::{
     Envelope, MessageType, SequenceGuard, WireError, WireValue, decode_deterministic_cbor,

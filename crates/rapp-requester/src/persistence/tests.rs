@@ -4,7 +4,7 @@
 use refineid_rapp::{ProfileName, encode_pair_record};
 
 use super::{
-    PAIRING_BLOB_MAGIC, PAIRING_BLOB_VERSION, PairingCodecError, decode_pairing_record,
+    PAIRING_BLOB_MAGIC, PairingCodecError, WIRE_VERSION_BYTES, decode_pairing_record,
     encode_pairing_record, is_superseded,
 };
 use crate::ids::PairId;
@@ -15,10 +15,6 @@ use crate::store::fixtures::{PHONE_PLATFORM, pair_record};
 const PAIR_ID: [u8; refineid_rapp::PAIR_ID_SIZE] = *b"synthetic-pair-7";
 /// A synthetic authentication certificate.
 const CERTIFICATE: &[u8] = b"synthetic authentication certificate";
-/// The first encoding revision.
-const FIRST_REVISION: u8 = 1;
-/// A revision past the one this build reads.
-const LATER_REVISION: u8 = PAIRING_BLOB_VERSION + 1;
 /// A byte appended past the record's end.
 const TRAILING: &[u8] = b"!";
 
@@ -52,14 +48,6 @@ fn assert_same(left: &PairingRecord, right: &PairingRecord) {
     assert_eq!(left.pairing().grants_hash(), right.pairing().grants_hash());
     assert_eq!(left.peer_display_name(), right.peer_display_name());
     assert_eq!(left.peer_platform(), right.peer_platform());
-}
-
-/// `blob` with its revision replaced by `revision`.
-fn at_revision(blob: &[u8], revision: u8) -> Vec<u8> {
-    let mut rewritten = PAIRING_BLOB_MAGIC.to_vec();
-    rewritten.push(revision);
-    rewritten.extend_from_slice(blob.get(rewritten.len()..).expect("test fixture"));
-    rewritten
 }
 
 #[test]
@@ -122,21 +110,25 @@ fn no_blob_this_build_writes_holds_a_certificate() {
 }
 
 #[test]
-fn rejects_a_later_revision_and_supersedes_only_earlier_ones() {
+fn rejects_other_rapp_stamps_and_supersedes_only_earlier_ones() {
     let blob = encode_pairing_record(&sample()).expect("test fixture");
-    let later = at_revision(&blob, LATER_REVISION);
-    assert!(matches!(
-        decode_pairing_record(&later),
-        Err(PairingCodecError::UnsupportedVersion { found }) if found == LATER_REVISION
-    ));
-    assert!(!is_superseded(&later));
+    let header = PAIRING_BLOB_MAGIC.len();
+    let end = header + WIRE_VERSION_BYTES.len();
+    assert_eq!(&blob[header..end], &WIRE_VERSION_BYTES);
     assert!(!is_superseded(&blob));
-    for earlier in FIRST_REVISION..PAIRING_BLOB_VERSION {
-        let earlier_blob = at_revision(&blob, earlier);
+    assert!(!is_superseded(&blob[..end - 1]));
+    assert!(matches!(
+        decode_pairing_record(&blob[..end - 1]),
+        Err(PairingCodecError::Truncated)
+    ));
+    let [year, month, day] = WIRE_VERSION_BYTES;
+    for stamp in [[year, month, day - 1], [year, month, day + 1]] {
+        let mut other = blob.clone();
+        other[header..end].copy_from_slice(&stamp);
         assert!(matches!(
-            decode_pairing_record(&earlier_blob),
-            Err(PairingCodecError::UnsupportedVersion { found }) if found == earlier
+            decode_pairing_record(&other),
+            Err(PairingCodecError::UnsupportedVersion { found }) if found == stamp
         ));
-        assert!(is_superseded(&earlier_blob));
+        assert_eq!(is_superseded(&other), stamp < WIRE_VERSION_BYTES);
     }
 }

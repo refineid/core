@@ -146,9 +146,27 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn session_service(hints: Option<String>) -> StreamService {
-    let mut txt = vec![("v", "1".to_owned()), ("mode", "session".to_owned())];
+    let mut txt = vec![
+        ("v", refineid_rapp::WIRE_VERSION_TEXT.to_owned()),
+        ("mode", "session".to_owned()),
+    ];
     if let Some(hints) = hints {
         txt.push(("hints", hints));
     }
     service(&txt)
+}
+
+#[test]
+fn pairing_requires_the_exact_stamp_and_key_set() {
+    let expected = refineid_rapp::WIRE_VERSION_TEXT;
+    let pairing = |v: &str| [("V", v.to_owned()), ("Mode", "pairing".to_owned())];
+    assert!(service(&pairing(expected)).advertises(DiscoveryMode::Pairing));
+    for other in ["1", "26.12.28", "26.12.30", "26.12.29 ", "v26.12.29"] {
+        assert!(!service(&pairing(other)).advertises(DiscoveryMode::Pairing));
+    }
+    for key in ["v", "mode", "hints"] {
+        let mut entries = pairing(expected).to_vec();
+        entries.push((key, expected.to_owned()));
+        assert!(!service(&entries).advertises(DiscoveryMode::Pairing));
+    }
 }

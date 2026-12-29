@@ -10,11 +10,10 @@
 /// Byte length of one published hint, discovery or withdrawal.
 pub const HINT_SIZE: usize = 8;
 
-/// TXT key naming the record version.
+/// TXT key for the dotted RAPP stamp.
 pub const VERSION_KEY: &str = "v";
 
-/// The only record version.
-pub const VERSION: &str = "1";
+pub use crate::WIRE_VERSION_TEXT as VERSION;
 
 /// TXT key naming the discovery mode.
 pub const MODE_KEY: &str = "mode";
