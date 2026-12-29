@@ -3,13 +3,14 @@
 
 //! Consented travel disclosure. Wire bounds and selection come from RAPP §9.4.
 
+mod text;
 mod transfer;
 pub use transfer::TravelChunk;
 pub(crate) use transfer::{Incoming, Outgoing};
 
 use crate::{
     CardOperationError as Error, CardPresence, CardStatusMessage, CertificateFingerprint,
-    DisplayText, ProgressEvent, WireValue,
+    ProgressEvent, WireValue,
 };
 use core::fmt;
 use std::collections::BTreeMap;
@@ -20,34 +21,47 @@ const INVALID: Error = Error::InvalidField("travel");
 const IMAGE_BYTES: usize = 1_048_576;
 /// RAPP §9.4 total distinct bytes counted in a read.
 const READ_BYTES: u64 = 16_777_216;
-/// RAPP §9.4 DG1 text bounds in UTF-8 bytes.
-const NAME_BYTES: usize = 128;
-const NUMBER_BYTES: usize = 32;
-
 /// One disclosure selection, optionally bound to a live authentication leaf.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TravelRequest {
-    fields: u8,
+    fields: u16,
     fingerprint: Option<CertificateFingerprint>,
 }
 
 impl TravelRequest {
     /// RAPP §9.4 DG2 portrait.
-    pub const PORTRAIT: u8 = 1;
+    pub const PORTRAIT: u16 = 1;
     /// RAPP §9.4 optional DG7 image.
-    pub const SIGNATURE: u8 = 2;
-    /// RAPP §9.4 DG1 name.
-    pub const HOLDER_NAME: u8 = 4;
-    /// RAPP §9.4 DG1 document number.
-    pub const DOCUMENT_NUMBER: u8 = 8;
-    const ALL: u8 = Self::PORTRAIT | Self::SIGNATURE | Self::HOLDER_NAME | Self::DOCUMENT_NUMBER;
+    pub const SIGNATURE: u16 = 2;
+    /// Surname from DG1.
+    pub const SURNAME: u16 = 4;
+    /// Given names, when available from DG1.
+    pub const GIVEN_NAMES: u16 = 8;
+    /// Date of birth in YYYY-MM-DD form from DG1.
+    pub const DATE_OF_BIRTH: u16 = 16;
+    /// Sex marker M, F or X from DG1.
+    pub const SEX: u16 = 32;
+    /// Personal number, when available from DG1.
+    pub const PERSONAL_NUMBER: u16 = 64;
+    /// Three-letter nationality code from DG1.
+    pub const NATIONALITY: u16 = 128;
+    /// Three-letter issuing country code from DG1.
+    pub const ISSUING_COUNTRY: u16 = 256;
+    /// Document format TD1 or TD3 from DG1.
+    pub const DOCUMENT_TYPE: u16 = 512;
+    /// Document number from DG1.
+    pub const DOCUMENT_NUMBER: u16 = 1024;
+    /// Date of expiry in YYYY-MM-DD form from DG1.
+    pub const DATE_OF_EXPIRY: u16 = 2048;
+    /// All twelve defined selection bits (§9.4).
+    pub const ALL: u16 = 4095;
 
     /// Select only the fields the holder will see. No leaf means standalone scan.
     ///
     /// # Errors
     /// Rejects empty or unknown selections and the absent-card sentinel.
     pub fn reconstruct(
-        fields: u8,
+        fields: u16,
         fingerprint: Option<CertificateFingerprint>,
     ) -> Result<Self, Error> {
         if fields == 0
@@ -64,7 +78,7 @@ impl TravelRequest {
 
     /// The exact selection for the consent screen.
     #[must_use]
-    pub const fn fields(self) -> u8 {
+    pub const fn fields(self) -> u16 {
         self.fields
     }
 
@@ -104,7 +118,7 @@ impl TravelRequest {
     }
 
     pub(crate) fn parse(payload: &mut Body) -> Result<Self, Error> {
-        let fields = u8::try_from(number(payload, "fields")?).map_err(|_| INVALID)?;
+        let fields = u16::try_from(number(payload, "fields")?).map_err(|_| INVALID)?;
         let fingerprint = match payload.remove("certificate_fingerprint") {
             Some(WireValue::Bytes(bytes)) => {
                 Some(CertificateFingerprint::reconstruct(&bytes).map_err(|_| INVALID)?)
@@ -115,7 +129,7 @@ impl TravelRequest {
         Self::reconstruct(fields, fingerprint)
     }
 
-    const fn wants(self, field: u8) -> bool {
+    const fn wants(self, field: u16) -> bool {
         self.fields & field != 0
     }
 }
@@ -197,17 +211,34 @@ impl ReadState {
 /// Adapter input after matching the disclosed groups and DG1 against EF.SOD.
 /// This reports the custodian's checks only. Decode with a bounded image
 /// decoder before presenting or exporting any field (§9.4).
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct RappTravelDocument {
     /// DG2 image when requested.
     pub portrait: Option<Vec<u8>>,
     /// DG7 displayed signature when requested and available.
     pub signature: Option<Vec<u8>>,
-    /// DG1 name when requested.
-    pub holder_name: Option<String>,
-    /// DG1 document number when requested.
+    /// Surname.
+    pub surname: Option<String>,
+    /// Given names, when available.
+    pub given_names: Option<String>,
+    /// Date of birth in YYYY-MM-DD form.
+    pub date_of_birth: Option<String>,
+    /// Sex marker M, F or X.
+    pub sex: Option<String>,
+    /// An issuer-validated personal number, when available. Adapters must
+    /// never forward a raw DG1 optional field or infer an ambiguous identifier.
+    pub personal_number: Option<String>,
+    /// Three-letter nationality code.
+    pub nationality: Option<String>,
+    /// Three-letter issuing country code.
+    pub issuing_country: Option<String>,
+    /// Document format TD1 or TD3.
+    pub document_type: Option<String>,
+    /// Document number.
     pub document_number: Option<String>,
+    /// Date of expiry in YYYY-MM-DD form.
+    pub date_of_expiry: Option<String>,
 }
 
 impl fmt::Debug for RappTravelDocument {
@@ -218,7 +249,7 @@ impl fmt::Debug for RappTravelDocument {
 
 /// The complete, wire-validated disclosure. No partial image is accessible.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TravelDocument(RappTravelDocument);
+pub struct TravelDocument(Box<RappTravelDocument>);
 
 /// RAPP §9.4 encoding discriminants, before bounded platform decoding.
 const JPEG: &[u8] = b"\xff\xd8\xff";
@@ -236,7 +267,7 @@ impl TravelDocument {
         request: TravelRequest,
         document: RappTravelDocument,
     ) -> Result<Self, Error> {
-        let doc = Self(document);
+        let doc = Self(Box::new(document));
         for bytes in [&doc.0.portrait, &doc.0.signature].into_iter().flatten() {
             if bytes.len() > IMAGE_BYTES
                 || ![JPEG, JP2, J2K]
@@ -246,8 +277,26 @@ impl TravelDocument {
                 return Err(INVALID);
             }
         }
-        validate_manifest(request, doc.manifest())?;
+        check_image(
+            request,
+            TravelRequest::PORTRAIT,
+            doc.0.portrait.as_ref().map(|b| b.len() as u64),
+        )?;
+        check_image(
+            request,
+            TravelRequest::SIGNATURE,
+            doc.0.signature.as_ref().map(|b| b.len() as u64),
+        )?;
+        for (_, bit, value) in doc.text_fields() {
+            text::check(request, bit, value)?;
+        }
         Ok(doc)
+    }
+
+    fn text_fields(&self) -> impl Iterator<Item = (&'static str, u16, Option<&str>)> {
+        TEXT_FIELDS
+            .into_iter()
+            .map(|(field, bit, get)| (field, bit, get(&self.0)))
     }
 
     pub(crate) fn manifest(&self) -> Body {
@@ -260,12 +309,9 @@ impl TravelDocument {
                 body.insert(field.into(), WireValue::Unsigned(image.len() as u64));
             }
         }
-        for (field, value) in [
-            ("holder_name", &self.0.holder_name),
-            ("document_number", &self.0.document_number),
-        ] {
+        for (field, _, value) in self.text_fields() {
             if let Some(value) = value {
-                body.insert(field.into(), WireValue::Text(value.clone()));
+                body.insert(field.into(), WireValue::Text(value.to_owned()));
             }
         }
         body
@@ -277,44 +323,85 @@ impl Drop for TravelDocument {
         use zeroize::Zeroize;
         self.0.portrait.zeroize();
         self.0.signature.zeroize();
-        self.0.holder_name.zeroize();
+        self.0.surname.zeroize();
+        self.0.given_names.zeroize();
+        self.0.date_of_birth.zeroize();
+        self.0.sex.zeroize();
+        self.0.personal_number.zeroize();
+        self.0.nationality.zeroize();
+        self.0.issuing_country.zeroize();
+        self.0.document_type.zeroize();
         self.0.document_number.zeroize();
+        self.0.date_of_expiry.zeroize();
     }
 }
 
-pub(crate) fn validate_manifest(request: TravelRequest, mut body: Body) -> Result<(), Error> {
-    if body.remove("verification") != Some(WireValue::Text("sod_hashes".into())) {
+type TextField = (&'static str, u16, fn(&RappTravelDocument) -> Option<&str>);
+const TEXT_FIELDS: [TextField; 10] = [
+    ("surname", TravelRequest::SURNAME, |d| d.surname.as_deref()),
+    ("given_names", TravelRequest::GIVEN_NAMES, |d| {
+        d.given_names.as_deref()
+    }),
+    ("date_of_birth", TravelRequest::DATE_OF_BIRTH, |d| {
+        d.date_of_birth.as_deref()
+    }),
+    ("sex", TravelRequest::SEX, |d| d.sex.as_deref()),
+    ("personal_number", TravelRequest::PERSONAL_NUMBER, |d| {
+        d.personal_number.as_deref()
+    }),
+    ("nationality", TravelRequest::NATIONALITY, |d| {
+        d.nationality.as_deref()
+    }),
+    ("issuing_country", TravelRequest::ISSUING_COUNTRY, |d| {
+        d.issuing_country.as_deref()
+    }),
+    ("document_type", TravelRequest::DOCUMENT_TYPE, |d| {
+        d.document_type.as_deref()
+    }),
+    ("document_number", TravelRequest::DOCUMENT_NUMBER, |d| {
+        d.document_number.as_deref()
+    }),
+    ("date_of_expiry", TravelRequest::DATE_OF_EXPIRY, |d| {
+        d.date_of_expiry.as_deref()
+    }),
+];
+
+fn check_image(request: TravelRequest, bit: u16, size: Option<u64>) -> Result<(), Error> {
+    match size {
+        None if !request.wants(bit) || bit == TravelRequest::SIGNATURE => Ok(()),
+        Some(n) if request.wants(bit) && n > 0 && n <= IMAGE_BYTES as u64 => Ok(()),
+        _ => Err(INVALID),
+    }
+}
+
+/// Check the borrowed response without making another plaintext manifest.
+pub(crate) fn validate_manifest(request: TravelRequest, body: &Body) -> Result<(), Error> {
+    if !matches!(body.get("verification"),Some(WireValue::Text(label)) if label=="sod_hashes") {
         return Err(INVALID);
     }
+    let mut count = 1;
     for (field, bit) in [
         ("portrait", TravelRequest::PORTRAIT),
         ("signature", TravelRequest::SIGNATURE),
     ] {
-        if request.wants(bit) && (bit == TravelRequest::PORTRAIT || body.contains_key(field)) {
-            let size = number(&mut body, field)?;
-            if size == 0 || size > IMAGE_BYTES as u64 {
-                return Err(INVALID);
-            }
-        }
+        let size = match body.get(field) {
+            Some(WireValue::Unsigned(n)) => Some(*n),
+            None => None,
+            _ => return Err(INVALID),
+        };
+        check_image(request, bit, size)?;
+        count += usize::from(size.is_some());
     }
-    for (field, bit, limit) in [
-        ("holder_name", TravelRequest::HOLDER_NAME, NAME_BYTES),
-        (
-            "document_number",
-            TravelRequest::DOCUMENT_NUMBER,
-            NUMBER_BYTES,
-        ),
-    ] {
-        if request.wants(bit) {
-            let Some(WireValue::Text(value)) = body.remove(field) else {
-                return Err(INVALID);
-            };
-            if value.len() > limit || DisplayText::reconstruct(value).is_err() {
-                return Err(INVALID);
-            }
-        }
+    for (field, bit, _) in TEXT_FIELDS {
+        let value = match body.get(field) {
+            Some(WireValue::Text(value)) => Some(value.as_str()),
+            None => None,
+            _ => return Err(INVALID),
+        };
+        text::check(request, bit, value)?;
+        count += usize::from(value.is_some());
     }
-    if !body.is_empty() {
+    if count != body.len() {
         return Err(INVALID);
     }
     Ok(())

@@ -1,10 +1,10 @@
-# RAPP v26.12.28 state machine
+# RAPP v26.12.29 state machine
 
 **Status:** Stamped, reviewed by the owner\
-**Applies to:** [RAPP v26.12.28](rapp-v26.12.28.md), the
+**Applies to:** [RAPP v26.12.29](rapp-v26.12.29.md), the
 [transport and discovery hierarchy](rapp-transport-and-discovery-hierarchy.md),
-the [formal state machine](rapp-state-machine-v26.12.28.yaml) and the
-[lifecycle scenarios](vectors/rapp-lifecycle-v26.12.28.json)
+the [formal state machine](rapp-state-machine-v26.12.29.yaml) and the
+[lifecycle scenarios](vectors/rapp-lifecycle-v26.12.29.json)
 
 ---
 

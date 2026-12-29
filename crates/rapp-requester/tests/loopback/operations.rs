@@ -294,7 +294,10 @@ fn standalone_travel_scan_streams_only_after_consent() {
     let (pair_id, record) = paired(&mut requester, &[ProfileName::CardStatus]);
     let (here, there) = MemoryTransport::pair(CANDIDATE, DEADLINE);
     let scan = TravelRequest::reconstruct(
-        TravelRequest::PORTRAIT | TravelRequest::SIGNATURE | TravelRequest::HOLDER_NAME,
+        TravelRequest::PORTRAIT
+            | TravelRequest::SIGNATURE
+            | TravelRequest::SURNAME
+            | TravelRequest::DATE_OF_EXPIRY,
         None,
     )
     .expect("selection");
@@ -303,8 +306,9 @@ fn standalone_travel_scan_streams_only_after_consent() {
     let document = RappTravelDocument {
         portrait: Some(portrait),
         signature: Some(TEST_JPEG.to_vec()),
-        holder_name: Some("Synthetic".into()),
-        document_number: None,
+        surname: Some("SYNTHETIC".into()),
+        date_of_expiry: Some("2030-07-14".into()),
+        ..RappTravelDocument::default()
     };
     let sent = document.clone();
     let peer = std::thread::spawn(move || {
@@ -373,7 +377,7 @@ fn standalone_travel_scan_streams_only_after_consent() {
             )
             .expect("counts");
         phone.send_dispatch(counts);
-        let mut step = TravelStep::Complete(sent);
+        let mut step = TravelStep::Complete(Box::new(sent));
         loop {
             let frame = phone
                 .operations

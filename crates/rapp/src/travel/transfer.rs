@@ -168,6 +168,19 @@ impl Incoming {
         if !self.read.finished() {
             return Err(INVALID);
         }
+        super::validate_manifest(self.request, body)?;
+        for (field, length) in [
+            ("portrait", self.portrait.total),
+            ("signature", self.signature.total),
+        ] {
+            if let Some(WireValue::Unsigned(n)) = body.get(field) {
+                if *n != length as u64 {
+                    return Err(INVALID);
+                }
+            } else if length != 0 {
+                return Err(INVALID);
+            }
+        }
         let text = |field| match body.get(field) {
             Some(WireValue::Text(value)) => Some(value.clone()),
             _ => None,
@@ -177,13 +190,18 @@ impl Incoming {
             RappTravelDocument {
                 portrait: self.portrait.finish()?,
                 signature: self.signature.finish()?,
-                holder_name: text("holder_name"),
+                surname: text("surname"),
+                given_names: text("given_names"),
+                date_of_birth: text("date_of_birth"),
+                sex: text("sex"),
+                personal_number: text("personal_number"),
+                nationality: text("nationality"),
+                issuing_country: text("issuing_country"),
+                document_type: text("document_type"),
                 document_number: text("document_number"),
+                date_of_expiry: text("date_of_expiry"),
             },
         )?;
-        if &document.manifest() != body {
-            return Err(INVALID);
-        }
         Ok(CardOperationResult::TravelDocument(document))
     }
 }

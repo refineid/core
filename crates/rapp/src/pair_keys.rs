@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Keys both endpoints of a pairing derive from its static X25519 agreement
-//! (RAPP v26.12.28 §4.3).
+//! (RAPP v26.12.29 §4.3).
 //!
 //! The agreement never crosses the wire, so a value keyed by it identifies
 //! the pairing only to its two endpoints. Each use takes its own HKDF info

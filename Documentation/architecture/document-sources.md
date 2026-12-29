@@ -224,7 +224,7 @@ classDiagram
 The diagram describes the target relationships. Each registered document
 has at least one source across the two collections. A requester can offer
 only operations supported by its selected source and, for remote access,
-the [RAPP operation set](../protocols/rapp-v26.12.28.md).
+the [RAPP operation set](../protocols/rapp-v26.12.29.md).
 
 ## Registry for local and RAPP sources in Rust
 
@@ -588,6 +588,12 @@ certificate. Use `None` for that standalone scan. For an identity view pass
 `Some(fingerprint)` of the selected authentication leaf and never fall back
 to a standalone read on mismatch.
 
+Combine only the requested `TravelRequest` flags in a `u16`. For example,
+`SURNAME | GIVEN_NAMES` selects the two name fields independently of the
+document number and personal number. The approval screen lists every
+selected field before the scan begins. A text-only result needs no image
+chunks. Never include the raw machine-readable zone in a result.
+
 The Windows adapter supplies the selected fingerprint, deadline and
 foreground view in this example. The callback receives `None` on polls
 and returns false to cancel the operation. Coalesce UI updates.
@@ -617,10 +623,10 @@ if let OperationOutcome::Completed(CardOperationResult::TravelDocument(doc)) = o
 consent progress, ordering, reassembly, cancellation and timeout. The
 view verifies that it still owns the request on delivery. Decode all
 images with a 4096-pixel limit per axis before displaying or copying
-anything. DG7 may be absent. Report the phone's SOD hash checks as
-such. Do not infer issuer trust or personal identity from a scan.
+anything. A requested DG7 image, given names or personal number may
+be absent. Report the phone's SOD hash checks as such. Do not infer issuer trust or personal identity from a scan.
 
 See the [encrypted two-peer test](../../crates/rapp-requester/tests/loopback/operations.rs)
 (`standalone_travel_scan_streams_only_after_consent`) and
-[RAPP §9.4](../protocols/rapp-v26.12.28.md#94-consented-travel-read-under-firefineidcard-status)
+[RAPP §9.4](../protocols/rapp-v26.12.29.md#94-consented-travel-read-under-firefineidcard-status)
 for field selection, image formats and failure handling.

@@ -177,7 +177,7 @@ impl ParsedMrz {
         let opt_trimmed = line2
             .get(TD3_OPTIONAL_START..TD3_OPTIONAL_END)
             .unwrap_or("")
-            .trim_matches('<');
+            .trim_end_matches('<');
         let optional_data = (!opt_trimmed.is_empty()).then(|| opt_trimmed.to_owned());
 
         Ok(Self {
@@ -192,6 +192,7 @@ impl ParsedMrz {
             primary_identifier,
             secondary_identifier,
             optional_data,
+            optional_data_2: None,
         })
     }
 }

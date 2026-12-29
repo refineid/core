@@ -139,6 +139,6 @@ fn kc2_generator_reproduces_pinned_synthetic_vector() {
 
     assert_eq!(
         to_hex(&generator.compress().to_bytes()),
-        "363c89125003e74c967a9443fadef7371d3958d133095a658126817a5564fc7c"
+        "4002ae0387bd42249778f82f28e64c1a7938068a75b644533ca9e349619c5846"
     );
 }

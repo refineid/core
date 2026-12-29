@@ -110,9 +110,11 @@ pub struct ParsedMrz {
     pub primary_identifier: MrzSurname,
     /// Transliterated given names.
     pub secondary_identifier: MrzGivenName,
-    /// Optional personal number / optional data carried in the MRZ (for example
-    /// TD3 line 2 positions 28..42 on Finnish passports), trimmed of `<` fillers.
+    /// TD3 optional data or TD1 line 1 optional data, without trailing fillers.
+    /// Always absent if occupied by an extended document number.
     pub optional_data: Option<String>,
+    /// Independent optional field on TD1 line 2, without trailing fillers.
+    pub optional_data_2: Option<String>,
 }
 
 /// Failure when parsing a typed TD1 MRZ.
@@ -200,16 +202,21 @@ pub(crate) fn verify_mrz_check_digit(
     Ok(())
 }
 
-pub(crate) fn verify_td1_check_digits(line1: &[u8], line2: &[u8]) -> Result<(), TypedMrzError> {
+/// Return the same document number whose check digit was verified.
+pub(crate) fn verify_td1_check_digits(line1: &[u8], line2: &[u8]) -> Result<String, TypedMrzError> {
     let doc_num_slice = line1
         .get(ISSUING_END..DOC_NUM_END)
         .ok_or(TypedMrzError::Shape("document_number"))?;
     let doc_num_check = *line1
         .get(DOC_NUM_CHECK_INDEX)
         .ok_or(TypedMrzError::Shape("document_number_check"))?;
+    let mut document_number = core::str::from_utf8(doc_num_slice)
+        .map_err(|_| TypedMrzError::Shape("document_number"))?
+        .trim_end_matches('<')
+        .to_owned();
     if doc_num_check == b'<' {
         // ICAO Doc 9303 Part 5 section 4.2.2.2 extended document number:
-        // filler at position 14, continuation + check digit in optional data 1.
+        // filler at position 15, continuation + check digit in optional data 1.
         let opt1 = line1
             .get(OPT_DATA_1_START..TD1_LINE_LEN)
             .ok_or(TypedMrzError::Shape("document_number_extended"))?;
@@ -220,7 +227,14 @@ pub(crate) fn verify_td1_check_digits(line1: &[u8], line2: &[u8]) -> Result<(), 
         let Some((&ext_check, ext_rest)) = opt1.get(..ext_len).and_then(<[u8]>::split_last) else {
             return Err(TypedMrzError::CheckDigit("document_number"));
         };
+        if ext_rest.is_empty() || doc_num_slice.contains(&b'<') || ext_rest.contains(&b'<') {
+            return Err(TypedMrzError::Shape("document_number_extended"));
+        }
         verify_mrz_check_digit(&[doc_num_slice, ext_rest], ext_check, "document_number")?;
+        document_number.push_str(
+            core::str::from_utf8(ext_rest)
+                .map_err(|_| TypedMrzError::Shape("document_number_extended"))?,
+        );
     } else {
         verify_mrz_check_digit(&[doc_num_slice], doc_num_check, "document_number")?;
     }
@@ -261,7 +275,8 @@ pub(crate) fn verify_td1_check_digits(line1: &[u8], line2: &[u8]) -> Result<(), 
         ],
         composite_check,
         "composite",
-    )
+    )?;
+    Ok(document_number)
 }
 
 impl ParsedMrz {
@@ -312,15 +327,9 @@ impl ParsedMrz {
             .ok_or(TypedMrzError::Shape("issuing_country"))?
             .trim_end_matches('<');
         let issuing_country = IcaoCountry::new(issuing_raw).map_err(TypedMrzError::Country)?;
-        let document_number = line1
-            .get(ISSUING_END..DOC_NUM_END)
-            .ok_or(TypedMrzError::Shape("document_number"))?
-            .trim_end_matches('<')
-            .to_owned();
-
         let line1_bytes = line1.as_bytes();
         let line2_bytes = line2.as_bytes();
-        verify_td1_check_digits(line1_bytes, line2_bytes)?;
+        let document_number = verify_td1_check_digits(line1_bytes, line2_bytes)?;
 
         let dob_bytes: [u8; MRZ_YYMMDD_LEN] = line2_bytes
             .get(0..DOB_END)
@@ -358,20 +367,17 @@ impl ParsedMrz {
             MrzGivenName::new(secondary_trimmed.to_owned()).map_err(TypedMrzError::Name)?
         };
 
-        let opt1 = line1
+        let optional_data = line1
             .get(OPT_DATA_1_START..TD1_LINE_LEN)
-            .unwrap_or("")
-            .trim_matches('<');
-        let opt2 = line2
+            .filter(|_| line1_bytes.get(DOC_NUM_CHECK_INDEX) != Some(&b'<'))
+            .map(|field| field.trim_end_matches('<'))
+            .filter(|field| !field.is_empty())
+            .map(str::to_owned);
+        let optional_data_2 = line2
             .get(OPT_DATA_2_START..COMPOSITE_CHECK_INDEX)
-            .unwrap_or("")
-            .trim_matches('<');
-        let optional_data = match (opt1.is_empty(), opt2.is_empty()) {
-            (true, true) => None,
-            (false, true) => Some(opt1.to_owned()),
-            (true, false) => Some(opt2.to_owned()),
-            (false, false) => Some(format!("{opt1} {opt2}")),
-        };
+            .map(|field| field.trim_end_matches('<'))
+            .filter(|field| !field.is_empty())
+            .map(str::to_owned);
 
         Ok(Self {
             format: MrzFormat::Td1,
@@ -385,6 +391,7 @@ impl ParsedMrz {
             primary_identifier,
             secondary_identifier,
             optional_data,
+            optional_data_2,
         })
     }
 
