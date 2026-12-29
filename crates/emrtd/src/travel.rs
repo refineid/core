@@ -9,7 +9,7 @@ mod image;
 
 use refineid_apdu::CardTransport;
 
-use crate::reader::{finish, probe};
+use crate::reader::{ProbedFile, finish, probe};
 use crate::{
     DataGroupNumber, DocumentImage, EfSod, EmrtdError, LdsSecurityObject, ParsedMrz, SFI_EF_DG1,
     SFI_EF_DG2, SFI_EF_DG7, SFI_EF_SOD, extract_dg1_mrz_string, read_emrtd_file,
@@ -85,16 +85,22 @@ impl TravelDocument {
 pub fn read_travel_document<T: CardTransport + ?Sized>(
     transport: &mut T,
     selection: TravelSelection,
-    progress: impl FnMut(TravelProgress) -> bool,
+    mut progress: impl FnMut(TravelProgress) -> bool,
 ) -> Result<TravelDocument, EmrtdError<T::Error>> {
     select_emrtd_application(transport)?;
-    let sod = read_emrtd_file(transport, SFI_EF_SOD)?;
+    let (sod, mrz_header) = if selection.portrait || selection.signature {
+        // The inventory decides which optional files exist.
+        (read_emrtd_file(transport, SFI_EF_SOD)?, None)
+    } else {
+        let (sod, header) = basic_inventory(transport, &mut progress)?;
+        (sod, Some(header))
+    };
     let lds = EfSod::parse(&sod)
         .ok()
         .and_then(|sod| sod.econtent_der)
         .and_then(|content| LdsSecurityObject::parse(content).ok())
         .ok_or(EmrtdError::MalformedData)?;
-    let groups = selected_groups(transport, selection, &lds, sod.len(), progress)?;
+    let groups = selected_groups(transport, selection, &lds, sod.len(), mrz_header, progress)?;
     let read: Vec<_> = groups
         .iter()
         .map(|(dg, bytes)| (*dg, bytes.as_slice()))
@@ -125,18 +131,48 @@ pub fn read_travel_document<T: CardTransport + ?Sized>(
 
 type Groups = Vec<(DataGroupNumber, Vec<u8>)>;
 
+/// DG1 and EF.SOD are both mandatory. Probe DG1 first so the denominator
+/// is fixed before transferring EF.SOD, often most of a basic read.
+/// Resume DG1 by SFI only after checking the inventory. Neither header
+/// is fetched twice and no optional data group is opened.
+fn basic_inventory<T: CardTransport + ?Sized>(
+    transport: &mut T,
+    mut progress: impl FnMut(TravelProgress) -> bool,
+) -> Result<(Vec<u8>, ProbedFile), EmrtdError<T::Error>> {
+    let mrz = probe(transport, SFI_EF_DG1)?;
+    let inventory = probe(transport, SFI_EF_SOD)?;
+    let mut counts = TravelProgress {
+        accepted: mrz.prefix.len() + inventory.prefix.len(),
+        total: mrz.total + inventory.total,
+    };
+    if !progress(counts) {
+        return Err(EmrtdError::Cancelled);
+    }
+    let sod = finish(transport, inventory, false, |added| {
+        counts.accepted += added;
+        progress(counts)
+    })?;
+    Ok((sod, mrz))
+}
+
 fn selected_groups<T: CardTransport + ?Sized>(
     transport: &mut T,
     selection: TravelSelection,
     lds: &LdsSecurityObject<'_>,
     inventory_len: usize,
+    mrz_header: Option<ProbedFile>,
     mut progress: impl FnMut(TravelProgress) -> bool,
 ) -> Result<Groups, EmrtdError<T::Error>> {
     let listed = |group| lds.data_group_hashes.iter().any(|(dg, _)| *dg == group);
     if !listed(DataGroupNumber::Dg1) || (selection.portrait && !listed(DataGroupNumber::Dg2)) {
         return Err(EmrtdError::MalformedData);
     }
-    let mut files = vec![(DataGroupNumber::Dg1, probe(transport, SFI_EF_DG1)?)];
+    let resumed = mrz_header.is_some();
+    let mrz = match mrz_header {
+        Some(header) => header,
+        None => probe(transport, SFI_EF_DG1)?,
+    };
+    let mut files = vec![(DataGroupNumber::Dg1, mrz)];
     if selection.portrait {
         files.push((DataGroupNumber::Dg2, probe(transport, SFI_EF_DG2)?));
     }
@@ -152,10 +188,10 @@ fn selected_groups<T: CardTransport + ?Sized>(
                 .sum::<usize>(),
         total: inventory_len + files.iter().map(|(_, file)| file.total).sum::<usize>(),
     };
-    if !progress(counts) {
+    if !resumed && !progress(counts) {
         return Err(EmrtdError::Cancelled);
     }
-    let reselect = files.len() > 1;
+    let reselect = resumed || files.len() > 1;
     files
         .into_iter()
         .map(|(group, file)| {

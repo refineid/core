@@ -15,7 +15,9 @@ mod read;
 mod select;
 mod types;
 
+pub use objects::read_certificate_with_progress;
 pub use ops::Pkcs15Ops;
+pub use read::CertificateProgress;
 pub use select::master_file_selects;
 pub use types::{
     CertSlot, DF_ESIGN_FID, DF_ESTONIAN_AWP_FID, DF_ESTONIAN_PERSONAL_DATA_FID,
