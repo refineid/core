@@ -457,8 +457,9 @@ flowchart TD
     Contact --> Change["Check activation state, card lengths and retry floors"]
     NFC --> Change
     Change --> End["Apply selected changes and reset"]
-    SCS["SCS · platform supplies its bound backend"] --> Backend["Check agreement and selected leaf"]
-    Backend --> Verify
+    Bind --> SCS["SCS · direct request or transaction"]
+    SCS --> Backend["Check agreement, source and selected leaf"]
+    Backend --> SCSVerify["Verify exact request and encode SCS reply"]
     Auth --> Guard["Check source, session and key"]
     Guard --> IO["Release lock and dispatch once"]
     IO --> Recheck{"Same selection?"}
@@ -485,12 +486,14 @@ assembly. Signer and timestamp paths start with parsed certificates.
 The [SCS reader](../../crates/scs/src/reader.rs) binds a direct request,
 handshake, transaction signature or detached CMS plan to the platform
 backend. Transaction requests take their purpose, origin and leaf
-fingerprint from the agreement. The CMS plan supplies the same typed
-digest for the signed attributes and holder consent. The selected leaf
+fingerprint from the agreement. The CMS plan binds the consent digest
+to the signed attributes. The card signs the DER attributes. The selected leaf
 determines the key algorithm. The backend receives a borrowed signing
 message, role, origin and parsed leaf. It must confirm that leaf in the
 transaction before spending a credential. The reader verifies each raw
 response against that key and message before encoding a response.
+[Paired SCS](scs-over-rapp.md) specifies how a phone selection fits
+this contract and which operations still require protocol support.
 
 ### Activation and PIN maintenance
 
