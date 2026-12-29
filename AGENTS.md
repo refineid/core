@@ -16,13 +16,14 @@ Read these canonical policies before making changes:
 
 ## Hard stops (zero exceptions)
 
-- **No credential transport in production:** PIN1, PIN2, PUK, and CAN
-  never travel over any network in real production use (hosts use
-  `CKF_PROTECTED_AUTHENTICATION_PATH`; case-by-case development
-  exceptions only). Personal card CAN lives only in the platform secure
-  store.
-- **Zero credential logging:** never log or format PIN1, PIN2, PUK, CAN,
-  candidate lengths, non-digit bytes, or offsets anywhere (`diag!`,
+- **No credential transport in production.** PIN1, PIN2, PUK, CAN and
+  activation codes never travel over any network, including encrypted
+  RAPP sessions. Prompt only on the device reading the card. Hosts use
+  `CKF_PROTECTED_AUTHENTICATION_PATH`. Personal card CAN lives only in
+  the platform secure store. Development exceptions require case-by-case
+  approval.
+- **Zero credential logging.** Never log or format PIN1, PIN2, PUK, CAN,
+  activation codes, candidate lengths, non-digit bytes or offsets (`diag!`,
   tracing, errors, or debug harnesses).
 - **Public repo hygiene:** never put credentials, personal data,
   persistent device IDs, real MACs/IPs, private paths, or private repo
