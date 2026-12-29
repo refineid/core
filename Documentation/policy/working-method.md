@@ -6,12 +6,14 @@ rules and commands.
 
 ## Invariants (zero exceptions)
 
-- **Credential custody:** PIN1, PIN2, PUK, and CAN never travel over any
-  network in real production use (case-by-case exceptions are allowed in
-  development). Personal card CAN lives only in the platform secure
-  store.
-- **Zero credential logging:** never log or format PIN1, PIN2, PUK, CAN,
-  candidate lengths, non-digit bytes, or offsets anywhere. Release builds
+- **Keep card credentials local.** PIN1, PIN2, PUK, CAN and activation
+  codes never travel over any network in production, including encrypted
+  connections. Only the device reading the card may prompt for them.
+  Follow [credential custody](../security/credential-custody.md) on every
+  platform. Persist a personal card CAN only in the platform secure store.
+  Development exceptions require case-by-case approval.
+- **Zero credential logging.** Never log or format these credentials,
+  candidate lengths, non-digit bytes or offsets anywhere. Release builds
   emit no logs.
 - **Public hygiene:** never put credentials, card secrets, personal data,
   persistent device IDs, real MACs/IPs, private paths, private repo names,

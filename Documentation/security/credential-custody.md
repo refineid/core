@@ -1,7 +1,21 @@
 # Credential custody
 
-Contract for all code handling PIN1, PIN2, PUK, activation PIN, or CAN.
+Contract for all code handling PIN1, PIN2, PUK, CAN or an activation code
+(activation PIN).
 See also [security-and-usability-balance.md](security-and-usability-balance.md).
+
+## Keep credentials on the device reading the card
+
+In production, none of these five credentials may cross any network.
+This includes encrypted connections and paired devices. Keep credentials
+out of requests, responses, errors, diagnostics and forwarded card commands.
+
+When a Mac or iPad requests travel details from an iPhone or Android
+phone, only the phone may ask for the CAN or reuse a locally held CAN.
+It reads the document locally and returns only the approved fields.
+Losing the connection must never trigger a CAN prompt on the requester.
+A local CAN prompt requires a separate read of a document present on
+that device.
 
 The custody rules below are settled product decisions (not open to
 re-litigation in reviews). Non-negotiable: **no PIN is ever written to
