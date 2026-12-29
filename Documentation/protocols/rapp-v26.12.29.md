@@ -1142,13 +1142,46 @@ optional data as a personal number. Never send raw machine-readable zone
    serial on the same insertion before disclosure. Never send the serial.
    Without a fingerprint the request is a standalone scan, including a
    passport without a login certificate. Never attach it to a login name.
-2. **Consent.** Following admission and queueing, before any scan, an
-   unlocked Custodian displays the paired requesting device and all and only
-   the fields in this request, sends `consent_shown` exactly once and requires
-   explicit approval of this snapshot. No PIN, held authorization, background
-   refresh or pairing approval suffices. Decline with `rejected/user_cancelled`.
-   Keep the CAN, access secrets, NFC session, keys and commands local.
-   Do not change `read_identity` or read images for presence or login.
+2. **Consent.** Before each scan the unlocked, foreground Custodian
+   displays the paired device and exactly the requested fields. Send
+   `consent_shown` once when this disclosure is visible. Require explicit
+   approval unless the following narrow exception applies. Decline with
+   `rejected/user_cancelled`. A CAN, PIN, pairing or background refresh
+   never authorizes disclosure. Keep access secrets, the NFC session,
+   keys and card commands local. Never read images for presence or login.
+
+   For all text details alone (4092), the Custodian may explicitly include
+   the portrait and handwritten signature **on demand** in the same
+   approval. Distinguish those later choices from the fields requested
+   now. Each new approval decision replaces the previous permission.
+   A text-only decision grants no images. Read and return only the text.
+   Establish permission in volatile memory only after the transport
+   completes the send of the verified successful `operation.result`
+   on the same live session, with approval and continuity still valid.
+   Queueing the frame is insufficient. No peer acknowledgement is needed.
+   As a narrow exception to §8.1 item 3, keep only the session permission
+   and the minimum binding needed to match the document. Discard completed
+   operation state, including the result, as usual.
+
+   A later request for one image plus issuing country, document type
+   and document number (1793 or 1794) may then proceed without another
+   approval tap. Keep the disclosure visible and cancellable. Require
+   the same paired device, authenticated session, uninterrupted local
+   insertion and identical certificate binding (including its absence).
+   The Custodian must match the verified document to the approved one
+   before sending any image chunk or successful result. Refuse a mismatch.
+   The original selection, progress, validation and transfer rules apply
+   separately to each request. No permission or credential travels.
+
+   Discard this permission on removal, field loss, uncertain continuity,
+   replacement, lock, backgrounding, withdrawal, cancellation, failure
+   or session end. Require continuity through the last send of each
+   automatically approved read. Revoke outstanding uses immediately,
+   discard unfinished results and apply item 5 on interruption. Never
+   restore permission on reconnection or reinsertion. Check eligibility
+   before approving automatically. Without it, ask for explicit approval.
+   Once approved automatically, loss of continuity terminates the operation.
+   Retry only as a new request with fresh approval.
 3. **Reading.** After approval, count distinct accepted encoded bytes of
    the fixed file set being metered, including retained headers, excluding
    retries, duplicate bytes and transport overhead. Send `operation.progress`
