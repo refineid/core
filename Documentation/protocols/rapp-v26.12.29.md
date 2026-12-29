@@ -889,7 +889,7 @@ card-status-body = {
 8. **`liveness.ping`** and **`liveness.pong`**: Keepalive sent by either endpoint with a fresh 32-byte `challenge`, echoed exactly by the peer.
 9. **`operation.request`**: Sent by the Requester to start a credential action under a registered profile (§8, §9).
 10. **`operation.result`**: Sent by the Custodian with the outcome of the operation: its status and the response, or the error (§8).
-11. **`operation.progress`**: Sent by the Custodian while an operation is pending, for every change of its state: queued behind another session's operation, waiting for the holder to unlock the Custodian's device, a PIN or travel consent prompt on screen, waiting for the card, card found (§8.2), and chip byte counts (§9.4). A Requester shows each event to its user: feedback is never withheld in the name of security.
+11. **`operation.progress`**: Sent by the Custodian while an operation is pending, for every change of its state: queued behind another session's operation, waiting for the holder to unlock the Custodian's device, a PIN prompt on screen or the travel authorization step (§9.4), waiting for the card, card found (§8.2), and chip byte counts (§9.4). A Requester shows each event to its user: feedback is never withheld in the name of security.
 12. **`card.status`**: Sent by the Custodian once right after `session.ready` and again whenever the card it holds changes (present or absent, and which card, by the fingerprint of its authentication certificate), signing or either travel capability changes or a card reader is attached to it or detached (§8.4).
 13. **`error`**: Sent on a protocol condition that is not an operation outcome, such as a second request while one operation of the session is live; schema and codes in §10.3.
 14. **`travel.chunk`** carries one authenticated fragment of an approved image. The Requester releases nothing before validated completion (§9.4).
@@ -1177,104 +1177,86 @@ optional data as a personal number. Never send raw machine-readable zone
    flag. A failed check cannot establish absence. The Requester hides
    the signature action when the flag is false. A true value establishes
    neither image validity nor permission to disclose it.
-2. **Consent.** For a new scan the unlocked, foreground Custodian
-   displays the paired device and exactly the requested fields. Send
-   `consent_shown` once when this disclosure is visible. Require explicit
-   approval as described below.
+2. **Consent.** The unlocked, foreground Custodian authorizes each
+   request for exactly the selected fields. Require the authenticated
+   pairing, card-status grant and live selection in item 1 through final
+   delivery. The pairing grants that peer access to these details and
+   images whenever the conditions below hold. A paired computer can
+   therefore obtain them without an additional confirmation. Discovery,
+   a PIN or possession of a CAN alone never establishes this grant.
 
-   **Open passport.** When the holder deliberately reads a passport
-   locally with its CAN, that action may authorize its verified contents
-   for standalone requests from authenticated, paired Requesters with
-   the card-status grant. A Custodian supporting this mode may read DG2
-   and DG7 with DG1 on the same tap and keep the verified result in RAM
-   while that passport is open. Lifting the passport after the read does
-   not close it. A stored CAN, passive detection, a registration or a
-   previous remote operation cannot establish this permission.
+   **Local access.** If the selected document can be read with a CAN
+   available locally for that source, or through an established reader
+   session for it, proceed without a sharing prompt. Show normal card
+   presentation guidance only when needed. A saved CAN permits a read
+   attempt on the matching source. It cannot prove which document is
+   present. Apply the live checks in items 1 and 3. Never borrow a
+   registered identity's CAN for a standalone scan.
 
-   For each such request, require the unlocked foreground passport,
-   unchanged document registration, live standalone offer, current
-   pairing and authenticated connection through final delivery. Serve
-   only the selected fields from the same verified read. No new prompt
-   or tap is required. In this case `consent_shown` marks the already
-   open passport, followed by its one final verified count (item 3).
-   Missing optional DG7 requires verified absence from the inventory.
-   A missing or unverified required field cannot be served this way.
-   Never use this exception for a fingerprint-bound request.
+   If a CAN is missing, display the paired device and selected fields
+   with an empty CAN field on the Custodian. Completing it authorizes
+   this request and starts the read immediately. Dismissal, replacement
+   or loss of foreground clears the field and cancels the request.
+   Decline with `rejected/user_cancelled`. Keep access secrets, NFC
+   sessions, keys and card commands local. Never read images for
+   presence or login.
 
-   End a delivery on cancellation, withdrawal or disconnection. Each
-   connection must qualify independently. Close and erase the local
-   passport on dismissal, replacement, lock or loss of foreground.
-   Revoke unfinished deliveries immediately. This exception to §8.1
-   item 3 retains no operation results, frames or access credentials.
+   Send `consent_shown` once when the CAN field appears or when the
+   Custodian authorizes the operation automatically. In the latter
+   case it marks the decision, without a dialog. Preserve the same
+   ordering before the read and its progress. A missing grant, stale
+   selection or failed binding cannot fall back to another source.
 
-   When the holder must enter a CAN, they approve the displayed
-   request by completing its CAN field. Start the read on the last digit.
-   Do not ask for a second confirmation. Open an empty field for that
-   request only. Dismissal, replacement or loss of foreground activity
-   clears the entry and cancels that request. Decline with
-   `rejected/user_cancelled`.
+   **Open document.** A Custodian may serve requested fields from
+   one verified local read kept in RAM while the holder has the
+   document open. A deliberately opened passport qualifies only for
+   standalone requests. A personal identity card qualifies only for a
+   bound request while its travel details are open. Check its exact
+   authentication fingerprint and registration against the request.
+   The original read must have verified the selected card on the same
+   channel as the travel data under item 1. Login registration alone
+   supplies no travel data. A remote read cannot open a local document.
 
-   When no entry is needed, including when the Custodian already holds
-   a usable CAN locally, a single sharing action approves the request.
-   A stored CAN, a CAN entered for another task, a PIN, pairing or a
-   background refresh grants no permission. Keep access secrets, the NFC
-   session, keys and card commands local. Never read images for presence
-   or login.
+   Lifting a document after that local NFC read need not close its view.
+   Require the same registration, source, live offer and open document
+   through delivery. Require continuous insertion for a USB source.
+   Each connection must qualify independently. Serve only the requested
+   fields from that verified read and report its final count once
+   (item 3). Require inventory evidence for absent DG7. Do not mix
+   partial results. A missing required field needs a new, checked read.
+   Dismissal, replacement, lock or loss of foreground erases this local
+   copy and revokes pending uses.
 
-   For all text details alone (4092), the Custodian may explicitly include
-   the portrait and handwritten signature **on demand** in the same
-   approval. Distinguish those later choices from the fields requested
-   now. Each new approval decision replaces the previous permission.
-   A text-only decision grants no images. Return the checked text and
-   the availability flag from item 1 without reading either image.
-   Establish permission in volatile memory only after the transport
-   completes the send of the verified successful `operation.result`
-   on the same live session, with approval and continuity still valid.
-   Queueing the frame is insufficient. No peer acknowledgement is needed.
-   As a narrow exception to §8.1 item 3, keep the session permission,
-   the minimum binding needed to match the document and, optionally,
-   the verified images described below. Discard completed operation
-   state, including the result and all wire frames.
+   **Continuous reader session.** A Custodian may use a successful
+   text request (4092) to bind later image requests (1793 or 1794)
+   to the same verified document. Return only the selected text and
+   inventory flag for 4092. Establish that binding in RAM only when
+   the transport completes the successful `operation.result` send.
+   Queueing is insufficient. No peer acknowledgement is needed.
+   Require the same peer, authenticated connection, uninterrupted
+   insertion, certificate binding (including its absence) and matching
+   verified document before the first image chunk or successful result.
+   Changing the selected source or document identity ends the binding.
+   Changing the field mask between 4092 and its image requests (1793
+   and 1794) does not by itself change the selected document.
 
-   A later request for one image plus issuing country, document type
-   and document number (1793 or 1794) may then proceed without another
-   approval tap. Keep the disclosure visible and cancellable. Require
-   the same paired device, authenticated session, uninterrupted local
-   insertion and identical certificate binding (including its absence).
-   The Custodian must match the verified document to the approved one
-   before sending any image chunk or successful result. Refuse a mismatch.
-   The original selection, progress, validation and transfer rules apply
-   separately to each request. No permission or credential travels.
+   On a continuously monitored USB insertion, keep at most one verified
+   portrait and one verified handwritten signature in RAM under this
+   binding. Read each on demand. Keep its original bytes and final count
+   only after successful delivery. For an identical request on this
+   same binding, the original read satisfies items 1 and 3. Return its
+   checked issuing country, type and number with the requested image
+   and report its original final count once. A separate tap or local
+   view cannot populate this USB delivery cache.
 
-   **Repeated image from a USB scan.** For a continuously monitored USB insertion, the
-   Custodian may keep one verified portrait and one verified handwritten
-   signature in RAM under this permission. Read each only on demand.
-   Keep its original encoded bytes and verified final byte count only
-   after successful delivery of that approved image as defined above.
-   A local view, an unmonitored reader or a separate NFC tap cannot
-   populate this cache.
-
-   For an identical covered request (1793 or 1794), recheck the live
-   grant, insertion, document and certificate binding. Use the verified
-   issuing country, document type and document number from that binding.
-   The original read on this uninterrupted insertion satisfies the live
-   check in item 1 and the parsing and hash checks in item 3.
-   The Custodian may then use that image without another chip read or
-   approval tap. Report its original completed count once (item 3).
-   Send a new response for this operation under the usual delivery checks.
-   Without a cached image, perform the approved read as usual.
-
-   A different session cannot use this permission. Erase both images
-   whenever permission ends, including on a new travel decision for
-   any peer. Discard this permission on removal, field loss, uncertain continuity,
-   replacement, lock, backgrounding, withdrawal, cancellation, failure
-   or session end. Require continuity through the last send of each
-   automatically approved read. Revoke outstanding uses immediately,
-   discard unfinished results and apply item 5 on interruption. Never
-   restore permission on reconnection or reinsertion. Check eligibility
-   before approving automatically. Without it, ask for explicit approval.
-   Once approved automatically, loss of continuity terminates the operation.
-   Retry only as a new request with fresh approval.
+   These exceptions to §8.1 item 3 retain no frames, credentials or
+   completed operation state. Recheck eligibility on each request.
+   On removal from a monitored reader, loss of required continuity,
+   replacement, lock, backgrounding, withdrawal, cancellation, failure,
+   expiry or disconnect, revoke the session binding, erase its images
+   and discard unfinished deliveries immediately (item 5). Never carry
+   a session binding across reconnection or reinsertion. A retry is a
+   new request.
 3. **Reading.** After approval, count distinct accepted encoded bytes of
    the fixed file set being metered, including retained headers, excluding
    retries, duplicate bytes and transport overhead. Send `operation.progress`

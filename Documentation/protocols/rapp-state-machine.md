@@ -639,17 +639,16 @@ A standalone scan requires `travel`. A read from a selected identity
 requires `card_travel` and its current fingerprint. Never substitute one
 for the other.
 
-The Custodian shows the peer and fields. Completing the fresh CAN field
-for that request approves it and starts the read. When no entry is needed,
-the holder approves with one sharing action. A stored CAN cannot grant approval.
-The same visible, cancellable disclosure can proceed without another
-tap for an image already approved on demand under §9.4. This requires
-the same uninterrupted session, pairing, document and binding. Losing
-card presence, foreground activity or the unlocked state ends permission.
-During the same monitored USB insertion the Custodian may reuse a
-verified image delivered under this permission for the identical request.
-It reports the original final byte count once and sends fresh frames.
-Erase the RAM copies as soon as the permission ends (§9.4).
+The unlocked foreground Custodian applies §9.4 to each request.
+Send `consent_shown` once, either for local CAN entry or for automatic
+authorization. Completing the CAN field starts the read immediately.
+An eligible paired request for an open, verified document or a source
+with local access needs no sharing prompt. A stored CAN cannot replace
+the grant or the source check. An open passport can serve standalone
+requests. An open personal card requires the same checked identity.
+For USB image reuse require the same connection, insertion and binding.
+Report the original verified byte count once on reuse and send fresh
+frames. Revoke unfinished uses and erase scoped RAM copies under §9.4.
 While executing it reports byte counts and then transfers bounded
 chunks. The Requester buffers until validated completion. Both peers
 discard pending data on any other exit, including selection loss,

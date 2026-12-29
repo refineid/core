@@ -27,7 +27,7 @@ impl ProxyOperationEngine {
         }
     }
 
-    /// Produce exactly one frame for the live, explicitly approved travel
+    /// Produce exactly one frame for the live, authorized travel
     /// request. Recheck the insertion and continuous clock on every step.
     /// After a chunk, call with [TravelStep::Next]. Stop at the result.
     ///

@@ -854,8 +854,8 @@ Host directory candidates alone grant no trust.
 
 L-7 is unauthorized release of a portrait, signature or document detail.
 H-9 occurs when the scan is associated with the wrong person, recipient
-or consent. The Custodian controls the reader and release. The holder
-sees the requesting computer and fields. The Requester receives byte
+or consent. The Custodian controls the reader and release. A paired computer with the grant can read the selected fields without
+a prompt while the unlocked foreground phone has local access. The Requester receives byte
 counts and one terminal answer.
 
 On a complete text-only disclosure the Requester uses the DG7 inventory
@@ -865,10 +865,10 @@ availability as approval for a later image request (CC-128, CC-129).
 
 | Unsafe control action | Loss scenario | Constraint |
 | --- | --- | --- |
-| UCA-128 (P) Start a scan on discovery or held PIN approval | A paired device harvests images without a holder decision | CC-128 Require the live capability for the requested scan and one explicit approval of the peer and every selected field. Selecting a name cannot authorize a personal number. Both peers enforce the approved mask and reject extra fields or raw MRZ data. Separate scanner and identity availability. |
-| UCA-129 (T) Use a changed insertion or a late result | A new document supplies the picture beside the selected name | CC-129 Derive card travel from the selected registry entry and current reader. Never attach a standalone scan to a name. Check the same live document, request, session and uninterrupted selection through the last send. Only the latest explicit decision under §9.4 can cover later images. Revoke permission and drop unfinished reads on uncertain presence, field loss, change, backgrounding, lock, cancellation, failure, expiry or disconnect. |
+| UCA-128 (P) Start a scan on discovery or held PIN approval | An unauthorized peer receives images | CC-128 Require the authenticated pairing, card-status grant, live selection and unlocked foreground phone for each request. Ask for missing access only on the phone. Selecting a name cannot authorize a personal number. Both peers enforce the approved mask and reject extra fields or raw MRZ data. Separate scanner and identity availability. |
+| UCA-129 (T) Use a changed insertion or a late result | A new document supplies the picture beside the selected name | CC-129 Derive card travel from the selected registry entry and current reader. Never attach a standalone scan to a name. Check the same live document, request, session and uninterrupted selection through the last send. A verified open document must match the registration and request binding. Only a monitored insertion can support the USB session cache. Revoke permission and drop unfinished reads on change, backgrounding, lock, cancellation, failure, expiry or disconnect. End live reads and insertion-bound reuse on field loss or uncertain presence. A completed local NFC read follows the open-document lifetime in §9.4. |
 | UCA-130 (N) Omit completion checks | The last progress update appears to establish trust in a truncated or substituted result | CC-130 Enforce ordered bounded transfer and final counts, validate each text field and image, and report only the Custodian's hash checks. |
-| UCA-131 (D) Keep scan data in a token offer | A later visitor sees an earlier holder's data | CC-131 Clear the volatile workflow on dismissal or inactivity. Only the §9.4 USB grant may retain delivered, verified images in RAM for identical covered requests. Erase both images on grant loss. Never log, persist or copy automatically. An explicit export can outlive the view. |
+| UCA-131 (D) Keep scan data in a token offer | A later visitor sees an earlier holder's data | CC-131 Clear the volatile workflow on dismissal or inactivity. Keep verified local data in RAM only for the open document under §9.4. Erase delivery copies on USB session binding loss. Never log, persist or copy automatically. An explicit export can outlive the view. |
 
 ### Retired identifiers
 

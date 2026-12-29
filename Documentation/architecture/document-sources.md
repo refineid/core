@@ -568,8 +568,9 @@ handles after reinitialization cannot revive an earlier operation.
 A scanner can be available before a tap identifies a document. The
 workflow can start a scan without adding a placeholder to the registry.
 The device with the chip collects any required CAN and owns the NFC
-session. For a remote travel read the holder approves disclosure
-on that device. Only the approved result returns to the requester.
+session. For a remote travel read the unlocked foreground phone checks
+the paired grant and selected source. It uses local access silently or
+asks for a missing CAN. Only the requested fields return to the peer.
 
 The holder can inspect the result after the NFC session closes. The
 workflow clears the in-memory result on dismissal or loss of app activity.
@@ -628,8 +629,8 @@ identity without making that identity a travel document.
 
 Combine only the requested `TravelRequest` flags in a `u16`. For example,
 `SURNAME | GIVEN_NAMES` selects the two name fields independently of the
-document number and personal number. The approval screen lists every
-selected field before the scan begins. A text-only result needs no image
+document number and personal number. If local CAN entry is required, the phone
+lists the selected fields alongside that field. A text-only result needs no image
 chunks. Never include the raw machine-readable zone in a result.
 
 For `TravelRequest::DETAILS` (4092), the Custodian sets

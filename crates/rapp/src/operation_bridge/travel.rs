@@ -63,7 +63,7 @@ impl RappOperationBridge {
         )
     }
 
-    /// Report distinct bytes after explicit approval.
+    /// Report distinct bytes after travel authorization under §9.4.
     ///
     /// # Errors
     /// Refuses invalid counts or an unapproved operation.
