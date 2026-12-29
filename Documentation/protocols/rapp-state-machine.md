@@ -9,9 +9,12 @@ the [formal state machine](rapp-state-machine-v26.12.29.yaml) and the
 ---
 
 
-For `web_eid_authenticate` the consent transition always prompts for
-PIN 1 on the unlocked phone. Only `browser_authenticate` may use a
-held PIN 1. The Web eID entry expires with its operation (§9.2).
+For `browser_authenticate` and `web_eid_authenticate` the unlocked phone
+may approve silently with PIN 1 held for the same pairing and uninterrupted
+physical card presence (§11 item 2). A different site still requires all
+Web eID checks (§9.2). Only an actual prompt sends `consent_shown`.
+Removal, reader disconnect or NFC field loss invalidates the hold and
+outstanding checkouts immediately, even for a registered NFC identity.
 
 ## 1. Purpose
 

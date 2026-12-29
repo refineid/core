@@ -44,7 +44,7 @@ pub enum CardOperation {
         /// Already-hashed challenge; never an arbitrary APDU.
         digest: Vec<u8>,
     },
-    /// Web eID login with a fresh PIN 1 on the custodian (section 9.2).
+    /// Origin-bound Web eID login under the custodian's PIN 1 policy (sections 9.2 and 11).
     WebEidAuthenticate {
         /// The browser-supplied HTTPS origin bound into the digest.
         origin: DisplayText,

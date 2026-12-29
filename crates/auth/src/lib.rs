@@ -52,7 +52,7 @@ pub use retry_risk::{
     check_retry_floor_with_scheme, pin1_status_permits_reusable_cache,
 };
 pub use verify::{
-    AodPinParametersError, AuthError, CardPinParameters, MAX_PADDED_PIN_BLOCK_LENGTH,
+    AodPinParametersError, AuthError, CardPinParameters, HeldPin1Use, MAX_PADDED_PIN_BLOCK_LENGTH,
     PIN_STORED_LENGTH, PIN1_REFERENCE, PIN1_REFERENCE_ESTONIAN, PIN1_REFERENCE_ORGANIZATIONAL,
     PIN2_REFERENCE, PIN2_REFERENCE_ESTONIAN, PIN2_REFERENCE_ORGANIZATIONAL, PUK_REFERENCE,
     PUK_REFERENCE_ESTONIAN, PUK_REFERENCE_ORGANIZATIONAL, Pin1Role, Pin2Role, PinBlockEncoding,

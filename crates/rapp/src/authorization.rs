@@ -20,7 +20,8 @@ pub struct UserApproval {
 
 impl UserApproval {
     /// Approval of `request`, the admitted request a PIN prompt rendered or
-    /// the held PIN 1 authorizes, or explicit travel disclosure consent.
+    /// a held PIN 1 authorizes for this requester and uninterrupted card
+    /// presence (TLS or Web eID), or explicit travel disclosure consent.
     #[must_use]
     pub const fn for_request(request: &OperationRequest, approved_at_ms: u64) -> Self {
         Self {

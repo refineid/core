@@ -6,7 +6,9 @@
 use refineid_apdu::{ApduClass, CardTransport, CommandHeader, StatusWord};
 
 use crate::credentials::{CredentialRole, Pin1, Pin2};
-use crate::retry_risk::{FlooredCredential, check_retry_floor_with_scheme};
+use crate::retry_risk::{
+    FlooredCredential, check_retry_floor_with_scheme, pin1_status_permits_reusable_cache,
+};
 
 use super::exchange::{
     AuthError, PinStatus, VerifyOutcome, classify_pin_status_sw, classify_verify_sw,
@@ -14,6 +16,17 @@ use super::exchange::{
 };
 use super::parameters::{CardPinParameters, Pin1Role, PinParameterRole};
 use super::scheme::{PinReferenceScheme, PinSlot, VERIFY_INS, VERIFY_P1};
+
+/// Final live decision for PIN 1 already accepted on this insertion (RAPP section 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldPin1Use {
+    /// The counter no longer permits reuse. Discard the hold without sending the PIN.
+    Discard,
+    /// The card still has PIN 1 verified. No credential command was sent.
+    AlreadyVerified,
+    /// The card received the held PIN once.
+    Presented(VerifyOutcome),
+}
 
 /// PIN management operations, layered as default methods on every
 /// [`CardTransport`].
@@ -82,6 +95,35 @@ pub trait PinOps: CardTransport {
     {
         let status = self.pin_status_with_scheme(scheme, PinSlot::Pin1)?;
         verify_under_floor(self, scheme, PinSlot::Pin1, status, pin.digits())
+    }
+
+    /// Use a previously accepted authentication PIN on the same live card.
+    /// The caller guards the insertion and requester through transmission.
+    /// A reduced counter can allow manual entry but never automatic reuse.
+    /// A verified status does not establish that newly entered digits are correct.
+    ///
+    /// # Errors
+    ///
+    /// Transport, activation and credential errors as for [`PinOps::verify_pin1`].
+    /// Discard the hold on error. Never retry a failed presentation.
+    fn use_held_pin1_with_scheme(
+        &mut self,
+        scheme: PinReferenceScheme,
+        pin: Pin1,
+    ) -> Result<HeldPin1Use, AuthError<Self::Error>>
+    where
+        Self: Sized,
+    {
+        let slot = PinSlot::Pin1;
+        let status = self.pin_status_with_scheme(scheme, slot)?;
+        if !pin1_status_permits_reusable_cache(status, scheme) {
+            return Ok(HeldPin1Use::Discard);
+        }
+        if status == PinStatus::Verified {
+            crate::activation::require_activated(self, scheme, None, Some((slot, status)))?;
+            return Ok(HeldPin1Use::AlreadyVerified);
+        }
+        verify_under_floor(self, scheme, slot, status, pin.digits()).map(HeldPin1Use::Presented)
     }
 
     /// VERIFY PIN2 under an explicit numbering: the counter-safe probe of
