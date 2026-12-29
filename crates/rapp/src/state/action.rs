@@ -159,9 +159,9 @@ pub enum Action {
     SendResultUnsupportedParameter,
     /// Send operation.progress queued, once.
     SendProgressQueued,
-    /// Show the admitted request for PIN entry or explicit disclosure approval.
+    /// Show the PIN prompt or evaluate travel authorization under §9.4.
     PresentConsent,
-    /// Send operation.progress consent_shown once the prompt is on screen.
+    /// Send operation.progress consent_shown at the prompt or automatic travel authorization.
     SendProgressConsentShown,
     /// Remove the consent prompt.
     DismissConsent,

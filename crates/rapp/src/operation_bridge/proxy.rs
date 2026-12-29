@@ -63,7 +63,7 @@ impl RappOperationBridge {
 
     /// Approve exactly the admitted request: the holder entered the PIN
     /// on the prompt it rendered, the custodian holds PIN 1 for TLS, or
-    /// the holder explicitly approved the displayed travel fields.
+    /// the Custodian authorized the selected travel fields under §9.4.
     ///
     /// # Errors
     /// [`RappBindingError`] on invalid input or the wrong protocol phase.

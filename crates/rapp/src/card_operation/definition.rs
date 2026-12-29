@@ -23,7 +23,7 @@ pub enum CardOperation {
     InspectCard,
     /// Read the public identity fields displayed by `RefineID`.
     ReadIdentity,
-    /// Per-request travel disclosure. Explicit consent, no PIN (§9.4).
+    /// Per-request travel disclosure. Local authorization, no PIN (§9.4).
     ReadTravelDocument(crate::TravelRequest),
     /// Read a public certificate.
     ReadCertificate {

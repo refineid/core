@@ -21,7 +21,7 @@ pub struct UserApproval {
 impl UserApproval {
     /// Approval of `request`, the admitted request a PIN prompt rendered or
     /// a held PIN 1 authorizes for this requester and uninterrupted card
-    /// presence (TLS or Web eID), or explicit travel disclosure consent.
+    /// presence (TLS or Web eID), or travel authorization under §9.4.
     #[must_use]
     pub const fn for_request(request: &OperationRequest, approved_at_ms: u64) -> Self {
         Self {
@@ -303,7 +303,7 @@ impl AuthorizationTransaction {
 pub enum AuthorizationStage {
     /// Admitted; the reads that precede the PIN have not completed.
     Requested,
-    /// Awaiting the applicable PIN or explicit travel disclosure consent.
+    /// Awaiting the applicable PIN or travel authorization under §9.4.
     AwaitingConsent,
     /// A registered read is running.
     ExecutingSafeRead,

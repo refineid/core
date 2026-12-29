@@ -13,7 +13,7 @@ pub enum RappOperationKind {
     InspectCard,
     /// Read the cardholder identity; no consequential command.
     ReadIdentity,
-    /// Explicit travel disclosure without PIN (§9.4).
+    /// Authorized travel disclosure without PIN (§9.4).
     ReadTravelDocument,
     /// Read the authentication certificate; a safe read.
     ReadAuthenticationCertificate,
