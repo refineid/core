@@ -771,7 +771,10 @@ def travel_corpus(_):
          report=bound_only, bound=leaf)
     case("crossed-card-return", "interrupted", lost, ("card.status", both),
          report=bound_only, bound=leaf)
-    case("crossed-late-success", "violation", lost, unrelated, success(),
+    case("withdrawn-after-buffering", "violation", *ready, chunk(), lost, success(),
+         report=bound_only, bound=leaf)
+    case("status-after-admitted-withdrawal", "violation", consent, lost, ("card.status", status),
+         ("operation.result", dict(operation_id=op, status="rejected", error="card_error")),
          report=bound_only, bound=leaf)
     case("both-can-bind", "completed", *ready, chunk(), success(), report=both, bound=leaf)
     case("both-can-scan-standalone", "completed", *ready, chunk(), success(), report=both)

@@ -1244,8 +1244,10 @@ optional data as a personal number. Never send raw machine-readable zone
    For a bound read, a missing or changed card takes precedence and requires
    `rejected/card_error` even if both capabilities are withdrawn. The Requester applies that report
    immediately, without identity grace, discards buffered data and waits
-   for the rejection within the original deadline. Further reports may
-   cross the outbound request before admission. Apply each report and
+   for the rejection within the original deadline. After any progress
+   event, admission is certain and the rejection must be the next operation
+   message. Only before the first progress event can further reports
+   cross the outbound request. Apply each such report and
    require the rejection for the latest report. If the selection becomes
    available again before rejection, close the session without resuming
    the read. No report extends the deadline. Requester cancellation or

@@ -184,22 +184,40 @@ impl TravelProgress {
     }
 }
 
+#[derive(Default, Debug)]
+enum Consent {
+    #[default]
+    Requested,
+    Waiting,
+    Shown,
+}
+
 /// Shared ordering checks on the sending and receiving sides.
 #[derive(Default, Debug)]
 pub(crate) struct ReadState {
-    pub(crate) shown: bool,
+    consent: Consent,
     progress: Option<TravelProgress>,
 }
 
 impl ReadState {
+    pub(crate) const fn admitted(&self) -> bool {
+        !matches!(self.consent, Consent::Requested)
+    }
+
+    pub(crate) const fn shown(&self) -> bool {
+        matches!(self.consent, Consent::Shown)
+    }
+
     pub(crate) fn report(&mut self, event: ProgressEvent) -> Result<(), Error> {
         match event {
-            ProgressEvent::ConsentShown if !self.shown => self.shown = true,
-            ProgressEvent::Queued | ProgressEvent::WaitingForUnlock if !self.shown => (),
+            ProgressEvent::ConsentShown if !self.shown() => self.consent = Consent::Shown,
+            ProgressEvent::Queued | ProgressEvent::WaitingForUnlock if !self.shown() => {
+                self.consent = Consent::Waiting
+            }
             ProgressEvent::WaitingForCard | ProgressEvent::CardWaitEnded
-                if self.shown && self.progress.is_none() => {}
+                if self.shown() && self.progress.is_none() => {}
             ProgressEvent::TravelRead(next)
-                if self.shown
+                if self.shown()
                     && self.progress.is_none_or(|last| {
                         last.total == next.total && last.accepted < next.accepted
                     }) =>
