@@ -637,8 +637,11 @@ closes.
 For `read_travel_document` (§9.4), require the current session’s card-status grant.
 A standalone scan requires `travel`. A read from a selected identity
 requires `card_travel` and its current fingerprint. Never substitute one
-for the other. The Custodian
-shows the peer and fields and requires explicit approval without PIN.
+for the other.
+
+The Custodian shows the peer and fields. Completing the fresh CAN field
+for that request approves it and starts the read. When no entry is needed,
+the holder approves with one sharing action. A stored CAN cannot grant approval.
 The same visible, cancellable disclosure can proceed without another
 tap for an image already approved on demand under §9.4. This requires
 the same uninterrupted session, pairing, document and binding. Losing
