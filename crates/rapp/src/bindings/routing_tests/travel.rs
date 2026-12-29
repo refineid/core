@@ -14,6 +14,8 @@ use crate::{
 };
 
 const IMAGES: u16 = 3;
+// RAPP §9.4 complete text-only selection.
+const DETAILS: u16 = 4092;
 const TEST_CERT: &[u8] = b"selected synthetic card";
 const OTHER_CERT: &[u8] = b"different synthetic card";
 const READ_TOTAL: u64 = 500;
@@ -148,6 +150,15 @@ fn disclosure_stays_bound_through_the_last_frame() {
                 .complete_travel(operation_id(), excess, NOW_MS)
                 .is_err()
         );
+        let unrequested = RappTravelDocument {
+            signature_available: Some(false),
+            ..document.clone()
+        };
+        assert!(
+            phone
+                .complete_travel(operation_id(), unrequested, NOW_MS)
+                .is_err()
+        );
         let first = phone
             .complete_travel(operation_id(), document.clone(), NOW_MS)
             .expect("send chunk");
@@ -204,6 +215,73 @@ fn disclosure_stays_bound_through_the_last_frame() {
             assert_eq!(result.kind, RappResultKind::TravelDocument);
             assert_eq!(result.travel_document, Some(document));
         }
+    }
+}
+
+#[test]
+fn details_require_signature_availability_without_transferring_an_image() {
+    for listed in [false, true] {
+        let (requester, phone) =
+            established_with(&granted_requester_record(), &granted_custodian_record());
+        let offer = phone
+            .report_card_status(
+                None,
+                RappCardReader::Absent,
+                RappSigningAvailability::Unavailable,
+                true,
+                crate::RappCardTravel::Unavailable,
+            )
+            .expect("offer");
+        requester.receive_frame(frame(offer), NOW_MS).expect("scan");
+        let request = requester
+            .begin_read_travel_document(operation_id(), DETAILS, None, NOW_MS, LIFETIME_MS)
+            .expect("details");
+        phone
+            .receive_frame(frame(request), NOW_MS)
+            .expect("admitted");
+        phone
+            .prerequisites_complete(operation_id(), NOW_MS)
+            .expect("prompt");
+        let shown = phone
+            .report_progress(operation_id(), RappProgressEvent::ConsentShown)
+            .expect("shown");
+        requester
+            .receive_frame(frame(shown), NOW_MS)
+            .expect("consent");
+        phone.approve(operation_id(), NOW_MS).expect("approved");
+        let counts = phone
+            .report_travel_progress(operation_id(), READ_TOTAL, READ_TOTAL, NOW_MS)
+            .expect("count");
+        requester
+            .receive_frame(frame(counts), NOW_MS)
+            .expect("read");
+        let mut document = RappTravelDocument {
+            surname: Some("SAMPLE".into()),
+            date_of_birth: Some("2000-02-29".into()),
+            sex: Some("X".into()),
+            nationality: Some("UTO".into()),
+            issuing_country: Some("UTO".into()),
+            document_type: Some("TD3".into()),
+            document_number: Some("TEST123".into()),
+            date_of_expiry: Some("2032-12-31".into()),
+            ..RappTravelDocument::default()
+        };
+        assert!(
+            phone
+                .complete_travel(operation_id(), document.clone(), NOW_MS)
+                .is_err()
+        );
+        document.signature_available = Some(listed);
+        let answer = phone
+            .complete_travel(operation_id(), document.clone(), NOW_MS)
+            .expect("complete details");
+        assert!(!answer.more_travel_frames);
+        let result = requester
+            .receive_frame(frame(answer), NOW_MS)
+            .expect("received")
+            .result
+            .expect("whole result");
+        assert_eq!(result.travel_document, Some(document));
     }
 }
 

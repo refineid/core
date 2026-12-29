@@ -229,6 +229,22 @@ impl CardTransport for Card {
 }
 
 #[test]
+fn text_read_reports_only_the_checked_inventory_without_probing_images() {
+    let basic = crate::TravelSelection {
+        portrait: false,
+        signature: false,
+    };
+    for listed in [false, true] {
+        let mut card = Card::td1("IDFIN", listed);
+        let document = crate::read_travel_document(&mut card, basic, |_| true).expect("details");
+        assert_eq!(document.signature_listed(), listed);
+        assert!(document.portrait().is_none() && document.signature().is_none());
+        assert_eq!(card.probes, [DG1, SOD]);
+        assert_eq!(document.verified_bytes(), card.sod.len() + card.mrz.len());
+    }
+}
+
+#[test]
 fn reads_each_file_once_and_accounts_for_all_retained_bytes() {
     check_complete_read(Card::td3("P<FIN", true), Passport);
     check_complete_read(Card::td3("PAFIN", true), Passport);

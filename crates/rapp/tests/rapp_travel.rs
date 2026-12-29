@@ -6,8 +6,9 @@
 #![expect(clippy::expect_used, reason = "invalid fixtures fail the corpus test")]
 
 use refineid_rapp::{
-    CardOperation, CardOperationResult, Envelope, OperationRequest, RequesterDispatch,
-    RequesterOperationEngine, ResultStatus, SequenceGuard, SessionId, TypedMessage,
+    CardOperation, CardOperationResult, Envelope, OperationRequest, OperationResultMessage,
+    RequesterDispatch, RequesterOperationEngine, ResultStatus, SequenceGuard, SessionId,
+    TravelRequest, TypedMessage,
 };
 use serde::Deserialize;
 
@@ -81,13 +82,24 @@ fn evaluate(id: SessionId, request: &OperationRequest, trace: &Trace) -> Result<
                 ..
             } => {
                 let fields = doc.fields();
-                assert_eq!(fields.portrait.is_some(), trace.name != "text-only");
+                let CardOperation::ReadTravelDocument(scan) = request.operation else {
+                    return Err(());
+                };
+                assert_eq!(
+                    fields.portrait.is_some(),
+                    scan.fields() & TravelRequest::PORTRAIT != 0
+                );
                 assert_eq!(
                     fields.signature.is_some(),
                     matches!(trace.name.as_str(), "both-images" | "all-fields")
                 );
-                if matches!(request.operation, CardOperation::ReadTravelDocument(scan) if scan.fields() & refineid_rapp::TravelRequest::SURNAME != 0)
-                {
+                let available = match trace.name.as_str() {
+                    "text-only" => Some(true),
+                    "text-only-no-signature" => Some(false),
+                    _ => None,
+                };
+                assert_eq!(fields.signature_available, available);
+                if scan.fields() & TravelRequest::SURNAME != 0 {
                     let optional = trace.name != "no-optional-values";
                     assert_eq!(fields.surname.as_deref(), Some("SAMPLE"));
                     assert_eq!(
@@ -106,6 +118,11 @@ fn evaluate(id: SessionId, request: &OperationRequest, trace: &Trace) -> Result<
                     assert_eq!(fields.document_number.as_deref(), Some("TEST123"));
                     assert_eq!(fields.date_of_expiry.as_deref(), Some("2032-12-31"));
                 }
+                let answer = OperationResultMessage::completed(
+                    request.operation_id,
+                    &CardOperationResult::TravelDocument(doc),
+                );
+                assert_eq!(answer.to_wire_body().expect("manifest"), envelope.body);
                 terminal = Some("completed");
             }
             RequesterDispatch::Ended {
@@ -181,6 +198,9 @@ fn travel_selection_defines_twelve_independent_bits() {
         bit <<= 1;
     }
     assert_eq!(Field::ALL, bit - 1);
+    // RAPP §9.4 complete text-only selection.
+    const DETAILS: u16 = 4092;
+    assert_eq!(Field::DETAILS, DETAILS);
     for invalid in [0, bit, bit | Field::SURNAME, u16::MAX] {
         assert!(Field::reconstruct(invalid, None).is_err());
     }

@@ -55,6 +55,8 @@ impl TravelRequest {
     pub const DATE_OF_EXPIRY: u16 = 2048;
     /// All twelve defined selection bits (§9.4).
     pub const ALL: u16 = 4095;
+    /// Full text details, including DG7 availability without either image (§9.4).
+    pub const DETAILS: u16 = Self::ALL & !(Self::PORTRAIT | Self::SIGNATURE);
 
     /// Select only the fields the holder will see. No leaf means standalone scan.
     ///
@@ -139,6 +141,13 @@ impl TravelRequest {
 
     const fn wants(self, field: u16) -> bool {
         self.fields & field != 0
+    }
+
+    fn check_signature_availability(self, value: Option<bool>) -> Result<(), Error> {
+        if value.is_some() != (self.fields == Self::DETAILS) {
+            return Err(INVALID);
+        }
+        Ok(())
     }
 }
 
@@ -265,6 +274,9 @@ pub struct RappTravelDocument {
     pub document_number: Option<String>,
     /// Date of expiry in YYYY-MM-DD form.
     pub date_of_expiry: Option<String>,
+    /// For [`TravelRequest::DETAILS`] only, whether the EF.SOD used to
+    /// check DG1 lists DG7. A listed image can still be unread.
+    pub signature_available: Option<bool>,
 }
 
 impl fmt::Debug for RappTravelDocument {
@@ -294,6 +306,7 @@ impl TravelDocument {
         document: RappTravelDocument,
     ) -> Result<Self, Error> {
         let doc = Self(Box::new(document));
+        request.check_signature_availability(doc.0.signature_available)?;
         for bytes in [&doc.0.portrait, &doc.0.signature].into_iter().flatten() {
             if bytes.len() > IMAGE_BYTES
                 || ![JPEG, JP2, J2K]
@@ -327,6 +340,9 @@ impl TravelDocument {
 
     pub(crate) fn manifest(&self) -> Body {
         let mut body = Body::from([("verification".into(), WireValue::Text("sod_hashes".into()))]);
+        if let Some(available) = self.0.signature_available {
+            body.insert("signature_available".into(), WireValue::Bool(available));
+        }
         for (field, image) in [
             ("portrait", &self.0.portrait),
             ("signature", &self.0.signature),
@@ -359,6 +375,7 @@ impl Drop for TravelDocument {
         self.0.document_type.zeroize();
         self.0.document_number.zeroize();
         self.0.date_of_expiry.zeroize();
+        self.0.signature_available.zeroize();
     }
 }
 
@@ -400,12 +417,22 @@ fn check_image(request: TravelRequest, bit: u16, size: Option<u64>) -> Result<()
     }
 }
 
-/// Check the borrowed response without making another plaintext manifest.
-pub(crate) fn validate_manifest(request: TravelRequest, body: &Body) -> Result<(), Error> {
+/// Check the borrowed response and return the validated inventory flag
+/// without making another plaintext manifest.
+pub(crate) fn validate_manifest(
+    request: TravelRequest,
+    body: &Body,
+) -> Result<Option<bool>, Error> {
     if !matches!(body.get("verification"),Some(WireValue::Text(label)) if label=="sod_hashes") {
         return Err(INVALID);
     }
-    let mut count = 1;
+    let available = match body.get("signature_available") {
+        Some(WireValue::Bool(value)) => Some(*value),
+        None => None,
+        _ => return Err(INVALID),
+    };
+    request.check_signature_availability(available)?;
+    let mut count = 1 + usize::from(available.is_some());
     for (field, bit) in [
         ("portrait", TravelRequest::PORTRAIT),
         ("signature", TravelRequest::SIGNATURE),
@@ -430,5 +457,5 @@ pub(crate) fn validate_manifest(request: TravelRequest, body: &Body) -> Result<(
     if count != body.len() {
         return Err(INVALID);
     }
-    Ok(())
+    Ok(available)
 }

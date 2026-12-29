@@ -632,6 +632,13 @@ document number and personal number. The approval screen lists every
 selected field before the scan begins. A text-only result needs no image
 chunks. Never include the raw machine-readable zone in a result.
 
+For `TravelRequest::DETAILS` (4092), the Custodian sets
+`RappTravelDocument.signature_available` to `Some(document.signature_listed())`
+from the same checked eMRTD read. For every other selection it sets
+`None`. The Requester hides the signature action when
+`doc.fields().signature_available` is `Some(false)`. A listed DG7 still
+requires the normal selection, approval and image checks.
+
 The Windows adapter supplies the selected fingerprint, deadline and
 foreground view in this example. The callback receives `None` on polls
 and returns false to cancel the operation. Coalesce UI updates.
