@@ -4,15 +4,15 @@
 //! Single trusted list and pointer types (`ETSI TS 119 612` clause 5.3).
 
 use super::super::xades::{ELEMENT_SIGNATURE, xml_date_time};
-use super::super::xml::XmlDocument;
+use super::super::xml::{ElementRef, XmlDocument};
 use super::constants::{
     ELEMENT_DATE_TIME, ELEMENT_LIST_ISSUE_DATE_TIME, ELEMENT_NEXT_UPDATE,
     ELEMENT_OTHER_TSL_POINTER, ELEMENT_POINTERS_TO_OTHER_TSL, ELEMENT_SCHEME_INFORMATION,
     ELEMENT_SCHEME_OPERATOR_NAME, ELEMENT_SCHEME_TERRITORY, ELEMENT_TRUST_SERVICE_PROVIDER,
     ELEMENT_TRUST_SERVICE_PROVIDER_LIST, ELEMENT_TRUST_SERVICE_STATUS_LIST,
-    ELEMENT_TSL_SEQUENCE_NUMBER, ELEMENT_TSL_TYPE, ELEMENT_TSP_INFORMATION, ELEMENT_TSP_NAME,
-    ELEMENT_TSP_SERVICE, ELEMENT_TSP_SERVICES, MAX_LIST_BYTES, MAX_POINTERS, MAX_SERVICES,
-    MIN_SEQUENCE_NUMBER, NAMESPACE_TSL,
+    ELEMENT_TSL_SEQUENCE_NUMBER, ELEMENT_TSL_TYPE, ELEMENT_TSL_VERSION_IDENTIFIER,
+    ELEMENT_TSP_INFORMATION, ELEMENT_TSP_NAME, ELEMENT_TSP_SERVICE, ELEMENT_TSP_SERVICES,
+    MAX_LIST_BYTES, MAX_POINTERS, MAX_SERVICES, MIN_SEQUENCE_NUMBER, NAMESPACE_TSL,
 };
 use super::error::{ListBound, ListFormat, ListType, TrustedListError};
 use super::parse::{preferred_name, read_pointer, read_service, required_text};
@@ -97,9 +97,42 @@ impl ListPointer {
     }
 }
 
+/// Supported trusted-list templates (ETSI TS 119 612 clause 5.3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TslVersion {
+    /// Earlier template retained for historical pivots and cached lists.
+    V5,
+    /// Template specified in TS 119 612 V2.4.1.
+    V6,
+}
+
+impl TslVersion {
+    fn read(scheme: ElementRef<'_>) -> Result<Self, TrustedListError> {
+        const PIVOT_TEMPLATE: u64 = 5;
+        const CURRENT_TEMPLATE: u64 = 6;
+        let malformed = TrustedListError::Malformed(ELEMENT_TSL_VERSION_IDENTIFIER);
+        let element = scheme
+            .unique_child(NAMESPACE_TSL, ELEMENT_TSL_VERSION_IDENTIFIER)
+            .map_err(|_| malformed)?
+            .filter(|field| field.children().next().is_none())
+            .ok_or(malformed)?;
+        match element
+            .text()
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| malformed)?
+        {
+            PIVOT_TEMPLATE => Ok(Self::V5),
+            CURRENT_TEMPLATE => Ok(Self::V6),
+            _ => Err(TrustedListError::UnknownVersion),
+        }
+    }
+}
+
 /// One trusted list, read and verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedList {
+    version: TslVersion,
     /// Its monotonic sequence number (`TSLSequenceNumber`, clause 5.3.2).
     sequence_number: u64,
     /// Its type.
@@ -146,8 +179,10 @@ impl TrustedList {
             verify_enveloped_signature(&document, root, signature, signers)?;
 
         let scheme = root
-            .child(NAMESPACE_TSL, ELEMENT_SCHEME_INFORMATION)
+            .unique_child(NAMESPACE_TSL, ELEMENT_SCHEME_INFORMATION)
+            .map_err(|_| TrustedListError::Malformed(ELEMENT_SCHEME_INFORMATION))?
             .ok_or(TrustedListError::Malformed("no SchemeInformation"))?;
+        let version = TslVersion::read(scheme)?;
         let sequence_number = required_text(scheme, ELEMENT_TSL_SEQUENCE_NUMBER)?
             .parse::<u64>()
             .ok()
@@ -233,6 +268,7 @@ impl TrustedList {
         }
 
         Ok(Self {
+            version,
             sequence_number,
             list_type,
             territory,
@@ -243,6 +279,12 @@ impl TrustedList {
             services,
             signer,
         })
+    }
+
+    /// The authenticated template version (ETSI TS 119 612 clause 5.3.1).
+    #[must_use]
+    pub const fn version_identifier(&self) -> TslVersion {
+        self.version
     }
 
     /// Its monotonic sequence number (`TSLSequenceNumber`, clause 5.3.2).

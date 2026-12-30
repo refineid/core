@@ -254,3 +254,112 @@ fn next_update_with_unexpected_child_is_refused() {
         "NextUpdate with unexpected child must fail closed instead of never expiring"
     );
 }
+
+#[test]
+fn signed_lists_require_one_supported_template_version() {
+    use super::super::TslVersion;
+    const FIELD: &str = "<TSLVersionIdentifier>6</TSLVersionIdentifier>";
+    let world = World::new();
+    let signer = OwnedCert::from_der(&world.national).expect("signer");
+    let xml = national_xml(&world.services());
+    let read = |field: &str| {
+        let signed = sign_list(
+            &xml.replace(FIELD, field),
+            &world.national_key,
+            &world.national,
+            SIGNATURE_METHOD_ECDSA_SHA256,
+        );
+        TrustedList::read(signed, core::slice::from_ref(&signer))
+            .map(|list| list.version_identifier())
+    };
+    assert_eq!(read(FIELD), Ok(TslVersion::V6));
+    assert_eq!(
+        read("<TSLVersionIdentifier>5</TSLVersionIdentifier>"),
+        Ok(TslVersion::V5)
+    );
+    assert_eq!(
+        read("<TSLVersionIdentifier>7</TSLVersionIdentifier>"),
+        Err(TrustedListError::UnknownVersion)
+    );
+    for field in [
+        "",
+        "<TSLVersionIdentifier/>",
+        "<TSLVersionIdentifier>abc</TSLVersionIdentifier>",
+        "<TSLVersionIdentifier>-6</TSLVersionIdentifier>",
+        "<TSLVersionIdentifier>18446744073709551616</TSLVersionIdentifier>",
+        "<TSLVersionIdentifier><nested/>6</TSLVersionIdentifier>",
+        &format!("{FIELD}{FIELD}"),
+    ] {
+        assert_eq!(
+            read(field),
+            Err(TrustedListError::Malformed("TSLVersionIdentifier")),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn the_template_version_must_be_authenticated_and_unambiguous() {
+    let world = World::new();
+    let signer = OwnedCert::from_der(&world.national).expect("signer");
+    let sign = |xml: &str| {
+        sign_list(
+            xml,
+            &world.national_key,
+            &world.national,
+            SIGNATURE_METHOD_ECDSA_SHA256,
+        )
+    };
+    let xml = national_xml(&world.services());
+    let tampered = String::from_utf8(sign(&xml))
+        .expect("fixture XML")
+        .replace("<TSLVersionIdentifier>6", "<TSLVersionIdentifier>7");
+    assert_eq!(
+        TrustedList::read(tampered.into_bytes(), core::slice::from_ref(&signer)).err(),
+        Some(TrustedListError::SignatureInvalid)
+    );
+    let ambiguous = xml.replace(
+        "</SchemeInformation>",
+        "</SchemeInformation><SchemeInformation/>",
+    );
+    assert_eq!(
+        TrustedList::read(sign(&ambiguous), &[signer]).err(),
+        Some(TrustedListError::Malformed("SchemeInformation"))
+    );
+}
+
+#[test]
+fn tlv6_service_types_read_as_other_and_anchor_nothing() {
+    // A recognized template does not make every listed service an anchor.
+    const TLV6_TYPES: &[&str] = &[
+        "http://uri.etsi.org/TrstSvc/Svctype/RemoteQSigCDManagement/Q",
+        "http://uri.etsi.org/TrstSvc/Svctype/RemoteQSealCDManagement/Q",
+        "http://uri.etsi.org/TrstSvc/Svctype/EAA/Q",
+        "http://uri.etsi.org/TrstSvc/Svctype/ElectronicArchiving/Q",
+        "http://uri.etsi.org/TrstSvc/Svctype/QESValidation/Q",
+        "http://uri.etsi.org/TrstSvc/Svctype/PSES/Q",
+    ];
+    let world = World::new();
+    let services: String = TLV6_TYPES
+        .iter()
+        .map(|service_type| {
+            service(
+                service_type,
+                "Synthetic TLv6 Service",
+                &world.tsu,
+                (ServiceStatus::Granted, GRANTED),
+                &[],
+            )
+        })
+        .collect();
+    let national = OwnedCert::from_der(&world.national).expect("parses");
+    let list = TrustedList::read(world.signed_national(&services), &[national]).expect("reads");
+    assert_eq!(list.services().len(), TLV6_TYPES.len());
+    for (listed, &service_type) in list.services().iter().zip(TLV6_TYPES) {
+        assert_eq!(
+            listed.service_type(),
+            &ServiceType::Other(service_type.to_owned())
+        );
+        assert!(listed.anchors().is_empty());
+    }
+}

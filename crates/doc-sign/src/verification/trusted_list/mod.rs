@@ -70,7 +70,7 @@ pub use constants::{
     MAX_POINTER_SIGNERS, MAX_POINTERS, MAX_SERVICES,
 };
 pub use error::{ListBound, ListFailure, ListFormat, ListType, TrustedListError};
-pub use list::{ListPointer, TrustedList};
+pub use list::{ListPointer, TrustedList, TslVersion};
 pub use service::{ServiceStatus, ServiceType, StatusEntry, TrustService};
 
 pub(crate) use pivots::read_lotl_with_pivots;

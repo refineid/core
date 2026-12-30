@@ -95,6 +95,8 @@ pub(super) const ELEMENT_TRUST_SERVICE_STATUS_LIST: &str = "TrustServiceStatusLi
 pub(super) const ELEMENT_SCHEME_INFORMATION: &str = "SchemeInformation";
 /// `TSLSequenceNumber`.
 pub(super) const ELEMENT_TSL_SEQUENCE_NUMBER: &str = "TSLSequenceNumber";
+/// The trusted-list template version, ETSI TS 119 612 clause 5.3.1.
+pub(super) const ELEMENT_TSL_VERSION_IDENTIFIER: &str = "TSLVersionIdentifier";
 /// `TSLType`.
 pub(super) const ELEMENT_TSL_TYPE: &str = "TSLType";
 /// `SchemeOperatorName`.
