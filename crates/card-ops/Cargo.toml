@@ -21,12 +21,12 @@ default = ["pcsc"]
 # transport-agnostic card-document primitives (`document::IssuerPath`,
 # `document::LeafSlot`, `document::MAX_CA_CERTS`) so platforms without
 # PC/SC can build with `--no-default-features` and share the same logic.
+# Credential-free NFC discovery, including mobile readers without PC/SC.
+contactless = ["dep:refineid-atr", "dep:refineid-pace", "dep:refineid-auth"]
 pcsc = [
+    "contactless",
     "dep:hex",
-    "dep:refineid-atr",
-    "dep:refineid-auth",
     "dep:refineid-emrtd",
-    "dep:refineid-pace",
     "dep:refineid-pcsc",
     "dep:refineid-remote",
     "dep:zeroize",
