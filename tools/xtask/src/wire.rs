@@ -9,30 +9,56 @@ use syn::{Attribute, Expr, Lit, Meta};
 
 pub(super) fn placeholder(name: &str) -> bool {
     let normalized = name.replace('_', "").to_ascii_uppercase();
-    normalized.is_empty()
+    // A file-format MAGIC field can have meaning. MAGIC_42 carries only
+    // the value, just like NUMBER_42 or LITERAL_0X2A.
+    let numbered_alias = ["MAGIC", "CONST", "LITERAL"].iter().any(|stem| {
+        normalized
+            .strip_prefix(stem)
+            .is_some_and(|tail| !tail.is_empty() && numeric_suffix(tail))
+    });
+    numbered_alias
+        || normalized.is_empty()
         || ["FOO", "BAR", "VALUE", "NUMBER", "NUM", "MAGICNUMBER"]
             .iter()
-            .any(|stem| {
-                normalized.strip_prefix(stem).is_some_and(|tail| {
-                    tail.strip_prefix("0X").map_or_else(
-                        || tail.bytes().all(|b| b.is_ascii_digit()),
-                        |hex| hex.bytes().all(|b| b.is_ascii_hexdigit()),
-                    )
-                })
-            })
+            .any(|stem| normalized.strip_prefix(stem).is_some_and(numeric_suffix))
+}
+
+fn numeric_suffix(tail: &str) -> bool {
+    tail.strip_prefix("0X").map_or_else(
+        || tail.bytes().all(|b| b.is_ascii_digit()),
+        |hex| hex.bytes().all(|b| b.is_ascii_hexdigit()),
+    )
 }
 
 pub(super) fn requires_source(name: &str, attrs: &[Attribute], expr: &Expr) -> bool {
     let name = name.to_ascii_uppercase();
-    if !name.split('_').any(|part| {
-        matches!(
-            part,
-            "CLA" | "INS" | "P1" | "P2" | "SW" | "SW1" | "SW2" | "DO97" | "DO8E"
+    let instruction = name.contains("INSTRUCTION_")
+        && name.split('_').any(|part| {
+            matches!(
+                part,
+                "APDU"
+                    | "VERIFY"
+                    | "SELECT"
+                    | "MSE"
+                    | "PSO"
+                    | "AUTHENTICATE"
+                    | "BINARY"
+                    | "DATA"
+                    | "RESPONSE"
+            )
+        });
+    if !instruction
+        && !name.split('_').any(|part| {
+            matches!(
+                part,
+                "CLA" | "INS" | "P1" | "P2" | "SW" | "SW1" | "SW2" | "DO97" | "DO8E"
+            )
+        })
+        && !matches!(
+            name.as_str(),
+            "GET_DATA" | "LE_MAX_READ" | "SELECT_BY_AID" | "EXTENDED_LC" | "EXTENDED_LE_ALL"
         )
-    }) && !matches!(
-        name.as_str(),
-        "GET_DATA" | "SELECT_BY_AID" | "EXTENDED_LC" | "EXTENDED_LE_ALL"
-    ) {
+    {
         return false;
     }
     let mut raw = RawValue(false);
