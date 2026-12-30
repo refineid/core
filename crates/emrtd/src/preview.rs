@@ -21,33 +21,55 @@ pub struct Bgra {
 }
 
 const OPAQUE: u8 = u8::MAX;
-const HALF: u8 = 128;
-// Android's portrait heuristic. Only near-neutral paper connected to the
-// upper or side margins can fade. Never start a fill through clothing.
+// Use near-neutral paper at the margins to estimate the studio background.
 const MAX_TINT: u8 = 20;
-const PAPER_WHITE: u8 = 246;
-const FADE_RANGE: u8 = 24;
-const EDGE_RANGE: u8 = 56;
-const SHADOW_LIMIT: u8 = 155;
 const LOWEST_PAPER: u8 = 175;
 const TOLERANCE: u8 = 12;
 const INSET_DIVISOR: usize = 20;
 const QUARTER: usize = 4;
 const MIN_RUN: usize = 4;
+// A two-pixel radius reaches beyond a subsampled chroma block.
+const EDGE_RADIUS: usize = 2;
+// Limit contrast gain to four where there is no dark reference.
+const MAX_GAIN: u8 = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Region {
+    Interior,
+    Edge,
+    Fringe,
+    Paper,
+}
 
 fn scale(channel: u8, alpha: u8) -> u8 {
     ((u16::from(channel) * u16::from(alpha)) / u16::from(OPAQUE)) as u8
 }
 
 impl Bgra {
+    fn darkest(self) -> u8 {
+        self.red.min(self.green).min(self.blue)
+    }
+
+    fn chroma(self) -> u8 {
+        self.red.max(self.green).max(self.blue) - self.darkest()
+    }
+
     fn paper(self) -> u8 {
-        let min = self.red.min(self.green).min(self.blue);
-        let max = self.red.max(self.green).max(self.blue);
-        if self.alpha == OPAQUE && max - min <= MAX_TINT {
-            min
+        if self.chroma() <= MAX_TINT {
+            self.darkest()
         } else {
             0
         }
+    }
+
+    // The scan already contains the backdrop: C = alpha*F + (1-alpha)*P.
+    // Subtract the paper contribution to get premultiplied foreground.
+    fn remove_paper(&mut self, paper: u8) {
+        let spill = paper - scale(paper, self.alpha);
+        let clean = |component: u8| component.saturating_sub(spill).min(self.alpha);
+        self.red = clean(self.red);
+        self.green = clean(self.green);
+        self.blue = clean(self.blue);
     }
 
     fn masked(self, alpha: u8) -> Self {
@@ -134,46 +156,33 @@ impl<'a> Preview<'a> {
         if light < LOWEST_PAPER || left.abs_diff(right) > TOLERANCE {
             return None;
         }
-        Some((light - TOLERANCE).min(PAPER_WHITE))
+        Some(light)
     }
 
-    /// Fade only edge-connected paper. Enclosed highlights survive.
-    pub fn portrait(self) {
+    fn neighbors(&self, i: usize, radius: usize) -> impl Iterator<Item = usize> + '_ {
+        let (x, y) = (i % self.width, i / self.width);
+        let columns = x.saturating_sub(radius)..=x.saturating_add(radius).min(self.width - 1);
+        let rows = y.saturating_sub(radius)..=y.saturating_add(radius).min(self.height - 1);
+        rows.flat_map(move |row| columns.clone().map(move |col| row * self.width + col))
+    }
+
+    fn regions(&self, inset: usize, sampled: Option<u8>) -> Vec<Region> {
         let width = self.width;
-        let inset = width / INSET_DIVISOR;
-        let sampled = self.sample(inset);
-        let paper = sampled.unwrap_or(PAPER_WHITE);
-        let fade = if sampled.is_some() {
-            EDGE_RANGE.min(paper - SHADOW_LIMIT)
-        } else {
-            FADE_RANGE
-        };
+        let paper = sampled.unwrap_or(OPAQUE) - TOLERANCE;
+        let mut regions = vec![Region::Interior; self.pixels.len()];
         let mut queue = VecDeque::new();
-        let visit = |i: usize, queue: &mut VecDeque<usize>, pixels: &mut [Bgra]| {
-            let tone = pixels[i].paper();
-            if tone <= paper - fade {
-                return;
-            }
-            // Mark visited before enqueue. A softened edge must not open
-            // a route through a contour into the face.
-            let linear =
-                (u16::from(paper.saturating_sub(tone)) * u16::from(OPAQUE) / u16::from(fade)) as u8;
-            let alpha = if sampled.is_some() {
-                scale(linear, linear)
-            } else {
-                linear
-            };
-            pixels[i] = pixels[i].masked(alpha);
-            if alpha < HALF {
+        let mut seed = |i: usize| {
+            if regions[i] == Region::Interior && self.pixels[i].paper() >= paper {
+                regions[i] = Region::Paper;
                 queue.push_back(i);
             }
         };
         for x in 0..width {
-            visit(x, &mut queue, self.pixels);
+            seed(x);
         }
         for y in 1..self.height {
-            visit(y * width, &mut queue, self.pixels);
-            visit((y + 1) * width - 1, &mut queue, self.pixels);
+            seed(y * width);
+            seed((y + 1) * width - 1);
         }
         // A thin dark scanner frame can isolate a measured backdrop.
         if sampled.is_some() {
@@ -188,24 +197,74 @@ impl<'a> Preview<'a> {
                         0
                     };
                     if run == required {
-                        visit(i, &mut queue, self.pixels);
+                        seed(i);
                         break;
                     }
                 }
             }
         }
         while let Some(i) = queue.pop_front() {
-            if i >= width {
-                visit(i - width, &mut queue, self.pixels);
+            for j in self.neighbors(i, 1) {
+                if regions[j] != Region::Interior {
+                    continue;
+                }
+                if self.pixels[j].paper() >= paper {
+                    regions[j] = Region::Paper;
+                    queue.push_back(j);
+                } else {
+                    regions[j] = Region::Edge;
+                }
             }
-            if i + width < self.pixels.len() {
-                visit(i + width, &mut queue, self.pixels);
+        }
+        // Refine one extra pixel behind a pale compression fringe. Do this
+        // after filling so mixed colours cannot open a path into the face.
+        for i in 0..regions.len() {
+            if regions[i] == Region::Edge && self.pixels[i].darkest() >= paper - paper / MAX_GAIN {
+                for j in self.neighbors(i, 1) {
+                    if regions[j] == Region::Interior {
+                        regions[j] = Region::Fringe;
+                    }
+                }
             }
-            if !i.is_multiple_of(width) {
-                visit(i - 1, &mut queue, self.pixels);
-            }
-            if !(i + 1).is_multiple_of(width) {
-                visit(i + 1, &mut queue, self.pixels);
+        }
+        regions
+    }
+
+    fn edge_coverage(&self, i: usize, paper: u8) -> u8 {
+        // Approximate solid foreground from the strongest contrast nearby.
+        // Use the same channel statistic on the mixed pixel, so coloured
+        // details keep their coverage. Bound the gain in flat, bright areas.
+        let darkest = self
+            .neighbors(i, EDGE_RADIUS)
+            .map(|j| self.pixels[j].darkest())
+            .min()
+            .unwrap_or(paper);
+        let contrast = paper.saturating_sub(darkest).max(paper / MAX_GAIN);
+        let difference = paper.saturating_sub(self.pixels[i].darkest());
+        let coverage = (u16::from(difference) * u16::from(OPAQUE)) / u16::from(contrast);
+        // Neutral paper contributes no chroma. Even on grey paper, the
+        // foreground must cover at least the observed channel spread.
+        (coverage as u8).max(self.pixels[i].chroma())
+    }
+
+    /// Remove edge-connected paper and unmix the thin transition around
+    /// the silhouette. Enclosed highlights and opaque interiors survive.
+    pub fn portrait(self) {
+        let inset = self.width / INSET_DIVISOR;
+        let sampled = self.sample(inset);
+        let paper = sampled.unwrap_or(OPAQUE);
+        let regions = self.regions(inset, sampled);
+        // Keep all original colours intact until every edge has been sampled.
+        for (i, region) in regions.into_iter().enumerate() {
+            self.pixels[i].alpha = match region {
+                Region::Paper => 0,
+                Region::Edge | Region::Fringe => self.edge_coverage(i, paper),
+                Region::Interior => OPAQUE,
+            };
+        }
+        for pixel in self.pixels {
+            if pixel.alpha != OPAQUE {
+                pixel.remove_paper(paper);
             }
         }
     }

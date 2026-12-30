@@ -1,7 +1,8 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{Bgra, HALF, OPAQUE, Preview};
+use super::{Bgra, OPAQUE, Preview};
+const HALF: u8 = OPAQUE / 2;
 const fn grey(v: u8) -> Bgra {
     Bgra {
         blue: v,
@@ -56,4 +57,74 @@ fn preserve_enclosed_and_colored_pixels_even_on_a_bordered_scan() {
         .portrait();
     assert!(photo[0].alpha == 0 && photo[center] == WHITE && photo[SIDE + 1] == color);
     assert_eq!(photo[SIDE + CENTER].alpha, 0);
+}
+
+#[test]
+fn remove_white_spill_without_erasing_fine_hair_or_inner_highlights() {
+    // At the left, a dark strand at half coverage over white. At the
+    // right, a pale tinted compression artefact in front of a white fleck.
+    const HAIR: Bgra = grey(35);
+    const MIXED: Bgra = grey(145);
+    const TINT: Bgra = Bgra {
+        blue: 230,
+        green: 238,
+        ..WHITE
+    };
+    let row = [WHITE, MIXED, HAIR, HAIR, HAIR, HAIR, TINT, WHITE];
+    let width = row.len();
+    let mut scan = [
+        row,
+        [WHITE, MIXED, HAIR, WHITE, HAIR, WHITE, TINT, WHITE],
+        row,
+    ];
+    let height = scan.len();
+    Preview::new(scan.as_flattened_mut(), width, height)
+        .expect("scan")
+        .portrait();
+    let [left, blend, strand, highlight, solid, fleck, fringe, right] = scan[1];
+    assert_eq!(left.alpha, 0);
+    assert_eq!(right.alpha, 0);
+    assert_eq!(blend.alpha, HALF);
+    // Removing the original white gives the same appearance as painting
+    // a half-covered strand directly on the new surface.
+    assert!(blend == HAIR.masked(blend.alpha));
+    assert!(strand == HAIR && highlight == WHITE && solid == HAIR);
+    assert_eq!(fleck.alpha, 0);
+    assert!(fringe.alpha < blend.alpha && fringe.red < HAIR.red);
+}
+
+#[test]
+fn edge_matte_is_symmetric_and_premultiplied_on_grey_paper() {
+    const SIDE: usize = 40;
+    const PAPER: Bgra = grey(205);
+    const EDGE: Bgra = Bgra {
+        red: 160,
+        blue: 130,
+        green: 145,
+        alpha: OPAQUE,
+    };
+    const HAIR: Bgra = Bgra {
+        red: 115,
+        blue: 55,
+        green: 85,
+        alpha: OPAQUE,
+    };
+    const CENTER: usize = SIDE / 2;
+    let mut scan = [PAPER; SIDE * SIDE];
+    for row in scan.as_chunks_mut::<SIDE>().0 {
+        row[CENTER - 1..=CENTER + 1].copy_from_slice(&[EDGE, HAIR, EDGE]);
+    }
+    Preview::new(&mut scan, SIDE, SIDE)
+        .expect("scan")
+        .portrait();
+    for row in scan.as_chunks::<SIDE>().0 {
+        let edge = row[CENTER - 1];
+        assert!(row[CENTER] == HAIR && edge == row[CENTER + 1]);
+        assert_eq!(edge.alpha, HALF);
+        assert!(edge == HAIR.masked(edge.alpha));
+    }
+    assert!(
+        scan.iter()
+            .all(|p| p.blue.max(p.green).max(p.red) <= p.alpha)
+    );
 }
