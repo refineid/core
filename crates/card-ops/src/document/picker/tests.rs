@@ -24,7 +24,7 @@ fn contact() -> (ReaderInfo, Option<Atr>) {
 fn proximity() -> (ReaderInfo, Option<Atr>) {
     // ISO 14443 interface groups, no historical bytes, valid TCK.
     const GENERIC_PICC: &[u8] = &[0x3B, 0x80, 0x80, 0x01, 0x01];
-    present("pad", Atr::new(GENERIC_PICC.to_owned()).expect("proximity"))
+    present("pad", Atr::new(GENERIC_PICC).expect("proximity"))
 }
 
 #[test]
