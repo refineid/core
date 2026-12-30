@@ -72,6 +72,17 @@ impl Bgra {
         self.blue = clean(self.blue);
     }
 
+    // Ease grey transitions into the backdrop. Coloured pixels are
+    // progressively less likely to be paper. The inner band accepts
+    // only near-neutral pixels.
+    fn matte(self, paper: u8) -> u8 {
+        let pale = (paper - paper / MAX_GAIN).max(LOWEST_PAPER);
+        let shade = self.darkest().saturating_sub(self.chroma());
+        let delta = pale.saturating_sub(shade);
+        let fade = paper / MAX_GAIN;
+        (u16::from(delta.min(fade)) * u16::from(OPAQUE) / u16::from(fade)) as u8
+    }
+
     fn masked(self, alpha: u8) -> Self {
         Self {
             blue: scale(self.blue, alpha),
@@ -216,13 +227,23 @@ impl<'a> Preview<'a> {
                 }
             }
         }
-        // Refine one extra pixel behind a pale compression fringe. Do this
-        // after filling so mixed colours cannot open a path into the face.
-        for i in 0..regions.len() {
-            if regions[i] == Region::Edge && self.pixels[i].darkest() >= paper - paper / MAX_GAIN {
+        // Thin strands can enclose flecks of the studio backdrop. Look
+        // behind them only inside half the measured margin, never across
+        // the whole image. Freeze the outside first so gaps cannot seed
+        // another flood. Without a reliable sample, cross only a pale rim.
+        queue.extend(regions.iter().enumerate().filter_map(|(i, region)| {
+            (*region == Region::Edge
+                && (sampled.is_some() || self.pixels[i].darkest() >= paper - paper / MAX_GAIN))
+                .then_some(i)
+        }));
+        let reach = sampled.map_or(1, |_| inset.midpoint(0).max(1));
+        for _ in 0..reach {
+            for _ in 0..queue.len() {
+                let Some(i) = queue.pop_front() else { break };
                 for j in self.neighbors(i, 1) {
                     if regions[j] == Region::Interior {
                         regions[j] = Region::Fringe;
+                        queue.push_back(j);
                     }
                 }
             }
@@ -247,22 +268,54 @@ impl<'a> Preview<'a> {
         (coverage as u8).max(self.pixels[i].chroma())
     }
 
+    // Use the untouched centre of the portrait as the anchor. Reuse
+    // the region map after matting. Diagonal contact keeps fine hairs.
+    fn keep_attached(&self, regions: &mut [Region], center: usize) {
+        regions.fill(Region::Paper);
+        regions[center] = Region::Interior;
+        let mut queue = VecDeque::from([center]);
+        while let Some(i) = queue.pop_front() {
+            for j in self.neighbors(i, 1) {
+                if regions[j] != Region::Interior && self.pixels[j].alpha != 0 {
+                    regions[j] = Region::Interior;
+                    queue.push_back(j);
+                }
+            }
+        }
+    }
+
     /// Remove edge-connected paper and unmix the thin transition around
     /// the silhouette. Enclosed highlights and opaque interiors survive.
     pub fn portrait(self) {
         let inset = self.width / INSET_DIVISOR;
         let sampled = self.sample(inset);
         let paper = sampled.unwrap_or(OPAQUE);
-        let regions = self.regions(inset, sampled);
+        let mut regions = self.regions(inset, sampled);
         // Keep all original colours intact until every edge has been sampled.
-        for (i, region) in regions.into_iter().enumerate() {
+        for (i, &region) in regions.iter().enumerate() {
             self.pixels[i].alpha = match region {
                 Region::Paper => 0,
-                Region::Edge | Region::Fringe => self.edge_coverage(i, paper),
                 Region::Interior => OPAQUE,
+                Region::Edge => self
+                    .edge_coverage(i, paper)
+                    .min(self.pixels[i].matte(paper)),
+                Region::Fringe if self.pixels[i].chroma() <= MAX_TINT => {
+                    self.pixels[i].matte(paper)
+                }
+                Region::Fringe => OPAQUE,
             };
         }
-        for pixel in self.pixels {
+        // A reliable backdrop and a solid centre are both required.
+        // On an uncertain scan leave the foreground alone.
+        let center = self.height.midpoint(0) * self.width + self.width.midpoint(0);
+        let anchored = sampled.is_some() && regions[center] == Region::Interior;
+        if anchored {
+            self.keep_attached(&mut regions, center);
+        }
+        for (pixel, region) in self.pixels.iter_mut().zip(regions) {
+            if anchored && region != Region::Interior {
+                pixel.alpha = 0;
+            }
             if pixel.alpha != OPAQUE {
                 pixel.remove_paper(paper);
             }
