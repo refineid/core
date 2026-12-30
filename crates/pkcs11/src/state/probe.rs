@@ -23,6 +23,8 @@ use crate::token::{TokenObjects, build_token_objects};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FineidCardObservation {
     Present,
+    NeedsCitizenAdmission,
+    CitizenPresent,
     Absent,
     TemporarilyUnavailable,
     Ineligible,
@@ -54,6 +56,30 @@ fn probe_fineid_card(
     let result = backend
         .open_session(reader, ReaderAccessCap::Read)
         .and_then(|card| {
+            let Ok(atr) = card.atr() else {
+                return Ok(FineidCardObservation::Absent);
+            };
+            if crate::platform::citizen_pad(&atr) {
+                // Initial admission still requires a protected leaf read below.
+                let Some(check) = profile else {
+                    return Ok(FineidCardObservation::NeedsCitizenAdmission);
+                };
+                return Ok(refineid_card_ops::document::DocumentRegistry::read_citizen(
+                    card,
+                    crate::platform::access_number,
+                    |mut protected, serial| {
+                        if chip != Some(&serial) {
+                            return FineidCardObservation::Absent;
+                        }
+                        if check.recheck(&mut protected) == Some(AuthenticationReadiness::Ready) {
+                            FineidCardObservation::CitizenPresent
+                        } else {
+                            FineidCardObservation::Ineligible
+                        }
+                    },
+                )
+                .unwrap_or(FineidCardObservation::Absent));
+            }
             card.read_document(|mut card| {
                 let Some(check) = profile else {
                     return probe_card_transport(&mut card);

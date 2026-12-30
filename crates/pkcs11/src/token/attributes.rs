@@ -295,7 +295,7 @@ impl TokenObjects {
             CKA_KEY_TYPE => Some(ulong_attr(self.key_material().key_type())),
             CKA_PRIVATE => Some(bool_attr(match self.key_gate() {
                 KeyGate::Login => CK_TRUE,
-                KeyGate::Device => CK_FALSE,
+                KeyGate::Device | KeyGate::Platform(_) => CK_FALSE,
             })),
             CKA_TOKEN
             | CKA_SIGN

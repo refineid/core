@@ -28,6 +28,8 @@ doctest = false
 
 [dependencies]
 refineid-apdu.workspace = true
+refineid-atr.workspace = true
+refineid-pace.workspace = true
 refineid-auth.workspace = true
 refineid-card-ops.workspace = true
 refineid-cms.workspace = true

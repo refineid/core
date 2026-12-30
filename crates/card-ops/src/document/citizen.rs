@@ -57,6 +57,28 @@ fn revoked() -> CardPinError {
 }
 
 impl DocumentRegistry {
+    /// Run one public read through the selected citizen card's PACE channel.
+    /// The ATR comes from this handle and the channel cannot outlive its transaction.
+    ///
+    /// # Errors
+    /// Fails closed on missing enrollment, a different profile or a lost transaction.
+    pub fn read_citizen<R>(
+        card: refineid_pcsc::PcscCard,
+        lookup: impl FnOnce(CitizenNfc) -> Option<Can>,
+        read: impl FnOnce(SmTransport<refineid_pcsc::PcscReadCard<'_>, OpenedByCan>, ChipSerial) -> R,
+    ) -> Result<R, CardPinError> {
+        use refineid_pcsc::DocumentSession as _;
+        let atr = card.atr().map_err(|_| revoked())?;
+        let can = CitizenNfc::from_atr(&atr)
+            .and_then(lookup)
+            .ok_or_else(revoked)?;
+        card.read_document(|raw| {
+            let (protected, chip) = Self::citizen_on_transaction(raw, &atr, &can)?.into_parts();
+            Ok(read(protected, chip))
+        })
+        .map_err(|error| CardPinError::Transport(error.to_string()))?
+    }
+
     /// Open the personal card in the caller's current transaction. The ATR
     /// must come from that handle. Caller owns transaction cleanup. Neither
     /// a failed read nor a different credential profile permits fallback.

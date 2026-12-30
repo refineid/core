@@ -52,11 +52,11 @@ fn a_remote_slot_is_logged_in_only_between_login_and_logout() {
     );
     assert!(state.slot_kind(1).is_some_and(SlotKind::is_remote));
     assert!(!state.is_logged_in(1));
-    state.set_remote_logged_in(1, true);
+    state.set_protected_logged_in(1, true);
     assert!(state.is_logged_in(1));
     state.logout(1);
     assert!(!state.is_logged_in(1));
-    state.set_remote_logged_in(1, true);
+    state.set_protected_logged_in(1, true);
     state.withdraw_token(1);
     assert!(!state.is_logged_in(1));
 }
@@ -131,7 +131,7 @@ fn the_token_follows_the_certificate_the_offer_carries() {
     );
     assert_eq!(state.take_slot_event(), Some(1));
     assert_eq!(state.take_slot_event(), None);
-    state.set_remote_logged_in(1, true);
+    state.set_protected_logged_in(1, true);
 
     source.set(Some(offer(&pair_hex, Some(&replacement_leaf))));
     state.refresh_remote_slots_with(&source);
@@ -223,7 +223,7 @@ fn attribute_reads_never_call_the_source() {
             .is_some()
     );
     let _ = state.ensure_token(1).expect("token objects again");
-    state.set_remote_logged_in(1, true);
+    state.set_protected_logged_in(1, true);
     assert!(state.is_logged_in(1));
     assert_eq!(source.offered_calls(), 1);
     assert_eq!(source.sign_calls(), 0);

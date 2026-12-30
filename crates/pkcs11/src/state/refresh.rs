@@ -107,10 +107,21 @@ impl ModuleState {
                 .iter()
                 .find(|(insertion, _)| insertion == &source)
                 .map(|(_, profile)| *profile);
-            let chip = existing
-                .and_then(|(id, _)| self.token_cache.get(&id))
-                .and_then(crate::token::TokenObjects::chip);
+            let cached = existing.and_then(|(id, _)| self.token_cache.get(&id));
+            let chip = cached.and_then(crate::token::TokenObjects::chip);
             let observation = prober.probe(&reader.id, profile, chip);
+            if let Some(token) = cached {
+                let on_pad = token.key_gate()
+                    == crate::token::KeyGate::Platform(crate::platform::PlatformCard::CitizenNfc);
+                if observation == FineidCardObservation::NeedsCitizenAdmission
+                    || observation == FineidCardObservation::CitizenPresent && !on_pad
+                    || observation == FineidCardObservation::Present && on_pad
+                {
+                    // Never transfer a token's login or native prompt across interfaces.
+                    self.retire_local_slot(&reader.id);
+                    continue;
+                }
+            }
             if observation == FineidCardObservation::Ineligible {
                 if let Some((id, true)) = existing {
                     self.suspend_local_token(id);

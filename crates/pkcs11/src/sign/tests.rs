@@ -5,10 +5,9 @@ use refineid_digest::UnvalidatedDigest;
 use refineid_remote::RsaPkcs1Digest;
 
 use super::{
-    CKR_DATA_INVALID, CKR_DATA_LEN_RANGE, CardSignInput, CardSignInputKind,
-    ECDSA_P384_SIGNATURE_BYTES, Mechanism, RSA3072_SIGNATURE_BYTES, UnvalidatedDigestInfo,
-    UnvalidatedPkcs11Input, parse_digest_info, parse_sha256_digest_info,
-    parse_sha256_digest_info_strict_null,
+    CKR_DATA_INVALID, CKR_DATA_LEN_RANGE, CardSignInput, ECDSA_P384_SIGNATURE_BYTES, Mechanism,
+    PlatformDigest, RSA3072_SIGNATURE_BYTES, UnvalidatedDigestInfo, UnvalidatedPkcs11Input,
+    parse_digest_info, parse_sha256_digest_info, parse_sha256_digest_info_strict_null,
 };
 
 const SHA1_DIGEST_LEN: usize = 20;
@@ -64,7 +63,7 @@ fn ecdsa_card_input_fits_shorter_equal_and_longer_unnamed_digests_once() {
                 .unwrap();
         assert!(matches!(
             parsed.0,
-            CardSignInputKind::EcdsaP384(prehash) if prehash.as_bytes().as_slice() == expected_fitted
+            PlatformDigest::EcdsaP384(prehash) if prehash.as_bytes().as_slice() == expected_fitted
         ));
     }
 }

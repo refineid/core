@@ -173,6 +173,9 @@ pub(super) unsafe fn deliver_bytes(dst: CkBytePtr, dst_len: CkUlongPtr, src: &[u
 /// Acquire the module lock, discarding any state inherited across `fork(2)`
 /// (OASIS PKCS#11 v2.40 s6.5). Maps a poisoned mutex to [`CKR_GENERAL_ERROR`].
 pub(super) fn lock_module() -> Result<std::sync::MutexGuard<'static, Option<ModuleState>>, CkRv> {
+    if crate::platform::in_discovery() {
+        return Err(CKR_GENERAL_ERROR);
+    }
     crate::state::register_fork_handlers();
     let mut guard = MODULE.lock().map_err(|_poisoned| CKR_GENERAL_ERROR)?;
     let current_pid = std::process::id();

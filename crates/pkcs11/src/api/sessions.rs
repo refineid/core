@@ -174,21 +174,22 @@ pub(super) unsafe extern "C" fn c_login(
         let Some(kind) = module.slot_kind(slot_id).cloned() else {
             return CKR_DEVICE_ERROR;
         };
-        // Protected authentication path: PIN1 is never typed on or
-        // transmitted by this computer, and the phone is not contacted.
-        // The token requires no login and its objects are public, so the
-        // login changes only the session state the caller reads back.
-        // Reached only for a slot admitted from the host's source.
-        if kind.is_remote() {
+        // A protected login is bookkeeping only. Native authorization
+        // happens at sign time. Reject host credentials without reading them.
+        let platform = module.platform_slot(slot_id);
+        if platform && (!pin_ptr.is_null() || pin_len != 0) {
+            return CKR_ARGUMENTS_BAD;
+        }
+        if kind.is_remote() || platform {
             if !module.slot(slot_id).is_some_and(SlotRecord::card_present) {
                 return CKR_TOKEN_NOT_PRESENT;
             }
             if module.is_logged_in(slot_id) {
                 return CKR_USER_ALREADY_LOGGED_IN;
             }
-            module.set_remote_logged_in(slot_id, true);
+            module.set_protected_logged_in(slot_id, true);
             crate::diag::diag!(
-                "C_Login remote reader session={session} logged in via protected auth path"
+                "C_Login protected reader session={session} logged in via protected auth path"
             );
             return CKR_OK;
         }

@@ -24,19 +24,23 @@ use super::card_session::DirectoryAuthProfile;
 use super::objects::{IssuerState, KeyGate, TokenLeaf, TokenObjects};
 use super::trust::{attach_ca_chain, load_eu_trusted_list_cas};
 
-/// Extract the plastic-printed or rendered chip serial from a parsed
-/// EF.TokenInfo, if present.
-fn token_info_serial(info: Option<TokenInfo>) -> Option<String> {
-    info.as_ref()
-        .and_then(TokenInfo::serial_number_hex)
-        .cloned()
-        .map(render_chip_serial)
-        .map(|full| {
-            derive_printed_serial(&full).map_or_else(
-                || full.as_str().to_owned(),
-                |printed| printed.as_str().to_owned(),
-            )
-        })
+fn local_objects(
+    offer: refineid_card_ops::document::AuthenticationCertificate,
+    chip: refineid_pkcs15::ChipSerial,
+) -> Result<TokenObjects, CkRv> {
+    let full = render_chip_serial(chip.clone());
+    let serial = derive_printed_serial(&full).map_or_else(
+        || full.as_str().to_owned(),
+        |printed| printed.as_str().to_owned(),
+    );
+    let leaf = TokenLeaf::Local {
+        offer,
+        chip,
+        issuers: IssuerState::Pending,
+    };
+    let mut objects = TokenObjects::from_leaf(leaf, KeyGate::Login)?;
+    objects.set_token_serial(serial);
+    Ok(objects)
 }
 
 /// Build the token objects for `reader`: open the card once, resolve
@@ -63,9 +67,31 @@ pub(crate) fn build_token_objects(
         .open_session(&reader.id, ReaderAccessCap::Read)
         .map_err(|_open_err| CKR_DEVICE_ERROR)?;
     let identity = card.reader_identity();
-    let kind = card.atr().map_or(DocumentKind::Unrecognized, |atr| {
-        DocumentKind::from_atr(&atr)
-    });
+    use crate::platform::PlatformCard;
+    let atr = card.atr().map_err(|_| CKR_DEVICE_ERROR)?;
+    let kind = DocumentKind::from_atr(&atr);
+    if crate::platform::citizen_pad(&atr) {
+        let mut objects = refineid_card_ops::document::DocumentRegistry::read_citizen(
+            card,
+            crate::platform::access_number,
+            |mut protected, chip| {
+                let cert = LocalAuthentication::read(&mut protected, AuthenticationFile::Primary)
+                    .map_err(|_| CKR_DEVICE_ERROR)?;
+                *profile = Some(cert.profile());
+                local_objects(cert.into_offer().ok_or(CKR_DEVICE_ERROR)?, chip)
+            },
+        )
+        .map_err(|_| CKR_DEVICE_ERROR)??;
+        if objects.chip().is_none()
+            || reader.card_events == 0
+            || !crate::platform::handles(&atr, PlatformCard::CitizenNfc, objects.auth_cert())
+        {
+            return Err(CKR_DEVICE_ERROR);
+        }
+        objects.bind_fineid_kind(kind);
+        objects.use_platform(PlatformCard::CitizenNfc);
+        return Ok((objects, identity));
+    }
     let mut objects = card
         .read_document(|mut tx| {
             let mut objects = build_token_objects_from_card(
@@ -83,6 +109,17 @@ pub(crate) fn build_token_objects(
         })
         .map_err(|_| CKR_DEVICE_ERROR)??;
     objects.bind_fineid_kind(kind);
+    let family = if objects.pending_directory() {
+        PlatformCard::Directory
+    } else {
+        PlatformCard::Fineid
+    };
+    if crate::platform::handles(&atr, family, objects.auth_cert()) {
+        if reader.card_events == 0 {
+            return Err(CKR_DEVICE_ERROR);
+        }
+        objects.use_platform(family);
+    }
     Ok((objects, identity))
 }
 
@@ -180,16 +217,7 @@ fn fineid_objects<T: CardTransport>(
         .filter(|serial| !serial.as_str().is_empty())
         .cloned()
     {
-        let leaf = TokenLeaf::Local {
-            offer,
-            chip,
-            issuers: IssuerState::Pending,
-        };
-        let mut objects = TokenObjects::from_leaf(leaf, KeyGate::Login)?;
-        if let Some(serial) = token_info_serial(info) {
-            objects.set_token_serial(serial);
-        }
-        Ok(objects)
+        local_objects(offer, chip)
     } else {
         let anchors = load_anchors();
         let bundle = offer
@@ -273,6 +301,19 @@ impl TokenObjects {
         let card = PcscBackend
             .open_session(source.reader(), ReaderAccessCap::Read)
             .map_err(reader_error)?;
+        if self.key_gate() == KeyGate::Platform(crate::platform::PlatformCard::CitizenNfc) {
+            return refineid_card_ops::document::DocumentRegistry::read_citizen(
+                card,
+                crate::platform::access_number,
+                |mut protected, chip| {
+                    if self.chip() != Some(&chip) {
+                        return Err(crate::ck::CKR_DEVICE_REMOVED);
+                    }
+                    self.resume_issuers(&mut protected, profile, || anchors)
+                },
+            )
+            .map_err(|_| crate::ck::CKR_DEVICE_REMOVED)?;
+        }
         card.read_document(|mut tx| self.resume_issuers(&mut tx, profile, || anchors))
             .map_err(reader_error)?
     }
