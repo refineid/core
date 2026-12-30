@@ -89,19 +89,46 @@ impl CardSnapshot {
     }
 }
 
+/// One observation of the local slots. Only an absent reader inventory
+/// calls for suggesting a remote reader. An empty slot cannot sign.
+pub struct ReaderInventory {
+    attached: bool,
+    occupied: Vec<String>,
+}
+
+impl ReaderInventory {
+    /// Classify a successful scan after the backend excludes software credentials.
+    #[must_use]
+    pub fn from_slots(slots: Vec<refineid_pcsc::ReaderInfo>) -> Self {
+        let attached = !slots.is_empty();
+        let mut occupied = slots
+            .into_iter()
+            .filter(|reader| reader.card_present)
+            .map(|reader| reader.id.as_str().to_owned())
+            .collect::<Vec<_>>();
+        occupied.sort_unstable();
+        Self { attached, occupied }
+    }
+
+    /// Whether there is no local slot, even an empty one.
+    #[must_use]
+    pub const fn suggest_remote_reader(&self) -> bool {
+        !self.attached
+    }
+
+    /// Only occupied readers can be offered for inspection.
+    #[must_use]
+    pub fn into_occupied(self) -> Vec<String> {
+        self.occupied
+    }
+}
+
 /// Enumerates sorted names of connected readers that currently report a card.
 ///
 /// # Errors
 /// Returns the backend enumeration error.
 pub fn present_readers<B: ReaderBackend>(backend: &B) -> Result<Vec<String>, B::Error> {
-    let mut readers = backend
-        .enumerate()?
-        .into_iter()
-        .filter(|reader| reader.card_present)
-        .map(|reader| reader.id.as_str().to_owned())
-        .collect::<Vec<_>>();
-    readers.sort_unstable();
-    Ok(readers)
+    Ok(ReaderInventory::from_slots(backend.enumerate()?).into_occupied())
 }
 
 /// Projects a card's [`PinChangeRecord`] into an optional boolean.
@@ -263,3 +290,5 @@ pub fn unblock_pin_displayed<B: CardOpsBackend>(
     ensure_serial(&displayed.serial, &session.bound_serial)?;
     unblock_pin(backend, session.into_pin_management_context(), puk, new_pin)
 }
+#[cfg(test)]
+mod tests;

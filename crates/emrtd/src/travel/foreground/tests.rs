@@ -200,7 +200,7 @@ impl Card {
     }
 
     fn scan(&mut self, expected: ForegroundDocument) -> TravelDocument {
-        read(self, expected, |_| true, Card::extended, || true).expect("valid basic read")
+        read(CHUNK, self, expected, |_| true, Card::extended, || true).expect("valid basic read")
     }
 }
 
@@ -257,6 +257,7 @@ fn check_complete_read(mut card: Card, expected: ForegroundDocument) {
     let total = basic + card.face.len() + card.signature.len();
     let mut updates = Vec::new();
     let document = read(
+        CHUNK,
         &mut card,
         expected,
         |counts| {
@@ -317,7 +318,14 @@ fn unqualified_or_unverified_mrz_never_probes_images() {
     ] {
         *card.mrz.last_mut().expect("MRZ") ^= 1;
         assert!(matches!(
-            read(&mut card, expected, |_| true, Card::extended, || true),
+            read(
+                CHUNK,
+                &mut card,
+                expected,
+                |_| true,
+                Card::extended,
+                || true
+            ),
             Err(EmrtdError::MalformedData)
         ));
         assert_eq!(card.probes, [DG1, SOD]);
@@ -367,6 +375,7 @@ fn channel_failure_preserves_prior_checks_and_cancellation_stops_the_read() {
     let mut card = Card::td3("P<FIN", true);
     let mut reports = 0;
     let result = read(
+        CHUNK,
         &mut card,
         Passport,
         |_| {
@@ -386,7 +395,14 @@ fn cancellation_during_an_optional_exchange_never_returns_a_partial_result() {
         let mut card = Card::td3("P<FIN", true);
         card.cancel_at = Some(at);
         let live = Rc::clone(&card.live);
-        let result = read(&mut card, Passport, |_| true, Card::extended, || live.get());
+        let result = read(
+            CHUNK,
+            &mut card,
+            Passport,
+            |_| true,
+            Card::extended,
+            || live.get(),
+        );
         assert!(matches!(result, Err(EmrtdError::Cancelled)));
         assert!(!live.get());
     }
@@ -425,4 +441,52 @@ fn matching_hash_does_not_make_a_malformed_portrait_usable() {
         document.verified_bytes(),
         card.sod.len() + card.mrz.len() + card.signature.len()
     );
+}
+
+#[test]
+fn desktop_resumes_each_image_in_a_single_bounded_exchange() {
+    let mut card = Card::td1("I<FIN", true);
+    let doc = read(
+        crate::reader::MAX_EMRTD_FILE_BYTES,
+        &mut card,
+        IdentityCard,
+        |_| true,
+        Card::extended,
+        || true,
+    )
+    .expect("one secure session");
+    assert!(doc.portrait().is_some() && doc.signature().is_some());
+    assert_eq!(card.probes, [DG1, SOD, DG7, DG2]);
+    assert_eq!(
+        card.large,
+        [
+            (DG2, card.face.len() - PROBE),
+            (DG7, card.signature.len() - PROBE)
+        ]
+    );
+}
+
+#[test]
+fn desktop_protected_length_refusal_uses_short_commands_for_both_images() {
+    let mut card = Card::td1("I<FIN", true);
+    let mut attempts = 0;
+    let doc = read(
+        crate::reader::MAX_EMRTD_FILE_BYTES,
+        &mut card,
+        IdentityCard,
+        |_| true,
+        |_, _| {
+            attempts += 1;
+            let [sw1, sw2] = StatusWord::WrongLength.as_u16().to_be_bytes();
+            Ok(TransportOutcome::Response(ResponseApdu {
+                body: Vec::new(),
+                sw1,
+                sw2,
+            }))
+        },
+        || true,
+    )
+    .expect("same channel");
+    assert_eq!(attempts, 1);
+    assert!(doc.portrait().is_some() && doc.signature().is_some());
 }

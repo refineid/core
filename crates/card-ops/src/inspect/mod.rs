@@ -10,8 +10,8 @@ mod contactless;
 #[cfg(test)]
 use contact::lengths_or_scheme_bounds;
 pub use contact::{
-    CardSnapshot, activate_displayed, change_pin_displayed, inspect, present_readers,
-    unblock_pin_displayed,
+    CardSnapshot, ReaderInventory, activate_displayed, change_pin_displayed, inspect,
+    present_readers, unblock_pin_displayed,
 };
 pub use contactless::{ContactlessSnapshot, contactless_lookup_atr, inspect_contactless};
 
