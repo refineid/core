@@ -35,6 +35,12 @@ plaintext or organizational credential is allowed on this path. A new
 handle must prove the original chip again. `inspect_citizen_at` checks the
 exact reader and insertion counter before, during and after a desktop read.
 
+On the ACS ACR1581 PICC with a Gemalto citizen card, a new transaction
+following a protected read returned `6982` on the first plain SELECT MF
+and `9000` on the next. Repeat only this initial public selection once
+on that status. Stop on a second refusal or any transport failure.
+This rule never retries a PACE exchange or PIN operation.
+
 `DocumentSession::read_document` keeps file selection and public reads
 inside one PC/SC transaction. Its channel rejects credentials and leaves
 the card powered on release. A separate PIN sequence ends with a reset.

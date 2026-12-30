@@ -13,6 +13,22 @@ use refineid_pcsc::DocumentSession;
 use std::cell::{Cell, RefCell};
 
 #[test]
+fn only_the_first_unprotected_master_file_refusal_can_repeat() {
+    use crate::document::citizen::select_for_discovery;
+    use refineid_apdu::StatusWord::SecurityNotSatisfied;
+    use refineid_pkcs15::Pkcs15Error;
+    let refused = || Err::<(), Pkcs15Error<&str>>(Pkcs15Error::Status(SecurityNotSatisfied));
+    let mut replies = [refused(), Ok(())].into_iter();
+    assert!(select_for_discovery(|| replies.next().expect("two selections")).is_ok());
+    let mut replies = [refused(), refused()].into_iter();
+    assert!(select_for_discovery(|| replies.next().expect("no third selection")).is_err());
+    let mut replies = [Err(Pkcs15Error::Transport("interrupted"))].into_iter();
+    assert!(select_for_discovery(|| replies.next().expect("no transport retry")).is_err());
+    let mut replies = [Ok::<_, Pkcs15Error<&str>>(())].into_iter();
+    assert!(select_for_discovery(|| replies.next().expect("one selection")).is_ok());
+}
+
+#[test]
 fn known_eids_have_distinct_contactless_routes() {
     for (model, expected) in [
         (

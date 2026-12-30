@@ -36,6 +36,20 @@ impl<T: CardTransport> CitizenChannel<T> {
     }
 }
 
+// On the ACR1581 with Gemalto S4-1, the first plain SELECT after
+// another protected session returned 6982. A second public SELECT
+// succeeded in the same transaction. Never retry a handshake or PIN.
+pub(super) fn select_for_discovery<E>(
+    mut select: impl FnMut() -> Result<(), refineid_pkcs15::Pkcs15Error<E>>,
+) -> Result<(), refineid_pkcs15::Pkcs15Error<E>> {
+    match select() {
+        Err(refineid_pkcs15::Pkcs15Error::Status(
+            refineid_apdu::StatusWord::SecurityNotSatisfied,
+        )) => select(),
+        result => result,
+    }
+}
+
 fn revoked() -> CardPinError {
     CardPinError::CardSessionRevoked {
         reason: "a personal FINEID NFC card was not confirmed".into(),
@@ -69,7 +83,7 @@ impl DocumentRegistry {
         can: &Can,
     ) -> Result<CitizenChannel<T>, CardPinError> {
         CitizenNfc::from_atr(atr).ok_or_else(revoked)?;
-        card.select_mf()
+        select_for_discovery(|| card.select_mf())
             .map_err(|error| CardPinError::Transport(error.to_string()))?;
         let access = read_card_access(&mut card)
             .map_err(|error| CardPinError::Transport(error.to_string()))?;
