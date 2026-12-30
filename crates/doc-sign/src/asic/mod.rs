@@ -42,9 +42,11 @@ mod zip;
 
 pub use container::{ContainerPlan, DataObject, plan, xades_container};
 pub(crate) use container::{MIMETYPE_ASICE, MIMETYPE_ENTRY, NAMESPACE_ASIC};
+#[cfg(test)]
+pub(crate) use zip::crc32;
 pub(crate) use zip::{
     METHOD_STORED, SIGNATURE_CENTRAL_HEADER, SIGNATURE_END_OF_DIRECTORY, SIGNATURE_LOCAL_HEADER,
-    crc32,
+    crc32_update,
 };
 
 #[cfg(test)]

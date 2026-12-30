@@ -146,7 +146,11 @@ pub(super) fn verify_under(
     bytes: Vec<u8>,
     anchors: &TrustAnchors,
 ) -> Result<DocumentReport, DocumentFailure> {
-    verify(&DocumentFile::from_file(bytes)?, anchors, day(NOW))
+    verify(
+        &DocumentFile::from_file(std::io::Cursor::new(bytes))?,
+        anchors,
+        day(NOW),
+    )
 }
 
 /// The one judged signature of a report.

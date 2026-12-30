@@ -6,7 +6,7 @@
 use crate::timestamp::{TimestampError, claimed_generation_time};
 use crate::validation::ValidationMaterial;
 
-use super::asic::{AsicContainer, AsicReadError, CadesEntry};
+use super::asic::{ArchiveReplay, AsicContainer, AsicReadError, AsicSource, CadesEntry};
 use super::cades::{CadesSignature, Content, EssBinding};
 use super::dispatch::{DocumentFailure, Unreadable, UnsupportedProfile};
 use super::evidence::{ArchiveFact, Context, Facts, Imprint, Timestamp};
@@ -21,21 +21,11 @@ impl Context<'_> {
     /// Judge every signature of an `ASiC-E` or `BDOC` container: the
     /// `XAdES` signature files and the `CAdES` signatures with their
     /// manifests.
-    pub(super) fn verify_asic(&self, bytes: &[u8]) -> Result<Vec<SignatureRow>, DocumentFailure> {
-        let container = AsicContainer::parse(bytes).map_err(|error| match error {
-            AsicReadError::NotAZip => DocumentFailure::NotASignedDocument,
-            AsicReadError::Malformed(_)
-            | AsicReadError::NoDataObjects
-            | AsicReadError::ManifestConflict => {
-                DocumentFailure::Unreadable(Unreadable::Container(error))
-            }
-            AsicReadError::Unsupported(_)
-            | AsicReadError::MissingMimetype
-            | AsicReadError::UnknownMimetype
-            | AsicReadError::UnexpectedMetadata => {
-                DocumentFailure::UnsupportedProfile(UnsupportedProfile::Container(error))
-            }
-        })?;
+    pub(super) fn verify_asic(
+        &self,
+        source: &AsicSource,
+    ) -> Result<Vec<SignatureRow>, DocumentFailure> {
+        let container = AsicContainer::parse(source.clone()).map_err(container_failure)?;
         let mut rows = Vec::new();
         if !container.xades_signature_files().is_empty() {
             match xades::signatures(&container) {
@@ -43,8 +33,10 @@ impl Context<'_> {
                     UnsupportedSignature::XadesFile(error),
                 )),
                 Ok(signatures) => {
+                    let mut replay = container.replay();
                     for signature in &signatures {
-                        self.push_xades_rows(&container, signature, &[], &mut rows);
+                        self.push_xades_rows(&mut replay, signature, &[], &mut rows)
+                            .map_err(container_failure)?;
                     }
                 }
             }
@@ -64,11 +56,11 @@ impl Context<'_> {
     /// counter-signatures are not read.
     fn push_xades_rows(
         &self,
-        container: &AsicContainer,
+        replay: &mut ArchiveReplay<'_>,
         signature: &Result<XadesSignature, XadesReadError>,
         enclosing: &[(usize, &XadesSignature)],
         rows: &mut Vec<SignatureRow>,
-    ) {
+    ) -> Result<(), AsicReadError> {
         let row = rows.len();
         let counter_signs = enclosing.last().map(|(row, _)| *row);
         if enclosing.len() > MAX_COUNTER_SIGNATURE_DEPTH {
@@ -81,20 +73,20 @@ impl Context<'_> {
                 SignatureRow::unsupported_by(UnsupportedSignature::CounterSignatureTooDeep, signer)
                     .counter_signing(counter_signs),
             );
-            return;
+            return Ok(());
         }
         match signature {
             Ok(signature) => {
                 let outer: Vec<&XadesSignature> =
                     enclosing.iter().map(|(_, outer)| *outer).collect();
                 rows.push(
-                    self.xades_row(container, signature, &outer)
+                    self.xades_row(replay, signature, &outer)?
                         .counter_signing(counter_signs),
                 );
                 let mut nested = enclosing.to_vec();
                 nested.push((row, signature));
                 for counter_signature in signature.counter_signatures() {
-                    self.push_xades_rows(container, counter_signature, &nested, rows);
+                    self.push_xades_rows(replay, counter_signature, &nested, rows)?;
                 }
             }
             Err(error) => rows.push(
@@ -102,6 +94,7 @@ impl Context<'_> {
                     .counter_signing(counter_signs),
             ),
         }
+        Ok(())
     }
 
     /// The row of one `XAdES` signature. A counter-signature's evidence
@@ -111,21 +104,23 @@ impl Context<'_> {
     /// 5.4.2).
     fn xades_row(
         &self,
-        container: &AsicContainer,
+        replay: &mut ArchiveReplay<'_>,
         signature: &XadesSignature,
         enclosing: &[&XadesSignature],
-    ) -> SignatureRow {
-        let judgement = match signature.verify(container) {
+    ) -> Result<SignatureRow, AsicReadError> {
+        let judgement = match signature.verify(replay.container) {
             XadesVerdict::Unsupported(unsupported) => {
-                return SignatureRow::unsupported_by(
+                return Ok(SignatureRow::unsupported_by(
                     UnsupportedSignature::Xades(unsupported),
                     signature.signer_certificate().map(SignerIdentity::of),
-                );
+                ));
             }
             XadesVerdict::Judged(judgement) => judgement,
         };
         let Some(signer) = signature.signer_certificate() else {
-            return SignatureRow::unsupported(UnsupportedSignature::XadesSignerNotCarried);
+            return Ok(SignatureRow::unsupported(
+                UnsupportedSignature::XadesSignerNotCarried,
+            ));
         };
         let mut pool = super::MaterialPool::new();
         pool.add_material(signature.embedded_material());
@@ -146,13 +141,13 @@ impl Context<'_> {
             })
             .collect();
         let archive_timestamps = signature
-            .archive_timestamps(container)
+            .archive_timestamps(replay)?
             .into_iter()
             .map(|archive| {
                 let timestamp = match archive.imprint_input() {
-                    ArchiveInput::Computed(input) => Timestamp::Token {
+                    ArchiveInput::Computed(digests) => Timestamp::Token {
                         token: archive.token().to_vec(),
-                        imprint: Imprint::Octets(input.clone()),
+                        imprint: Imprint::XadesArchive(digests.clone()),
                     },
                     ArchiveInput::Uncomputable(_) => {
                         Timestamp::Uncomputable(claimed_generation_time(archive.token()))
@@ -166,7 +161,7 @@ impl Context<'_> {
                 }
             })
             .collect();
-        SignatureRow::judged(self.report(Facts {
+        Ok(SignatureRow::judged(self.report(Facts {
             signer: signer.clone(),
             document_intact: judgement.document_intact(),
             signature_valid: judgement.signature_valid(),
@@ -176,7 +171,7 @@ impl Context<'_> {
             revision: Revision::WholeDocument,
             claimed_signing_time: signature.signing_time(),
             pool,
-        }))
+        })))
     }
 
     /// The row of one `CAdES` signature over an `ASiCManifest`.
@@ -231,5 +226,24 @@ impl Context<'_> {
             claimed_signing_time: signature.signing_time(),
             pool,
         }))
+    }
+}
+
+fn container_failure(error: AsicReadError) -> DocumentFailure {
+    match error {
+        AsicReadError::NotAZip => DocumentFailure::NotASignedDocument,
+        AsicReadError::Read
+        | AsicReadError::Malformed(_)
+        | AsicReadError::NoDataObjects
+        | AsicReadError::ManifestConflict => {
+            DocumentFailure::Unreadable(Unreadable::Container(error))
+        }
+        AsicReadError::TooLarge { .. } => DocumentFailure::TooLarge(error),
+        AsicReadError::Unsupported(_)
+        | AsicReadError::MissingMimetype
+        | AsicReadError::UnknownMimetype
+        | AsicReadError::UnexpectedMetadata => {
+            DocumentFailure::UnsupportedProfile(UnsupportedProfile::Container(error))
+        }
     }
 }

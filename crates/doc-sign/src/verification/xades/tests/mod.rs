@@ -116,15 +116,18 @@ fn document() -> String {
     document_with(&[], &ValidationMaterial::default())
 }
 
-/// `signature_xml` in a container holding `objects`.
-fn container(objects: &[DataObject], signature_xml: &str) -> AsicContainer {
-    let archive = xades_container(objects, signature_xml.as_bytes()).expect("fits");
-    AsicContainer::parse(&archive).expect("container reads")
+/// `signature_xml` in a container archive holding `objects`.
+fn container_archive(objects: &[DataObject], signature_xml: &str) -> Vec<u8> {
+    xades_container(objects, signature_xml.as_bytes()).expect("fits")
 }
 
-/// The one signature of `signature_xml`, and its container.
-fn read(objects: &[DataObject], signature_xml: &str) -> (AsicContainer, XadesSignature) {
-    let container = container(objects, signature_xml);
+/// The one signature in `archive`, and its container.
+fn read(archive: &[u8]) -> (AsicContainer, XadesSignature) {
+    let container = AsicContainer::parse(
+        crate::verification::asic::AsicSource::new(std::io::Cursor::new(archive.to_vec()))
+            .expect("source"),
+    )
+    .expect("container reads");
     let mut read = signatures(&container).expect("signature file reads");
     let signature = read
         .pop()
@@ -136,7 +139,8 @@ fn read(objects: &[DataObject], signature_xml: &str) -> (AsicContainer, XadesSig
 
 /// The judgement on `signature_xml` over `objects`.
 fn judged(objects: &[DataObject], signature_xml: &str) -> XadesJudgement {
-    let (container, signature) = read(objects, signature_xml);
+    let archive = container_archive(objects, signature_xml);
+    let (container, signature) = read(&archive);
     supported(signature.verify(&container))
 }
 

@@ -90,7 +90,10 @@ fn only_the_revision_protected_by_the_archive_can_supply_its_dss() {
 fn archive_renewal_boundary_is_not_signature_expiration() {
     let world = World::new();
     let signed = world.pdf(Signer::Issued, Stamp::Anchored, &world.lt_material(None));
-    let file = DocumentFile::from_file(with_document_timestamp(&world, &signed)).expect("PDF");
+    let file = DocumentFile::from_file(std::io::Cursor::new(with_document_timestamp(
+        &world, &signed,
+    )))
+    .expect("PDF");
     let report = verify(&file, &world.anchors(), day(ENDS)).expect("readable");
     let validity = only(&report)
         .level()
@@ -163,7 +166,7 @@ fn a_cades_proof_and_a_later_pdf_archive_have_separate_answer_pools() {
         day(NOW),
     );
     let sealed = placeholder.finish(&token).expect("finish");
-    let file = DocumentFile::from_file(sealed.clone()).expect("PDF");
+    let file = DocumentFile::from_file(std::io::Cursor::new(sealed.clone())).expect("PDF");
     let report = verify(&file, &archive.anchors(&world), day(NOW)).expect("readable");
     let signature = only(&report);
     assert_eq!(signature.proof_of_existence(), Some(day(ARCHIVED)));
@@ -178,7 +181,7 @@ fn a_cades_proof_and_a_later_pdf_archive_have_separate_answer_pools() {
         NOW,
     );
     let updated = append_validation_store(&sealed, &[], &[revoked], &[]).expect("updated DSS");
-    let file = DocumentFile::from_file(updated).expect("PDF");
+    let file = DocumentFile::from_file(std::io::Cursor::new(updated)).expect("PDF");
     let report = verify(&file, &archive.anchors(&world), day(NOW)).expect("readable");
     assert_eq!(only(&report).level(), SignatureLevel::Timestamped);
 }

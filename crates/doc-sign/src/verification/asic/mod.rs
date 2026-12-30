@@ -14,9 +14,21 @@
 //! descriptor that contradicts its record, an extra field that would
 //! give an extractor another name, an entry an extractor would create
 //! as a symbolic link or a special file, a directory attribute on a
-//! file name, and ZIP64, multi-volume, encrypted or unknown-method
-//! entries. Decompressed sizes are bounded, and inflation stops at the
-//! declared size.
+//! file name, and multi-volume, encrypted or unknown-method entries.
+//! Decompressed sizes are bounded from the declared sizes before
+//! inflation: at most 1 GiB per entry, 2 GiB in total, 1000 data
+//! files and 2000 entries, with metadata capped at 10 MiB. A data
+//! file contributes its digests and a checked input range. Only
+//! metadata payloads are kept. Archive timestamps replay referenced
+//! files in signature order with one further 2 GiB budget shared by
+//! all signatures and counter-signatures.
+//! Use an open file with [`AsicSource::new`] for disk-backed input.
+//! `ZIP64` records are read (the end record, its locator, and the
+//! extended-information extra fields) under the same agreement and
+//! tiling rules: a `ZIP64` value that contradicts its classic field,
+//! or a record that does not sit exactly where the geometry puts it,
+//! is refused like any other disagreement, and inflation stops at
+//! the declared size.
 //!
 //! The `mimetype` entry is required: the first entry, stored, without
 //! an extra field, naming `ASiC-E` or `BDOC`. A container without it,
@@ -48,14 +60,20 @@
 
 mod container;
 mod manifest;
+mod source;
+mod stream;
 mod zip;
+mod zip_end;
 mod zip_entry;
 
-pub use container::{AsicContainer, AsicReadError, CadesEntry, Entry, Mimetype};
+pub use container::{
+    ArchiveReplay, AsicContainer, AsicReadError, CadesEntry, DataFile, Entry, Mimetype,
+};
 pub use manifest::ArchiveManifest;
 #[cfg(test)]
 use manifest::percent_decode;
 pub(crate) use manifest::uri_names;
+pub use source::AsicSource;
 pub(crate) use zip::starts_as_zip;
 
 #[cfg(test)]
@@ -67,8 +85,13 @@ use crate::asic::{
 use container::MIMETYPE_BDOC;
 #[cfg(test)]
 use zip::{
-    DOS_DIRECTORY_ATTRIBUTE, SIGNATURE_ZIP64_LOCATOR, UNIX_DIRECTORY, UNIX_MODE_SHIFT,
-    UNIX_REGULAR_FILE, UNIX_SYMBOLIC_LINK, ZIP64_LOCATOR_LEN,
+    DOS_DIRECTORY_ATTRIBUTE, MAX_DATA_FILES, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_METADATA_BYTES,
+    MAX_TOTAL_BYTES, UNIX_DIRECTORY, UNIX_MODE_SHIFT, UNIX_REGULAR_FILE, UNIX_SYMBOLIC_LINK,
+};
+#[cfg(test)]
+use zip_end::{
+    SIGNATURE_ZIP64_END, SIGNATURE_ZIP64_LOCATOR, ZIP64_LOCATOR_LEN, ZIP64_MARKER_U16,
+    ZIP64_MARKER_U32,
 };
 #[cfg(test)]
 use zip_entry::{

@@ -3,9 +3,9 @@
 
 use super::{
     AsicReadError, CADES_NAME, CMS, DOS_DIRECTORY_ATTRIBUTE, DataObject, DigestAlgorithm,
-    EXTRA_UNICODE_PATH, EXTRA_ZIP64, FIRST_NAME, FLAG_DATA_DESCRIPTOR, FLAG_ENCRYPTED,
-    MANIFEST_NAME, METHOD_DEFLATED, MIMETYPE_ASICE, MIMETYPE_BDOC, MIMETYPE_ENTRY, Mimetype,
-    SECOND_DATA, SECOND_NAME, SIGNATURE_DATA_DESCRIPTOR, TEXT, UNIX_DIRECTORY, UNIX_MODE_SHIFT,
+    EXTRA_UNICODE_PATH, FIRST_NAME, FLAG_DATA_DESCRIPTOR, FLAG_ENCRYPTED, MANIFEST_NAME,
+    METHOD_DEFLATED, MIMETYPE_ASICE, MIMETYPE_BDOC, MIMETYPE_ENTRY, Mimetype, SECOND_DATA,
+    SECOND_NAME, SIGNATURE_DATA_DESCRIPTOR, TEXT, UNIX_DIRECTORY, UNIX_MODE_SHIFT,
     UNIX_REGULAR_FILE, UNIX_SYMBOLIC_LINK, XADES_CONTENT, XADES_NAME, cades_archive,
     cades_container, container, exactly, malformed, manifest_intact, parse, plan, raw,
     signed_objects, single, unsupported,
@@ -38,7 +38,8 @@ fn stored_deflated_and_descriptor_entries_read_back() {
     let (declared, stored) = raw::deflated(XADES_NAME, XADES_CONTENT);
     archive.add_declaring(&stored, &declared, &declared);
 
-    let container = parse(&archive.finish()).expect("reads");
+    let archive = archive.finish();
+    let container = parse(&archive).expect("reads");
     assert_eq!(container.mimetype(), Mimetype::AsicE);
     let names: Vec<_> = container
         .data_files()
@@ -50,7 +51,7 @@ fn stored_deflated_and_descriptor_entries_read_back() {
         container
             .data_files()
             .iter()
-            .all(|entry| entry.content() == TEXT)
+            .all(|entry| super::content_of(&container, entry) == TEXT)
     );
     let [xades] = exactly(
         container.xades_signature_files(),
@@ -229,27 +230,6 @@ fn duplicate_and_case_folded_duplicate_names_are_refused() {
 }
 
 #[test]
-fn zip64_is_refused() {
-    let mut locator = container();
-    locator.add(FIRST_NAME, TEXT);
-    assert_eq!(
-        unsupported(&locator.finish_declaring(raw::Ending {
-            zip64_locator: true,
-            ..raw::Ending::default()
-        })),
-        "ZIP64"
-    );
-
-    let mut marker = raw::Declared::truthful(FIRST_NAME, TEXT);
-    marker.uncompressed = u32::MAX;
-    assert_eq!(unsupported(&single(TEXT, &marker)), "ZIP64");
-
-    let mut extra = raw::Declared::truthful(FIRST_NAME, TEXT);
-    extra.extra = raw::extra_field(EXTRA_ZIP64, b"");
-    assert_eq!(unsupported(&single(TEXT, &extra)), "ZIP64");
-}
-
-#[test]
 fn a_unicode_path_extra_field_is_refused() {
     let mut declared = raw::Declared::truthful(FIRST_NAME, TEXT);
     declared.extra = raw::extra_field(EXTRA_UNICODE_PATH, b"other.pdf");
@@ -415,7 +395,11 @@ fn a_wrong_digest_method_or_signature_breaks_the_manifest() {
     );
     assert!(other_signature.as_str() != manifest);
     assert_eq!(
-        cades_archive(&signed_objects(), &[other_signature.into_bytes()]).err(),
+        parse(&cades_archive(
+            &signed_objects(),
+            &[other_signature.into_bytes()]
+        ))
+        .err(),
         Some(AsicReadError::ManifestConflict),
         "a manifest naming a signature the container does not hold"
     );

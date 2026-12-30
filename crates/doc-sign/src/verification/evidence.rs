@@ -17,6 +17,7 @@ use super::timestamps::{ArchiveForm, ArchiveTimestampReport, TimestampAuthority,
 use super::trust::{
     AnchorRole, MAX_CLOCK_SKEW, MaterialPool, Revocation, TrustAnchors, When, judge,
 };
+use super::xades::ArchiveDigests;
 
 /// What every judgement in one verification consults.
 pub(super) struct Context<'a> {
@@ -86,6 +87,10 @@ pub(super) enum Imprint {
     Octets(Vec<u8>),
     /// An `archive-time-stamp-v3` input, under its index's algorithm.
     Archive(ArchiveImprint),
+    /// A XAdES `ArchiveTimeStamp` input, already digested under
+    /// every algorithm a token may name: its octets include data
+    /// files too large to assemble.
+    XadesArchive(ArchiveDigests),
 }
 
 impl Imprint {
@@ -96,6 +101,7 @@ impl Imprint {
         match self {
             Self::Octets(octets) => algorithm.digest(octets),
             Self::Archive(imprint) => imprint.digest(algorithm).unwrap_or_default(),
+            Self::XadesArchive(digests) => digests.digest(algorithm),
         }
     }
 }

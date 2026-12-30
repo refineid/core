@@ -5,6 +5,7 @@
 
 use crate::ber::{BerTag, Sequence};
 use refineid_cms::x509::DateTime;
+use std::io::{Read, Seek};
 
 use super::asic::{self, AsicReadError};
 use super::cades::CadesReadError;
@@ -13,13 +14,13 @@ use super::pdf::{self, PdfReadError};
 use super::report::DocumentReport;
 use super::trust::TrustAnchors;
 
-/// A file by what its first bytes announce, each the complete file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A file by what its first bytes announce, with seekable access to ZIP entries.
+#[derive(Debug, Clone)]
 enum FileContent {
     /// A PDF.
     Pdf(Vec<u8>),
     /// A ZIP archive, read as an `ASiC` container.
-    Zip(Vec<u8>),
+    Zip(asic::AsicSource),
     /// A DER SEQUENCE, read as a CMS `ContentInfo`.
     Der(Vec<u8>),
     /// A detached CMS signature and the content it signs.
@@ -32,30 +33,49 @@ enum FileContent {
 }
 
 /// One file of a known shape: a PDF, a ZIP archive, or a DER SEQUENCE.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct DocumentFile {
     /// The file, by its shape.
     content: FileContent,
 }
 
 impl DocumentFile {
-    /// Accept the complete contents of one file when it starts as a PDF
-    /// (ISO 32000-1 sec.7.5.2), a ZIP archive (`ETSI EN 319 162-1`
-    /// clause A.1), or a DER SEQUENCE (RFC 5652 sec.3).
+    /// Classify an open document. ZIP input stays seekable for bounded
+    /// reads. PDF and CMS parsers use their complete encodings.
     ///
     /// # Errors
-    /// [`DocumentFailure::NotASignedDocument`] for anything else.
-    pub fn from_file(bytes: Vec<u8>) -> Result<Self, DocumentFailure> {
-        let content = if pdf::starts_as_pdf(&bytes) {
-            FileContent::Pdf(bytes)
-        } else if asic::starts_as_zip(&bytes) {
-            FileContent::Zip(bytes)
+    /// Rejects unreadable inputs and unrecognized file signatures.
+    pub fn from_file(
+        mut input: impl Read + Seek + Send + 'static,
+    ) -> Result<Self, DocumentFailure> {
+        /// Longest recognized signature, ISO 32000-1 sec.7.5.2.
+        const PREFIX: u64 = b"%PDF-".len() as u64;
+        let mut bytes = Vec::new();
+        let unreadable = |_| DocumentFailure::Unreadable(Unreadable::Source);
+        input.rewind().map_err(unreadable)?;
+        input
+            .by_ref()
+            .take(PREFIX)
+            .read_to_end(&mut bytes)
+            .map_err(unreadable)?;
+        if asic::starts_as_zip(&bytes) {
+            let source = asic::AsicSource::new(input)
+                .map_err(|error| DocumentFailure::Unreadable(Unreadable::Container(error)))?;
+            return Ok(Self {
+                content: FileContent::Zip(source),
+            });
+        }
+        let kind = if pdf::starts_as_pdf(&bytes) {
+            FileContent::Pdf
         } else if bytes.first().copied().map(u16::from) == Some(<Sequence as BerTag>::TAG) {
-            FileContent::Der(bytes)
+            FileContent::Der
         } else {
             return Err(DocumentFailure::NotASignedDocument);
         };
-        Ok(Self { content })
+        input.read_to_end(&mut bytes).map_err(unreadable)?;
+        Ok(Self {
+            content: kind(bytes),
+        })
     }
 
     /// Accept a detached CMS signature, the complete `.p7s` file, with
@@ -78,6 +98,8 @@ impl DocumentFile {
 /// Why the file was unreadable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unreadable {
+    /// Reading the document failed.
+    Source,
     /// The PDF structure does not parse.
     Pdf(PdfReadError),
     /// The container structure does not parse.
@@ -115,12 +137,18 @@ pub enum DocumentFailure {
     NoSignatures,
     /// The file uses a profile this verifier does not implement.
     UnsupportedProfile(UnsupportedProfile),
+    /// The container declares a size or count past the reader's
+    /// bound. Distinct from an unsupported profile: the container
+    /// may be well formed, it is simply too large to verify here,
+    /// and the error carries the declared size and the limit.
+    TooLarge(AsicReadError),
 }
 
 impl core::fmt::Display for DocumentFailure {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::NotASignedDocument => f.write_str("not a signed document"),
+            Self::Unreadable(Unreadable::Source) => f.write_str("document input failed"),
             Self::Unreadable(Unreadable::Pdf(error)) => write!(f, "unreadable: {error}"),
             Self::Unreadable(Unreadable::Container(error)) => write!(f, "unreadable: {error}"),
             Self::NoSignatures => f.write_str("the document carries no signatures"),
@@ -139,6 +167,7 @@ impl core::fmt::Display for DocumentFailure {
             Self::UnsupportedProfile(UnsupportedProfile::AttachedCmsGivenContent) => {
                 f.write_str("unsupported: the CMS signature carries its own content")
             }
+            Self::TooLarge(error) => error.fmt(f),
         }
     }
 }
@@ -171,7 +200,7 @@ pub fn verify(
     };
     let (rows, document_timestamps) = match &file.content {
         FileContent::Pdf(bytes) => context.verify_pdf(bytes)?,
-        FileContent::Zip(bytes) => (context.verify_asic(bytes)?, Vec::new()),
+        FileContent::Zip(source) => (context.verify_asic(source)?, Vec::new()),
         FileContent::Der(bytes) => (vec![context.verify_attached_cms(bytes)?], Vec::new()),
         FileContent::DetachedDer { signature, content } => (
             vec![context.verify_detached_cms(signature, content)?],

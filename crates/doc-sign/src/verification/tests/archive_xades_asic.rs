@@ -269,7 +269,7 @@ fn every_format_signed_at_lta_stands_on_its_archive_timestamp() {
         let file = if format == Format::CadesDetached {
             DocumentFile::detached_cms(signed, NOTE.to_vec())
         } else {
-            DocumentFile::from_file(signed)
+            DocumentFile::from_file(std::io::Cursor::new(signed))
         }
         .expect("a known shape");
         let report = verify(&file, &archive.anchors(&world), day(EXPIRED)).expect("report");
@@ -311,7 +311,11 @@ fn the_xades_archive_timestamp_follows_the_evidence_it_covers() {
         Ok(archive_answer(&archive, digest))
     })
     .expect("archived");
-    let read = crate::verification::asic::AsicContainer::parse(&container).expect("reads");
+    let read = crate::verification::asic::AsicContainer::parse(
+        crate::verification::asic::AsicSource::new(std::io::Cursor::new(container.to_vec()))
+            .expect("source"),
+    )
+    .expect("reads");
     let [file] = exactly(read.xades_signature_files(), "one signature file");
     let document = core::str::from_utf8(file.content()).expect("utf-8");
     let open = format!("<xadesv141:ArchiveTimeStamp xmlns:xadesv141=\"{NAMESPACE_XADES_141}\"");
