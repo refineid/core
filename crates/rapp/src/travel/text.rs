@@ -4,16 +4,20 @@
 //! Selected DG1 fields only. Apply the same §9.4 checks before sending
 //! and before releasing a received manifest to the requesting workflow.
 
-use super::{Error, INVALID, TravelRequest};
+use super::{Error, INVALID, RappTravelField, TravelRequest};
 const NAME_BYTES: usize = 39;
 const DOCUMENT_NUMBER_BYTES: usize = 23;
 const PERSONAL_NUMBER_BYTES: usize = 15;
 const COUNTRY_BYTES: usize = 3;
 
-pub(super) fn check(request: TravelRequest, field: u16, value: Option<&str>) -> Result<(), Error> {
+pub(super) fn check(
+    request: TravelRequest,
+    field: RappTravelField,
+    value: Option<&str>,
+) -> Result<(), Error> {
     let optional = matches!(
         field,
-        TravelRequest::GIVEN_NAMES | TravelRequest::PERSONAL_NUMBER
+        RappTravelField::GivenNames | RappTravelField::PersonalNumber
     );
     match value {
         Some(text) if request.wants(field) && valid(field, text) => Ok(()),
@@ -22,35 +26,34 @@ pub(super) fn check(request: TravelRequest, field: u16, value: Option<&str>) -> 
     }
 }
 
-fn valid(bit: u16, value: &str) -> bool {
-    use TravelRequest as Field;
+fn valid(bit: RappTravelField, value: &str) -> bool {
     if value.is_empty() {
         return false;
     }
     let alphanumeric = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit();
     match bit {
-        Field::SURNAME | Field::GIVEN_NAMES => {
+        RappTravelField::Surname | RappTravelField::GivenNames => {
             value.len() <= NAME_BYTES
                 && value
                     .split(' ')
                     .all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_uppercase()))
         }
-        Field::DATE_OF_BIRTH | Field::DATE_OF_EXPIRY => date(value),
-        Field::SEX => matches!(value, "M" | "F" | "X"),
-        Field::DOCUMENT_TYPE => matches!(value, "TD1" | "TD3"),
-        Field::NATIONALITY | Field::ISSUING_COUNTRY => {
+        RappTravelField::DateOfBirth | RappTravelField::DateOfExpiry => date(value),
+        RappTravelField::Sex => matches!(value, "M" | "F" | "X"),
+        RappTravelField::DocumentType => matches!(value, "TD1" | "TD3"),
+        RappTravelField::Nationality | RappTravelField::IssuingCountry => {
             value.len() == COUNTRY_BYTES && value.bytes().all(|b| b.is_ascii_uppercase())
         }
-        Field::DOCUMENT_NUMBER => {
+        RappTravelField::DocumentNumber => {
             value.len() <= DOCUMENT_NUMBER_BYTES && value.bytes().all(alphanumeric)
         }
-        Field::PERSONAL_NUMBER => {
+        RappTravelField::PersonalNumber => {
             value.len() <= PERSONAL_NUMBER_BYTES
                 && value
                     .bytes()
                     .all(|b| alphanumeric(b) || matches!(b, b'+' | b'-'))
         }
-        _ => false,
+        RappTravelField::Portrait | RappTravelField::Signature => false,
     }
 }
 

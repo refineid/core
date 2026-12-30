@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    Body, Error, IMAGE_BYTES, INVALID, RappTravelDocument, ReadState, TravelDocument,
-    TravelRequest, WireValue, number,
+    Body, Error, IMAGE_BYTES, INVALID, RappTravelDocument, RappTravelField, ReadState,
+    TravelDocument, TravelRequest, WireValue, number,
 };
 use crate::{CardOperationResult, OperationId, OperationResultMessage, TypedMessage};
 use core::fmt;
@@ -148,13 +148,13 @@ impl Incoming {
         }
         match chunk.field {
             Field::Portrait
-                if self.request.wants(TravelRequest::PORTRAIT) && self.signature.total == 0 =>
+                if self.request.wants(RappTravelField::Portrait) && self.signature.total == 0 =>
             {
                 self.portrait.append(chunk)
             }
             Field::Signature
-                if self.request.wants(TravelRequest::SIGNATURE)
-                    && (!self.request.wants(TravelRequest::PORTRAIT)
+                if self.request.wants(RappTravelField::Signature)
+                    && (!self.request.wants(RappTravelField::Portrait)
                         || self.portrait.total != 0
                             && self.portrait.bytes.len() == self.portrait.total) =>
             {

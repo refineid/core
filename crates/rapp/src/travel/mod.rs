@@ -3,8 +3,10 @@
 
 //! Consented travel disclosure. Wire bounds and selection come from RAPP §9.4.
 
+mod field;
 mod text;
 mod transfer;
+pub use field::RappTravelField;
 pub use transfer::TravelChunk;
 pub(crate) use transfer::{Incoming, Outgoing};
 
@@ -21,6 +23,7 @@ const INVALID: Error = Error::InvalidField("travel");
 const IMAGE_BYTES: usize = 1_048_576;
 /// RAPP §9.4 total distinct bytes counted in a read.
 const READ_BYTES: u64 = 16_777_216;
+
 /// One disclosure selection, optionally bound to a live authentication leaf.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TravelRequest {
@@ -29,35 +32,6 @@ pub struct TravelRequest {
 }
 
 impl TravelRequest {
-    /// RAPP §9.4 DG2 portrait.
-    pub const PORTRAIT: u16 = 1;
-    /// RAPP §9.4 optional DG7 image.
-    pub const SIGNATURE: u16 = 2;
-    /// Surname from DG1.
-    pub const SURNAME: u16 = 4;
-    /// Given names, when available from DG1.
-    pub const GIVEN_NAMES: u16 = 8;
-    /// Date of birth in YYYY-MM-DD form from DG1.
-    pub const DATE_OF_BIRTH: u16 = 16;
-    /// Sex marker M, F or X from DG1.
-    pub const SEX: u16 = 32;
-    /// Personal number, when available from DG1.
-    pub const PERSONAL_NUMBER: u16 = 64;
-    /// Three-letter nationality code from DG1.
-    pub const NATIONALITY: u16 = 128;
-    /// Three-letter issuing country code from DG1.
-    pub const ISSUING_COUNTRY: u16 = 256;
-    /// Document format TD1 or TD3 from DG1.
-    pub const DOCUMENT_TYPE: u16 = 512;
-    /// Document number from DG1.
-    pub const DOCUMENT_NUMBER: u16 = 1024;
-    /// Date of expiry in YYYY-MM-DD form from DG1.
-    pub const DATE_OF_EXPIRY: u16 = 2048;
-    /// All twelve defined selection bits (§9.4).
-    pub const ALL: u16 = 4095;
-    /// Full text details, including DG7 availability without either image (§9.4).
-    pub const DETAILS: u16 = Self::ALL & !(Self::PORTRAIT | Self::SIGNATURE);
-
     /// Select only the fields the holder will see. No leaf means standalone scan.
     ///
     /// # Errors
@@ -137,10 +111,6 @@ impl TravelRequest {
             _ => return Err(INVALID),
         };
         Self::reconstruct(fields, fingerprint)
-    }
-
-    const fn wants(self, field: u16) -> bool {
-        self.fields & field != 0
     }
 
     fn check_signature_availability(self, value: Option<bool>) -> Result<(), Error> {
@@ -318,12 +288,12 @@ impl TravelDocument {
         }
         check_image(
             request,
-            TravelRequest::PORTRAIT,
+            RappTravelField::Portrait,
             doc.0.portrait.as_ref().map(|b| b.len() as u64),
         )?;
         check_image(
             request,
-            TravelRequest::SIGNATURE,
+            RappTravelField::Signature,
             doc.0.signature.as_ref().map(|b| b.len() as u64),
         )?;
         for (_, bit, value) in doc.text_fields() {
@@ -332,7 +302,7 @@ impl TravelDocument {
         Ok(doc)
     }
 
-    fn text_fields(&self) -> impl Iterator<Item = (&'static str, u16, Option<&str>)> {
+    fn text_fields(&self) -> impl Iterator<Item = (&'static str, RappTravelField, Option<&str>)> {
         TEXT_FIELDS
             .iter()
             .copied()
@@ -380,39 +350,49 @@ impl Drop for TravelDocument {
     }
 }
 
-type TextField = (&'static str, u16, fn(&RappTravelDocument) -> Option<&str>);
+type TextField = (
+    &'static str,
+    RappTravelField,
+    fn(&RappTravelDocument) -> Option<&str>,
+);
 const TEXT_FIELDS: &[TextField] = &[
-    ("surname", TravelRequest::SURNAME, |d| d.surname.as_deref()),
-    ("given_names", TravelRequest::GIVEN_NAMES, |d| {
+    ("surname", RappTravelField::Surname, |d| {
+        d.surname.as_deref()
+    }),
+    ("given_names", RappTravelField::GivenNames, |d| {
         d.given_names.as_deref()
     }),
-    ("date_of_birth", TravelRequest::DATE_OF_BIRTH, |d| {
+    ("date_of_birth", RappTravelField::DateOfBirth, |d| {
         d.date_of_birth.as_deref()
     }),
-    ("sex", TravelRequest::SEX, |d| d.sex.as_deref()),
-    ("personal_number", TravelRequest::PERSONAL_NUMBER, |d| {
+    ("sex", RappTravelField::Sex, |d| d.sex.as_deref()),
+    ("personal_number", RappTravelField::PersonalNumber, |d| {
         d.personal_number.as_deref()
     }),
-    ("nationality", TravelRequest::NATIONALITY, |d| {
+    ("nationality", RappTravelField::Nationality, |d| {
         d.nationality.as_deref()
     }),
-    ("issuing_country", TravelRequest::ISSUING_COUNTRY, |d| {
+    ("issuing_country", RappTravelField::IssuingCountry, |d| {
         d.issuing_country.as_deref()
     }),
-    ("document_type", TravelRequest::DOCUMENT_TYPE, |d| {
+    ("document_type", RappTravelField::DocumentType, |d| {
         d.document_type.as_deref()
     }),
-    ("document_number", TravelRequest::DOCUMENT_NUMBER, |d| {
+    ("document_number", RappTravelField::DocumentNumber, |d| {
         d.document_number.as_deref()
     }),
-    ("date_of_expiry", TravelRequest::DATE_OF_EXPIRY, |d| {
+    ("date_of_expiry", RappTravelField::DateOfExpiry, |d| {
         d.date_of_expiry.as_deref()
     }),
 ];
 
-fn check_image(request: TravelRequest, bit: u16, size: Option<u64>) -> Result<(), Error> {
+fn check_image(
+    request: TravelRequest,
+    bit: RappTravelField,
+    size: Option<u64>,
+) -> Result<(), Error> {
     match size {
-        None if !request.wants(bit) || bit == TravelRequest::SIGNATURE => Ok(()),
+        None if !request.wants(bit) || bit == RappTravelField::Signature => Ok(()),
         Some(n) if request.wants(bit) && n > 0 && n <= IMAGE_BYTES as u64 => Ok(()),
         _ => Err(INVALID),
     }
@@ -435,8 +415,8 @@ pub(crate) fn validate_manifest(
     request.check_signature_availability(available)?;
     let mut count = 1 + usize::from(available.is_some());
     for (field, bit) in [
-        ("portrait", TravelRequest::PORTRAIT),
-        ("signature", TravelRequest::SIGNATURE),
+        ("portrait", RappTravelField::Portrait),
+        ("signature", RappTravelField::Signature),
     ] {
         let size = match body.get(field) {
             Some(WireValue::Unsigned(n)) => Some(*n),
