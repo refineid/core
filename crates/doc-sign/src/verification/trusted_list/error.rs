@@ -21,6 +21,8 @@ pub enum TrustedListError {
     /// The `TSLType` is neither the EU list of the lists nor an EU
     /// member state list.
     UnknownListType,
+    /// The signed list uses an unsupported template version.
+    UnknownVersion,
     /// A service status identifier is none of annex D.5.6.
     UnknownServiceStatus,
     /// A count exceeds its bound.
@@ -64,6 +66,7 @@ impl core::fmt::Display for TrustedListError {
             Self::Xml(error) => write!(f, "trusted list: {error}"),
             Self::NotTrustedList => f.write_str("the document is not a trusted list"),
             Self::Malformed(what) => write!(f, "malformed trusted list: {what}"),
+            Self::UnknownVersion => f.write_str("unsupported trusted list template version"),
             Self::UnknownListType => f.write_str("the trusted list is of a type not read"),
             Self::UnknownServiceStatus => f.write_str("a service status is not one of the known"),
             Self::Bound(bound) => write!(f, "the trusted list exceeds its {bound} bound"),
