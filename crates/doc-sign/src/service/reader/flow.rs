@@ -168,8 +168,9 @@ where
     B: ReaderBackend<Error = PcscError>,
     B::Transport: SigningSession,
 {
+    let mut registry = refineid_card_ops::document::DocumentRegistry::default();
     sign_selected(backend, options, pin, |filter| {
-        refineid_card_ops::document::DocumentRegistry::default().local_signing(backend, filter)
+        registry.local_signing(backend, filter)
     })
 }
 
@@ -232,7 +233,7 @@ where
         let backend = self.backend;
         let reader_id = self.insertion.reader();
         let confirm = || {
-            if self.insertion.events_unchanged(backend)? {
+            if self.insertion.is_observed() && self.insertion.events_unchanged(backend)? {
                 Ok(())
             } else {
                 Err(ReaderSignError::DisplayedCard(

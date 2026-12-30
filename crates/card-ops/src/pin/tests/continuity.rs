@@ -253,6 +253,23 @@ fn management_requires_the_exact_reader_and_chip_shown_by_the_platform() {
 }
 
 #[test]
+fn discovery_releases_the_public_connection_even_on_failure() {
+    let mut card = CardState::organizational();
+    card.on_release = Some(|_| Err("public transaction failed to close".into()));
+    let backend = OwnedMockBackend::new(card);
+    let observed = backend.state.clone();
+    let mut reader = crate::document::LocalDocumentReader::new(backend);
+    let snapshot = reader.refresh().expect("inventory");
+    assert!(snapshot.documents().is_empty());
+    assert_eq!(snapshot.unresolved().len(), 1);
+    let state = observed.borrow();
+    assert_eq!(state.read_opens, 1);
+    assert_eq!(state.read_releases, state.read_opens);
+    assert_eq!(state.pin_sequences_run, 0);
+    assert!(state.credential_ins_sent.is_empty());
+}
+
+#[test]
 fn contact_inspection_releases_every_public_connection_without_credentials() {
     let backend = OwnedMockBackend::new(CardState::organizational());
     let snapshot = crate::document::DocumentRegistry::default()

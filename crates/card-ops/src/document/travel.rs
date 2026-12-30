@@ -53,10 +53,7 @@ impl LocalTravel {
     /// Check both generation and events outside an open PC/SC transaction.
     #[must_use]
     pub fn current(&self) -> bool {
-        LocalDocumentReader::with_workstation(|local| {
-            local.registry().insertion(self.0.reader()) == Some(&self.0)
-                && self.0.events_unchanged(&PcscBackend).unwrap_or(false)
-        })
+        self.0.is_observed() && self.0.events_unchanged(&PcscBackend).unwrap_or(false)
     }
 }
 
@@ -69,9 +66,11 @@ pub struct LocalTravelCache(Mutex<State>);
 #[derive(Default)]
 struct State {
     generation: Arc<()>,
+    selection: Option<Selection>,
     verified: Option<VerifiedTravel>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct Selection {
     slot: LocalTravel,
     serial: ChipSerial,
@@ -80,7 +79,6 @@ struct Selection {
 // Never clone the credential into an outstanding status poll. Revocation
 // must release the CAN even when a reader stops answering.
 struct VerifiedTravel {
-    source: Selection,
     _can: Can,
     document: Arc<TravelDocument>,
 }
@@ -88,7 +86,21 @@ struct VerifiedTravel {
 impl State {
     fn invalidate(&mut self) {
         self.generation = Arc::default();
+        self.selection = None;
         self.verified = None;
+    }
+
+    fn begin(&mut self, entry: &Selection, with_can: bool) -> Result<Arc<()>, Failure> {
+        if self.selection.as_ref() != Some(entry) {
+            if with_can {
+                return Err(Failure::Changed);
+            }
+            self.invalidate();
+            self.selection = Some(entry.clone());
+        }
+        // Only the most recent lookup or unlock can publish.
+        self.generation = Arc::default();
+        Ok(self.generation.clone())
     }
 
     fn accepts(&self, generation: &Arc<()>) -> bool {
@@ -110,9 +122,10 @@ impl LocalTravelCache {
     #[must_use]
     pub fn retain_current(&self) -> bool {
         let Some((generation, slot)) = self.0.lock().ok().and_then(|state| {
+            state.verified.as_ref()?;
             Some((
                 state.generation.clone(),
-                state.verified.as_ref()?.source.slot.clone(),
+                state.selection.as_ref()?.slot.clone(),
             ))
         }) else {
             return false;
@@ -127,7 +140,8 @@ impl LocalTravelCache {
     }
 
     /// Reopen a checked result, or explicitly unlock the selected card.
-    /// Passing no CAN never opens a card or retries a credential.
+    /// First pass no CAN to select the insertion and check the cache without
+    /// opening a card. Only that selection can subsequently accept a CAN.
     ///
     /// # Errors
     /// Returns a cache miss, a stale selection or the first card failure.
@@ -138,13 +152,16 @@ impl LocalTravelCache {
         can: Option<Can>,
         live: impl Fn() -> bool,
     ) -> Result<Arc<TravelDocument>, Failure> {
+        if serial.as_str().is_empty() || !live() {
+            return Err(Failure::Changed);
+        }
+        let entry = Selection { slot, serial };
         let generation = self
             .0
             .lock()
             .map_err(|_| Failure::Changed)?
-            .generation
-            .clone();
-        if serial.as_str().is_empty() || !live() || !slot.current() || !live() {
+            .begin(&entry, can.is_some())?;
+        if !entry.slot.current() || !live() {
             return Err(Failure::Changed);
         }
         let Some(can) = can else {
@@ -152,30 +169,23 @@ impl LocalTravelCache {
             if !state.accepts(&generation) {
                 return Err(Failure::Changed);
             }
-            let cached = state
-                .verified
-                .as_ref()
-                .filter(|v| v.source.slot == slot && v.source.serial == serial)
-                .ok_or(Failure::Required)?;
+            let cached = state.verified.as_ref().ok_or(Failure::Required)?;
             return Ok(cached.document.clone());
         };
-        let entry = Selection { slot, serial };
         let current = || {
             live()
                 && self.0.lock().is_ok_and(|state| state.accepts(&generation))
-                && matches!(entry.slot.0.events_unchanged(&PcscBackend), Ok(true))
+                && entry.slot.current()
         };
         let document = Arc::new(entry.read(&can, current, &live)?);
-        if !current() || !entry.slot.current() {
+        if !current() {
             return Err(Failure::Changed);
         }
         let mut state = self.0.lock().map_err(|_| Failure::Changed)?;
         if !state.accepts(&generation) {
             return Err(Failure::Changed);
         }
-        state.invalidate();
         state.verified = Some(VerifiedTravel {
-            source: entry,
             _can: can,
             document: document.clone(),
         });

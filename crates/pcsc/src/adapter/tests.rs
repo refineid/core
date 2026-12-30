@@ -17,6 +17,26 @@ fn occupied(name: &str) -> ReaderInfo {
 }
 
 #[test]
+fn a_reader_can_check_retirement_without_reentering_the_inventory() {
+    let mut adapter = SmartCardAdapter::default();
+    let card = occupied("Contact");
+    adapter.observe(core::slice::from_ref(&card));
+    let selected = adapter.insertion(&card.id).expect("present").clone();
+    adapter.observe(core::slice::from_ref(&card));
+    assert!(selected.is_observed());
+    adapter.retire_slot(&card.id);
+    assert!(!selected.is_observed());
+    adapter.observe(core::slice::from_ref(&card));
+    let again = adapter.insertion(&card.id).expect("present").clone();
+    adapter.observe(&[]);
+    assert!(!again.is_observed());
+    adapter.observe(core::slice::from_ref(&card));
+    let last = adapter.insertion(&card.id).expect("present").clone();
+    drop(adapter);
+    assert!(!last.is_observed());
+}
+
+#[test]
 fn ambiguous_slot_names_cannot_keep_or_admit_an_insertion() {
     let mut adapter = SmartCardAdapter::default();
     let card = occupied("Contact");

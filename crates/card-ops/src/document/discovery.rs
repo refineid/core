@@ -48,8 +48,21 @@ pub(super) enum Discovery {
 }
 
 impl Discovery {
-    pub(super) fn read(channel: &mut impl CardSessionTransport) -> Option<Self> {
-        let kind = DocumentKind::from_atr(&channel.atr().ok()?);
+    pub(super) fn read(session: impl CardSessionTransport + DocumentSession) -> Option<Self> {
+        let atr = session.atr();
+        // Consume even a rejected connection. A raw PC/SC handle resets on drop.
+        session
+            .read_document(|mut tx| {
+                let kind = DocumentKind::from_atr(&atr.ok()?);
+                Self::discover(kind, &mut tx)
+            })
+            .ok()?
+    }
+
+    fn discover(
+        kind: DocumentKind,
+        channel: &mut impl refineid_apdu::CardTransport,
+    ) -> Option<Self> {
         if kind == DocumentKind::FinnishPassport {
             return Some(Self::Passport);
         }

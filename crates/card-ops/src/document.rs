@@ -82,7 +82,9 @@ use crate::CardSessionTransport;
 #[cfg(feature = "pcsc")]
 use refineid_cms::x509::OwnedCert;
 #[cfg(feature = "pcsc")]
-use refineid_pcsc::{CardInsertion, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo};
+use refineid_pcsc::{
+    CardInsertion, DocumentSession, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo,
+};
 
 /// A single catalog of certificate-bearing documents and travel-only insertions.
 /// Re-resolve a source after each change. Observations grant no operation.
@@ -332,20 +334,22 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
     /// a successful inventory confirms absence.
     pub fn refresh(&mut self) -> Result<&DocumentRegistry, B::Error>
     where
-        B::Transport: CardSessionTransport,
+        B::Transport: CardSessionTransport + DocumentSession,
     {
         self.refresh_observations(
             |backend, source| {
-                let mut channel = backend
+                let channel = backend
                     .open_session(source.reader(), ReaderAccessCap::Read)
                     .ok()?;
-                Discovery::read(&mut channel)
+                Discovery::read(channel)
             },
             |backend, source, profile| {
-                let mut channel = backend
+                let channel = backend
                     .open_session(source.reader(), ReaderAccessCap::Read)
                     .ok()?;
-                profile.recheck(&mut channel)
+                channel
+                    .read_document(|mut tx| profile.recheck(&mut tx))
+                    .ok()?
             },
         )
     }
@@ -362,7 +366,7 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
         accepts: impl FnMut(&ReaderId, &B::Transport) -> bool,
     ) -> Result<&DocumentRegistry, B::Error>
     where
-        B::Transport: refineid_pcsc::DocumentSession + CardSessionTransport,
+        B::Transport: DocumentSession + CardSessionTransport,
     {
         self.refresh_bundles_with_can(registered, accepts, |_| None)
     }
@@ -379,7 +383,7 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
         mut lookup: impl FnMut(refineid_atr::fineid::CitizenNfc) -> Option<refineid_pace::Can>,
     ) -> Result<&DocumentRegistry, B::Error>
     where
-        B::Transport: refineid_pcsc::DocumentSession + CardSessionTransport,
+        B::Transport: DocumentSession + CardSessionTransport,
     {
         self.registry.clear_local_documents();
         self.refresh_observations(

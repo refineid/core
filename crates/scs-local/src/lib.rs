@@ -106,6 +106,7 @@ impl ReaderGeneration {
 
 /// Only the selected insertion can supply either key. The authentication
 /// leaf identifies the document even on a qualified signing request.
+#[derive(Clone)]
 struct Selection {
     insertion: CardInsertion,
     source: PublishedSource,
@@ -204,7 +205,7 @@ fn operation(request: &SignRequest<'_>) -> Option<PrehashedRequest> {
 #[derive(Default)]
 pub struct LocalService {
     transactions: TransactionManager,
-    pending: Mutex<Option<(ReaderGeneration, PublishedSource, OwnedCert)>>,
+    pending: Mutex<Option<(ReaderGeneration, Selection)>>,
 }
 
 impl core::fmt::Debug for LocalService {
@@ -217,7 +218,8 @@ impl LocalService {
     /// Serve one exchange. A JSON signature stands alone. In the transaction
     /// flow only a signed handshake can establish the physical insertion.
     /// `active` must check cancellation and the current host generation against
-    /// `generation` without re-entering the reader. It runs before each APDU.
+    /// `generation` without re-entering the reader. Inventory is read-only.
+    /// Check before every credential and signing APDU.
     pub fn dispatch(
         &self,
         exchange: &http::Exchange,
@@ -251,15 +253,18 @@ impl LocalService {
     }
 
     fn resume(&self, selected: &Selection, generation: ReaderGeneration) -> bool {
-        let Some((previous, source, identity)) = take_pending(&self.pending) else {
+        let Some((previous, initial)) = take_pending(&self.pending) else {
             return false;
         };
         previous == generation
-            && source.insertion() == Some(&selected.insertion)
+            && initial.insertion == selected.insertion
+            && initial.purpose == selected.purpose
+            && initial.credential == selected.credential
+            && initial.leaf == selected.leaf
             && LocalDocumentReader::with_workstation(|reader| {
                 reader
                     .registry()
-                    .authenticate_published(&source, &identity)
+                    .authenticate_published(&initial.source, &initial.identity)
                     .is_some()
             })
     }
@@ -449,11 +454,8 @@ where
             }
             let reply = request.verify(UnvalidatedSignature::new(&signature.into_bytes()))?;
             if begin {
-                *self.service.pending.lock().map_err(|_| unavailable())? = Some((
-                    self.generation,
-                    selected.source.clone(),
-                    selected.identity.clone(),
-                ));
+                *self.service.pending.lock().map_err(|_| unavailable())? =
+                    Some((self.generation, selected.clone()));
             }
             Ok(reply)
         })
