@@ -11,6 +11,7 @@ use super::{AA_CHALLENGE_LEN, AaOutcome, INS_INTERNAL_AUTHENTICATE, run_active_a
 
 const HEADER_INS_INDEX: usize = 1;
 const HEADER_DATA_START: usize = 5;
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const SW_SECURITY_NOT_SATISFIED: u16 = 0x6982;
 const BOGUS_SIGNATURE_LEN: usize = 256;
 const BOGUS_SIGNATURE_BYTE: u8 = 0x55;

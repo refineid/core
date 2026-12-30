@@ -14,11 +14,16 @@ const EXTENDED_LE_ALL: u16 = 0;
 /// DO97 with two expected-length octets and DO8E with eight MAC octets,
 /// BSI TR-03110-3 Annex F.3.
 const DO97: u8 = 0x97;
-const LE_OCTETS: u8 = 2;
+const LE_OCTETS: u8 = size_of::<u16>() as u8;
+/// BSI TR-03110-3 Annex F.3, cryptographic checksum object.
 const DO8E: u8 = 0x8E;
+/// BSI TR-03110-3 Annex F.3, truncated MAC width.
 const MAC_OCTETS: u8 = 8;
-const OBJECT_LENGTH: u16 = 14;
-const LE_OBJECT_LENGTH: usize = 4;
+// Both short TLVs contain a one-octet tag and a one-octet length.
+const TL_HEADER: usize = size_of::<u8>() + size_of::<u8>();
+const LE_OBJECT_LENGTH: usize = TL_HEADER + LE_OCTETS as usize;
+const MAC_OBJECT_LENGTH: usize = TL_HEADER + MAC_OCTETS as usize;
+const OBJECT_LENGTH: u16 = (LE_OBJECT_LENGTH + MAC_OBJECT_LENGTH) as u16;
 
 /// An opt-in extended read on a reader that supports ISO/IEC 7816-4 case 4E.
 /// The protected length must exceed short Le and the complete read must fit

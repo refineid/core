@@ -180,7 +180,9 @@ fn chip_authentication_reports_verification_failure_on_wrong_chip_key() {
 
 #[test]
 fn chip_authentication_poisons_channel_when_probe_returns_error_status() {
+    /// ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_FILE_NOT_FOUND_SW1: u8 = 0x6A;
+    /// ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_FILE_NOT_FOUND_SW2: u8 = 0x82;
 
     let (mut card, q_picc) = CaMockCard::new(false);

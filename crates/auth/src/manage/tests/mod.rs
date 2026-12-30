@@ -80,16 +80,16 @@ const NEW_PIN2_DIGITS: &[u8] = b"567890";
 /// then a RESET.
 const ORG_UNBLOCK_COMMAND_COUNT: usize = 3;
 
-/// Wire index of the class byte.
+/// Wire index of the class byte. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const CLA_INDEX: usize = 0;
 
-/// Wire index of the instruction byte.
+/// Wire index of the instruction byte. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const INS_INDEX: usize = 1;
 
-/// Wire index of the P1 byte.
+/// Wire index of the P1 byte. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P1_INDEX: usize = 2;
 
-/// Wire index of the P2 reference byte.
+/// Wire index of the P2 reference byte. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P2_INDEX: usize = 3;
 
 /// Wire index of the Lc byte.

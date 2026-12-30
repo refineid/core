@@ -110,34 +110,34 @@ impl StatusWord {
     // bare literal is compared or matched in the dispatch below. The
     // human meaning lives on the matching variant; these constants are
     // the single source of truth for the wire encoding.
-    /// Wire value of [`StatusWord::Success`].
+    /// Wire value of [`StatusWord::Success`]. ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_SUCCESS: u16 = 0x9000;
-    /// Wire value of [`StatusWord::EndOfFile`].
+    /// Wire value of [`StatusWord::EndOfFile`]. ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_END_OF_FILE: u16 = 0x6282;
-    /// Wire value of [`StatusWord::AuthenticationFailed`].
+    /// Wire value of [`StatusWord::AuthenticationFailed`]. ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_AUTHENTICATION_FAILED: u16 = 0x6300;
-    /// Wire value of [`StatusWord::WrongLength`].
+    /// Wire value of [`StatusWord::WrongLength`]. ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_WRONG_LENGTH: u16 = 0x6700;
-    /// Wire value of [`StatusWord::SecurityNotSatisfied`].
+    /// Wire value of [`StatusWord::SecurityNotSatisfied`]. ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_SECURITY_NOT_SATISFIED: u16 = 0x6982;
-    /// Wire value of [`StatusWord::AuthenticationBlocked`].
+    /// Wire value of [`StatusWord::AuthenticationBlocked`]. ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_AUTHENTICATION_BLOCKED: u16 = 0x6983;
-    /// Wire value of [`StatusWord::ReferenceDataInvalidated`].
+    /// Wire value of [`StatusWord::ReferenceDataInvalidated`]. ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_REFERENCE_DATA_INVALIDATED: u16 = 0x6984;
-    /// Wire value of [`StatusWord::SmDataObjectsIncorrect`].
+    /// Wire value of [`StatusWord::SmDataObjectsIncorrect`]. ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_SM_DATA_OBJECTS_INCORRECT: u16 = 0x6988;
-    /// Wire value of [`StatusWord::FileNotFound`].
+    /// Wire value of [`StatusWord::FileNotFound`]. ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_FILE_NOT_FOUND: u16 = 0x6A82;
-    /// Wire value of [`StatusWord::ReferenceDataNotFound`].
+    /// Wire value of [`StatusWord::ReferenceDataNotFound`]. ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_REFERENCE_DATA_NOT_FOUND: u16 = 0x6A88;
-    /// Wire value of [`StatusWord::WrongParametersP1P2`].
+    /// Wire value of [`StatusWord::WrongParametersP1P2`]. ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_WRONG_PARAMETERS_P1_P2: u16 = 0x6B00;
     /// Counter family prefix: a status word whose high twelve bits equal
     /// this prefix carries the remaining-retries count in the low nibble
-    /// of SW2.
+    /// of SW2. ISO/IEC 7816-4 VERIFY, remaining retries in the low nibble.
     const SW_PIN_COUNTER_PREFIX: u16 = 0x63C0;
     /// Mask selecting the high twelve bits, to test the counter family
-    /// independently of the counter value.
+    /// independently of the counter value. ISO/IEC 7816-4 VERIFY, remaining retries in the low nibble.
     const SW_PIN_COUNTER_MASK: u16 = 0xFFF0;
 
     /// Re-encode to the raw sixteen-bit wire value. Inverse of

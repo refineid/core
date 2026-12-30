@@ -95,10 +95,14 @@ impl CardTransport for StrictSmReadCard {
     type Error = &'static str;
 
     fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+        /// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
         const INS_INDEX: usize = 1;
+        /// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
         const P1_INDEX: usize = 2;
+        /// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
         const P2_INDEX: usize = 3;
         const LE_INDEX: usize = 4;
+        /// ISO/IEC 7816-4 READ BINARY.
         const INS_READ_BINARY: u8 = 0xB0;
         const FULL_SHORT_WINDOW: usize = 256;
 
@@ -215,7 +219,9 @@ fn read_binary_confirmed_marks_incomplete_when_next_offset_probe_returns_data() 
         type Error = &'static str;
 
         fn transmit(&mut self, command: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+            /// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
             const P1_INDEX: usize = 2;
+            /// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
             const P2_INDEX: usize = 3;
             const LE_INDEX: usize = 4;
             const FULL_SHORT_WINDOW: usize = 256;

@@ -16,7 +16,7 @@ const TEST_P1: u8 = 0x01;
 const TEST_P2: u8 = 0x02;
 /// Le used by scripted case-2 exchanges.
 const TEST_LE: u8 = 0x08;
-/// Wire length of a status-word pair.
+/// Wire length of a status-word pair. ISO/IEC 7816-4 response trailer (SW1 and SW2).
 const SW_LEN: usize = 2;
 
 fn success_bytes() -> [u8; SW_LEN] {

@@ -143,6 +143,7 @@ fn check_command_chain(header: CommandHeader, data: &[u8], le: u8) {
     let mut reassembled = Vec::new();
     /// ISO/IEC 7816-4 section 5.1.1 CLA byte mappings for command chaining.
     const CLA_CHAINED_PLAIN: u8 = 0x10;
+    /// ISO/IEC 7816-4 class byte, command chaining and secure messaging bits.
     const CLA_CHAINED_SM: u8 = 0x1C;
     let mut expected_chained = header.to_bytes();
     expected_chained[0] = match header.class {

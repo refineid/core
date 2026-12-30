@@ -16,6 +16,7 @@ use refineid_apdu::{
 const SINGLE_RESPONSE_PAYLOAD: &[u8] = &[0x01, 0x02];
 /// ISO 7816-4 success status word bytes (`90 00`).
 const SW_SUCCESS_HI: u8 = 0x90;
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const SW_SUCCESS_LO: u8 = 0x00;
 /// ISO 7816-4 `SELECT` case-1 command APDU (`00 A4 00 00`).
 const SELECT_CASE1_APDU: &[u8] = &[0x00, 0xA4, 0x00, 0x00];

@@ -35,7 +35,7 @@ const TWO_RETRIES: u8 = 2;
 const ONE_RETRY: u8 = 1;
 /// A retry count the retry floor serves.
 const FIVE_RETRIES: u8 = 5;
-/// Wire index of the P2 reference byte.
+/// Wire index of the P2 reference byte. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P2_INDEX: usize = 3;
 /// Length of a header-only VERIFY command: class, instruction, P1, P2.
 const HEADER_LENGTH: usize = 4;
@@ -290,6 +290,7 @@ fn estonian_verify_pin2_primitive_enforces_retry_floor_and_df2f_before_sending_v
     use refineid_ber::BerEncoder;
 
     const GET_DATA_INS: u8 = 0xCB;
+    /// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
     const INS_INDEX: usize = 1;
     const ESTONIAN_THREE_TRIES: u8 = 3;
     const CONTAINER_TEMPLATE_TAG: u8 = 0xA0;

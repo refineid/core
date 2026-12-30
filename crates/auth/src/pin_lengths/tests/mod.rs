@@ -227,10 +227,13 @@ impl SimulatedCard {
     }
 }
 
+/// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const INS_INDEX: usize = 1;
 
+/// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P1_INDEX: usize = 2;
 
+/// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P2_INDEX: usize = 3;
 
 /// Wire offset of the GET DATA PIN reference: header, Lc, template

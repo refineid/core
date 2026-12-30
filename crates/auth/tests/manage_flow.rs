@@ -22,7 +22,7 @@ use refineid_auth::{
     UnvalidatedSecret,
 };
 
-/// Wire index of the P2 reference byte.
+/// Wire index of the P2 reference byte. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P2_INDEX: usize = 3;
 /// A retry count returned on a wrong credential.
 const TWO_RETRIES: u8 = 2;

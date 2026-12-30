@@ -29,7 +29,7 @@ const MSE_INS: u8 = 0x22;
 const SELECT_INS: u8 = 0xA4;
 /// Instruction byte of READ BINARY (ISO/IEC 7816-4 section 11.2.3).
 const READ_BINARY_INS: u8 = 0xB0;
-/// Offset of the instruction byte in a command.
+/// Offset of the instruction byte in a command. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const INS_OFFSET: usize = 1;
 /// The `PACEInfo` version the cards publish (BSI TR-03110-3 section
 /// A.1.1.1).

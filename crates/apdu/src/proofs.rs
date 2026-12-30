@@ -212,6 +212,7 @@ fn check_chain(header: CommandHeader, data: &[u8], le: u8) {
     assert!(commands.len() == data.len().div_ceil(SHORT_APDU_DATA_MAX));
     /// ISO/IEC 7816-4 section 5.1.1 CLA byte mappings for command chaining.
     const CLA_CHAINED_PLAIN: u8 = 0x10;
+    /// ISO/IEC 7816-4 class byte, command chaining and secure messaging bits.
     const CLA_CHAINED_SM: u8 = 0x1C;
     let chained_cla = match header.class {
         ApduClass::Plain | ApduClass::ChainedFirst => CLA_CHAINED_PLAIN,

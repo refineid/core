@@ -41,7 +41,7 @@ pub(super) const PWD_REFERENCE_TAG: u8 = 0x80;
 pub(super) const PASSWORD_TYPE_ASCII_NUMERIC: u8 = 1;
 /// Leading zero octet for DER positive INTEGER encoding with high bit set.
 pub(super) const DER_ZERO_PREFIX: u8 = 0x00;
-/// Wire length of a status-word pair.
+/// Wire length of a status-word pair. ISO/IEC 7816-4 response trailer (SW1 and SW2).
 const SW_LEN: usize = 2;
 
 pub(super) fn success() -> [u8; SW_LEN] {

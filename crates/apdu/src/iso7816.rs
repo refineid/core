@@ -30,14 +30,14 @@ pub struct SelectByAidNoFci {
 
 impl SelectByAidNoFci {
     /// Class byte: plain command.
-    pub const CLA: u8 = 0x00;
+    pub const CLA: u8 = ApduClass::Plain.as_byte();
     /// SELECT instruction byte.
-    pub const INS: u8 = 0xA4;
+    pub const INS: u8 = SelectFile::INS;
     /// P1: select by application identifier.
-    pub const P1: u8 = 0x04;
+    pub const P1: u8 = SelectFileTarget::P1_BY_NAME;
     /// P2: first or only occurrence, no file control information
     /// returned.
-    pub const P2: u8 = 0x0C;
+    pub const P2: u8 = SelectFileResponseMode::None.as_p2();
 
     /// Serialise into the wire APDU. The AID length is bounded by
     /// [`Aid::new`], so the Lc byte cannot truncate.
@@ -64,13 +64,13 @@ pub struct SelectEfNoFci {
 
 impl SelectEfNoFci {
     /// Class byte: plain command.
-    pub const CLA: u8 = 0x00;
+    pub const CLA: u8 = ApduClass::Plain.as_byte();
     /// SELECT instruction byte.
-    pub const INS: u8 = 0xA4;
+    pub const INS: u8 = SelectFile::INS;
     /// P1: select an EF by file identifier under the current DF.
-    pub const P1: u8 = 0x02;
+    pub const P1: u8 = SelectFileTarget::P1_EF_UNDER_CURRENT_DF;
     /// P2: return no file control information.
-    pub const P2: u8 = 0x0C;
+    pub const P2: u8 = SelectFileResponseMode::None.as_p2();
     /// Lc byte: [`FileId::LENGTH`] as the data-field length.
     pub const LC: u8 = 2;
 
@@ -177,13 +177,13 @@ pub enum SelectFileTarget {
 }
 
 impl SelectFileTarget {
-    /// P1 for [`SelectFileTarget::AnyByFileId`].
+    /// P1 for [`SelectFileTarget::AnyByFileId`]. ISO/IEC 7816-4 SELECT FILE.
     const P1_ANY_BY_FILE_ID: u8 = 0x00;
-    /// P1 for [`SelectFileTarget::EfUnderCurrentDf`].
+    /// P1 for [`SelectFileTarget::EfUnderCurrentDf`]. ISO/IEC 7816-4 SELECT FILE.
     const P1_EF_UNDER_CURRENT_DF: u8 = 0x02;
-    /// P1 for [`SelectFileTarget::ByName`].
+    /// P1 for [`SelectFileTarget::ByName`]. ISO/IEC 7816-4 SELECT FILE.
     const P1_BY_NAME: u8 = 0x04;
-    /// P1 for [`SelectFileTarget::AbsolutePath`].
+    /// P1 for [`SelectFileTarget::AbsolutePath`]. ISO/IEC 7816-4 SELECT FILE.
     const P1_ABSOLUTE_PATH: u8 = 0x08;
 
     /// P1 wire byte for this target.
@@ -237,11 +237,11 @@ pub enum SelectFileResponseMode {
 }
 
 impl SelectFileResponseMode {
-    /// P2 for [`SelectFileResponseMode::Fci`].
+    /// P2 for [`SelectFileResponseMode::Fci`]. ISO/IEC 7816-4 SELECT FILE.
     const P2_FCI: u8 = 0x00;
-    /// P2 for [`SelectFileResponseMode::Fcp`].
+    /// P2 for [`SelectFileResponseMode::Fcp`]. ISO/IEC 7816-4 SELECT FILE.
     const P2_FCP: u8 = 0x04;
-    /// P2 for [`SelectFileResponseMode::None`].
+    /// P2 for [`SelectFileResponseMode::None`]. ISO/IEC 7816-4 SELECT FILE.
     const P2_NONE: u8 = 0x0C;
 
     /// P2 wire byte for this mode.
@@ -272,7 +272,7 @@ pub struct SelectFile {
 }
 
 impl SelectFile {
-    /// SELECT instruction byte.
+    /// SELECT instruction byte. ISO/IEC 7816-4 SELECT FILE.
     pub const INS: u8 = 0xA4;
     /// Le byte requesting any length, emitted when a response is
     /// expected.
@@ -316,11 +316,11 @@ pub struct GetResponse {
 }
 
 impl GetResponse {
-    /// GET RESPONSE instruction byte.
+    /// GET RESPONSE instruction byte. ISO/IEC 7816-4 GET RESPONSE.
     pub const INS: u8 = 0xC0;
-    /// P1: reserved.
+    /// P1: reserved. ISO/IEC 7816-4 GET RESPONSE.
     pub const P1: u8 = 0x00;
-    /// P2: reserved.
+    /// P2: reserved. ISO/IEC 7816-4 GET RESPONSE.
     pub const P2: u8 = 0x00;
 
     /// Serialise into the wire APDU: a five-byte case-2 command whose
@@ -460,7 +460,7 @@ pub struct ReadBinary {
 }
 
 impl ReadBinary {
-    /// READ BINARY instruction byte.
+    /// READ BINARY instruction byte. ISO/IEC 7816-4 READ BINARY.
     pub const INS: u8 = 0xB0;
 
     /// Serialise into the wire APDU.

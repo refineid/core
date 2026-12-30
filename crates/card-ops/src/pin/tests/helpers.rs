@@ -33,13 +33,13 @@ pub(super) const PIN_CHANGED_HI: u8 = 0xDF;
 /// PIN changed tag low byte (2F).
 pub(super) const PIN_CHANGED_LO: u8 = 0x2F;
 
-/// Offset of INS byte in an APDU.
+/// Offset of INS byte in an APDU. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 pub(super) const INS_OFFSET: usize = 1;
 
-/// Offset of P1 byte in an APDU.
+/// Offset of P1 byte in an APDU. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 pub(super) const P1_OFFSET: usize = 2;
 
-/// Offset of P2 byte in an APDU.
+/// Offset of P2 byte in an APDU. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 pub(super) const P2_OFFSET: usize = 3;
 
 /// Offset of the reference byte in the GET DATA request payload.

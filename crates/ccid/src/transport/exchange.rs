@@ -4,6 +4,9 @@
 //! Synchronous CCID engine execution loop and `CardTransport` APDU exchange / chaining.
 
 use alloc::collections::VecDeque;
+use refineid_apdu::continuation::{
+    EXTENDED_RESPONSE_DATA_MAX_BYTES, SW1_BYTES_AVAILABLE, SW1_WRONG_LE,
+};
 use refineid_apdu::iso7816::GetResponse;
 use refineid_apdu::{
     ApduClass, CardTransport, CommandApdu, CredentialCommand, ResponseApdu, TransportOutcome,
@@ -16,13 +19,6 @@ use crate::engine::{
     Action, InputEvent, IoCompletion, MonotonicTime, Operation, OperationId, OperationResult,
 };
 use crate::error::{CcidError, CcidIoError, CcidProtocolDesync};
-
-/// Receive-buffer size ceiling for response concatenation (64 KiB).
-const EXTENDED_RESPONSE_DATA_MAX_BYTES: usize = 1 << 16;
-/// ISO 7816-3/4 status word indicating more bytes available via `GET RESPONSE`.
-const SW1_BYTES_AVAILABLE: u8 = 0x61;
-/// ISO 7816-4 status word indicating wrong Le length.
-const SW1_WRONG_LE: u8 = 0x6C;
 
 impl<H: UsbHostTransport> ReaderLink<H> {
     pub(super) fn run(&mut self, op: Operation) -> Result<OperationResult, CcidError> {

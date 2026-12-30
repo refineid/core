@@ -21,8 +21,11 @@ impl refineid_apdu::CardTransport for FileCard {
         &mut self,
         command: &refineid_apdu::CommandApdu,
     ) -> Result<refineid_apdu::TransportOutcome, Self::Error> {
+        /// ISO/IEC 7816-4 SELECT FILE.
         const INS_SELECT: u8 = 0xA4;
+        /// ISO/IEC 7816-4 READ BINARY.
         const INS_READ_BINARY: u8 = 0xB0;
+        /// ISO/IEC 7816-4 SELECT FILE.
         const P1_SELECT_BY_NAME: u8 = 0x04;
         const FID_MF: u16 = 0x3F00;
         const FID_PKCS15_DF: u16 = 0x5015;
@@ -44,6 +47,7 @@ impl refineid_apdu::CardTransport for FileCard {
         const FID_ISSUING_CA: u16 = 0x4336;
         const FID_ROOT_CA: u16 = 0x4334;
         const CHUNK_LIMIT: usize = 256;
+        /// ISO/IEC 7816-4 response status bytes SW1 and SW2.
         const SW_INS_NOT_SUPPORTED: u16 = 0x6D00;
         const APDU_P1_INDEX: usize = 2;
         const APDU_P2_INDEX: usize = 3;
@@ -56,6 +60,7 @@ impl refineid_apdu::CardTransport for FileCard {
         let p1 = raw.get(APDU_P1_INDEX).copied().unwrap_or(0);
         let p2 = raw.get(APDU_P2_INDEX).copied().unwrap_or(0);
 
+        /// ISO/IEC 7816-4 VERIFY.
         const INS_VERIFY: u8 = 0x20;
         const GET_DATA: u8 = 0xCB;
         const CHANGED_FLAG: &[u8] = &[0xDF, 0x2F, 0x01];

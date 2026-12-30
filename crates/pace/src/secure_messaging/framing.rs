@@ -50,13 +50,13 @@ pub(super) const SM_READ_BINARY_MAX_LE: u8 = 0xDF;
 /// READ BINARY lengths are case-2 commands: the four header bytes
 /// plus the Le byte.
 pub(super) const CASE2_COMMAND_LEN: usize = 5;
-/// Class index in a raw command.
+/// Class index in a raw command. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const CLA_INDEX: usize = 0;
-/// Instruction index in a raw command.
+/// Instruction index in a raw command. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const INS_INDEX: usize = 1;
-/// P1 index in a raw command.
+/// P1 index in a raw command. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P1_INDEX: usize = 2;
-/// P2 index in a raw command.
+/// P2 index in a raw command. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P2_INDEX: usize = 3;
 /// Le index in a case-2 command.
 const LE_INDEX: usize = 4;

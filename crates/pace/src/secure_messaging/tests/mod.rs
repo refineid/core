@@ -62,7 +62,7 @@ const FID_HIGH: u8 = 0x50;
 /// A synthetic file-identifier low byte.
 const FID_LOW: u8 = 0x31;
 
-/// Status-word length in bytes.
+/// Status-word length in bytes. ISO/IEC 7816-4 response trailer (SW1 and SW2).
 const SW_LEN: usize = 2;
 
 /// A decrypted response payload; the ASCII value is synthetic.
@@ -272,10 +272,10 @@ fn read_command(p1: u8, p2: u8, le: u8) -> CommandApdu {
 /// Le index in a raw case-2 command under test.
 const LE_INDEX_TEST: usize = 4;
 
-/// P1 index in a raw case-2 command under test.
+/// P1 index in a raw case-2 command under test. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P1_INDEX_TEST: usize = 2;
 
-/// P2 index in a raw case-2 command under test.
+/// P2 index in a raw case-2 command under test. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P2_INDEX_TEST: usize = 3;
 
 /// A transport replaying scripted outcomes while recording every

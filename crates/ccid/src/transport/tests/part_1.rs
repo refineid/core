@@ -14,6 +14,7 @@ const BULK_IN_EP: u8 = 0x82;
 
 const SAMPLE_T0_ATR: &[u8] = &[0x3B, 0x80, 0x00];
 const FRESH_ATR: &[u8] = &[0x3B, 0x01, 0x42];
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const SW_OK: &[u8] = &[0x90, 0x00];
 
 const LE_TWO: u8 = 0x02;
@@ -58,7 +59,9 @@ const EXPECTED_GET_RESPONSE_LE4: &[u8] = &[0x00, 0xC0, 0x00, 0x00, 0x04];
 
 const CREDENTIAL_OCTETS: &[u8] = &[0x01, 0x02, 0x03, 0x04];
 const WRONG_LE_08_RAPDU: &[u8] = &[0x6C, 0x08];
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const SW1_WRONG_LE: u8 = 0x6C;
+/// ISO/IEC 7816-4 response trailer, synthetic SW2 for this fixture.
 const SW2_EIGHT: u8 = 0x08;
 
 const MORE_BYTES_03_RAPDU: &[u8] = &[0x61, 0x03];
