@@ -11,8 +11,8 @@ use snow::{Builder, HandshakeState, TransportState, params::NoiseParams};
 use crate::{
     BinaryFrame, CPACE_KC2_SUITE, Envelope, GRANTS_HASH_SIZE, GrantsHash, MANDATORY_PAIRING_SUITE,
     MANDATORY_SESSION_SUITE, MAX_FRAME_PLAINTEXT, MAX_FRAME_SIZE, MessageType, NOISE_TAG_SIZE,
-    PAIR_ID_SIZE, PairId, ProfileName, SESSION_ID_SIZE, SequenceGuard, SessionId, WIRE_VERSION,
-    WireValue, X25519_KEY_SIZE, encode_deterministic_cbor,
+    PAIR_ID_SIZE, PairId, ProfileName, SESSION_ID_SIZE, SequenceGuard, SessionId, WireValue,
+    X25519_KEY_SIZE, encode_deterministic_cbor,
     noise::{KkHandshakeState, NoiseTransport},
 };
 
@@ -327,7 +327,7 @@ pub fn compute_grants_hash(profiles: &[ProfileName]) -> Result<GrantsHash, Crypt
 }
 
 pub(super) fn pairing_prologue(
-    offer_hash: [u8; 32],
+    offer_hash: [u8; crate::OFFER_HASH_SIZE],
     transport_profile: &str,
 ) -> Result<Vec<u8>, CryptoError> {
     encode_deterministic_cbor(&WireValue::Array(vec![
@@ -356,10 +356,4 @@ fn session_prologue(
     .map_err(CryptoError::Wire)
 }
 
-fn version_value() -> WireValue {
-    WireValue::Array(vec![
-        WireValue::Unsigned(u64::from(WIRE_VERSION.0)),
-        WireValue::Unsigned(u64::from(WIRE_VERSION.1)),
-        WireValue::Unsigned(u64::from(WIRE_VERSION.2)),
-    ])
-}
+use crate::types::version_value;

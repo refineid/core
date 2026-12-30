@@ -10,6 +10,7 @@ use std::process::{self, Command};
 
 use proc_macro2::{Spacing, Span, TokenStream, TokenTree};
 use rustc_lexer::TokenKind;
+use sha2::{Digest, Sha256};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
@@ -67,13 +68,66 @@ fn workspace_root() -> Result<PathBuf, String> {
         })
 }
 
+/// DER certificate bytes may coincide with escape sequences. The reference
+/// stamp streams encode WinAnsi glyphs as PDF octal escapes. Check those exact
+/// independent inputs byte-for-byte by digest, including their presence.
+/// No other file inherits this treatment from its extension or directory.
+const REFERENCE_DATA: &[(&str, &str)] = &[
+    (
+        "crates/doc-sign/test-vectors/sectigo-qualified-tsa-ca-r35.der",
+        "cd0a3e00a1bdae3a159fa9e3d70f8e664f560fdce16357cbe440ed0b0d88244f",
+    ),
+    (
+        "crates/doc-sign/test-vectors/sectigo-qualified-tsa-signer-3.der",
+        "4ffc3bcb2da5c1623a5e98714df0c4e9ca622db07cb0eb6b2083388a0602029d",
+    ),
+    (
+        "crates/doc-sign/test-vectors/verification-stamp-english.txt",
+        "fe978232a8654cb3e75d47dcd392b18cba5b4c78deda1e15013436d4fb01ce65",
+    ),
+    (
+        "crates/doc-sign/test-vectors/verification-stamp-estonian.txt",
+        "2f737229fe53a2eefed5d7699882d66cc8b163a33959019aeb3603c167a4df0e",
+    ),
+    (
+        "crates/doc-sign/test-vectors/verification-stamp-finnish.txt",
+        "73c4c27ca33d668bdf9f40050ae645b517cc47e0767b13622c859d6204f89c84",
+    ),
+    (
+        "crates/doc-sign/test-vectors/verification-stamp-swedish.txt",
+        "06b151bee6365d3a301dcba0f4c2346cc5f52d618b31b53955b5c4d0f3c471a3",
+    ),
+];
+
+fn verify_reference_data(relative: &Path, bytes: &[u8]) -> Result<bool, String> {
+    let Some((name, expected)) = REFERENCE_DATA
+        .iter()
+        .find(|(name, _)| relative == Path::new(name))
+    else {
+        return Ok(false);
+    };
+    let mut digest = String::new();
+    for byte in Sha256::digest(bytes) {
+        use std::fmt::Write as _;
+        write!(&mut digest, "{byte:02x}").map_err(|error| error.to_string())?;
+    }
+    if digest != *expected {
+        return Err(format!(
+            "reference data changed: {name}. Review the independent fixture and its digest together"
+        ));
+    }
+    Ok(true)
+}
+
 fn check_magic_numbers(root: &Path) -> Result<(), String> {
     validate_cargo_targets(root)?;
 
     let mut all_violations = Vec::new();
-    for entry in WalkDir::new(root).into_iter().filter_entry(|entry| {
-        is_source_tree_entry(root, entry) && !is_fully_exempt_subtree(root, entry.path())
-    }) {
+    let mut verified = 0_usize;
+    for entry in WalkDir::new(root)
+        .into_iter()
+        .filter_entry(|entry| is_source_tree_entry(root, entry))
+    {
         let entry = entry.map_err(|error| format!("cannot walk source tree: {error}"))?;
         reject_source_tree_symlink(&entry)?;
         if !entry.file_type().is_file() || is_policy_exempt_path(root, entry.path()) {
@@ -87,14 +141,29 @@ fn check_magic_numbers(root: &Path) -> Result<(), String> {
             let syntax = syn::parse_file(&source)
                 .map_err(|error| format!("cannot parse {}: {error}", entry.path().display()))?;
             inspect_rust_comments(entry.path(), &source, &mut all_violations);
-            let mut visitor = MagicNumberVisitor::new(entry.path());
+            let relative = entry
+                .path()
+                .strip_prefix(root)
+                .map_err(|error| error.to_string())?;
+            let mut visitor = MagicNumberVisitor::new(relative);
             visitor.visit_file(&syntax);
             all_violations.extend(visitor.violations);
         } else if !is_markdown_doc(entry.path()) {
-            inspect_non_rust_bytes(entry.path(), &bytes, &mut all_violations);
+            let relative = entry
+                .path()
+                .strip_prefix(root)
+                .map_err(|error| error.to_string())?;
+            if verify_reference_data(relative, &bytes)? {
+                verified += 1;
+            } else {
+                inspect_non_rust_bytes(entry.path(), &bytes, &mut all_violations);
+            }
         }
     }
 
+    if verified != REFERENCE_DATA.len() {
+        return Err("missing required document-signing reference data".to_owned());
+    }
     if all_violations.is_empty() {
         println!("magic-number policy: clean");
         return Ok(());
@@ -272,91 +341,13 @@ const FUZZ_GENERATED_PATHS: &[&str] = &[
     "fuzz/coverage",
 ];
 
-/// Subtrees admitted before they satisfy the numeric and source-indirection
-/// policy. The RAPP engine arrived from the RefineID mono repository as the
-/// working Android bridge, together with its pinned protocol corpus. The
-/// Apple-native implementation is the only pairing proven live, so the bridge
-/// is admitted as-is instead of being hardened speculatively; it may be
-/// simplified against the live-proven behaviour rather than polished.
-/// External protocol specifications, wire parsers, and conformance test fixtures:
-/// - `crates/ccid`: USB Device Class: Smart Card (CCID) Rev 1.1 wire tables and descriptors.
-/// - `crates/doc-sign`: Document signature wire standards (ETSI EN 319 142 PAdES, ETSI EN 319 162 ASiC,
-///   ETSI EN 319 122 CAdES, ETSI EN 319 132 XAdES, RFC 3161 TSP, RFC 6960 OCSP, RFC 5280 CRL)
-///   along with standard PDF operator syntax fixtures and font metrics tables. Scoped temporary
-///   exemption while migrating cross-platform document signing into core; tracked under issue
-///   #106 for incremental named constant extraction and fixture segregation.
-/// - `crates/pcsc`: PC/SC Workgroup WinSCard external C ABI interface.
-/// - `crates/pkcs11`: OASIS Cryptoki v2.40 external C ABI interface.
-/// - `crates/rapp`: RAPP protocol wire frame vectors and Noise state machine specifications.
-/// - `Documentation/protocols`: Protocol specification documents.
-///
-/// Remove an entry when its subtree is brought under policy or replaced.
-const POLICY_EXEMPT_SUBTREES: &[&str] = &["Documentation/protocols"];
-
-/// Subtrees whose production files remain temporarily exempt while their
-/// test files are strictly enforced under the numeric and source-indirection
-/// policy.
-const POLICY_EXEMPT_PROD_ONLY_SUBTREES: &[&str] = &[
-    "crates/ccid",
-    "crates/doc-sign",
-    "crates/pcsc",
-    "crates/pkcs11",
-    "crates/rapp",
-];
-
-fn is_test_source_path(relative: &Path) -> bool {
-    if let Some(name) = relative.file_name().and_then(OsStr::to_str)
-        && (matches!(
-            name,
-            "tests.rs"
-                | "test.rs"
-                | "interop.rs"
-                | "fixtures.rs"
-                | "testkit.rs"
-                | "test_support.rs"
-                | "test_util.rs"
-        ) || name.ends_with("_tests.rs")
-            || name.ends_with("_test.rs")
-            || name.ends_with("_interop.rs"))
-    {
-        return true;
-    }
-    relative
-        .parent()
-        .into_iter()
-        .flat_map(Path::components)
-        .filter_map(|component| match component {
-            std::path::Component::Normal(part) => part.to_str(),
-            _ => None,
-        })
-        .any(|part| {
-            part == "tests"
-                || part == "authorization_tests"
-                || part.ends_with("_tests")
-                || part.ends_with("_interop")
-        })
-}
-
-fn is_fully_exempt_subtree(root: &Path, path: &Path) -> bool {
-    let Ok(relative) = path.strip_prefix(root) else {
-        return false;
-    };
-    POLICY_EXEMPT_SUBTREES
-        .iter()
-        .any(|subtree| relative.starts_with(subtree))
-}
-
+/// Only the published specifications and their non-Rust conformance data
+/// contain literal protocol examples. Rust sources are checked everywhere.
 fn is_policy_exempt_path(root: &Path, path: &Path) -> bool {
-    let Ok(relative) = path.strip_prefix(root) else {
-        return false;
-    };
-    if is_fully_exempt_subtree(root, path) {
-        return true;
-    }
-    !is_test_source_path(relative)
-        && POLICY_EXEMPT_PROD_ONLY_SUBTREES
-            .iter()
-            .any(|subtree| relative.starts_with(subtree))
+    path.extension() != Some(OsStr::new("rs"))
+        && path
+            .strip_prefix(root)
+            .is_ok_and(|relative| relative.starts_with("Documentation/protocols"))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -854,6 +845,14 @@ impl<'ast> Visit<'ast> for MagicNumberVisitor<'_> {
             );
         } else if path_is_ident(node.path(), "derive") {
             self.inspect_derive_attribute(node);
+        } else if path_is_ident(node.path(), "cfg_attr") && reviewed_conditional(node) {
+            // visit::visit_attribute below still inspects the full token stream.
+        } else if path_is_ident(node.path(), "unsafe")
+            && node
+                .parse_args::<syn::Ident>()
+                .is_ok_and(|item| item == "no_mangle")
+        {
+            // The PKCS#11 C entry point uses the built-in symbol-name attribute.
         } else if !is_trusted_inert_attribute(node.path())
             && !is_trusted_qualified_path(node.path(), TRUSTED_QUALIFIED_ATTRIBUTES)
         {
@@ -976,6 +975,7 @@ impl<'ast> Visit<'ast> for MagicNumberVisitor<'_> {
             );
         } else if !path_is_ident(&node.path, "macro_rules")
             && !is_trusted_macro(&node.path)
+            && !reviewed_project_macro(self.path, node)
             && !is_trusted_qualified_path(&node.path, TRUSTED_QUALIFIED_MACROS)
         {
             self.record(
@@ -992,6 +992,66 @@ impl<'ast> Visit<'ast> for MagicNumberVisitor<'_> {
     }
 }
 
+// These macros are local to the files that use them. A macro with the
+// same name in another crate must still fail. Always inspect its arguments.
+fn reviewed_project_macro(source: &Path, node: &Macro) -> bool {
+    if source == Path::new("crates/rapp/src/types.rs")
+        && path_is_ident(&node.path, "public_identifier")
+    {
+        return true;
+    }
+    if source == Path::new("crates/rapp/src/lib.rs")
+        && is_trusted_qualified_path(&node.path, &[&["uniffi", "setup_scaffolding"]])
+    {
+        return node.tokens.is_empty();
+    }
+    if source == Path::new("crates/doc-sign/src/trust.rs")
+        && path_is_ident(&node.path, "include_bytes")
+    {
+        return syn::parse2::<LitStr>(node.tokens.clone()).is_ok_and(|literal| {
+            let path = literal.value();
+            path.strip_prefix("../trust-anchors/eu-lotl-signer-")
+                .and_then(|tail| tail.strip_suffix(".der"))
+                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        });
+    }
+    const DIAGNOSTIC_SOURCES: &[&str] = &[
+        "crates/pkcs11/src/api/lifecycle.rs",
+        "crates/pkcs11/src/api/objects.rs",
+        "crates/pkcs11/src/api/sessions.rs",
+        "crates/pkcs11/src/api/sign.rs",
+        "crates/pkcs11/src/api/slots.rs",
+        "crates/pkcs11/src/api/verify.rs",
+        "crates/pkcs11/src/token/remote.rs",
+    ];
+    is_trusted_qualified_path(&node.path, &[&["crate", "diag", "diag"]])
+        && DIAGNOSTIC_SOURCES
+            .iter()
+            .any(|name| source == Path::new(name))
+}
+
+// cfg_attr may introduce a path, derive or another macro. Parse its
+// generated attributes and admit only reviewed layout, lint and derive forms.
+fn reviewed_conditional(attribute: &Attribute) -> bool {
+    let parse = Punctuated::<Meta, syn::token::Comma>::parse_terminated;
+    let Ok(items) = attribute.parse_args_with(parse) else {
+        return false;
+    };
+    items.len() > 1
+        && items.iter().skip(1).all(|meta| {
+            let Meta::List(list) = meta else { return false };
+            if path_is_ident(&list.path, "derive") {
+                let parse = Punctuated::<syn::Path, syn::token::Comma>::parse_terminated;
+                return parse
+                    .parse2(list.tokens.clone())
+                    .is_ok_and(|paths| !paths.is_empty() && paths.iter().all(is_trusted_derive));
+            }
+            ["allow", "expect", "repr"]
+                .iter()
+                .any(|name| path_is_ident(&list.path, name))
+        })
+}
+
 fn is_trusted_macro(path: &syn::Path) -> bool {
     let mut segments = path.segments.iter();
     let Some(segment) = segments.next() else {
@@ -1005,11 +1065,16 @@ fn is_trusted_macro(path: &syn::Path) -> bool {
 
 /// Attribute macros admitted by their full path: `kani::proof` marks a
 /// Kani proof harness, and exists only in a build `cargo kani` makes.
-const TRUSTED_QUALIFIED_ATTRIBUTES: &[&[&str]] = &[&["kani", "proof"]];
+const TRUSTED_QUALIFIED_ATTRIBUTES: &[&[&str]] = &[
+    &["kani", "proof"],
+    &["uniffi", "export"],
+    &["uniffi", "constructor"],
+];
 
 /// Function-like macros admitted by their full path: `libfuzzer_sys::fuzz_target`
 /// is the entry point of a cargo-fuzz target.
-const TRUSTED_QUALIFIED_MACROS: &[&[&str]] = &[&["libfuzzer_sys", "fuzz_target"]];
+const TRUSTED_QUALIFIED_MACROS: &[&[&str]] =
+    &[&["libfuzzer_sys", "fuzz_target"], &["alloc", "vec"]];
 
 /// Whether `path` spells, segment for segment and with no leading `::` or
 /// generic arguments, one of the reviewed `trusted` paths.
@@ -1029,13 +1094,39 @@ fn is_trusted_qualified_path(path: &syn::Path, trusted: &[&[&str]]) -> bool {
 
 fn is_trusted_inert_attribute(path: &syn::Path) -> bool {
     [
-        "allow", "cfg", "doc", "expect", "ignore", "must_use", "no_main", "serde", "test",
+        "allow",
+        "cfg",
+        "doc",
+        "expect",
+        "ignore",
+        "must_use",
+        "no_main",
+        "serde",
+        "test",
+        "default",
+        "deny",
+        "forbid",
+        "inline",
+        "non_exhaustive",
+        "repr",
+        "zeroize",
     ]
     .iter()
     .any(|name| path_is_ident(path, name))
 }
 
 fn is_trusted_derive(path: &syn::Path) -> bool {
+    if is_trusted_qualified_path(
+        path,
+        &[
+            &["uniffi", "Enum"],
+            &["uniffi", "Object"],
+            &["uniffi", "Record"],
+            &["uniffi", "Error"],
+        ],
+    ) {
+        return true;
+    }
     let mut segments = path.segments.iter();
     let Some(segment) = segments.next() else {
         return false;
@@ -1053,6 +1144,8 @@ fn is_trusted_derive(path: &syn::Path) -> bool {
             | "Eq"
             | "Hash"
             | "PartialEq"
+            | "Ord"
+            | "PartialOrd"
             | "Zeroize"
             | "ZeroizeOnDrop"
     )
@@ -1071,6 +1164,13 @@ fn is_trusted_macro_name(name: &str) -> bool {
             | "println"
             | "vec"
             | "write"
+            | "writeln"
+            | "debug_assert_eq"
+            | "format_args"
+            | "cfg"
+            | "stringify"
+            | "panic"
+            | "unreachable"
     )
 }
 
@@ -1081,7 +1181,7 @@ fn is_reserved_macro_binding(name: &str) -> bool {
 fn is_reserved_builtin_derive_name(name: &str) -> bool {
     matches!(
         name,
-        "Clone" | "Copy" | "Debug" | "Default" | "Eq" | "Hash" | "PartialEq"
+        "Clone" | "Copy" | "Debug" | "Default" | "Eq" | "Hash" | "PartialEq" | "Ord" | "PartialOrd"
     )
 }
 

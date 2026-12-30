@@ -258,7 +258,7 @@ pub(super) const fn representable(text: &str) -> bool {
 }
 
 /// The glyph outline box of one line of text, in font units.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct Bounds {
     pub(super) min_x: f64,
     pub(super) min_y: f64,
@@ -272,12 +272,7 @@ impl Bounds {
     pub(super) fn of(text: &str) -> Self {
         let glyphs: Vec<Glyph> = text.chars().filter_map(glyph).collect();
         let Some((first, rest)) = glyphs.split_first() else {
-            return Self {
-                min_x: 0.0,
-                min_y: 0.0,
-                max_x: 0.0,
-                max_y: 0.0,
-            };
+            return Self::default();
         };
         let last = rest.last().unwrap_or(first);
         let before_last: f64 = glyphs[..glyphs.len() - 1]
@@ -319,7 +314,9 @@ impl Bounds {
 
 /// The advance of one character of the mark's texts, in font units.
 pub(super) fn advance(character: char) -> f64 {
-    glyph(character).map_or(0.0, |glyph| glyph.advance)
+    glyph(character)
+        .map(|glyph| glyph.advance)
+        .unwrap_or_default()
 }
 
 /// One character of the mark's texts as a PDF literal under

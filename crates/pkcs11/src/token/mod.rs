@@ -123,10 +123,7 @@ use card_session::{DirectoryAuthProfile, card_pin1_status, clear_positive, pin1_
 #[cfg(test)]
 use card_sign::{card_sign, run_card_sign, run_card_sign_with_profile};
 #[cfg(test)]
-use der::{
-    DER_LONG_FORM_ONE_OCTET, DER_TAG_INTEGER, DER_TAG_OCTET_STRING, der_integer, der_octet_string,
-    push_der_len,
-};
+use der::{DER_TAG_INTEGER, DER_TAG_OCTET_STRING, der_integer, der_octet_string, push_der_len};
 #[cfg(test)]
 use handles::{CA_AND_TRUST_HANDLE_OFFSETS, MAX_CA_OBJECTS, handle_offset};
 #[cfg(test)]

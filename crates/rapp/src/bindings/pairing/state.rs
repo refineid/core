@@ -335,7 +335,7 @@ impl RappPairingBridge {
 /// `candidate_id` (RAPP v26.12.29 §6.1.1).
 pub(super) fn pairing_context(
     offer: &PairingOffer,
-    offer_hash: &[u8; 32],
+    offer_hash: &[u8; crate::OFFER_HASH_SIZE],
     candidate_id: &str,
 ) -> Result<Vec<u8>, RappBindingError> {
     let mut entries = offer

@@ -96,7 +96,7 @@ impl MessageLength {
         self.0.get() as usize
     }
 
-    const fn to_be_bytes(self) -> [u8; 2] {
+    const fn to_be_bytes(self) -> [u8; size_of::<u16>()] {
         self.0.get().to_be_bytes()
     }
 }
@@ -124,7 +124,7 @@ impl FragmentSequence {
         Self::try_from_index(usize::from(self.0) + 1)
     }
 
-    const fn to_be_bytes(self) -> [u8; 2] {
+    const fn to_be_bytes(self) -> [u8; size_of::<u16>()] {
         self.0.to_be_bytes()
     }
 }

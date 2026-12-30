@@ -3,8 +3,6 @@
 
 //! CCID Bulk-IN and Interrupt-IN message decoding functions.
 
-use alloc::vec::Vec;
-
 use crate::error::{CcidError, CcidProtocolDesync};
 
 use super::constants::{
@@ -37,12 +35,11 @@ pub fn decode_response(
         return Err(CcidError::TruncatedHeader);
     }
 
-    let declared_length = u32::from_le_bytes([
-        frame[LENGTH_OFFSET],
-        frame[LENGTH_OFFSET + 1],
-        frame[LENGTH_OFFSET + 2],
-        frame[LENGTH_OFFSET + 3],
-    ]) as usize;
+    let length = frame[LENGTH_OFFSET..SLOT_OFFSET]
+        .try_into()
+        .map_err(|_| CcidError::TruncatedHeader)?;
+    let declared_length = usize::try_from(u32::from_le_bytes(length))
+        .map_err(|_| CcidError::ResponseLengthOutOfRange)?;
 
     if declared_length > MAX_RESPONSE_PAYLOAD_SIZE {
         return Err(CcidError::ResponseLengthOutOfRange);
@@ -136,25 +133,28 @@ pub fn decode_response(
             }
             RDR_TO_PC_PARAMETERS => {
                 let protocol_num = frame[RESPONSE_PARAMETER_OFFSET];
-                let payload = frame[CCID_HEADER_SIZE..].to_vec();
-                match protocol_num {
-                    0 if payload.len() == 5 => Ok(CcidResponse::Parameters {
-                        card_status,
-                        protocol_num,
-                        payload,
-                    }),
-                    1 if payload.len() == 7 => Ok(CcidResponse::Parameters {
-                        card_status,
-                        protocol_num,
-                        payload,
-                    }),
-                    _ => Err(CcidError::ProtocolDesync(
+                let payload = &frame[CCID_HEADER_SIZE..];
+                // CCID 1.1 section 6.2.3, abProtocolDataStructure.
+                const T1_PARAMETER_LENGTH: usize = 7;
+                if !matches!(
+                    (protocol_num, payload.len()),
+                    (
+                        super::constants::T0_PROTOCOL_NUMBER,
+                        super::constants::T0_PARAMETER_LENGTH
+                    ) | (super::constants::T1_PROTOCOL_NUMBER, T1_PARAMETER_LENGTH)
+                ) {
+                    return Err(CcidError::ProtocolDesync(
                         CcidProtocolDesync::InvalidParametersLength {
                             protocol: protocol_num,
                             length: payload.len(),
                         },
-                    )),
+                    ));
                 }
+                Ok(CcidResponse::Parameters {
+                    card_status,
+                    protocol_num,
+                    payload: payload.to_vec(),
+                })
             }
             _ => Err(CcidError::UnexpectedMessageType {
                 expected: expected_msg_type,
@@ -179,7 +179,7 @@ pub fn decode_response(
 /// for each slot: bit 2n = ICC present, bit 2n+1 = ICC presence changed.
 ///
 /// # Errors
-/// Returns `CcidError` if the packet is too short or not a slot change notification.
+/// Returns `CcidError` if the packet has the wrong length or is not a slot change notification.
 pub fn decode_interrupt_slot_change(
     frame: &[u8],
     max_slot_index: u8,
@@ -194,26 +194,24 @@ pub fn decode_interrupt_slot_change(
         });
     }
 
-    let slot_count = (max_slot_index as usize) + 1;
-    let required_bytes = 1 + (slot_count.saturating_add(3) / 4);
-    if frame.len() < required_bytes {
+    // CCID 1.1 section 6.3.1 packs a presence and a change flag per slot.
+    const BITS_PER_SLOT: usize = 2;
+    const SLOTS_PER_BYTE: usize = u8::BITS as usize / BITS_PER_SLOT;
+    let slot_count = usize::from(max_slot_index) + 1;
+    let bitmap = &frame[1..];
+    if bitmap.len() != slot_count.div_ceil(SLOTS_PER_BYTE) {
         return Err(CcidError::LengthMismatch);
     }
-
-    let mut slot_presence = Vec::with_capacity(slot_count);
-    let mut slot_changed = Vec::with_capacity(slot_count);
-
-    for slot_idx in 0..slot_count {
-        let byte_offset = 1 + (slot_idx / 4);
-        let bit_offset = (slot_idx % 4) * 2;
-        let byte_val = frame[byte_offset];
-
-        let present = ((byte_val >> bit_offset) & 0x01) != 0;
-        let changed = ((byte_val >> (bit_offset + 1)) & 0x01) != 0;
-
-        slot_presence.push(present);
-        slot_changed.push(changed);
-    }
+    let (slot_presence, slot_changed) = bitmap
+        .iter()
+        .flat_map(|byte| {
+            (0..SLOTS_PER_BYTE).map(move |slot| {
+                let flags = byte >> (slot * BITS_PER_SLOT);
+                (flags & 1 != 0, (flags >> 1) & 1 != 0)
+            })
+        })
+        .take(slot_count)
+        .unzip();
 
     Ok(SlotChangeNotification {
         slot_presence,
@@ -224,7 +222,7 @@ pub fn decode_interrupt_slot_change(
 /// Decode an Interrupt-IN `RDR_to_PC_HardwareError` packet (USB-IF CCID Rev 1.1 §6.3.2).
 ///
 /// # Errors
-/// Returns `CcidError` if the packet is too short or not a hardware error notification.
+/// Returns `CcidError` if the packet has the wrong length or is not a hardware error notification.
 pub fn decode_interrupt_hardware_error(
     frame: &[u8],
 ) -> Result<HardwareErrorNotification, CcidError> {
@@ -237,12 +235,12 @@ pub fn decode_interrupt_hardware_error(
             actual: frame[0],
         });
     }
-    if frame.len() < 4 {
+    let [_, slot, seq, hardware_error_code] = *frame else {
         return Err(CcidError::LengthMismatch);
-    }
+    };
     Ok(HardwareErrorNotification {
-        slot: frame[1],
-        seq: frame[2],
-        hardware_error_code: frame[3],
+        slot,
+        seq,
+        hardware_error_code,
     })
 }

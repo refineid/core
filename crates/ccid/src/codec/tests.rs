@@ -413,3 +413,27 @@ fn decode_interrupt_hardware_error_packet() {
     assert_eq!(notif.seq, SEQ_SEVEN);
     assert_eq!(notif.hardware_error_code, HARDWARE_ERROR_CODE_OVERCURRENT);
 }
+
+#[test]
+fn interrupts_require_exact_framing_across_bitmap_boundaries() {
+    const LAST_SLOT: u8 = 4;
+    const LAST_PRESENT: u8 = 1;
+    const CHANGED: u8 = 0b1000_0000;
+    const PREVIOUS_SLOT: u8 = 3;
+    let packet = [RDR_TO_PC_NOTIFY_SLOT_CHANGE, CHANGED, LAST_PRESENT];
+    let event = decode_interrupt_slot_change(&packet, LAST_SLOT).expect("two bitmap bytes");
+    assert!(event.has_slot_changed(PREVIOUS_SLOT));
+    assert!(event.is_card_present(LAST_SLOT));
+    assert!(decode_interrupt_slot_change(&packet, SLOT_ZERO).is_err());
+    assert!(decode_interrupt_slot_change(&packet[..1], LAST_SLOT).is_err());
+    assert!(
+        decode_interrupt_hardware_error(&[
+            RDR_TO_PC_HARDWARE_ERROR,
+            SLOT_ZERO,
+            SEQ_SEVEN,
+            HARDWARE_ERROR_CODE_OVERCURRENT,
+            0,
+        ])
+        .is_err()
+    );
+}

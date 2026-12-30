@@ -365,3 +365,21 @@ fn parse_acr1581u_composite_multi_interface_descriptors() {
         Err(CcidError::MissingCcidDescriptor)
     );
 }
+
+#[test]
+fn functional_fields_must_fit_the_declared_descriptor() {
+    let mut bytes = build_test_ccid_descriptor(
+        SHORT_APDU_EXCHANGE,
+        SHORT_APDU_MAX_MSG_LEN,
+        PROTOCOLS_T0_AND_T1,
+        0,
+        0,
+    );
+    for length in [CCID_DESCRIPTOR_LEN_U8 - 1, CCID_DESCRIPTOR_LEN_U8 + 1] {
+        bytes[0] = length;
+        assert!(matches!(
+            CcidFunctionalDescriptor::parse_functional_descriptor(&bytes),
+            Err(CcidError::InvalidDescriptorLength)
+        ));
+    }
+}

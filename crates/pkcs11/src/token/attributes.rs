@@ -26,7 +26,7 @@ use super::objects::{KeyGate, TokenKeyMaterial, TokenObjects};
 /// NIST P-384 (`1.3.132.0.34`): `OBJECT IDENTIFIER` TLV. This is the
 /// value NSS expects for [`crate::ck::CKA_EC_PARAMS`] on the ECC FINEID card
 /// (RFC 5480 s2.1.1; SEC2 v2 s2.6.1).
-const EC_PARAMS_SECP384R1: [u8; 7] = [0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x22];
+const EC_PARAMS_SECP384R1: &[u8] = &[0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x22];
 
 /// Reconstruct CKA_SERIAL_NUMBER at the ABI boundary, including the INTEGER sign octet.
 fn serial_attribute(serial: refineid_cms::x509::SerialNumber<'_>) -> AttrValue<'static> {
@@ -248,7 +248,7 @@ impl TokenObjects {
                 Some(AttrValue::Borrowed(key.exponent.as_bytes()))
             }
             (TokenKeyMaterial::P384(_), CKA_EC_PARAMS) => {
-                Some(AttrValue::Borrowed(&EC_PARAMS_SECP384R1))
+                Some(AttrValue::Borrowed(EC_PARAMS_SECP384R1))
             }
             (TokenKeyMaterial::P384(key), CKA_EC_POINT) => Some(AttrValue::Encoded(
                 der_octet_string(key.point().as_bytes()).into(),

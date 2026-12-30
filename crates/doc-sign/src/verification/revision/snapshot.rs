@@ -7,14 +7,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::DocumentChange;
 use super::constants::{
-    BOX_CORNERS, FIELD_TYPE_SIGNATURE, KEY_ACROFORM, KEY_ANNOTS, KEY_CROP_BOX, KEY_FIELD_TYPE,
-    KEY_FIELDS, KEY_KIDS, KEY_MEDIA_BOX, KEY_PARENT, KEY_RECT, KEY_ROOT, KEY_SUBTYPE, KEY_TYPE,
-    KEY_VALUE, MAX_COMPARED_BYTES, MAX_COMPARED_OBJECTS, MAX_FIELD_DEPTH, SUBTYPE_WIDGET,
-    TYPE_PAGE, TYPE_PAGES,
+    FIELD_TYPE_SIGNATURE, KEY_ACROFORM, KEY_ANNOTS, KEY_CROP_BOX, KEY_FIELD_TYPE, KEY_FIELDS,
+    KEY_KIDS, KEY_MEDIA_BOX, KEY_PARENT, KEY_RECT, KEY_ROOT, KEY_SUBTYPE, KEY_TYPE, KEY_VALUE,
+    MAX_COMPARED_BYTES, MAX_COMPARED_OBJECTS, MAX_FIELD_DEPTH, SUBTYPE_WIDGET, TYPE_PAGE,
+    TYPE_PAGES,
 };
-use super::geometry::{box_area, intersect_boxes, normalized_box, parse_pdf_number};
+use super::geometry::parse_pdf_number;
 use super::value::{FieldType, Object, Value};
 use crate::pades::index::{PdfIndex, PdfObjectReference, PdfValueParser};
+use crate::pdf_geometry::Rectangle;
 
 /// One view of the document, the signed revision or the newest, every
 /// live object read once.
@@ -237,8 +238,8 @@ impl Snapshot {
     /// number. An annotation listed on several pages gets the smallest,
     /// so a widget cannot hide a large one on a small page behind a
     /// large one elsewhere.
-    pub(super) fn page_annotations(&self) -> HashMap<u32, (u32, [f64; BOX_CORNERS])> {
-        let mut pages: HashMap<u32, (u32, [f64; BOX_CORNERS])> = HashMap::new();
+    pub(super) fn page_annotations(&self) -> HashMap<u32, (u32, Rectangle)> {
+        let mut pages: HashMap<u32, (u32, Rectangle)> = HashMap::new();
         for (reference, page) in self.pages() {
             let Some(box_) = self.visible_page_box(reference) else {
                 continue;
@@ -247,7 +248,7 @@ impl Snapshot {
                 pages
                     .entry(annotation.number)
                     .and_modify(|(page_num, kept)| {
-                        if box_area(box_) < box_area(*kept) {
+                        if box_.area() < kept.area() {
                             *page_num = reference.number;
                             *kept = box_;
                         }
@@ -263,54 +264,52 @@ impl Snapshot {
     /// like either box. `None` when no media box is reachable within
     /// the inheritance bound, or the boxes do not overlap: a page whose
     /// area cannot be known cannot bound what a widget covers.
-    pub(super) fn visible_page_box(&self, page: PdfObjectReference) -> Option<[f64; BOX_CORNERS]> {
-        let media = self.inherited_box(page, KEY_MEDIA_BOX)?;
-        match self.inherited_box(page, KEY_CROP_BOX) {
-            Some(crop) => intersect_boxes(media, crop),
+    pub(super) fn visible_page_box(&self, page: PdfObjectReference) -> Option<Rectangle> {
+        let media = self.inherited_box(page, KEY_MEDIA_BOX).ok()??;
+        match self.inherited_box(page, KEY_CROP_BOX).ok()? {
+            Some(crop) => media.intersection(crop),
             None => Some(media),
         }
     }
 
     /// A page box, normalized, inherited through `/Parent` when the
-    /// page states none; `None` when neither does.
-    fn inherited_box(&self, page: PdfObjectReference, key: &[u8]) -> Option<[f64; BOX_CORNERS]> {
+    /// page states none. Only an absent entry on a complete ancestry
+    /// chain can use the media box as a default. Invalid boxes, cycles
+    /// and interrupted lookups make coverage indeterminate.
+    fn inherited_box(&self, page: PdfObjectReference, key: &[u8]) -> Result<Option<Rectangle>, ()> {
         let mut current = page;
         let mut seen = HashSet::new();
         for _ in 0..MAX_FIELD_DEPTH {
             if !seen.insert(current) {
-                break;
+                return Err(());
             }
-            let Some(object) = self.object(current) else {
-                break;
-            };
+            let object = self.object(current).ok_or(())?;
             if let Some(value) = object.entry(key) {
-                return self.box_array(value).map(normalized_box);
+                return self.box_array(value).map(Some).ok_or(());
             }
             match object.entry(KEY_PARENT) {
                 Some(Value::Reference(parent)) => current = *parent,
-                _ => break,
+                None => return Ok(None),
+                Some(_) => return Err(()),
             }
         }
-        None
+        Err(())
     }
 
     /// A rectangle or box of four numbers, inline or indirect.
-    fn box_array(&self, value: &Value) -> Option<[f64; BOX_CORNERS]> {
+    fn box_array(&self, value: &Value) -> Option<Rectangle> {
         let Value::Array(items) = self.resolve(value)? else {
             return None;
         };
-        if items.len() != BOX_CORNERS {
+        let [x, y, other_x, other_y] = items.as_slice() else {
             return None;
-        }
-        let mut corners = [0.0; BOX_CORNERS];
-        for (corner, item) in corners.iter_mut().zip(items) {
-            let n = self.number(item)?;
-            if !n.is_finite() {
-                return None;
-            }
-            *corner = n;
-        }
-        Some(corners)
+        };
+        Rectangle::from_corners([
+            self.number(x)?,
+            self.number(y)?,
+            self.number(other_x)?,
+            self.number(other_y)?,
+        ])
     }
 
     /// One number, inline or indirect, parsed according to PDF numeric
@@ -324,7 +323,7 @@ impl Snapshot {
     }
 
     /// An annotation's `/Rect`.
-    pub(super) fn rect(&self, reference: PdfObjectReference) -> Option<[f64; BOX_CORNERS]> {
+    pub(super) fn rect(&self, reference: PdfObjectReference) -> Option<Rectangle> {
         self.box_array(self.object(reference)?.entry(KEY_RECT)?)
     }
 

@@ -9,6 +9,7 @@ use super::index::{
     validation_references,
 };
 use super::spot;
+use crate::pdf_geometry::{Corners, Rectangle};
 
 /// The page carrying the signature widget.
 ///
@@ -100,23 +101,18 @@ pub(super) fn visible_signature_rectangle(
     page_number: u32,
     page: &[u8],
     natural_side: f64,
-) -> [f64; 4] {
+) -> Corners {
     const A4_WIDTH_POINTS: f64 = 595.0;
     const A4_HEIGHT_POINTS: f64 = 842.0;
     const MAX_MARGIN: f64 = 24.0;
     const MARGIN_SHARE: f64 = 0.05;
     const MINIMUM_SIDE: f64 = 1.0;
 
-    let page_box = inherited_page_rectangle(index, page_number, page).unwrap_or([
-        0.0,
-        0.0,
-        A4_WIDTH_POINTS,
-        A4_HEIGHT_POINTS,
-    ]);
-    let left = page_box[0].min(page_box[2]);
-    let right = page_box[0].max(page_box[2]);
-    let bottom = page_box[1].min(page_box[3]);
-    let top = page_box[1].max(page_box[3]);
+    const DEFAULT_MEDIA_BOX: Corners = [0.0, 0.0, A4_WIDTH_POINTS, A4_HEIGHT_POINTS];
+    let [left, bottom, right, top] = inherited_page_rectangle(index, page_number, page)
+        .and_then(Rectangle::from_corners)
+        .filter(|rect| rect.has_area())
+        .map_or(DEFAULT_MEDIA_BOX, Rectangle::corners);
     if let Some(rectangle) = spot::free(index, page, [left, bottom, right, top], natural_side) {
         return rectangle;
     }
@@ -124,9 +120,10 @@ pub(super) fn visible_signature_rectangle(
     let height = top - bottom;
     let shorter = width.min(height).max(MINIMUM_SIDE);
     let margin = (shorter * MARGIN_SHARE).min(MAX_MARGIN);
+    let margins = margin + margin;
     let side = natural_side
-        .min((width - margin * 2.0).max(MINIMUM_SIDE))
-        .min((height - margin * 2.0).max(MINIMUM_SIDE));
+        .min((width - margins).max(MINIMUM_SIDE))
+        .min((height - margins).max(MINIMUM_SIDE));
     let x1 = right - margin;
     let x0 = x1 - side;
     let y0 = bottom + margin;
@@ -139,7 +136,7 @@ fn inherited_page_rectangle(
     index: &PdfIndex<'_>,
     page_number: u32,
     page: &[u8],
-) -> Option<[f64; 4]> {
+) -> Option<Corners> {
     const MAX_DEPTH: usize = 32;
 
     let mut number = page_number;
@@ -164,7 +161,7 @@ fn inherited_page_rectangle(
 }
 
 /// Four finite numbers carried by one direct page-box array.
-fn dictionary_rectangle(dictionary: &[u8], name: &[u8]) -> Option<[f64; 4]> {
+fn dictionary_rectangle(dictionary: &[u8], name: &[u8]) -> Option<Corners> {
     let parsed = PdfDictionary::parse(dictionary).ok()?;
     let entry = parsed.entry(name).ok()??;
     let value = core::str::from_utf8(&dictionary[entry.value.clone()]).ok()?;

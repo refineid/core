@@ -193,7 +193,7 @@ impl SessionAuthentication {
     /// a seal failure.
     pub fn send_ready(
         &mut self,
-        nonce: [u8; 32],
+        nonce: [u8; crate::SESSION_READY_NONCE_SIZE],
         display_name: &DisplayName,
     ) -> Result<BinaryFrame, SessionError> {
         if self.role != EndpointRole::Proxy {

@@ -304,13 +304,7 @@ fn replace_bytes(bytes: &[u8], span: core::ops::Range<usize>, replacement: &[u8]
 
 /// Insert one entry before the outer dictionary's closing delimiter.
 fn insert_dictionary_entry(bytes: &[u8], closing: usize, entry: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len().saturating_add(entry.len()).saturating_add(2));
-    out.extend_from_slice(&bytes[..closing]);
-    out.extend_from_slice(b"\n");
-    out.extend_from_slice(entry);
-    out.extend_from_slice(b"\n");
-    out.extend_from_slice(&bytes[closing..]);
-    out
+    [&bytes[..closing], b"\n", entry, b"\n", &bytes[closing..]].concat()
 }
 
 /// Keep the first copy of each new evidence blob.

@@ -31,16 +31,18 @@ pub mod asic;
 pub mod base64;
 /// Canonical BER encoding and parsing primitives re-exported from `refineid_ber`.
 pub(crate) mod ber {
-    pub use refineid_ber::*;
+    #[cfg(test)]
+    pub use refineid_ber::Set;
+    pub use refineid_ber::{
+        BerTag, BerTlv, BerTlvAny, BerTlvIter, BitString, Boolean, Integer, OctetString, Oid,
+        Sequence, Utf8String,
+    };
 
     /// Wrap `value` in a single-byte-tag TLV and return as a fresh `Vec<u8>`.
     ///
     /// # Panics
-    /// Panics if `tag` is a multi-byte tag leader (0x1F bits all set) or `value`
-    /// exceeds the four-byte long form (4 GiB). All call sites within `doc-sign`
-    /// pass standard ASN.1 single-byte universal or context tags (0x01..=0x31,
-    /// 0x80..=0xAF) with bounded in-memory payload buffers, satisfying these
-    /// preconditions statically.
+    /// Panics if the tag requires more than one octet or the length
+    /// exceeds the four-octet limit supported by the BER encoder.
     #[must_use]
     pub fn tlv(tag: u8, value: &[u8]) -> Vec<u8> {
         #[expect(
@@ -67,6 +69,7 @@ pub mod material;
 pub mod ocsp;
 pub mod oids;
 pub mod pades;
+mod pdf_geometry;
 pub mod pin;
 pub mod remote;
 pub mod revocation;

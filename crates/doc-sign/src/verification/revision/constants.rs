@@ -70,7 +70,7 @@ pub(super) const KEY_CRLS: &[u8] = b"CRLs";
 pub(super) const KEY_VRI: &[u8] = b"VRI";
 /// Keys of one `/VRI` entry's arrays (`ETSI EN 319 142-1` clause
 /// 5.4.2.2).
-pub(super) const VRI_ARRAY_KEYS: [&[u8]; 3] = [b"Cert", b"OCSP", b"CRL"];
+pub(super) const VRI_ARRAY_KEYS: &[&[u8]] = &[b"Cert", b"OCSP", b"CRL"];
 /// Key of one `/VRI` entry's timestamp stream.
 pub(super) const KEY_VRI_TIMESTAMP: &[u8] = b"TS";
 /// Key of the catalog's developer extensions (ISO 32000-1 sec.7.12).
@@ -129,10 +129,8 @@ pub(super) const KEY_DEFAULT_APPEARANCE: &[u8] = b"DA";
 /// Keys a post-signature field or widget may not carry: they act or
 /// script (ISO 32000-1 sec.12.6), or hide the annotation
 /// (sec.12.5.4).
-pub(super) const FORBIDDEN_WIDGET_KEYS: [&[u8]; 7] =
-    [b"A", b"AA", b"Dest", b"JS", b"JavaScript", b"Launch", b"OC"];
-/// The four numbers a rectangle or box holds (ISO 32000-1 sec.7.9.5).
-pub(super) const BOX_CORNERS: usize = 4;
+pub(super) const FORBIDDEN_WIDGET_KEYS: &[&[u8]] =
+    &[b"A", b"AA", b"Dest", b"JS", b"JavaScript", b"Launch", b"OC"];
 /// Most of a page's area a visible post-signature widget may cover.
 pub(super) const MAX_WIDGET_PAGE_FRACTION: f64 = 0.20;
 

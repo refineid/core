@@ -21,13 +21,7 @@ const PEER_DISPLAY_NAME_KEY: &str = "peer_display_name";
 /// Map key of the static private key in the stored form.
 pub(super) const LOCAL_STATIC_PRIVATE_KEY: &str = "local_static_private";
 
-fn wire_version_value() -> WireValue {
-    WireValue::Array(vec![
-        WireValue::Unsigned(u64::from(crate::WIRE_VERSION.0)),
-        WireValue::Unsigned(u64::from(crate::WIRE_VERSION.1)),
-        WireValue::Unsigned(u64::from(crate::WIRE_VERSION.2)),
-    ])
-}
+use crate::types::version_value as wire_version_value;
 
 /// Failure during pair record serialization or deserialization.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

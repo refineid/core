@@ -82,7 +82,7 @@ impl UsbHotplugMonitor for MockHotplugMonitor {
 
 /// Platform-native CCID USB hotplug monitor.
 ///
-/// On Linux, polls `/sys/bus/usb/devices` for interfaces declaring CCID class (`0x0b`).
+/// On Linux, polls `/sys/bus/usb/devices` for interfaces declaring the CCID interface class (`CCID_INTERFACE_CLASS`).
 /// On macOS and Windows, maintains a managed device registry receiving platform notifications.
 pub struct PlatformHotplugMonitor {
     known_devices: Vec<UsbDeviceId>,

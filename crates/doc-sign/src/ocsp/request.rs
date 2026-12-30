@@ -10,7 +10,8 @@ use crate::identity::CertSerial;
 
 use super::OID_OCSP_NONCE;
 use super::types::{
-    OID_SHA1, TAG_CONTEXT_2, TAG_INTEGER, TAG_NULL, TAG_OCTET_STRING, TAG_OID, TAG_SEQUENCE,
+    OID_SHA1, SHA1_LEN, TAG_CONTEXT_2, TAG_INTEGER, TAG_NULL, TAG_OCTET_STRING, TAG_OID,
+    TAG_SEQUENCE,
 };
 
 /// The `CertID.issuerNameHash` (RFC 6960 sec.4.1.1).
@@ -21,7 +22,7 @@ use super::types::{
 /// that silently mis-identifies the cert, and the type makes that a compile
 /// error instead.
 #[derive(Clone, Copy, Debug)]
-pub struct IssuerNameHash([u8; 20]);
+pub struct IssuerNameHash([u8; SHA1_LEN]);
 
 /// The `CertID.issuerKeyHash` (RFC 6960 sec.4.1.1).
 ///
@@ -29,18 +30,18 @@ pub struct IssuerNameHash([u8; 20]);
 /// role-distinct sibling of [`IssuerNameHash`]; see that type for why they
 /// are not interchangeable.
 #[derive(Clone, Copy, Debug)]
-pub struct IssuerKeyHash([u8; 20]);
+pub struct IssuerKeyHash([u8; SHA1_LEN]);
 
 impl IssuerNameHash {
     /// Tag an already-computed SHA-1 digest as the issuer-name hash.
     #[must_use]
-    pub const fn new(digest: [u8; 20]) -> Self {
+    pub const fn new(digest: [u8; SHA1_LEN]) -> Self {
         Self(digest)
     }
 
     /// The raw SHA-1 digest bytes.
     #[must_use]
-    pub const fn as_bytes(self) -> [u8; 20] {
+    pub const fn as_bytes(self) -> [u8; SHA1_LEN] {
         self.0
     }
 
@@ -55,13 +56,13 @@ impl IssuerNameHash {
 impl IssuerKeyHash {
     /// Tag an already-computed SHA-1 digest as the issuer-key hash.
     #[must_use]
-    pub const fn new(digest: [u8; 20]) -> Self {
+    pub const fn new(digest: [u8; SHA1_LEN]) -> Self {
         Self(digest)
     }
 
     /// The raw SHA-1 digest bytes.
     #[must_use]
-    pub const fn as_bytes(self) -> [u8; 20] {
+    pub const fn as_bytes(self) -> [u8; SHA1_LEN] {
         self.0
     }
 
@@ -73,11 +74,7 @@ impl IssuerKeyHash {
     /// validated its envelope, so there is no failure mode.
     #[must_use]
     pub fn from_subject_public_key(spki: &crate::x509::SpkiDer<'_>) -> Self {
-        use sha1::Digest as _;
-        let mut digest = [0_u8; 20];
-        // codeql[rust/weak-sensitive-data-hashing]: RFC 6960 s4.1.1 mandates SHA-1 over public SPKI for OCSP issuerKeyHash.
-        digest.copy_from_slice(&sha1::Sha1::digest(spki.subject_public_key_bits()));
-        Self::new(digest)
+        Self::new(crate::digest::Sha1::of(spki.subject_public_key_bits()).into_bytes())
     }
 }
 
@@ -88,9 +85,12 @@ impl IssuerKeyHash {
 /// [`OcspNonce::random`], so an all-zero or otherwise unfilled buffer can
 /// never reach [`build_request_with_nonce`].
 #[derive(Clone, Copy, Debug)]
-pub struct OcspNonce([u8; 16]);
+pub struct OcspNonce([u8; Self::LENGTH]);
 
 impl OcspNonce {
+    /// RFC 8954 section 2.1 requester minimum in octets.
+    const LENGTH: usize = 16;
+
     /// Draw 16 bytes (128 bits -- RFC 8954's minimum) of OS randomness.
     ///
     /// A failed OS RNG means no cryptographic operation on this host can be
@@ -100,7 +100,7 @@ impl OcspNonce {
     /// # Errors
     /// Returns [`crate::rng::Failure`] if the OS RNG is unavailable.
     pub fn random() -> Result<Self, crate::rng::Failure> {
-        Ok(Self(crate::rng::array::<16>()?))
+        Ok(Self(crate::rng::array()?))
     }
 
     /// The 16 nonce bytes, for matching against the responder's echoed

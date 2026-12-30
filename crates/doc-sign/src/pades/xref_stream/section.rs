@@ -213,12 +213,10 @@ pub(in crate::pades) fn push_stream_close(
         .as_bytes(),
     );
     update.extend_from_slice(carried);
+    let [kind_width, offset_width, generation_width] = WRITTEN_WIDTHS;
     update.extend_from_slice(
         format!(
-            " /Index [ {index}] /W [{} {} {}] /Length {} >>\nstream\n",
-            WRITTEN_WIDTHS[0],
-            WRITTEN_WIDTHS[1],
-            WRITTEN_WIDTHS[2],
+            " /Index [ {index}] /W [{kind_width} {offset_width} {generation_width}] /Length {} >>\nstream\n",
             rows.len()
         )
         .as_bytes(),

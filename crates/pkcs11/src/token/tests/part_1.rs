@@ -3,10 +3,9 @@
 
 use super::helpers::read_test_cert;
 use super::{
-    CKR_DEVICE_ERROR, CKR_PIN_LOCKED, DER_LONG_FORM_ONE_OCTET, DER_TAG_INTEGER,
-    DER_TAG_OCTET_STRING, OBJ_CERTIFICATE, OBJ_PRIVATE_KEY, OBJ_PROFILE, OBJ_PUBLIC_KEY,
-    ObjectKind, OwnedCert, PinRetries, PinStatus, StatusWord, der_integer, der_octet_string,
-    pin1_verify_guard,
+    CKR_DEVICE_ERROR, CKR_PIN_LOCKED, DER_TAG_INTEGER, DER_TAG_OCTET_STRING, OBJ_CERTIFICATE,
+    OBJ_PRIVATE_KEY, OBJ_PROFILE, OBJ_PUBLIC_KEY, ObjectKind, OwnedCert, PinRetries, PinStatus,
+    StatusWord, der_integer, der_octet_string, pin1_verify_guard,
 };
 
 const INTERMEDIATE_G4E_CERT: &str = "fineid-intermediate-01-citizen-g4e.der";
@@ -247,7 +246,8 @@ fn der_length_long_form_one_octet() {
     let body = vec![ZERO_BYTE; TEST_PAYLOAD_LEN];
     let tlv = der_octet_string(&body);
     assert_eq!(tlv[0], DER_TAG_OCTET_STRING);
-    assert_eq!(tlv[1], DER_LONG_FORM_ONE_OCTET);
+    const LONG_FORM_ONE_OCTET: u8 = 0x81;
+    assert_eq!(tlv[1], LONG_FORM_ONE_OCTET);
     assert_eq!(
         tlv[LENGTH_VALUE_INDEX],
         u8::try_from(TEST_PAYLOAD_LEN).expect("200 fits in u8")
@@ -437,4 +437,13 @@ fn serial_with_sign_padding_is_identical_on_leaf_ca_and_trust_handles() {
         let serial = objects.attribute(kind, CKA_SERIAL_NUMBER).expect("serial");
         assert_eq!(serial.as_bytes(), Some(POSITIVE_INTEGER));
     }
+}
+
+#[test]
+fn length_beyond_two_octets_is_not_truncated() {
+    const LENGTH: usize = 65_536;
+    const EXPECTED: &[u8] = &[0x83, 1, 0, 0];
+    let mut encoded = Vec::new();
+    super::super::push_der_len(&mut encoded, LENGTH);
+    assert_eq!(encoded, EXPECTED);
 }

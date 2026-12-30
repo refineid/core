@@ -10,38 +10,38 @@
 use crate::codec::CCID_HEADER_SIZE;
 use crate::error::{CcidDescriptorError, CcidError};
 
-/// USB descriptor header length (bLength, bDescriptorType).
+/// USB descriptor header length (bLength, bDescriptorType) (USB-IF CCID Rev 1.1 §5.1).
 pub const USB_DESCRIPTOR_HEADER_LENGTH: usize = 2;
-/// Descriptor type offset in USB descriptor header.
+/// Descriptor type offset in USB descriptor header (USB-IF CCID Rev 1.1 §5.1).
 pub const DESCRIPTOR_TYPE_OFFSET: usize = 1;
 
-/// Standard USB Interface Descriptor Type (0x04).
+/// Standard USB Interface Descriptor Type (USB-IF CCID Rev 1.1 §4.3).
 pub const USB_INTERFACE_DESCRIPTOR_TYPE: u8 = 0x04;
-/// Standard USB Interface Descriptor Length (9 bytes).
+/// Standard USB Interface Descriptor Length (9 bytes) (USB-IF CCID Rev 1.1 §4.3).
 pub const USB_INTERFACE_DESCRIPTOR_LENGTH: usize = 9;
-/// Interface number offset within interface descriptor.
+/// Interface number offset within interface descriptor (USB-IF CCID Rev 1.1 §4.3).
 pub const INTERFACE_NUMBER_OFFSET: usize = 2;
-/// Alternate setting offset within interface descriptor.
+/// Alternate setting offset within interface descriptor (USB-IF CCID Rev 1.1 §4.3).
 pub const ALTERNATE_SETTING_OFFSET: usize = 3;
-/// Interface class offset within interface descriptor.
+/// Interface class offset within interface descriptor (USB-IF CCID Rev 1.1 §4.3).
 pub const INTERFACE_CLASS_OFFSET: usize = 5;
-/// USB Smart Card (CCID) Interface Class (0x0B).
+/// USB Smart Card (CCID) Interface Class (USB-IF CCID Rev 1.1 §4.3).
 pub const CCID_INTERFACE_CLASS: u8 = 0x0B;
 
-/// CCID Functional Descriptor Type (0x21).
+/// CCID Functional Descriptor Type (USB-IF CCID Rev 1.1 §5.1).
 pub const CCID_FUNCTIONAL_DESCRIPTOR_TYPE: u8 = 0x21;
-/// CCID Functional Descriptor Length (54 bytes).
+/// CCID Functional Descriptor Length (54 bytes) (USB-IF CCID Rev 1.1 §5.1).
 pub const CCID_FUNCTIONAL_DESCRIPTOR_LENGTH: usize = 54;
 
-/// Byte offset of `dwProtocols` in CCID functional descriptor.
+/// Byte offset of `dwProtocols` in CCID functional descriptor (USB-IF CCID Rev 1.1 §5.1).
 pub const PROTOCOLS_OFFSET: usize = 6;
-/// Byte offset of `dwFeatures` in CCID functional descriptor.
+/// Byte offset of `dwFeatures` in CCID functional descriptor (USB-IF CCID Rev 1.1 §5.1).
 pub const FEATURES_OFFSET: usize = 40;
-/// Byte offset of `dwMaxCCIDMessageLength` in CCID functional descriptor.
+/// Byte offset of `dwMaxCCIDMessageLength` in CCID functional descriptor (USB-IF CCID Rev 1.1 §5.1).
 pub const MAXIMUM_MESSAGE_LENGTH_OFFSET: usize = 44;
-/// Byte offset of `bMaxSlotIndex` in CCID functional descriptor.
+/// Byte offset of `bMaxSlotIndex` in CCID functional descriptor (USB-IF CCID Rev 1.1 §5.1).
 pub const MAX_SLOT_INDEX_OFFSET: usize = 4;
-/// Byte offset of `bPINSupport` in CCID functional descriptor.
+/// Byte offset of `bPINSupport` in CCID functional descriptor (USB-IF CCID Rev 1.1 §5.1).
 pub const PIN_SUPPORT_OFFSET: usize = 52;
 /// Byte offset of `bMaxCCIDBusySlots` in CCID functional descriptor (USB-IF CCID Rev 1.1 §5.1 Table 5-1).
 pub const MAX_BUSY_SLOTS_OFFSET: usize = 53;
@@ -238,6 +238,17 @@ impl CcidFunctionalDescriptor {
         if bytes.len() < CCID_FUNCTIONAL_DESCRIPTOR_LENGTH {
             return Err(CcidError::CcidDescriptorTooShort);
         }
+        let declared = usize::from(bytes[0]);
+        if !(CCID_FUNCTIONAL_DESCRIPTOR_LENGTH..=bytes.len()).contains(&declared) {
+            return Err(CcidError::InvalidDescriptorLength);
+        }
+        let dword = |offset: usize| {
+            let field = bytes
+                .get(offset..)
+                .and_then(|tail| tail.first_chunk())
+                .ok_or(CcidError::CcidDescriptorTooShort)?;
+            Ok::<_, CcidError>(u32::from_le_bytes(*field))
+        };
         if bytes[DESCRIPTOR_TYPE_OFFSET] != CCID_FUNCTIONAL_DESCRIPTOR_TYPE {
             return Err(CcidError::InvalidCcidDescriptor(
                 CcidDescriptorError::InvalidFunctionalDescriptorType {
@@ -248,23 +259,13 @@ impl CcidFunctionalDescriptor {
 
         let max_slot_index = bytes[MAX_SLOT_INDEX_OFFSET];
 
-        let protocols = u32::from_le_bytes([
-            bytes[PROTOCOLS_OFFSET],
-            bytes[PROTOCOLS_OFFSET + 1],
-            bytes[PROTOCOLS_OFFSET + 2],
-            bytes[PROTOCOLS_OFFSET + 3],
-        ]);
+        let protocols = dword(PROTOCOLS_OFFSET)?;
 
         if (protocols & (PROTOCOL_T0 | PROTOCOL_T1)) == 0 {
             return Err(CcidError::UnsupportedProtocol);
         }
 
-        let features = u32::from_le_bytes([
-            bytes[FEATURES_OFFSET],
-            bytes[FEATURES_OFFSET + 1],
-            bytes[FEATURES_OFFSET + 2],
-            bytes[FEATURES_OFFSET + 3],
-        ]);
+        let features = dword(FEATURES_OFFSET)?;
 
         let exchange_level = match features & EXCHANGE_LEVEL_MASK {
             CHARACTER_EXCHANGE => CcidExchangeLevel::Character,
@@ -279,18 +280,12 @@ impl CcidFunctionalDescriptor {
         if automatic_negotiation && automatic_pps {
             return Err(CcidError::InvalidApduConfiguration);
         }
-        // USB-IF CCID Rev 1.1 Table 5-1 specifies that APDU-level readers typically declare
-        // automatic parameter configuration (0x00000002) and either automatic negotiation (0x40)
-        // or automatic PPS (0x80). In practice, real-world readers (such as dwFeatures 0x00020430)
-        // omit automatic configuration; the parser deliberately tolerates their absence for
-        // interoperability while strictly rejecting the mutually exclusive combination of 0x40 and 0x80.
+        // Some APDU readers omit automatic configuration. Accept that
+        // omission but enforce the mutually exclusive negotiation and PPS
+        // flags in USB-IF CCID Rev 1.1 table 5-1.
 
-        let declared_message_length = u32::from_le_bytes([
-            bytes[MAXIMUM_MESSAGE_LENGTH_OFFSET],
-            bytes[MAXIMUM_MESSAGE_LENGTH_OFFSET + 1],
-            bytes[MAXIMUM_MESSAGE_LENGTH_OFFSET + 2],
-            bytes[MAXIMUM_MESSAGE_LENGTH_OFFSET + 3],
-        ]) as usize;
+        let declared_message_length = usize::try_from(dword(MAXIMUM_MESSAGE_LENGTH_OFFSET)?)
+            .map_err(|_| CcidError::MessageLengthOutOfRange)?;
 
         if declared_message_length > MAXIMUM_CCID_MESSAGE_LENGTH {
             return Err(CcidError::MessageLengthOutOfRange);

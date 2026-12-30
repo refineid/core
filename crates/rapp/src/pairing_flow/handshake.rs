@@ -14,7 +14,7 @@ use super::{PairingConfirmation, PairingError};
 pub struct PairingHandshake {
     role: EndpointRole,
     offer: PairingOffer,
-    offer_hash: [u8; 32],
+    offer_hash: [u8; crate::OFFER_HASH_SIZE],
     candidate: TransportCandidate,
     offered_profiles: Vec<ProfileName>,
     local_keys: PairKeyMaterial,

@@ -29,7 +29,9 @@ impl Hex {
     #[must_use]
     pub fn encode(bytes: &[u8]) -> String {
         use core::fmt::Write as _;
-        let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+        // RFC 4648 section 8 encodes one octet as a pair of hex digits.
+        const DIGITS_PER_OCTET: usize = 2;
+        let mut out = String::with_capacity(bytes.len().saturating_mul(DIGITS_PER_OCTET));
         for byte in bytes {
             // write! to String is infallible.
             if write!(out, "{byte:02x}").is_err() {

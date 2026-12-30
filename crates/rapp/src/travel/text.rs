@@ -61,7 +61,7 @@ fn date(value: &str) -> bool {
     const CENTURY: u16 = 100;
     const GREGORIAN_CYCLE: u16 = 400;
     const FEBRUARY: u16 = 2;
-    const COMMON_MONTH_LENGTHS: [u16; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    const COMMON_MONTH_LENGTHS: &[u16] = &[31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
     let mut parts = value.split('-');
     let mut part = |digits| {

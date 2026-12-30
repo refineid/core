@@ -91,10 +91,7 @@ pub(super) fn walk<P: EvidenceProvider>(
     }
 
     let mut subordinate_ca_count = 0_u32;
-    for pair in path.windows(2) {
-        let [current, issuer] = pair else {
-            continue;
-        };
+    for [current, issuer] in path.array_windows() {
         let current_view = current.view();
         let current_extensions = validate_non_anchor_extensions(&current_view)?;
         if current_extensions.basic_constraints.ca && current_view.issuer != current_view.subject {

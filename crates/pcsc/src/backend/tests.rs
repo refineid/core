@@ -81,3 +81,40 @@ fn only_the_known_windows_hello_credential_is_virtual() {
     let empty = decode_status(true, State::EMPTY, 0).expect("empty");
     assert!(!hello_credential(reader, &empty, HELLO_ATR));
 }
+
+#[test]
+fn reader_attributes_are_validated_independently() {
+    const VERSION: u32 = 0x0203_0001;
+    const EXPECTED_MAJOR: u8 = 2;
+    const EXPECTED_MINOR: u8 = 3;
+    const PADDED: &[u8] = b" Vendor \0\0";
+    const EMBEDDED: &[u8] = b"A\0B";
+    const INVALID: &[u8] = b"Bad\xFF";
+    for (vendor, version) in [
+        (PADDED, b"abc".as_slice()),
+        (b"Vendor".as_slice(), b"abcde".as_slice()),
+    ] {
+        let identity = super::UnvalidatedReaderIdentity {
+            vendor: Some(vendor),
+            version: Some(version),
+        }
+        .validated();
+        assert_eq!(identity.vendor_name.as_deref(), Some("Vendor"));
+        assert!(identity.ifd_version.is_none());
+    }
+    for vendor in [EMBEDDED, INVALID, b"A\nB", b"Vendor\n", b"\tVendor", b"  "] {
+        let identity = super::UnvalidatedReaderIdentity {
+            vendor: Some(vendor),
+            version: Some(&VERSION.to_ne_bytes()),
+        }
+        .validated();
+        assert!(identity.vendor_name.is_none());
+        assert_eq!(
+            identity.ifd_version,
+            Some(super::IfdVersion {
+                major: EXPECTED_MAJOR,
+                minor: EXPECTED_MINOR,
+            })
+        );
+    }
+}

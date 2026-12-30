@@ -19,7 +19,7 @@ const XML_LANG: &str = "lang";
 
 /// The simple inheritable attributes of Canonical XML 1.1 sec.2.4,
 /// `xml:lang` and `xml:space`, by local name.
-const SIMPLE_INHERITABLE: [&str; 2] = [XML_LANG, "space"];
+const SIMPLE_INHERITABLE: &[&str] = &[XML_LANG, "space"];
 
 /// The `xml:` attributes the apex of a subset renders from its omitted
 /// ancestors.
@@ -168,7 +168,7 @@ impl<'a> ElementRef<'a> {
                 }
             }
             Algorithm::Canonical11 => {
-                for local in SIMPLE_INHERITABLE {
+                for &local in SIMPLE_INHERITABLE {
                     if own(local) {
                         continue;
                     }

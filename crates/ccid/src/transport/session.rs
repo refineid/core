@@ -20,80 +20,25 @@ const DEFAULT_TRANSPORT_TIMEOUT_MS: u32 = 5000;
 /// Length of ISO 7816-4 status word bytes (SW1, SW2).
 pub(super) const STATUS_BYTES_LEN: usize = 2;
 
-/// Smart card transport adapter over USB CCID.
-pub struct CcidCardTransport<H: UsbHostTransport> {
+/// USB resources exist before the card answers. Own their power-down
+/// guard here so a failed ATR parse also releases the activated slot.
+pub(super) struct ReaderLink<H: UsbHostTransport> {
     pub(super) host: H,
     pub(super) engine: CcidEngine,
-    pub(super) descriptor: CcidFunctionalDescriptor,
+    descriptor: CcidFunctionalDescriptor,
     pub(super) bulk_out_endpoint: u8,
     pub(super) bulk_in_endpoint: u8,
-    pub(super) atr: Atr,
-    pub(super) protocol: Option<CardProtocol>,
     pub(super) next_op_id: u64,
     pub(super) timeout_ms: u32,
 }
 
-impl<H: UsbHostTransport> CcidCardTransport<H> {
-    /// Connect to a smart card in a CCID reader slot and power on to receive the ATR.
-    ///
-    /// # Errors
-    /// Returns `CcidError` if the power-on or slot activation fails.
-    pub fn connect(
-        host: H,
-        descriptor: &CcidFunctionalDescriptor,
-        interface_number: u8,
-        b_slot: u8,
-        bulk_out_endpoint: u8,
-        bulk_in_endpoint: u8,
-    ) -> Result<Self, CcidError> {
-        if b_slot > descriptor.max_slot_index() {
-            return Err(CcidError::UnexpectedSlot {
-                expected: descriptor.max_slot_index(),
-                actual: b_slot,
-            });
-        }
-        let engine = CcidEngine::new(
-            UsbInterface::new(interface_number),
-            SlotIndex::new(b_slot),
-            ConnectionGen::INITIAL,
-            descriptor,
-        );
-        let mut transport = Self {
-            host,
-            engine,
-            descriptor: descriptor.clone(),
-            bulk_out_endpoint,
-            bulk_in_endpoint,
-            // Transient placeholder ATR; immediately overwritten by the real parsed ATR from PowerOn below.
-            atr: Atr::new([0x3B, 0x00])?,
-            protocol: None,
-            next_op_id: 1,
-            timeout_ms: DEFAULT_TRANSPORT_TIMEOUT_MS,
-        };
-
-        let res = transport.execute_op(Operation::power_on_auto())?;
-
-        match res {
-            OperationResult::PowerOn(atr_bytes) => {
-                transport.activate_card(&atr_bytes)?;
-                Ok(transport)
-            }
-            _ => Err(CcidError::ProtocolDesync(
-                CcidProtocolDesync::PowerOnMissingAtr,
-            )),
-        }
-    }
-
-    /// Construct a CCID transport from an existing activated session.
-    #[must_use]
-    pub fn from_existing(
+impl<H: UsbHostTransport> ReaderLink<H> {
+    fn new(
         host: H,
         engine: CcidEngine,
         descriptor: CcidFunctionalDescriptor,
         bulk_out_endpoint: u8,
         bulk_in_endpoint: u8,
-        atr: Atr,
-        protocol: CardProtocol,
     ) -> Self {
         Self {
             host,
@@ -101,74 +46,12 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
             descriptor,
             bulk_out_endpoint,
             bulk_in_endpoint,
-            atr,
-            protocol: Some(protocol),
             next_op_id: 1,
             timeout_ms: DEFAULT_TRANSPORT_TIMEOUT_MS,
         }
     }
 
-    /// Reserialize the validated ATR to wire bytes.
-    #[must_use]
-    pub fn atr_bytes(&self) -> Vec<u8> {
-        self.atr.to_wire_bytes()
-    }
-
-    /// Borrow the validated ATR.
-    #[must_use]
-    pub const fn atr(&self) -> &Atr {
-        &self.atr
-    }
-
-    /// Functional descriptor of the CCID reader.
-    #[must_use]
-    pub const fn descriptor(&self) -> &CcidFunctionalDescriptor {
-        &self.descriptor
-    }
-
-    /// Framing is available only after successful configuration of this activation.
-    #[must_use]
-    pub const fn protocol(&self) -> Option<CardProtocol> {
-        if self.engine.is_activated() {
-            self.protocol
-        } else {
-            None
-        }
-    }
-
-    /// Configured timeout in milliseconds.
-    #[must_use]
-    pub const fn timeout_ms(&self) -> u32 {
-        self.timeout_ms
-    }
-
-    /// Set transport operation timeout in milliseconds.
-    pub fn set_timeout_ms(&mut self, timeout_ms: u32) {
-        self.timeout_ms = timeout_ms;
-    }
-
-    /// Reference to underlying USB host transport.
-    pub fn host(&self) -> &H {
-        &self.host
-    }
-
-    /// Mutable reference to underlying USB host transport.
-    pub fn host_mut(&mut self) -> &mut H {
-        &mut self.host
-    }
-
-    /// Reference to underlying CCID protocol engine.
-    #[must_use]
-    pub const fn engine(&self) -> &CcidEngine {
-        &self.engine
-    }
-
-    /// Mutable reference to underlying CCID protocol engine.
-    pub fn engine_mut(&mut self) -> &mut CcidEngine {
-        &mut self.engine
-    }
-
-    fn activate_card(&mut self, atr_bytes: &[u8]) -> Result<(), CcidError> {
+    fn activate_card(&mut self, atr_bytes: &[u8]) -> Result<(Atr, CardProtocol), CcidError> {
         let configured = Atr::new(atr_bytes)
             .map_err(CcidError::from)
             .and_then(|parsed| {
@@ -178,13 +61,13 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
                 {
                     self.configure_t0(&parsed)?;
                 }
-                self.protocol = Some(protocol);
-                self.atr = parsed;
-                Ok(())
+                Ok((parsed, protocol))
             });
         if configured.is_err() {
             // Do not retain a previous slot's framing after a failed reset.
-            let _ = self.disconnect();
+            if self.engine.is_activated() {
+                let _ = self.run(Operation::PowerOff);
+            }
             self.engine.mark_deactivated();
         }
         configured
@@ -224,7 +107,7 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
         };
         let inverse_convention = parsed.convention() == refineid_atr::Convention::Inverse;
 
-        let result = self.execute_op(Operation::SetParametersT0 {
+        let result = self.run(Operation::SetParametersT0 {
             fi_di,
             guard_time,
             waiting_integer,
@@ -237,6 +120,157 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
             Err(CcidError::UnsupportedProtocol)
         }
     }
+}
+
+/// Best-effort card teardown and power-off upon transport disposal (§6.1.2).
+///
+/// Deterministic teardown should always prefer explicit [`CcidCardTransport::disconnect`].
+/// This [`Drop`] implementation provides defensive fallback cleanup to ensure
+/// the card is powered down if the transport goes out of scope unexpectedly.
+/// Errors during drop are ignored, and USB teardown is skipped during unwinding.
+impl<H: UsbHostTransport> Drop for ReaderLink<H> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() && self.engine.is_activated() {
+            let _ = self.run(Operation::PowerOff);
+        }
+    }
+}
+
+/// A CCID card transport is created only after reading an actual ATR.
+pub struct CcidCardTransport<H: UsbHostTransport> {
+    pub(super) link: ReaderLink<H>,
+    atr: Atr,
+    pub(super) protocol: Option<CardProtocol>,
+}
+
+impl<H: UsbHostTransport> CcidCardTransport<H> {
+    /// Connect to a smart card in a CCID reader slot and power on to receive the ATR.
+    ///
+    /// # Errors
+    /// Returns `CcidError` if the power-on or slot activation fails.
+    pub fn connect(
+        host: H,
+        descriptor: &CcidFunctionalDescriptor,
+        interface_number: u8,
+        b_slot: u8,
+        bulk_out_endpoint: u8,
+        bulk_in_endpoint: u8,
+    ) -> Result<Self, CcidError> {
+        if b_slot > descriptor.max_slot_index() {
+            return Err(CcidError::UnexpectedSlot {
+                expected: descriptor.max_slot_index(),
+                actual: b_slot,
+            });
+        }
+        let engine = CcidEngine::new(
+            UsbInterface::new(interface_number),
+            SlotIndex::new(b_slot),
+            ConnectionGen::INITIAL,
+            descriptor,
+        );
+        let mut link = ReaderLink::new(
+            host,
+            engine,
+            descriptor.clone(),
+            bulk_out_endpoint,
+            bulk_in_endpoint,
+        );
+        let OperationResult::PowerOn(bytes) = link.run(Operation::power_on_auto())? else {
+            return Err(CcidError::ProtocolDesync(
+                CcidProtocolDesync::PowerOnMissingAtr,
+            ));
+        };
+        let (atr, protocol) = link.activate_card(&bytes)?;
+        Ok(Self {
+            link,
+            atr,
+            protocol: Some(protocol),
+        })
+    }
+
+    /// Construct a CCID transport from an existing activated session.
+    #[must_use]
+    pub fn from_existing(
+        host: H,
+        engine: CcidEngine,
+        descriptor: CcidFunctionalDescriptor,
+        bulk_out_endpoint: u8,
+        bulk_in_endpoint: u8,
+        atr: Atr,
+        protocol: CardProtocol,
+    ) -> Self {
+        Self {
+            link: ReaderLink::new(
+                host,
+                engine,
+                descriptor,
+                bulk_out_endpoint,
+                bulk_in_endpoint,
+            ),
+            atr,
+            protocol: Some(protocol),
+        }
+    }
+
+    /// Reserialize the validated ATR to wire bytes.
+    #[must_use]
+    pub fn atr_bytes(&self) -> Vec<u8> {
+        self.atr.to_wire_bytes()
+    }
+
+    /// Borrow the validated ATR.
+    #[must_use]
+    pub const fn atr(&self) -> &Atr {
+        &self.atr
+    }
+
+    /// Functional descriptor of the CCID reader.
+    #[must_use]
+    pub const fn descriptor(&self) -> &CcidFunctionalDescriptor {
+        &self.link.descriptor
+    }
+
+    /// Framing is available only after successful configuration of this activation.
+    #[must_use]
+    pub const fn protocol(&self) -> Option<CardProtocol> {
+        if self.link.engine.is_activated() {
+            self.protocol
+        } else {
+            None
+        }
+    }
+
+    /// Configured timeout in milliseconds.
+    #[must_use]
+    pub const fn timeout_ms(&self) -> u32 {
+        self.link.timeout_ms
+    }
+
+    /// Set transport operation timeout in milliseconds.
+    pub fn set_timeout_ms(&mut self, timeout_ms: u32) {
+        self.link.timeout_ms = timeout_ms;
+    }
+
+    /// Reference to underlying USB host transport.
+    pub fn host(&self) -> &H {
+        &self.link.host
+    }
+
+    /// Mutable reference to underlying USB host transport.
+    pub fn host_mut(&mut self) -> &mut H {
+        &mut self.link.host
+    }
+
+    /// Reference to underlying CCID protocol engine.
+    #[must_use]
+    pub const fn engine(&self) -> &CcidEngine {
+        &self.link.engine
+    }
+
+    /// Mutable reference to underlying CCID protocol engine.
+    pub fn engine_mut(&mut self) -> &mut CcidEngine {
+        &mut self.link.engine
+    }
 
     /// Reset the smart card, returning its fresh ATR.
     ///
@@ -248,14 +282,16 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
     /// Returns `CcidError` if the abort or card power cycle fails.
     pub fn reset(&mut self) -> Result<Vec<u8>, CcidError> {
         self.protocol = None;
-        if self.engine.needs_recovery() {
+        if self.link.engine.needs_recovery() {
             self.abort()?;
         }
         let _ = self.execute_op(Operation::PowerOff);
         let res = self.execute_op(Operation::power_on_auto())?;
         match res {
             OperationResult::PowerOn(atr_bytes) => {
-                self.activate_card(&atr_bytes)?;
+                let (atr, protocol) = self.link.activate_card(&atr_bytes)?;
+                self.atr = atr;
+                self.protocol = Some(protocol);
                 Ok(self.atr.to_wire_bytes())
             }
             _ => Err(CcidError::ProtocolDesync(
@@ -286,7 +322,7 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
     /// # Errors
     /// Returns `CcidError` if the power-off operation fails.
     pub fn disconnect(&mut self) -> Result<(), CcidError> {
-        if self.engine.is_activated() {
+        if self.link.engine.is_activated() {
             self.execute_op(Operation::PowerOff)?;
         }
         Ok(())
@@ -300,8 +336,8 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
     /// # Errors
     /// Returns `CcidError` on transmission failure, timeout, reader rejection, or protocol desync.
     pub fn secure_direct(&mut self, data: &[u8]) -> Result<ResponseApdu, CcidError> {
-        if !self.descriptor.supports_pin_verification()
-            && !self.descriptor.supports_pin_modification()
+        if !self.link.descriptor.supports_pin_verification()
+            && !self.link.descriptor.supports_pin_modification()
         {
             return Err(CcidError::UnsupportedProtocol);
         }
@@ -326,19 +362,5 @@ impl<H: UsbHostTransport> CcidCardTransport<H> {
             sw1,
             sw2,
         })
-    }
-}
-
-/// Best-effort card teardown and power-off upon transport disposal (§6.1.2).
-///
-/// Deterministic teardown should always prefer explicit [`CcidCardTransport::disconnect`].
-/// This [`Drop`] implementation provides defensive fallback cleanup to ensure
-/// the card is powered down if the transport goes out of scope unexpectedly.
-/// Errors during drop are ignored, and USB teardown is skipped during unwinding.
-impl<H: UsbHostTransport> Drop for CcidCardTransport<H> {
-    fn drop(&mut self) {
-        if !std::thread::panicking() && self.engine.is_activated() {
-            let _ = self.execute_op(Operation::PowerOff);
-        }
     }
 }

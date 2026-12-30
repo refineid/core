@@ -58,23 +58,14 @@ pub(super) const END_OF_LINE_LF: &[u8] = b"\n";
 /// A lone CARRIAGE RETURN end-of-line.
 pub(super) const END_OF_LINE_CR: &[u8] = b"\r";
 
-/// Spans a `/ByteRange` names: one either side of the hole.
-const BYTE_RANGE_SPANS: usize = 2;
-
-/// Integers in a `/ByteRange`: a start and a length per span.
-const BYTE_RANGE_ENTRIES: usize = 4;
+use crate::pades::index::{HEX_DIGIT_BITS, HEX_DIGITS_PER_BYTE};
+use crate::pades::{BYTE_RANGE_ENTRIES, BYTE_RANGE_SPANS};
 
 /// Opening delimiter of a hex string (ISO 32000-1 sec.7.3.4.3).
 pub(super) const HEX_STRING_OPEN: u8 = b'<';
 
 /// Closing delimiter of a hex string.
 const HEX_STRING_CLOSE: u8 = b'>';
-
-/// Bits carried by one hex digit.
-const HEX_DIGIT_BITS: u32 = 4;
-
-/// Hex digits per decoded byte.
-const HEX_DIGITS_PER_BYTE: usize = 2;
 
 /// The byte `/Contents` is padded with after the DER element
 /// (ISO 32000-1 sec.12.8.1, Table 252, `Contents`).

@@ -146,7 +146,7 @@ fn malformed_busy_answers_are_refused() {
             WireValue::Text(String::new()),
             WireValue::Unsigned(1),
         ],
-        vec![WireValue::Unsigned(u64::MAX); super::wire::version_triple().len()],
+        vec![WireValue::Unsigned(u64::MAX); crate::types::WIRE_VERSION_COMPONENTS],
     ] {
         let mut busy = busy_map(Some(WireValue::Unsigned(PAIRING_BUSY_RETRY_AFTER_MIN_MS)));
         busy.insert("version".to_owned(), WireValue::Array(malformed));

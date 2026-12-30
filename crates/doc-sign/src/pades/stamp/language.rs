@@ -31,7 +31,7 @@ const LANGUAGE_ESTONIAN: u16 = 0x25;
 /// The language code of a POSIX (`language[_territory][.codeset][@modifier]`,
 /// POSIX.1-2017 XBD 8.2) or BCP 47 (`language-region`) locale name ends at the
 /// first of these.
-const LOCALE_LANGUAGE_ENDS: [char; 4] = ['_', '-', '.', '@'];
+const LOCALE_LANGUAGE_ENDS: &[char] = &['_', '-', '.', '@'];
 /// The ISO 639-1 codes of the languages the stamp carries besides English.
 const LANGUAGE_CODE_FINNISH: &str = "fi";
 const LANGUAGE_CODE_SWEDISH: &str = "sv";
@@ -39,7 +39,7 @@ const LANGUAGE_CODE_ESTONIAN: &str = "et";
 /// The locale variables that name the language of messages, in the order
 /// POSIX.1-2017 XBD 8.2 gives them precedence.
 #[cfg(unix)]
-const MESSAGE_LOCALE_VARIABLES: [&str; 3] = ["LC_ALL", "LC_MESSAGES", "LANG"];
+const MESSAGE_LOCALE_VARIABLES: &[&str] = &["LC_ALL", "LC_MESSAGES", "LANG"];
 
 impl StampLanguage {
     /// The stamp language of a Windows language identifier, judged by
@@ -93,16 +93,20 @@ impl StampLanguage {
     }
 }
 
-pub(super) const FINNISH_WORDS: [&str; 4] = [
+/// The mark reserves a stack of four lines inside its inner ring.
+pub(super) const CENTRE_LINE_COUNT: usize = 4;
+pub(super) type CentreLines = [&'static str; CENTRE_LINE_COUNT];
+
+pub(super) const FINNISH_WORDS: CentreLines = [
     "TARKASTA",
     "ASIAKIRJAN",
     "S\u{00C4}HK\u{00D6}INEN",
     "ALLEKIRJOITUS",
 ];
-pub(super) const SWEDISH_WORDS: [&str; 4] =
+pub(super) const SWEDISH_WORDS: CentreLines =
     ["KONTROLLERA", "DOKUMENTETS", "ELEKTRONISKA", "SIGNATUR"];
-pub(super) const ENGLISH_WORDS: [&str; 4] = ["CHECK", "DOCUMENT", "ELECTRONIC", "SIGNATURE"];
-pub(super) const ESTONIAN_WORDS: [&str; 4] =
+pub(super) const ENGLISH_WORDS: CentreLines = ["CHECK", "DOCUMENT", "ELECTRONIC", "SIGNATURE"];
+pub(super) const ESTONIAN_WORDS: CentreLines =
     ["KONTROLLI", "DOKUMENDI", "ELEKTROONILIST", "ALLKIRJA"];
 pub(super) const FINNISH_BAND: &str = "TARKASTA ASIAKIRJAN S\u{00C4}HK\u{00D6}INEN ALLEKIRJOITUS";
 pub(super) const SWEDISH_BAND: &str = "KONTROLLERA DOKUMENTETS ELEKTRONISKA SIGNATUR";
@@ -125,7 +129,7 @@ const _: () = {
 /// What the mark says: the middle in the reader's language, the band in
 /// two other languages, the first of them along the top.
 pub(super) struct Texts {
-    pub(super) middle: [&'static str; 4],
+    pub(super) middle: CentreLines,
     pub(super) top: &'static str,
     pub(super) bottom: &'static str,
 }

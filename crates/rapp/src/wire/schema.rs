@@ -120,7 +120,7 @@ pub(super) fn validate_body(
             },
             FieldSpec {
                 name: "nonce",
-                field_type: F::Bytes(32),
+                field_type: F::Bytes(crate::SESSION_READY_NONCE_SIZE),
                 optional: false,
             },
             FieldSpec {
@@ -141,7 +141,7 @@ pub(super) fn validate_body(
         }],
         M::LivenessPing | M::LivenessPong => &[FieldSpec {
             name: "challenge",
-            field_type: F::Bytes(32),
+            field_type: F::Bytes(crate::LIVENESS_CHALLENGE_SIZE),
             optional: false,
         }],
         M::OperationRequest => &[

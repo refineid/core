@@ -1,7 +1,11 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    Arc, EncodedPairRecord, Mutex, PairId, PairRecord, RappBindingError, RappPairMetadata,
+    RappTxtEntry, RoutingPreamble, decode_pair_record, display_name_input, encode_pair_record,
+    pair_metadata, transport_profile,
+};
 use crate::RoutingKey;
 
 /// Opaque completed pair record. Private key material cannot be requested by
@@ -236,7 +240,7 @@ impl RappPairRecord {
 
     /// Store the confirmed record in place of the unconfirmed one written
     /// by [`Self::persist_device_only`], once
-    /// [`RappPairingBridge::activate_pairing`] returned it (§4.3 item 4).
+    /// [`RappPairingBridge::activate_pairing`](super::RappPairingBridge::activate_pairing) returned it (§4.3 item 4).
     ///
     /// # Errors
     /// [`RappBindingError::StorageUnconfirmed`] for a record the peer has

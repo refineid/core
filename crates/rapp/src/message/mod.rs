@@ -12,8 +12,7 @@ use std::collections::BTreeMap;
 
 use super::{
     CardOperationError, DisplayName, Envelope, MessageType, OperationProgressMessage,
-    OperationRequest, OperationRequestRefusal, OperationResultMessage, RequestError, WIRE_VERSION,
-    WireValue,
+    OperationRequest, OperationRequestRefusal, OperationResultMessage, RequestError, WireValue,
 };
 pub use pairing::{
     NegotiatedParameters, PairingAbortMessage, PairingConfirmMessage, PairingHelloMessage,
@@ -186,13 +185,7 @@ fn take_display_name(body: &mut BTreeMap<String, WireValue>) -> Result<DisplayNa
         .map_err(|_| MessageError::InvalidField("display_name"))
 }
 
-fn version_value() -> WireValue {
-    WireValue::Array(vec![
-        WireValue::Unsigned(u64::from(WIRE_VERSION.0)),
-        WireValue::Unsigned(u64::from(WIRE_VERSION.1)),
-        WireValue::Unsigned(u64::from(WIRE_VERSION.2)),
-    ])
-}
+use crate::types::version_value;
 
 fn require_version(map: &mut BTreeMap<String, WireValue>) -> Result<(), MessageError> {
     let Some(version) = map.remove("version") else {
@@ -205,9 +198,13 @@ fn require_version(map: &mut BTreeMap<String, WireValue>) -> Result<(), MessageE
     }
 }
 
+/// Local acceptance limit shared with the Apple RAPP engine's
+/// FlowLimit.transportNameBytes. This is measured in ASCII bytes.
+const MAX_TRANSPORT_NAME_BYTES: usize = 255;
+
 fn validate_transport_name(value: &str, field: &'static str) -> Result<(), MessageError> {
     if value.is_empty()
-        || value.len() > 255
+        || value.len() > MAX_TRANSPORT_NAME_BYTES
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
@@ -295,3 +292,6 @@ impl fmt::Display for MessageError {
 }
 
 impl core::error::Error for MessageError {}
+
+#[cfg(test)]
+mod transport_name_tests;

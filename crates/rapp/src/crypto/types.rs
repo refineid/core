@@ -72,7 +72,7 @@ pub struct PairingHandshakeParameters<'a> {
     /// Pairing pre-shared key from CPace, mixed as `psk3`.
     pub pairing_secret: &'a PairingSecret,
     /// Hash of the canonical pairing offer.
-    pub offer_hash: [u8; 32],
+    pub offer_hash: [u8; crate::OFFER_HASH_SIZE],
     /// Selected registered transport profile.
     pub transport_profile: &'a str,
 }

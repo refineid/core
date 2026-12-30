@@ -7,8 +7,8 @@ use std::collections::HashSet;
 
 use super::error::PdfError;
 use super::index::{
-    PdfDictionary, PdfIndex, PdfObjectReference, PdfValueParser, complete_object_reference,
-    validation_references,
+    FORM_FEED, HEX_DIGIT_BITS, HEX_DIGITS_PER_BYTE, PdfDictionary, PdfIndex, PdfObjectReference,
+    PdfValueParser, complete_object_reference, validation_references,
 };
 
 /// Maximum number of field dictionaries inspected while choosing a
@@ -43,7 +43,10 @@ pub(super) fn unique_field_name(
     if !used.contains(&base) {
         return Ok(base);
     }
-    for suffix in 2..=used.len().saturating_add(2) {
+    // The base is the first occurrence, so at most used.len() - 1
+    // suffixes can already be occupied.
+    const FIRST_DUPLICATE: usize = 2;
+    for suffix in (FIRST_DUPLICATE..).take(used.len()) {
         let candidate = format!("{base}-{suffix}");
         if !used.contains(&candidate) {
             return Ok(candidate);
@@ -193,15 +196,11 @@ fn ascii_field_name(value: &[u8]) -> Result<Option<String>, PdfError> {
     }
 
     if let Some(encoded) = decoded.strip_prefix(UTF16_BE_BOM) {
-        if !encoded.len().is_multiple_of(2) {
+        let (pairs, remainder) = encoded.as_chunks::<{ size_of::<u16>() }>();
+        if !remainder.is_empty() {
             return Err(PdfError::UnreadableForm);
         }
-        let units: Vec<u16> = encoded
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-            .collect();
+        let units: Vec<u16> = pairs.iter().copied().map(u16::from_be_bytes).collect();
         let text = String::from_utf16(&units).map_err(|_ignored| PdfError::UnreadableForm)?;
         return Ok(text.is_ascii().then_some(text));
     }
@@ -219,6 +218,12 @@ fn ascii_field_name(value: &[u8]) -> Result<Option<String>, PdfError> {
     Ok(None)
 }
 
+/// ISO 32000-1 sec.7.3.4.2, Table 3. Literal strings admit backspace
+/// and octal escapes of up to three digits.
+const BACKSPACE: u8 = 8;
+const OCTAL_RADIX: u8 = 8;
+const MAX_OCTAL_DIGITS: usize = 3;
+
 /// Decode the contents of a PDF literal string.
 fn decode_literal_string(encoded: &[u8]) -> Result<Vec<u8>, PdfError> {
     let mut decoded = Vec::with_capacity(encoded.len());
@@ -235,8 +240,8 @@ fn decode_literal_string(encoded: &[u8]) -> Result<Vec<u8>, PdfError> {
             b'n' => decoded.push(b'\n'),
             b'r' => decoded.push(b'\r'),
             b't' => decoded.push(b'\t'),
-            b'b' => decoded.push(8),
-            b'f' => decoded.push(12),
+            b'b' => decoded.push(BACKSPACE),
+            b'f' => decoded.push(FORM_FEED),
             b'\r' => {
                 if encoded.get(at) == Some(&b'\n') {
                     at = at.saturating_add(1);
@@ -244,17 +249,18 @@ fn decode_literal_string(encoded: &[u8]) -> Result<Vec<u8>, PdfError> {
             }
             b'\n' => {}
             b'0'..=b'7' => {
-                let mut octal = u16::from(escaped.saturating_sub(b'0'));
-                for _ in 1..3 {
+                let mut octal = escaped.saturating_sub(b'0');
+                for _ in 1..MAX_OCTAL_DIGITS {
                     let Some(next @ b'0'..=b'7') = encoded.get(at).copied() else {
                         break;
                     };
                     at = at.saturating_add(1);
                     octal = octal
-                        .saturating_mul(8)
-                        .saturating_add(u16::from(next.saturating_sub(b'0')));
+                        .checked_mul(OCTAL_RADIX)
+                        .and_then(|value| value.checked_add(next.saturating_sub(b'0')))
+                        .ok_or(PdfError::UnreadableForm)?;
                 }
-                decoded.push(u8::try_from(octal).map_err(|_ignored| PdfError::UnreadableForm)?);
+                decoded.push(octal);
             }
             other => decoded.push(other),
         }
@@ -267,7 +273,7 @@ fn decode_literal_string(encoded: &[u8]) -> Result<Vec<u8>, PdfError> {
 
 /// Decode the contents of a PDF hexadecimal string.
 fn decode_hex_string(encoded: &[u8]) -> Result<Vec<u8>, PdfError> {
-    let mut decoded = Vec::with_capacity(encoded.len().saturating_add(1) / 2);
+    let mut decoded = Vec::with_capacity(encoded.len().div_ceil(HEX_DIGITS_PER_BYTE));
     let mut high: Option<u8> = None;
     for byte in encoded.iter().copied() {
         if PdfValueParser::is_whitespace(byte) {
@@ -275,7 +281,7 @@ fn decode_hex_string(encoded: &[u8]) -> Result<Vec<u8>, PdfError> {
         }
         let digit = PdfValueParser::hex_digit(byte).ok_or(PdfError::UnreadableForm)?;
         if let Some(first) = high.take() {
-            decoded.push(first.saturating_mul(16).saturating_add(digit));
+            decoded.push((first << HEX_DIGIT_BITS) | digit);
         } else {
             high = Some(digit);
         }
@@ -284,7 +290,7 @@ fn decode_hex_string(encoded: &[u8]) -> Result<Vec<u8>, PdfError> {
         }
     }
     if let Some(first) = high {
-        decoded.push(first.saturating_mul(16));
+        decoded.push(first << HEX_DIGIT_BITS);
     }
     Ok(decoded)
 }

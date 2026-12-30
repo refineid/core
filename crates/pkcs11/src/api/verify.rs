@@ -11,7 +11,6 @@ use crate::ck::{
     CKR_OK, CKR_OPERATION_ACTIVE, CKR_OPERATION_NOT_INITIALIZED, CKR_SESSION_HANDLE_INVALID,
     CkBytePtr, CkMechanismPtr, CkObjectHandle, CkRv, CkSessionHandle, CkUlong,
 };
-use crate::diag::diag;
 use crate::sign::UnvalidatedPkcs11Input;
 use crate::state::Session;
 use crate::token::ObjectKind;
@@ -135,7 +134,9 @@ pub(super) unsafe extern "C" fn c_verify(
             UnvalidatedPkcs11Input::for_mechanism(mechanism, input),
             UnvalidatedSignature::new(sig),
         );
-        diag!("C_Verify session={session} data_len={input_len} sig_len={sig_len} rv={rv:#06x}");
+        crate::diag::diag!(
+            "C_Verify session={session} data_len={input_len} sig_len={sig_len} rv={rv:#06x}"
+        );
         rv
     })
 }

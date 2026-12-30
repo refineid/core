@@ -172,13 +172,20 @@ impl OcspResponseStatus {
     #[inline]
     #[must_use]
     pub const fn from_byte(b: u8) -> Self {
+        // RFC 6960 section 4.2.1, OCSPResponseStatus (open ENUMERATED).
+        const SUCCESSFUL: u8 = 0;
+        const MALFORMED_REQUEST: u8 = 1;
+        const INTERNAL_ERROR: u8 = 2;
+        const TRY_LATER: u8 = 3;
+        const SIG_REQUIRED: u8 = 5;
+        const UNAUTHORIZED: u8 = 6;
         match b {
-            0 => Self::Successful,
-            1 => Self::MalformedRequest,
-            2 => Self::InternalError,
-            3 => Self::TryLater,
-            5 => Self::SigRequired,
-            6 => Self::Unauthorized,
+            SUCCESSFUL => Self::Successful,
+            MALFORMED_REQUEST => Self::MalformedRequest,
+            INTERNAL_ERROR => Self::InternalError,
+            TRY_LATER => Self::TryLater,
+            SIG_REQUIRED => Self::SigRequired,
+            UNAUTHORIZED => Self::Unauthorized,
             other => Self::Other(other),
         }
     }

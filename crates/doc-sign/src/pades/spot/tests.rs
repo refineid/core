@@ -185,3 +185,45 @@ fn a_page_with_no_room_yields_nothing() {
     let pdf = one_page_pdf("/Contents 4 0 R", &[content_object("0 0 200 200 re f")]);
     assert!(free_spot(&pdf).is_none(), "a full page has no spot");
 }
+
+#[test]
+fn restoring_graphics_state_restores_the_original_ink() {
+    let pdf = one_page_pdf(
+        "/Contents 4 0 R",
+        &[content_object("q 1 g Q 0 0 200 50 re f")],
+    );
+    let spot = free_spot(&pdf).expect("the upper page is clear");
+    assert_close(spot, ABOVE_FOOT_SPOT);
+}
+
+#[test]
+fn horizontal_and_vertical_hairlines_block_a_stamp() {
+    for (stroke, horizontal) in [
+        ("0 w 0 100 m 200 100 l S", true),
+        ("0 w 100 0 m 100 200 l S", false),
+    ] {
+        let pdf = one_page_pdf("/Contents 4 0 R", &[content_object(stroke)]);
+        // The middle line bisects this page, so the mark must shrink
+        // and fit entirely within one of the two remaining halves.
+        let spot = free_spot(&pdf).expect("a smaller stamp fits");
+        let [left, bottom, right, top] = spot;
+        const MID_PAGE: f64 = 100.0;
+        if horizontal {
+            assert!(top <= MID_PAGE || bottom >= MID_PAGE);
+        } else {
+            assert!(right <= MID_PAGE || left >= MID_PAGE);
+        }
+    }
+}
+
+#[test]
+fn both_pdf_name_readers_reject_incomplete_or_invalid_escapes() {
+    for name in [b"/A#G0".as_slice(), b"/A#", b"/A#2"] {
+        assert!(super::lex::Tokens::new(name).next().is_none());
+        assert!(
+            super::super::index::PdfValueParser::new(name)
+                .name()
+                .is_err()
+        );
+    }
+}

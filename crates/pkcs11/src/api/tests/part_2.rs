@@ -227,6 +227,11 @@ fn padded_field_is_space_padded_and_truncated() {
     assert_eq!(&field, b"AB  ");
     let truncated: [u8; TRUNCATED_FIELD_LEN] = padded_field("ABCD");
     assert_eq!(&truncated, b"AB");
+    assert_eq!(&padded_field::<TRUNCATED_FIELD_LEN>("Aä"), b"A ");
+    assert_eq!(
+        &super::super::abi::tail_padded_field::<TRUNCATED_FIELD_LEN>("äB"),
+        b"B "
+    );
 }
 
 #[test]

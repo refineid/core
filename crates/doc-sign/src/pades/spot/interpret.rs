@@ -7,6 +7,7 @@ use super::super::index::{PdfIndex, PdfValueParser};
 use super::STACK_LIMIT;
 use super::lex::{Operand, Token, Tokens};
 use super::pdf::{inherited_resources, numbers_in, trim, xobject_body};
+use crate::pdf_geometry::{Corners, Rectangle};
 
 /// How light a fill may be and still count as ink, as a luminance
 /// share, so that a page-sized white background does not occupy the
@@ -23,6 +24,15 @@ const OPERATOR_LIMIT: usize = 200_000;
 /// More occupied regions than this and the search would cost more than
 /// it is worth; give up and let the corner fallback answer.
 const REGION_LIMIT: usize = 4_096;
+
+/// ISO 32000-1 sections 8.3 and 8.6. Device colour components and
+/// transformation operands appear in this order in the content stream.
+const MATRIX_OPERANDS: usize = 6;
+const RGB_COMPONENTS: usize = 3;
+const CMYK_COMPONENTS: usize = 4;
+const ORIGIN: f64 = 0.0;
+const UNIT: f64 = 1.0;
+const UNIT_SQUARE: Corners = [ORIGIN, ORIGIN, UNIT, UNIT];
 
 /// A PDF transformation matrix `[a b c d e f]`.
 #[derive(Clone, Copy)]
@@ -47,24 +57,32 @@ impl Matrix {
 
     const fn translation(tx: f64, ty: f64) -> Self {
         Self {
-            a: 1.0,
-            b: 0.0,
-            c: 0.0,
-            d: 1.0,
             e: tx,
             f: ty,
+            ..Self::IDENTITY
         }
     }
 
-    const fn from_numbers(numbers: [f64; 6]) -> Self {
-        Self {
-            a: numbers[0],
-            b: numbers[1],
-            c: numbers[2],
-            d: numbers[3],
-            e: numbers[4],
-            f: numbers[5],
+    const fn from_numbers([a, b, c, d, e, f]: [f64; MATRIX_OPERANDS]) -> Self {
+        Self { a, b, c, d, e, f }
+    }
+
+    fn extend(self, bound: &mut Option<Rectangle>, x: f64, y: f64) -> Option<()> {
+        let (x, y) = self.apply(x, y);
+        if let Some(rect) = bound {
+            rect.include(x, y)?;
+        } else {
+            *bound = Some(Rectangle::from_corners([x, y, x, y])?);
         }
+        Some(())
+    }
+
+    fn bounds(self, [x0, y0, x1, y1]: Corners) -> Option<Rectangle> {
+        let mut bound = None;
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+            self.extend(&mut bound, x, y)?;
+        }
+        bound
     }
 
     /// The matrix applying `self` first and `after` second.
@@ -87,25 +105,41 @@ impl Matrix {
     }
 }
 
+/// Graphics parameters restored together by q/Q (ISO 32000-1 section 8.4).
+/// The current path and text matrices are outside the saved state.
+#[derive(Clone, Copy)]
+struct GraphicsState {
+    matrix: Matrix,
+    line_width: f64,
+    fill_is_ink: bool,
+    stroke_is_ink: bool,
+    font_size: f64,
+    leading: f64,
+}
+
+impl GraphicsState {
+    const INITIAL: Self = Self {
+        matrix: Matrix::IDENTITY,
+        line_width: 1.0,
+        fill_is_ink: true,
+        stroke_is_ink: true,
+        font_size: 0.0,
+        leading: 0.0,
+    };
+}
+
 /// Interprets a page's content just far enough to bound its ink.
 pub(super) struct Interpreter<'a> {
     index: &'a PdfIndex<'a>,
     page: &'a [u8],
-    /// Page resources, resolved on the first `Do` and kept.
     resources: Option<Vec<u8>>,
     resources_resolved: bool,
-    matrix: Matrix,
-    saved: Vec<Matrix>,
-    /// Device-space bound of the path being built, if any.
-    path: Option<[f64; 4]>,
-    line_width: f64,
-    fill_is_ink: bool,
-    stroke_is_ink: bool,
+    state: GraphicsState,
+    saved: Vec<GraphicsState>,
+    path: Option<Rectangle>,
     text_matrix: Matrix,
     line_matrix: Matrix,
-    font_size: f64,
-    leading: f64,
-    occupied: Vec<[f64; 4]>,
+    occupied: Vec<Rectangle>,
 }
 
 impl<'a> Interpreter<'a> {
@@ -115,23 +149,18 @@ impl<'a> Interpreter<'a> {
             page,
             resources: None,
             resources_resolved: false,
-            matrix: Matrix::IDENTITY,
+            state: GraphicsState::INITIAL,
             saved: Vec::new(),
             path: None,
-            line_width: 1.0,
-            fill_is_ink: true,
-            stroke_is_ink: true,
             text_matrix: Matrix::IDENTITY,
             line_matrix: Matrix::IDENTITY,
-            font_size: 0.0,
-            leading: 0.0,
             occupied: Vec::new(),
         }
     }
 
     /// Every box the content may have inked, or `None` when the
     /// content cannot be interpreted conservatively.
-    pub(super) fn run(&mut self, content: &[u8]) -> Option<Vec<[f64; 4]>> {
+    pub(super) fn run(&mut self, content: &[u8]) -> Option<Vec<Rectangle>> {
         let mut tokens = Tokens::new(content);
         let mut operands: Vec<Operand> = Vec::new();
         for _ in 0..OPERATOR_LIMIT {
@@ -161,73 +190,77 @@ impl<'a> Interpreter<'a> {
                 if self.saved.len() >= STACK_LIMIT {
                     return None;
                 }
-                self.saved.push(self.matrix);
+                self.saved.push(self.state);
             }
-            b"Q" => self.matrix = self.saved.pop()?,
+            b"Q" => self.state = self.saved.pop()?,
             b"cm" => {
-                self.matrix = Matrix::from_numbers(numbers::<6>(operands)?).then(self.matrix);
+                self.state.matrix =
+                    Matrix::from_numbers(numbers(operands)?).then(self.state.matrix);
             }
-            b"w" => self.line_width = numbers::<1>(operands)?[0].abs(),
-            b"g" => self.fill_is_ink = numbers::<1>(operands)?[0] < INK_LUMINANCE,
-            b"G" => self.stroke_is_ink = numbers::<1>(operands)?[0] < INK_LUMINANCE,
-            b"rg" => self.fill_is_ink = rgb_is_ink(numbers::<3>(operands)?),
-            b"RG" => self.stroke_is_ink = rgb_is_ink(numbers::<3>(operands)?),
-            b"k" => self.fill_is_ink = cmyk_is_ink(numbers::<4>(operands)?),
-            b"K" => self.stroke_is_ink = cmyk_is_ink(numbers::<4>(operands)?),
+            b"w" => self.state.line_width = numbers::<1>(operands)?[0].abs(),
+            b"g" => self.state.fill_is_ink = numbers::<1>(operands)?[0] < INK_LUMINANCE,
+            b"G" => self.state.stroke_is_ink = numbers::<1>(operands)?[0] < INK_LUMINANCE,
+            b"rg" => self.state.fill_is_ink = rgb_is_ink(numbers(operands)?),
+            b"RG" => self.state.stroke_is_ink = rgb_is_ink(numbers(operands)?),
+            b"k" => self.state.fill_is_ink = cmyk_is_ink(numbers(operands)?),
+            b"K" => self.state.stroke_is_ink = cmyk_is_ink(numbers(operands)?),
             // A colour this module cannot read must be assumed dark.
-            b"cs" | b"sc" | b"scn" => self.fill_is_ink = true,
-            b"CS" | b"SC" | b"SCN" => self.stroke_is_ink = true,
+            b"cs" | b"sc" | b"scn" => self.state.fill_is_ink = true,
+            b"CS" | b"SC" | b"SCN" => self.state.stroke_is_ink = true,
             b"m" | b"l" => {
-                let [x, y] = numbers::<2>(operands)?;
-                self.extend_path(&[[x, y]]);
+                let [x, y] = numbers(operands)?;
+                self.state.matrix.extend(&mut self.path, x, y)?;
             }
             b"c" => {
-                let [x1, y1, x2, y2, x3, y3] = numbers::<6>(operands)?;
-                self.extend_path(&[[x1, y1], [x2, y2], [x3, y3]]);
+                let [x1, y1, x2, y2, x3, y3] = numbers(operands)?;
+                self.extend_path(&[(x1, y1), (x2, y2), (x3, y3)])?;
             }
             b"v" | b"y" => {
-                let [x1, y1, x2, y2] = numbers::<4>(operands)?;
-                self.extend_path(&[[x1, y1], [x2, y2]]);
+                let [x1, y1, x2, y2] = numbers(operands)?;
+                self.extend_path(&[(x1, y1), (x2, y2)])?;
             }
             b"re" => {
-                let [x, y, width, height] = numbers::<4>(operands)?;
+                let [x, y, width, height] = numbers(operands)?;
                 self.extend_path(&[
-                    [x, y],
-                    [x + width, y],
-                    [x, y + height],
-                    [x + width, y + height],
-                ]);
+                    (x, y),
+                    (x + width, y),
+                    (x, y + height),
+                    (x + width, y + height),
+                ])?;
             }
             b"n" => self.path = None,
-            b"f" | b"F" | b"f*" => self.paint(self.fill_is_ink, 0.0),
-            b"S" | b"s" => self.paint(self.stroke_is_ink, self.line_width),
+            b"f" | b"F" | b"f*" => self.paint(self.state.fill_is_ink, None)?,
+            b"S" | b"s" => self.paint(self.state.stroke_is_ink, Some(self.state.line_width))?,
             b"B" | b"B*" | b"b" | b"b*" => {
-                self.paint(self.fill_is_ink || self.stroke_is_ink, self.line_width);
+                self.paint(
+                    self.state.fill_is_ink || self.state.stroke_is_ink,
+                    Some(self.state.line_width),
+                )?;
             }
             b"BT" => {
                 self.text_matrix = Matrix::IDENTITY;
                 self.line_matrix = Matrix::IDENTITY;
             }
-            b"TL" => self.leading = numbers::<1>(operands)?[0],
-            b"Tf" => self.font_size = numbers::<1>(operands)?[0].abs(),
+            b"TL" => self.state.leading = numbers::<1>(operands)?[0],
+            b"Tf" => self.state.font_size = numbers::<1>(operands)?[0].abs(),
             b"Tm" => {
-                self.line_matrix = Matrix::from_numbers(numbers::<6>(operands)?);
+                self.line_matrix = Matrix::from_numbers(numbers(operands)?);
                 self.text_matrix = self.line_matrix;
             }
             b"Td" => {
-                let [tx, ty] = numbers::<2>(operands)?;
+                let [tx, ty] = numbers(operands)?;
                 self.next_line(tx, ty);
             }
             b"TD" => {
-                let [tx, ty] = numbers::<2>(operands)?;
-                self.leading = -ty;
+                let [tx, ty] = numbers(operands)?;
+                self.state.leading = -ty;
                 self.next_line(tx, ty);
             }
-            b"T*" => self.next_line(0.0, -self.leading),
-            b"Tj" => self.show_text(last_text(operands)?),
+            b"T*" => self.next_line(ORIGIN, -self.state.leading),
+            b"Tj" => self.show_text(last_text(operands)?)?,
             b"'" | b"\"" => {
-                self.next_line(0.0, -self.leading);
-                self.show_text(last_text(operands)?);
+                self.next_line(ORIGIN, -self.state.leading);
+                self.show_text(last_text(operands)?)?;
             }
             b"TJ" => {
                 let Some(Operand::Array(elements)) = operands.last() else {
@@ -240,13 +273,13 @@ impl<'a> Interpreter<'a> {
                         _ => 0,
                     })
                     .sum();
-                self.show_text(bytes);
+                self.show_text(bytes)?;
             }
             b"Do" => {
                 let Some(Operand::Name(xobject)) = operands.last() else {
                     return None;
                 };
-                let placed = self.xobject_box(&xobject.clone())?;
+                let placed = self.xobject_box(xobject)?;
                 self.occupied.push(placed);
             }
             b"h" | b"W" | b"W*" | b"ET" | b"Tc" | b"Tw" | b"Tz" | b"Tr" | b"Ts" | b"gs" | b"ri"
@@ -260,26 +293,30 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Widen the pending path bound by these user-space points.
-    fn extend_path(&mut self, points: &[[f64; 2]]) {
-        for &[x, y] in points {
-            let (device_x, device_y) = self.matrix.apply(x, y);
-            let bound = self
-                .path
-                .get_or_insert([device_x, device_y, device_x, device_y]);
-            bound[0] = bound[0].min(device_x);
-            bound[1] = bound[1].min(device_y);
-            bound[2] = bound[2].max(device_x);
-            bound[3] = bound[3].max(device_y);
+    fn extend_path(&mut self, points: &[(f64, f64)]) -> Option<()> {
+        for &(x, y) in points {
+            self.state.matrix.extend(&mut self.path, x, y)?;
         }
+        Some(())
     }
 
-    /// Commit the pending path as occupied, when it lands ink.
-    fn paint(&mut self, is_ink: bool, pad: f64) {
-        if let Some([x0, y0, x1, y1]) = self.path.take()
+    fn paint(&mut self, is_ink: bool, stroke_width: Option<f64>) -> Option<()> {
+        if let Some(path) = self.path.take()
             && is_ink
         {
-            self.occupied.push([x0 - pad, y0 - pad, x1 + pad, y1 + pad]);
+            let Some(pad) = stroke_width else {
+                self.occupied.push(path);
+                return Some(());
+            };
+            let [x0, y0, x1, y1] = path.corners();
+            self.occupied.push(Rectangle::from_corners([
+                x0 - pad,
+                y0 - pad,
+                x1 + pad,
+                y1 + pad,
+            ])?);
         }
+        Some(())
     }
 
     /// Move the text and line matrices to the next line's start.
@@ -289,36 +326,24 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Commit an over-wide bound for `bytes` shown glyphs and advance.
-    fn show_text(&mut self, bytes: usize) {
-        let count = u32::try_from(bytes.min(1 << 20)).map_or(f64::INFINITY, f64::from);
-        let width = TEXT_EM_PER_BYTE * self.font_size * count;
-        if width > 0.0 && self.fill_is_ink {
-            let placed = self.text_matrix.then(self.matrix);
-            let corners = [
-                (0.0, -0.25 * self.font_size),
-                (width, -0.25 * self.font_size),
-                (0.0, self.font_size),
-                (width, self.font_size),
-            ];
-            let mut bound: Option<[f64; 4]> = None;
-            for (x, y) in corners {
-                let (device_x, device_y) = placed.apply(x, y);
-                let bound = bound.get_or_insert([device_x, device_y, device_x, device_y]);
-                bound[0] = bound[0].min(device_x);
-                bound[1] = bound[1].min(device_y);
-                bound[2] = bound[2].max(device_x);
-                bound[3] = bound[3].max(device_y);
-            }
-            if let Some(bound) = bound {
-                self.occupied.push(bound);
-            }
+    fn show_text(&mut self, bytes: usize) -> Option<()> {
+        // Allow a quarter em for descenders below the text baseline.
+        const DESCENT_EM: f64 = 0.25;
+        let count = f64::from(u32::try_from(bytes).ok()?);
+        let width = TEXT_EM_PER_BYTE * self.state.font_size * count;
+        if width.is_normal() && width.is_sign_positive() && self.state.fill_is_ink {
+            let placed = self.text_matrix.then(self.state.matrix);
+            let descent = DESCENT_EM * self.state.font_size;
+            self.occupied
+                .push(placed.bounds([ORIGIN, -descent, width, self.state.font_size])?);
         }
-        self.text_matrix = Matrix::translation(width, 0.0).then(self.text_matrix);
+        self.text_matrix = Matrix::translation(width, ORIGIN).then(self.text_matrix);
+        Some(())
     }
 
     /// The device-space extent of a placed image or form, or `None`
     /// when the object cannot be found or read.
-    fn xobject_box(&mut self, name: &[u8]) -> Option<[f64; 4]> {
+    fn xobject_box(&mut self, name: &[u8]) -> Option<Rectangle> {
         if !self.resources_resolved {
             self.resources = inherited_resources(self.index, self.page);
             self.resources_resolved = true;
@@ -332,7 +357,7 @@ impl<'a> Interpreter<'a> {
         let subtype = trim(&body[subtype_entry.value.clone()]);
         let (corners_box, placement) = if subtype == b"/Image" {
             // An image is drawn into the unit square.
-            ([0.0, 0.0, 1.0, 1.0], self.matrix)
+            (UNIT_SQUARE, self.state.matrix)
         } else if subtype == b"/Form" {
             let bbox_entry = dictionary.entry(b"BBox").ok()??;
             let numbers = numbers_in(&body[bbox_entry.value.clone()])?;
@@ -342,45 +367,39 @@ impl<'a> Interpreter<'a> {
             let form_matrix = match dictionary.entry(b"Matrix").ok()? {
                 Some(entry) => {
                     let numbers = numbers_in(&body[entry.value.clone()])?;
-                    let entries: [f64; 6] = numbers.as_slice().try_into().ok()?;
+                    let entries = numbers.as_slice().try_into().ok()?;
                     Matrix::from_numbers(entries)
                 }
                 None => Matrix::IDENTITY,
             };
-            ([x0, y0, x1, y1], form_matrix.then(self.matrix))
+            ([x0, y0, x1, y1], form_matrix.then(self.state.matrix))
         } else {
             return None;
         };
-        let [x0, y0, x1, y1] = corners_box;
-        let mut bound: Option<[f64; 4]> = None;
-        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-            let (device_x, device_y) = placement.apply(x, y);
-            let bound = bound.get_or_insert([device_x, device_y, device_x, device_y]);
-            bound[0] = bound[0].min(device_x);
-            bound[1] = bound[1].min(device_y);
-            bound[2] = bound[2].max(device_x);
-            bound[3] = bound[3].max(device_y);
-        }
-        bound
+        placement.bounds(corners_box)
     }
 }
 
-/// Whether an RGB fill is dark enough to read as ink.
-fn rgb_is_ink([red, green, blue]: [f64; 3]) -> bool {
-    let luminance = 0.299_f64.mul_add(red, 0.587_f64.mul_add(green, 0.114 * blue));
-    luminance < INK_LUMINANCE
+/// ITU-R BT.601 luma coefficients for red, green and blue.
+fn luminance([red, green, blue]: [f64; RGB_COMPONENTS]) -> f64 {
+    const RED: f64 = 0.299;
+    const GREEN: f64 = 0.587;
+    const BLUE: f64 = 0.114;
+    RED.mul_add(red, GREEN.mul_add(green, BLUE * blue))
 }
 
-/// Whether a CMYK fill is dark enough to read as ink.
-fn cmyk_is_ink([cyan, magenta, yellow, key]: [f64; 4]) -> bool {
-    let ink = 0.299_f64.mul_add(cyan, 0.587_f64.mul_add(magenta, 0.114 * yellow));
-    (1.0 - key) * (1.0 - ink) < INK_LUMINANCE
+fn rgb_is_ink(rgb: [f64; RGB_COMPONENTS]) -> bool {
+    luminance(rgb) < INK_LUMINANCE
+}
+
+fn cmyk_is_ink([cyan, magenta, yellow, key]: [f64; CMYK_COMPONENTS]) -> bool {
+    (UNIT - key) * (UNIT - luminance([cyan, magenta, yellow])) < INK_LUMINANCE
 }
 
 /// The last `N` operands as numbers.
 fn numbers<const N: usize>(operands: &[Operand]) -> Option<[f64; N]> {
     let tail = operands.len().checked_sub(N)?;
-    let mut out = [0.0; N];
+    let mut out = [f64::default(); N];
     for (slot, operand) in out.iter_mut().zip(&operands[tail..]) {
         let Operand::Number(value) = operand else {
             return None;

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use super::cbor::{decode_deterministic_cbor, encode_deterministic_cbor};
 use super::schema::validate_body;
 use super::types::{MessageType, WireError, WireValue};
-use crate::{MAX_FRAME_PLAINTEXT, SESSION_ID_SIZE, SessionId, WIRE_VERSION};
+use crate::{MAX_FRAME_PLAINTEXT, SESSION_ID_SIZE, SessionId};
 
 /// One decrypted RAPP envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,14 +50,7 @@ impl Envelope {
     /// single-frame limit.
     pub fn encode(&self) -> Result<Vec<u8>, WireError> {
         let mut map = BTreeMap::new();
-        map.insert(
-            "version".to_owned(),
-            WireValue::Array(vec![
-                WireValue::Unsigned(u64::from(WIRE_VERSION.0)),
-                WireValue::Unsigned(u64::from(WIRE_VERSION.1)),
-                WireValue::Unsigned(u64::from(WIRE_VERSION.2)),
-            ]),
-        );
+        map.insert("version".to_owned(), crate::types::version_value());
         map.insert(
             "type".to_owned(),
             WireValue::Text(self.message_type.as_str().to_owned()),
@@ -90,13 +83,7 @@ impl Envelope {
         reject_unknown_fields(&map, &["version", "type", "session_id", "sequence", "body"])?;
 
         let version = take_array(&mut map, "version")?;
-        if version.as_slice()
-            != [
-                WireValue::Unsigned(u64::from(WIRE_VERSION.0)),
-                WireValue::Unsigned(u64::from(WIRE_VERSION.1)),
-                WireValue::Unsigned(u64::from(WIRE_VERSION.2)),
-            ]
-        {
+        if version != crate::types::version_triple() {
             return Err(WireError::UnsupportedVersion);
         }
         let message_type = MessageType::parse(&take_text(&mut map, "type")?)?;

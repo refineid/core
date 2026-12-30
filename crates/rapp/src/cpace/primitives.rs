@@ -15,7 +15,7 @@ use super::{
     CPACE_HKDF_PSK_INFO, CPACE_ISK_SIZE, CPACE_KC2_SUITE, CPACE_POINT_SIZE, CPACE_PRK_SIZE,
     CPACE_PSK_SIZE, CPACE_RANDOM_SIZE, CPACE_RISTRETTO255_DSI, CPACE_RISTRETTO255_ISK_DSI,
     CPACE_TAG_SIZE, CPACE_TRANSCRIPT_HASH_SIZE, CPACE_TRANSCRIPT_PREFIX, CpaceError, HmacSha512,
-    PairingSecret, SHA512_INPUT_BLOCK_SIZE, WIRE_VERSION, WireValue, encode_deterministic_cbor,
+    PairingSecret, SHA512_INPUT_BLOCK_SIZE, WireValue, encode_deterministic_cbor,
 };
 
 /// Single-byte LEB128 upper bound (draft-irtf-cfrg-cpace-21 Appendix A.1.1).
@@ -26,10 +26,7 @@ const LEB128_PAYLOAD_MASK: usize = 0x7F;
 const LEB128_CONTINUATION_BIT: u8 = 0x80;
 /// Bit shift per LEB128 group (draft-irtf-cfrg-cpace-21 Appendix A.1.1).
 const LEB128_PAYLOAD_BITS: u32 = 7;
-/// Elements in the RAPP wire version triple `[year, month, day]` (RAPP v26.12.29 section 2.1).
-const WIRE_VERSION_COMPONENTS: usize = 3;
-/// Byte length of the SHA-256 offer hash (RAPP v26.12.29 section 4.2; FIPS 180-4 section 6.2).
-const OFFER_HASH_SIZE: usize = 32;
+use crate::types::{OFFER_HASH_SIZE, WIRE_VERSION_COMPONENTS};
 /// Byte length of a canonical Ristretto255 scalar (RFC 9496 / draft-irtf-cfrg-cpace-21 section 8.3).
 const CPACE_SCALAR_SIZE: usize = 32;
 /// Byte length of a SHA-512 digest (FIPS 180-4 section 6.4).
@@ -198,11 +195,7 @@ pub fn standard_pairing_context_v2(
     candidate_id: &str,
 ) -> Result<Vec<u8>, CpaceError> {
     encode_pairing_context_v2(
-        [
-            u64::from(WIRE_VERSION.0),
-            u64::from(WIRE_VERSION.1),
-            u64::from(WIRE_VERSION.2),
-        ],
+        crate::WIRE_VERSION_BYTES.map(u64::from),
         CPACE_KC2_SUITE,
         transport_profile,
         candidate_id,

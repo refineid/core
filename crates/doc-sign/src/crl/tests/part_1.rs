@@ -404,3 +404,18 @@ fn undecodable_revoked_entry_is_refused() {
         Err(CrlError::Malformed(X509Error::UnexpectedStructure(_)))
     ));
 }
+
+#[test]
+fn the_reserved_crl_reason_code_is_not_a_rust_discriminant_gap() {
+    // Public enum order and RFC 5280 section 5.3.1 wire assignments.
+    const CASES: &[(CrlReason, u8, u8)] = &[
+        (CrlReason::RemoveFromCrl, 7, 8),
+        (CrlReason::PrivilegeWithdrawn, 8, 9),
+        (CrlReason::AaCompromise, 9, 10),
+    ];
+    for &(reason, ordinal, wire) in CASES {
+        assert_eq!(reason as u8, ordinal);
+        assert_eq!(reason.code(), wire);
+        assert_eq!(CrlReason::from_code(wire), Some(reason));
+    }
+}

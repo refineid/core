@@ -29,7 +29,7 @@ const CCID_ESCAPE_RECV_BUF_BYTES: usize = 300;
 /// Receive buffer capacity for `SCARD_ATTR_VENDOR_NAME`.
 const VENDOR_NAME_BUFFER_BYTES: usize = 128;
 /// Receive buffer capacity for `SCARD_ATTR_VENDOR_IFD_VERSION`.
-const IFD_VERSION_BUFFER_BYTES: usize = 16;
+const IFD_VERSION_BUFFER_BYTES: usize = size_of::<u32>();
 /// Extra `ReaderState` slot reserved for the `PnP` pseudo-reader.
 const PNP_NOTIFICATION_SLOTS: usize = 1;
 
@@ -162,6 +162,44 @@ pub struct ReaderIdentity {
     pub ifd_version: Option<IfdVersion>,
 }
 
+struct UnvalidatedReaderIdentity<'a> {
+    vendor: Option<&'a [u8]>,
+    version: Option<&'a [u8]>,
+}
+
+impl UnvalidatedReaderIdentity<'_> {
+    fn validated(self) -> ReaderIdentity {
+        // Accept an unterminated string or trailing NUL padding. Data
+        // after a terminator must never become part of a displayed name.
+        let vendor_name = self.vendor.and_then(|bytes| {
+            let end = bytes
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(bytes.len());
+            let (text, padding) = bytes.split_at(end);
+            let name = str::from_utf8(text).ok()?.trim_matches(' ');
+            if name.is_empty()
+                || name.chars().any(char::is_control)
+                || padding.iter().any(|byte| *byte != 0)
+            {
+                return None;
+            }
+            Some(name.to_owned())
+        });
+        // WinSCard SCardGetAttrib, SCARD_ATTR_VENDOR_IFD_VERSION.
+        // One native DWORD, major and minor above the build word.
+        let ifd_version = self.version.and_then(|bytes| {
+            let word = u32::from_ne_bytes(bytes.try_into().ok()?);
+            let [major, minor, ..] = word.to_be_bytes();
+            Some(IfdVersion { major, minor })
+        });
+        ReaderIdentity {
+            vendor_name,
+            ifd_version,
+        }
+    }
+}
+
 impl PcscCard {
     /// Read attributes from the existing shared session. A second,
     /// direct-mode handle can make Windows report UNAVAILABLE and
@@ -170,30 +208,16 @@ impl PcscCard {
     pub fn reader_identity(&self) -> ReaderIdentity {
         let card = &self.card;
         let mut vendor_buf = [0_u8; VENDOR_NAME_BUFFER_BYTES];
-        let vendor_name = card
-            .get_attribute(pcsc::Attribute::VendorName, &mut vendor_buf)
-            .ok()
-            .map(|bytes| {
-                String::from_utf8_lossy(bytes)
-                    .trim_matches(|c: char| c == '\0' || c.is_whitespace())
-                    .to_owned()
-            })
-            .filter(|name| !name.is_empty());
         let mut version_buf = [0_u8; IFD_VERSION_BUFFER_BYTES];
-        let ifd_version = card
-            .get_attribute(pcsc::Attribute::VendorIfdVersion, &mut version_buf)
-            .ok()
-            .and_then(|bytes| match bytes {
-                [_build_lo, _build_hi, minor, major, ..] => Some(IfdVersion {
-                    major: *major,
-                    minor: *minor,
-                }),
-                _short => None,
-            });
-        ReaderIdentity {
-            vendor_name,
-            ifd_version,
+        UnvalidatedReaderIdentity {
+            vendor: card
+                .get_attribute(pcsc::Attribute::VendorName, &mut vendor_buf)
+                .ok(),
+            version: card
+                .get_attribute(pcsc::Attribute::VendorIfdVersion, &mut version_buf)
+                .ok(),
         }
+        .validated()
     }
 }
 

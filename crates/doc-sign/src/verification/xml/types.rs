@@ -7,7 +7,7 @@
 const PREFIX_LIST_DEFAULT: &str = "#default";
 
 /// XML white space (XML 1.0 sec.2.3 production 3).
-const XML_WHITE_SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
+const XML_WHITE_SPACE: &[char] = &[' ', '\t', '\n', '\r'];
 
 /// Why a document did not parse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

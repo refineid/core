@@ -15,11 +15,11 @@ use super::{PairingError, PairingStorage, open_typed, seal_typed};
 pub struct PairingConfirmation {
     pub(super) role: EndpointRole,
     pub(super) pair_id: PairId,
-    pub(super) offer_hash: [u8; 32],
+    pub(super) offer_hash: [u8; crate::OFFER_HASH_SIZE],
     pub(super) candidate: TransportCandidate,
     pub(super) offered_profiles: Vec<ProfileName>,
     pub(super) local_keys: PairKeyMaterial,
-    pub(super) remote_static_public: [u8; 32],
+    pub(super) remote_static_public: [u8; crate::X25519_KEY_SIZE],
     pub(super) channel: SecureChannel,
     pub(super) local_hello_sent: bool,
     pub(super) peer_hello: Option<PairingHelloMessage>,
@@ -236,15 +236,7 @@ impl fmt::Debug for PairingConfirmation {
 }
 
 fn validate_grants(grants: &[ProfileName], offered: &[ProfileName]) -> Result<(), PairingError> {
-    let mut names = grants
-        .iter()
-        .map(|profile| profile.as_str())
-        .collect::<Vec<_>>();
-    names.sort_unstable();
-    if grants.is_empty()
-        || names.windows(2).any(|pair| pair[0] == pair[1])
-        || grants.iter().any(|grant| !offered.contains(grant))
-    {
+    if !ProfileName::valid_set(grants) || grants.iter().any(|grant| !offered.contains(grant)) {
         return Err(PairingError::InvalidGrantSet);
     }
     Ok(())

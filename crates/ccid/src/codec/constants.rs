@@ -132,3 +132,8 @@ pub const DEFAULT_T0_WAITING_INTEGER: u8 = 0x0A;
 pub const T0_PARAMETER_LENGTH: usize = 5;
 /// Inverse convention bit in T=0 convention byte.
 pub const T0_INVERSE_CONVENTION: u8 = 0x02;
+
+/// USB-IF CCID Rev 1.1 §6.2.3, bProtocolNum for T=0.
+pub const T0_PROTOCOL_NUMBER: u8 = 0;
+/// USB-IF CCID Rev 1.1 §6.2.3, bProtocolNum for T=1.
+pub const T1_PROTOCOL_NUMBER: u8 = 1;

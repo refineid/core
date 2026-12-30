@@ -332,17 +332,11 @@ impl Uri {
         if input.len() > MAX_URI_LEN {
             return Err(UriError::TooLong { len: input.len() });
         }
-        let bytes = input.as_bytes();
-        let (scheme, after_scheme) = if bytes
-            .get(..8)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"))
-        {
-            (Scheme::Https, input.get(8..).unwrap_or_default())
-        } else if bytes
-            .get(..7)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http://"))
-        {
-            (Scheme::Http, input.get(7..).unwrap_or_default())
+        let (prefix, after_scheme) = input.split_once("://").ok_or(UriError::Scheme)?;
+        let scheme = if prefix.eq_ignore_ascii_case("https") {
+            Scheme::Https
+        } else if prefix.eq_ignore_ascii_case("http") {
+            Scheme::Http
         } else {
             return Err(UriError::Scheme);
         };
