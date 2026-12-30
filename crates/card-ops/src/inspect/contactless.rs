@@ -19,7 +19,7 @@ use refineid_pkcs15::{
 
 use super::contact::pin_change_record_flag;
 use crate::backend::{CardOpsBackend, CardSessionTransport};
-use crate::document::DocumentKind;
+use crate::document::{DocumentKind, DocumentRegistry};
 use crate::pin::{
     ActivationEvidence, CardPinError, PinActivation, activation_scheme_for_card, auth_to_card_pin,
     judge_activation, pin2_requires_change, probe_pin_change_record,
@@ -246,73 +246,11 @@ pub fn inspect_contactless<B: CardOpsBackend>(
                     description: "protected EF.TokenInfo did not publish a card serial".to_owned(),
                 })?,
         };
-        let printed_serial = derive_printed_serial(&serial);
-
         let numbering = transport
             .resolve_pin_reference_scheme()
             .map_err(auth_to_card_pin)?;
 
-        let cert_owned = read_protected_auth_cert(&mut transport, numbering)?;
-        let cert = cert_owned.view();
-        let scheme = match numbering {
-            PinReferenceScheme::Estonian => None,
-            PinReferenceScheme::Organizational => {
-                Some(activation_scheme_for_card(numbering, None).ok_or_else(|| {
-                    CardPinError::Transport(
-                        "protected organization activation scheme unavailable".to_owned(),
-                    )
-                })?)
-            }
-            PinReferenceScheme::Citizen => Some(
-                activation_scheme_for_card(numbering, Some(cert.not_before)).ok_or_else(|| {
-                    CardPinError::Transport(
-                        "protected auth cert validity start could not be converted".to_owned(),
-                    )
-                })?,
-            ),
-        };
-        let mut identity = identity_from_certificate(&cert);
-        if let Some(ref printed) = printed_serial {
-            identity = identity.with_printed_serial(printed.clone());
-        }
-        let person = identity.holder_line();
-
-        transport
-            .select_pkcs15_application()
-            .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
-        let pin1 = transport
-            .pin_status_with_scheme(numbering, PinSlot::Pin1)
-            .ok();
-        let pin2 = transport
-            .pin_status_with_scheme(numbering, PinSlot::Pin2)
-            .ok();
-        let (puk, pin2_changed) = match numbering {
-            PinReferenceScheme::Estonian => {
-                let puk = transport.probe_puk_status_with_scheme(numbering).ok();
-                let pin2_record = probe_pin_change_record(&mut transport, numbering, PinSlot::Pin2);
-                (puk, pin_change_record_flag(pin2_record))
-            }
-            PinReferenceScheme::Citizen => {
-                let puk = transport.probe_puk_status_with_scheme(numbering).ok();
-                (puk, None)
-            }
-            PinReferenceScheme::Organizational => (None, None),
-        };
-
-        Ok(ContactlessSnapshot {
-            reader: reader_id.as_str().to_owned(),
-            lookup_atr,
-            serial,
-            printed_serial,
-            identity,
-            person,
-            numbering,
-            scheme,
-            pin1,
-            pin2,
-            puk,
-            pin2_changed,
-        })
+        read_snapshot(&mut transport, &reader_id, lookup_atr, serial, numbering)
     })();
 
     let mut raw_transport = transport
@@ -325,5 +263,124 @@ pub fn inspect_contactless<B: CardOpsBackend>(
         (Err(error), _) => Err(error),
         (Ok(snapshot), Ok(())) => Ok(snapshot),
         (Ok(_snapshot), Err(error)) => Err(error),
+    }
+}
+
+fn read_snapshot<T: CardTransport>(
+    transport: &mut SmTransport<T, OpenedByCan>,
+    reader_id: &refineid_pcsc::ReaderId,
+    lookup_atr: Atr,
+    serial: ChipSerial,
+    numbering: PinReferenceScheme,
+) -> Result<ContactlessSnapshot, CardPinError> {
+    let printed_serial = derive_printed_serial(&serial);
+    let cert_owned = read_protected_auth_cert(transport, numbering)?;
+    let cert = cert_owned.view();
+    let scheme = match numbering {
+        PinReferenceScheme::Estonian => None,
+        PinReferenceScheme::Organizational => {
+            Some(activation_scheme_for_card(numbering, None).ok_or_else(|| {
+                CardPinError::Transport(
+                    "protected organization activation scheme unavailable".to_owned(),
+                )
+            })?)
+        }
+        PinReferenceScheme::Citizen => Some(
+            activation_scheme_for_card(numbering, Some(cert.not_before)).ok_or_else(|| {
+                CardPinError::Transport(
+                    "protected auth cert validity start could not be converted".to_owned(),
+                )
+            })?,
+        ),
+    };
+    let mut identity = identity_from_certificate(&cert);
+    if let Some(ref printed) = printed_serial {
+        identity = identity.with_printed_serial(printed.clone());
+    }
+    let person = identity.holder_line();
+
+    transport
+        .select_pkcs15_application()
+        .map_err(|error| CardPinError::Pkcs15Select(format!("{error}")))?;
+    let pin1 = transport
+        .pin_status_with_scheme(numbering, PinSlot::Pin1)
+        .ok();
+    let pin2 = transport
+        .pin_status_with_scheme(numbering, PinSlot::Pin2)
+        .ok();
+    let (puk, pin2_changed) = match numbering {
+        PinReferenceScheme::Estonian => {
+            let puk = transport.probe_puk_status_with_scheme(numbering).ok();
+            let pin2_record = probe_pin_change_record(transport, numbering, PinSlot::Pin2);
+            (puk, pin_change_record_flag(pin2_record))
+        }
+        PinReferenceScheme::Citizen => {
+            let puk = transport.probe_puk_status_with_scheme(numbering).ok();
+            (puk, None)
+        }
+        PinReferenceScheme::Organizational => (None, None),
+    };
+
+    Ok(ContactlessSnapshot {
+        reader: reader_id.as_str().to_owned(),
+        lookup_atr,
+        serial,
+        printed_serial,
+        identity,
+        person,
+        numbering,
+        scheme,
+        pin1,
+        pin2,
+        puk,
+        pin2_changed,
+    })
+}
+
+impl DocumentRegistry {
+    /// Inspect the exact personal NFC insertion selected by a native reader.
+    /// A counter of zero cannot prove continuity. No reader substring match.
+    ///
+    /// # Errors
+    /// Fail if the insertion, protected identity or release is uncertain.
+    pub fn inspect_citizen_at<B: CardOpsBackend>(
+        backend: &B,
+        reader: &refineid_pcsc::ReaderId,
+        events: u32,
+        can: &Can,
+    ) -> Result<ContactlessSnapshot, CardPinError> {
+        use refineid_pcsc::DocumentSession as _;
+        let current = || {
+            if events != 0 && backend.card_events(reader).map_err(B::map_error)? == events {
+                Ok(())
+            } else {
+                Err(CardPinError::CardSessionRevoked {
+                    reason: "NFC insertion changed".into(),
+                })
+            }
+        };
+        current()?;
+        let card = backend
+            .open_session(reader, ReaderAccessCap::Read)
+            .map_err(B::map_error)?;
+        let atr = card
+            .atr()
+            .map_err(|error| CardPinError::Transport(error.to_string()))?;
+        let result = card
+            .read_document(|raw| {
+                current()?;
+                let (mut protected, serial) =
+                    Self::citizen_on_transaction(raw, &atr, can)?.into_parts();
+                read_snapshot(
+                    &mut protected,
+                    reader,
+                    atr,
+                    serial,
+                    PinReferenceScheme::Citizen,
+                )
+            })
+            .map_err(B::map_error)??;
+        current()?;
+        Ok(result)
     }
 }

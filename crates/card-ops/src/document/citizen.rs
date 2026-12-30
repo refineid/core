@@ -1,0 +1,100 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+//! A personal NFC session belongs to one transaction. A reader response
+//! alone never authorizes use of a saved password.
+
+use super::{ContactlessEntry, DocumentRegistry};
+use crate::pin::CardPinError;
+use refineid_apdu::CardTransport;
+use refineid_atr::{Atr, fineid::CitizenNfc};
+use refineid_auth::{PinOps as _, PinReferenceScheme, PinStatus};
+use refineid_pace::{
+    Can, OpenedByCan, SmTransport, classify_contactless_card, read_card_access, run_pace,
+};
+use refineid_pkcs15::{ChipSerial, Pkcs15Ops as _};
+
+/// A platform-owned transaction, for example a handle supplied by the
+/// Windows Base CSP. The platform confirms that the handle still belongs
+/// to the same reader and insertion before disclosing its response.
+pub trait NativeDocumentTransaction: CardTransport {
+    /// Return no evidence when the transaction is stale or unconfirmed.
+    fn current_atr(&self) -> Option<&Atr>;
+}
+
+/// A CAN-protected channel and the chip verified inside that channel.
+pub struct CitizenChannel<T: CardTransport> {
+    channel: SmTransport<T, OpenedByCan>,
+    serial: ChipSerial,
+}
+
+impl<T: CardTransport> CitizenChannel<T> {
+    /// Transfer the channel and its identity together to a platform session.
+    #[must_use]
+    pub fn into_parts(self) -> (SmTransport<T, OpenedByCan>, ChipSerial) {
+        (self.channel, self.serial)
+    }
+}
+
+fn revoked() -> CardPinError {
+    CardPinError::CardSessionRevoked {
+        reason: "a personal FINEID NFC card was not confirmed".into(),
+    }
+}
+
+impl DocumentRegistry {
+    /// Open the personal card in the caller's current transaction. The ATR
+    /// must come from that handle. Caller owns transaction cleanup. Neither
+    /// a failed read nor a different credential profile permits fallback.
+    ///
+    /// # Errors
+    /// Reject ambiguous public evidence before PACE. Require a live protected
+    /// serial and citizen numbering before returning the channel.
+    pub fn open_citizen<T: NativeDocumentTransaction>(
+        card: T,
+        can: &Can,
+        previous: Option<&ChipSerial>,
+    ) -> Result<CitizenChannel<T>, CardPinError> {
+        let atr = card.current_atr().ok_or_else(revoked)?.clone();
+        let opened = Self::citizen_on_transaction(card, &atr, can)?;
+        if previous.is_some_and(|expected| expected != &opened.serial) {
+            return Err(revoked());
+        }
+        Ok(opened)
+    }
+
+    pub(crate) fn citizen_on_transaction<T: CardTransport>(
+        mut card: T,
+        atr: &Atr,
+        can: &Can,
+    ) -> Result<CitizenChannel<T>, CardPinError> {
+        CitizenNfc::from_atr(atr).ok_or_else(revoked)?;
+        card.select_mf()
+            .map_err(|error| CardPinError::Transport(error.to_string()))?;
+        let access = read_card_access(&mut card)
+            .map_err(|error| CardPinError::Transport(error.to_string()))?;
+        let kind = classify_contactless_card(&mut card, &access)
+            .map_err(|error| CardPinError::Transport(error.to_string()))?;
+        if Self::contactless_entry(kind, atr.historical_bytes().as_bytes(), PinStatus::NoInfo)
+            != ContactlessEntry::CitizenCan
+        {
+            return Err(revoked());
+        }
+        let session = run_pace(&mut card, &access, can)
+            .map_err(|error| CardPinError::AccessNumberRejected(error.to_string()))?;
+        let mut channel = SmTransport::new(card, session);
+        channel.select_pkcs15_application().map_err(|_| revoked())?;
+        let serial = channel
+            .read_selected_token_serial()
+            .map_err(|_| revoked())?
+            .rendered();
+        if channel
+            .resolve_pin_reference_scheme()
+            .map_err(|_| revoked())?
+            != PinReferenceScheme::Citizen
+        {
+            return Err(revoked());
+        }
+        Ok(CitizenChannel { channel, serial })
+    }
+}

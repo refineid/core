@@ -98,7 +98,14 @@ pub(crate) fn list_readers(ctx: &Context) -> Result<Vec<String>, PcscError> {
         Err(pcsc::Error::NoReadersAvailable) => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
-    Ok(readers.map(|r| r.to_string_lossy().into_owned()).collect())
+    Ok(readers
+        .filter(|name| {
+            !name
+                .to_str()
+                .is_ok_and(crate::ReaderStatus::is_internal_slot)
+        })
+        .map(|r| r.to_string_lossy().into_owned())
+        .collect())
 }
 
 /// Connect to a card on `cstr`, falling back to single-protocol

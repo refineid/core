@@ -64,22 +64,37 @@ impl Discovery {
 
     pub(super) fn publication(
         channel: impl CardSessionTransport + DocumentSession,
+        lookup: impl FnOnce(refineid_atr::fineid::CitizenNfc) -> Option<refineid_pace::Can>,
     ) -> Option<Self> {
-        let kind = DocumentKind::from_atr(&channel.atr().ok()?);
+        let atr = channel.atr().ok()?;
+        let kind = DocumentKind::from_atr(&atr);
         if !kind.can_probe_fineid() {
             return None;
         }
+        if atr.has_contactless_envelope() {
+            let can = lookup(refineid_atr::fineid::CitizenNfc::from_atr(&atr)?)?;
+            return channel
+                .read_document(|raw| {
+                    let (mut protected, _) =
+                        super::DocumentRegistry::citizen_on_transaction(raw, &atr, &can)
+                            .ok()?
+                            .into_parts();
+                    Self::bundle(kind, &mut protected)
+                })
+                .ok()?;
+        }
         channel
-            .read_document(|mut channel| {
-                let auth =
-                    LocalAuthentication::read(&mut channel, AuthenticationFile::Primary).ok()?;
-                if auth.readiness() != AuthenticationReadiness::Ready {
-                    return Some(Self::Fineid(kind, auth));
-                }
-                let bundle = auth.into_offer()?.into_bundle(&mut channel, &[]).ok()?;
-                Some(Self::Ready(kind, bundle))
-            })
+            .read_document(|mut plain| Self::bundle(kind, &mut plain))
             .ok()?
+    }
+
+    fn bundle(kind: DocumentKind, channel: &mut impl refineid_apdu::CardTransport) -> Option<Self> {
+        let auth = LocalAuthentication::read(channel, AuthenticationFile::Primary).ok()?;
+        if auth.readiness() != AuthenticationReadiness::Ready {
+            return Some(Self::Fineid(kind, auth));
+        }
+        let bundle = auth.into_offer()?.into_bundle(channel, &[]).ok()?;
+        Some(Self::Ready(kind, bundle))
     }
 }
 

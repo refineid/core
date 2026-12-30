@@ -21,8 +21,19 @@ A `LocalSource` belongs to one insertion. Its `AuthenticationReadiness` can
 change while the document remains present. Only a ready observation can
 produce an `AuthenticationCertificate`. A `CertBundle` links that leaf to
 its `IssuerPath`. The Windows watcher requests a fresh registry snapshot
-with `refresh_bundles`. PKCS#11 builds its bundle directly in its own card
-session. Neither client borrows readiness from another insertion.
+with `refresh_bundles_with_can`. The default `refresh_bundles` has no CAN
+lookup. PKCS#11 builds its bundle directly in its own card session.
+Neither client borrows readiness from another insertion.
+
+For Finnish citizen NFC cards, the platform may supply a locally enrolled
+printed CAN. A known `CitizenNfc` response selects a candidate. Inside the
+same transaction, `DocumentRegistry::open_citizen` checks EF.CardAccess and
+the password reference before PACE, then confirms the protected chip serial
+and citizen numbering. Only then can a `CitizenChannel` reach the same
+authentication and issuer logic as contact. No PIN, PUK, fallback to
+plaintext or organizational credential is allowed on this path. A new
+handle must prove the original chip again. `inspect_citizen_at` checks the
+exact reader and insertion counter before, during and after a desktop read.
 
 `DocumentSession::read_document` keeps file selection and public reads
 inside one PC/SC transaction. Its channel rejects credentials and leaves
@@ -251,6 +262,10 @@ On Windows the PC/SC boundary excludes the Windows Hello software
 credential only when the numbered system reader and its complete ATR
 both match. An unfamiliar device, a missing ATR or a muted card never
 qualifies for this exception.
+
+The numbered ACS ACR1581 internal SAM interface serves a security module.
+Exclude it before polling. Retain the ICC contact slot and PICC pad even
+when empty, so either can suppress the suggestion to use a phone.
 
 [DocumentRegistry](../../crates/card-ops/src/document/registry.rs) owns
 insertion lifetimes and [phone selection](../../crates/card-ops/src/document/remote.rs).

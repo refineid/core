@@ -158,7 +158,12 @@ impl DocumentSession for Passport<'_> {
 #[test]
 fn passport_discovery_never_probes_eid_or_survives_replacement() {
     let touched = Cell::new(false);
-    assert!(Discovery::publication(Passport(&touched)).is_none());
+    assert!(
+        Discovery::publication(Passport(&touched), |_| panic!(
+            "passport must not request a card CAN"
+        ))
+        .is_none()
+    );
     let mut reader =
         LocalDocumentReader::new(Inventory(RefCell::new(Some(vec![occupied("NFC", FIRST)]))));
     let registry = reader
