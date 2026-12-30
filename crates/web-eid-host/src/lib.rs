@@ -59,24 +59,12 @@ pub trait Platform {
     /// original offer again before releasing a phone response.
     fn phone(&self) -> Option<RemoteOffer>;
 
-    /// Ask for explicit approval of the exact site, even with a cached PIN.
-    ///
-    /// # Errors
-    /// Return cancellation on dismissal.
-    fn consent(&self, origin: Origin<'_>) -> Result<(), Failure>;
-
-    /// Fill the exact-width signature buffer through the native provider.
+    /// Show the exact site and obtain approval for this login. The provider
+    /// can do both in its own PIN prompt. A cached PIN is not approval.
     ///
     /// # Errors
     /// Refuse a changed key or insertion, cancellation and short output.
-    fn sign_local(
-        &self,
-        source: &CardInsertion,
-        kind: DocumentKind,
-        leaf: &OwnedCert,
-        digest: LoginDigest,
-        signature: &mut [u8],
-    ) -> Result<(), Failure>;
+    fn sign_local(&self, login: LocalLogin<'_>, signature: &mut [u8]) -> Result<(), Failure>;
 
     /// Deliver only a WebEidAuthenticate request to the selected phone.
     /// The phone owns the approval dialog and the card credentials.
@@ -154,9 +142,6 @@ impl<'a> Request<'a> {
         }
         let login = self.select(reader.registry())?;
         active(platform)?;
-        if login.source.insertion().is_some() {
-            platform.consent(login.origin)?;
-        }
         let mut signature = vec![0; login.proof.width()];
         let route = login
             .current(reader, platform)?
@@ -188,6 +173,45 @@ fn active(platform: &impl Platform) -> Result<(), Failure> {
     }
 }
 
+/// A single, already selected local login. The displayed origin and the
+/// digest come from the same challenge binding. Only Core constructs it.
+pub struct LocalLogin<'a> {
+    card: &'a CardInsertion,
+    login: &'a Login<'a>,
+}
+
+impl LocalLogin<'_> {
+    /// Current insertion selected by the registry.
+    #[must_use]
+    pub const fn insertion(&self) -> &CardInsertion {
+        self.card
+    }
+
+    /// Profile used to select the native key provider.
+    #[must_use]
+    pub const fn kind(&self) -> DocumentKind {
+        self.login.kind
+    }
+
+    /// Expected authentication certificate.
+    #[must_use]
+    pub const fn certificate(&self) -> &OwnedCert {
+        &self.login.leaf
+    }
+
+    /// Canonical site to show to the holder.
+    #[must_use]
+    pub const fn origin(&self) -> Origin<'_> {
+        self.login.origin
+    }
+
+    /// Only the origin- and challenge-bound digest.
+    #[must_use]
+    pub fn digest(&self) -> LoginDigest {
+        self.login.proof.digest()
+    }
+}
+
 enum Route {
     Local(CardInsertion),
     Phone(RemoteSource),
@@ -201,13 +225,7 @@ impl Route {
         signature: &mut [u8],
     ) -> Result<(), Failure> {
         match self {
-            Self::Local(card) => platform.sign_local(
-                card,
-                login.kind,
-                &login.leaf,
-                login.proof.digest(),
-                signature,
-            ),
+            Self::Local(card) => platform.sign_local(LocalLogin { card, login }, signature),
             Self::Phone(source) => platform.sign_phone(
                 source,
                 login.proof.operation(login.origin, &login.leaf)?,
