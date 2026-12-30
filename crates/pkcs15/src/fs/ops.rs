@@ -366,15 +366,21 @@ pub trait Pkcs15Ops: CardTransport {
         discovery::discover_authentication_profile(self, aid)
     }
 
-    /// Discover the Estonian eID authentication profile via EF.DIR
-    /// (`"Estonian eID"`) followed by full ISO/IEC 7816-15 EF.ODF /
-    /// EF.CDF / EF.PrKDF / EF.AOD resolution.
+    /// Resolve the eID application named by EF.DIR without reading a credential.
     ///
     /// # Errors
+    /// The directory is unavailable, malformed or lacks the application.
+    fn estonian_application(&mut self) -> Result<Aid, Pkcs15Error<Self::Error>>
+    where
+        Self: Sized,
+    {
+        discovery::estonian_application_aid(self)
+    }
+
+    /// Resolve the Estonian authentication profile through EF.DIR.
     ///
-    /// [`Pkcs15Error::Status`] with [`refineid_apdu::StatusWord::FileNotFound`] when
-    /// EF.DIR or the `"Estonian eID"` application is absent; otherwise
-    /// as [`Self::discover_authentication_profile`].
+    /// # Errors
+    /// As for [`Self::estonian_application`] and [`Self::discover_authentication_profile`].
     fn discover_estonian_authentication_profile(
         &mut self,
     ) -> Result<DiscoveredAuthenticationProfile, Pkcs15Error<Self::Error>>
@@ -405,15 +411,10 @@ pub trait Pkcs15Ops: CardTransport {
         discovery::discover_qualified_signature_profile(self, aid)
     }
 
-    /// Discover the Estonian eID qualified-signature profile via EF.DIR
-    /// (`"Estonian eID"`) followed by full ISO/IEC 7816-15 EF.ODF /
-    /// EF.CDF / EF.PrKDF / EF.AOD resolution.
+    /// Resolve the Estonian qualified-signature profile through EF.DIR.
     ///
     /// # Errors
-    ///
-    /// [`Pkcs15Error::Status`] with [`refineid_apdu::StatusWord::FileNotFound`] when
-    /// EF.DIR or the `"Estonian eID"` application is absent; otherwise
-    /// as [`Self::discover_qualified_signature_profile`].
+    /// As for [`Self::estonian_application`] and [`Self::discover_qualified_signature_profile`].
     fn discover_estonian_qualified_signature_profile(
         &mut self,
     ) -> Result<DiscoveredQualifiedSignatureProfile, Pkcs15Error<Self::Error>>

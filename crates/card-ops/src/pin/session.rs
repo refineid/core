@@ -231,7 +231,10 @@ impl crate::document::DocumentRegistry {
         let reader = submitted.prompt.reader();
         let filter = ReaderFilter::new(reader.as_str());
         let mut session = self.open_maintenance(backend, Some(&filter))?;
-        if reader.as_str().is_empty() || &session.reader_id != reader {
+        if reader.as_str().is_empty()
+            || &session.reader_id != reader
+            || session.insertion() != &submitted.insertion
+        {
             return Err(CardPinError::CardSessionRevoked {
                 reason: "the displayed reader changed".into(),
             });

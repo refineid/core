@@ -4,7 +4,7 @@
 //! A foreground read of the selected Finnish identity card. The registry
 //! owns insertion continuity. Core owns PACE, LDS parsing and DG integrity.
 
-use super::{DocumentKind, DocumentRegistry, TravelAccess};
+use super::{DocumentKind, LocalDocumentReader, TravelAccess};
 use crate::{ChipSerial, pin::ensure_serial};
 use refineid_emrtd::{
     MrzFormat, TravelDocument, TravelSelection, read_local_identity, read_travel_document,
@@ -25,38 +25,38 @@ pub fn eligible(kind: DocumentKind) -> bool {
 /// Snapshot token for the selected slot. Checking the counter alone never
 /// authorizes publication. The selected serial must also match inside PACE.
 #[derive(Clone, PartialEq, Eq)]
-pub struct LocalTravel {
-    reader: ReaderId,
-    events: u32,
-}
+pub struct LocalTravel(CardInsertion);
 
 impl LocalTravel {
-    /// Reconstruct the exact displayed slot, without a reader-name search.
-    #[must_use]
-    pub const fn new(reader: String, events: u32) -> Self {
-        Self {
-            reader: ReaderId::new(reader),
-            events,
-        }
+    /// Bind the exact displayed slot to a registry generation before reading.
+    ///
+    /// # Errors
+    /// The displayed reader or counter no longer identifies a responsive card.
+    pub fn select(reader: String, events: u32) -> Result<Self, Failure> {
+        let id = ReaderId::new(reader);
+        LocalDocumentReader::with_workstation(|local| {
+            let slots = local.inventory().map_err(|_| Failure::Changed)?;
+            if !slots.iter().any(|slot| {
+                slot.id == id && slot.card_present && !slot.card_mute && slot.card_events == events
+            }) {
+                return Err(Failure::Changed);
+            }
+            local
+                .registry()
+                .insertion(&id)
+                .cloned()
+                .map(Self)
+                .ok_or(Failure::Changed)
+        })
     }
 
-    /// Check for removal or replacement without opening the card.
+    /// Check both generation and events outside an open PC/SC transaction.
     #[must_use]
     pub fn current(&self) -> bool {
-        PcscBackend
-            .card_events(&self.reader)
-            .is_ok_and(|n| n == self.events)
-    }
-
-    fn resolve(&self) -> Result<CardInsertion, Failure> {
-        let mut registry = DocumentRegistry::default();
-        let slots = PcscBackend.enumerate().map_err(|_| Failure::Changed)?;
-        let _ = registry.observe(&slots);
-        registry
-            .insertion(&self.reader)
-            .filter(|_| self.current())
-            .cloned()
-            .ok_or(Failure::Changed)
+        LocalDocumentReader::with_workstation(|local| {
+            local.registry().insertion(self.0.reader()) == Some(&self.0)
+                && self.0.events_unchanged(&PcscBackend).unwrap_or(false)
+        })
     }
 }
 
@@ -74,7 +74,6 @@ struct State {
 
 struct Selection {
     slot: LocalTravel,
-    insertion: CardInsertion,
     serial: ChipSerial,
 }
 
@@ -160,18 +159,14 @@ impl LocalTravelCache {
                 .ok_or(Failure::Required)?;
             return Ok(cached.document.clone());
         };
-        let entry = Selection {
-            insertion: slot.resolve()?,
-            slot,
-            serial,
-        };
+        let entry = Selection { slot, serial };
         let current = || {
             live()
                 && self.0.lock().is_ok_and(|state| state.accepts(&generation))
-                && matches!(entry.insertion.events_unchanged(&PcscBackend), Ok(true))
+                && matches!(entry.slot.0.events_unchanged(&PcscBackend), Ok(true))
         };
         let document = Arc::new(entry.read(&can, current, &live)?);
-        if !current() {
+        if !current() || !entry.slot.current() {
             return Err(Failure::Changed);
         }
         let mut state = self.0.lock().map_err(|_| Failure::Changed)?;
@@ -199,7 +194,7 @@ impl Selection {
             return Err(Failure::Changed);
         }
         let card = PcscBackend
-            .open_session(self.insertion.reader(), ReaderAccessCap::PinSequence)
+            .open_session(self.slot.0.reader(), ReaderAccessCap::PinSequence)
             .map_err(|_| Failure::Changed)?;
         let kind = DocumentKind::from_atr(&card.atr().map_err(|_| Failure::Changed)?);
         if !eligible(kind) {

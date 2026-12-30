@@ -356,21 +356,33 @@ fn mute_cancels_directory_admission_until_the_next_token_probe() {
     let card = registry.insertion(&reader.id).expect("inserted").clone();
     let leaf = crate::document::AuthenticationLeaf::from_certificate(auth(CARD_A));
     let admit = |registry: &mut DocumentRegistry| {
-        registry.register(
+        registry.attach(
             card.clone(),
-            crate::document::Discovery::Directory(
-                DocumentKind::EstonianId2025,
-                leaf.certificate().clone(),
-            ),
+            DocumentKind::EstonianId2025,
+            leaf.clone(),
+            crate::document::DocumentReadiness::Directory,
         );
+        assert!(registry.eligible_authentication(&card).is_none());
         assert!(
             registry
                 .publish_local_key(&card, leaf.certificate())
                 .is_none()
         );
-        // Model the completed directory probe. Production uses record_directory.
-        registry.source_mut(&card).expect("observed").readiness =
-            crate::document::DocumentReadiness::DirectoryToken;
+        registry.attach(
+            card.clone(),
+            DocumentKind::EstonianId2025,
+            leaf.clone(),
+            crate::document::DocumentReadiness::DirectoryToken,
+        );
+        assert_eq!(
+            registry.eligible_authentication(&card),
+            Some(leaf.certificate())
+        );
+        assert!(
+            registry
+                .authenticate(registry.resolve(&card).expect("document"))
+                .is_some()
+        );
     };
     admit(&mut registry);
     let old = registry

@@ -116,7 +116,9 @@ fn resolve_pin_and_puk<T: CardTransport>(
 }
 
 /// Look up the Estonian eID application AID in EF.DIR.
-fn estonian_application_aid<T: CardTransport>(ops: &mut T) -> Result<Aid, Pkcs15Error<T::Error>> {
+pub(super) fn estonian_application_aid<T: CardTransport>(
+    ops: &mut T,
+) -> Result<Aid, Pkcs15Error<T::Error>> {
     let label = ESTONIAN_EID_APPLICATION_LABEL
         .parse::<ApplicationLabel>()
         .map_err(|_empty| Pkcs15Error::InvalidData("EF.DIR"))?;

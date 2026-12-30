@@ -433,8 +433,23 @@ the reader before the platform collects a credential or dispatches I/O.
 | Use an OS key again | `authenticate_published` | Same publication and parsed key certificate |
 | Change a token PIN | `pin_change` | Same eligible local publication |
 | Activate, change or recover a PIN | `open_maintenance` or `open_contactless_maintenance` | Local insertion and operation-specific prompt, including setup-only cards |
-| Native UI returning the reader and chip serial | `open_displayed_maintenance` | Original maintenance prompt, exact reader and chip match |
+| Native UI returning the reader and chip serial | `capture_maintenance` and `open_displayed_maintenance` | Same prompt, insertion generation, reader and chip |
+| Local SCS request | `authenticate` then `authenticate_published` | One unambiguous local source, requested leaf, key and PIN role |
 | Sign a file on a local card | `local_signing` | Insertion observed during selection and checked through return of the signature |
+
+Within one linked native component, `LocalDocumentReader::with_workstation` owns the
+PC/SC inventory used by inspection, maintenance, travel, document signing
+and local SCS. Release the registry before a user prompt or network
+operation. After consent SCS serializes the final publication check and
+card transaction with inventory changes. Independently loaded libraries, processes and backends own
+separate registries. No insertion or authorization crosses those boundaries. A failed inventory retires the observed insertions.
+
+For EstEID, a directory path alone cannot offer authentication. A live
+directory token binds the parsed leaf, key reference and PIN object.
+PKCS#11 and [local SCS](../../crates/scs-local/src/credential.rs) use
+the same PIN binding and confirm the live EF.AOD object before use.
+SCS discovers the qualified key only for a signing request and checks the
+selection again after consent. It never substitutes PIN1 for PIN2.
 
 A platform registering a key calls `publish_local_key` or `publish_remote_key`.
 The resulting `PublishedSource` constrains future operations. Withdrawing

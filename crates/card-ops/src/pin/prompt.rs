@@ -60,29 +60,34 @@ impl MaintenanceEntry {
 #[derive(Debug)]
 pub struct DisplayedMaintenance {
     pub(super) prompt: Prompt,
-    insertion: refineid_pcsc::CardInsertion,
+    pub(super) insertion: refineid_pcsc::CardInsertion,
 }
 
-impl DisplayedMaintenance {
+impl crate::document::DocumentRegistry {
     /// Bind an incoming request before accepting credentials or queuing work.
     ///
     /// # Errors
     /// The prompt has expired or the exact reader has no responsive card.
-    pub fn capture<B: crate::backend::CardOpsBackend>(
+    pub fn capture_maintenance<B: crate::backend::CardOpsBackend>(
+        &mut self,
         backend: &B,
         entry: MaintenanceEntry,
         reader: &ReaderId,
-    ) -> Result<Self, CardPinError> {
+    ) -> Result<DisplayedMaintenance, CardPinError> {
         let prompt = entry.bind(reader)?;
-        let mut registry = crate::document::DocumentRegistry::default();
-        let readers = backend.enumerate().map_err(B::map_error)?;
-        registry.observe(&readers);
-        let insertion = registry.insertion(reader).cloned().ok_or_else(revoked)?;
-        let _scan = registry.begin_local(&insertion).ok_or_else(revoked)?;
+        let readers = backend
+            .enumerate()
+            .inspect_err(|_| *self = Self::default())
+            .map_err(B::map_error)?;
+        self.observe(&readers);
+        let insertion = self.insertion(reader).cloned().ok_or_else(revoked)?;
+        let _scan = self.begin_local(&insertion).ok_or_else(revoked)?;
         prompt.check()?;
-        Ok(Self { prompt, insertion })
+        Ok(DisplayedMaintenance { prompt, insertion })
     }
+}
 
+impl DisplayedMaintenance {
     pub(super) fn check<B: crate::backend::CardOpsBackend>(
         &self,
         backend: &B,

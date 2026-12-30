@@ -18,6 +18,10 @@
 
 #[cfg(feature = "pcsc")]
 mod authentication;
+#[cfg(feature = "pcsc")]
+mod directory;
+#[cfg(feature = "pcsc")]
+pub use directory::DirectoryPin;
 mod bundle;
 #[cfg(feature = "pcsc")]
 mod capabilities;
@@ -137,9 +141,8 @@ impl LocalSource {
     #[must_use]
     pub const fn authentication(&self) -> AuthenticationReadiness {
         match &self.readiness {
-            DocumentReadiness::Directory | DocumentReadiness::DirectoryToken => {
-                AuthenticationReadiness::Unavailable
-            }
+            DocumentReadiness::Directory => AuthenticationReadiness::Unavailable,
+            DocumentReadiness::DirectoryToken => AuthenticationReadiness::Ready,
             DocumentReadiness::Fineid { authentication, .. } => *authentication,
             DocumentReadiness::Bundled(_) => AuthenticationReadiness::Ready,
         }
@@ -270,6 +273,9 @@ pub struct LocalDocumentReader<B> {
     backend: B,
     registry: DocumentRegistry,
 }
+
+#[cfg(feature = "pcsc")]
+mod workstation;
 
 #[cfg(feature = "pcsc")]
 impl<B: ReaderBackend> LocalDocumentReader<B> {
@@ -422,7 +428,9 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
             let Some(source) = self.registry.insertion(&reader.id).cloned() else {
                 continue;
             };
-            if let Some(entry) = self.registry.source_mut(&source) {
+            if let Some(entry) = self.registry.source_mut(&source)
+                && !matches!(entry.readiness, DocumentReadiness::Directory)
+            {
                 if !reader.card_mute
                     && let Some(profile) = entry.profile()
                 {
@@ -449,7 +457,11 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
         Ok(&self.registry)
     }
 
-    fn inventory(&mut self) -> Result<Vec<ReaderInfo>, B::Error> {
+    /// Observe slot changes without opening a card.
+    ///
+    /// # Errors
+    /// An inventory failure invalidates all selections.
+    pub fn inventory(&mut self) -> Result<Vec<ReaderInfo>, B::Error> {
         let readers = self.backend.enumerate().inspect_err(|_| {
             self.registry = DocumentRegistry::default();
         })?;

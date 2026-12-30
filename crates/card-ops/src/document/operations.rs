@@ -5,8 +5,8 @@
 //! but never renew an insertion or a phone offer by matching the same key.
 
 use super::{
-    AuthenticationReadiness, DocumentReadiness, DocumentRegistry, DocumentSources,
-    IdentityDocument, LocalSource, RemoteSource,
+    AuthenticationReadiness, DocumentRegistry, DocumentSources, IdentityDocument, LocalSource,
+    RemoteSource,
 };
 use refineid_cms::x509::OwnedCert;
 use refineid_pcsc::CardInsertion;
@@ -89,11 +89,7 @@ impl DocumentRegistry {
         if !self.is_current(card) || !self.probes.contains_key(card.reader()) {
             return None;
         }
-        // Directory tokens have their own PKCS#15 admission and live PIN
-        // checks. A bare directory observation cannot create a FINEID offer.
-        if source.authentication() != AuthenticationReadiness::Ready
-            && !matches!(source.readiness, DocumentReadiness::DirectoryToken)
-        {
+        if source.authentication() != AuthenticationReadiness::Ready {
             return None;
         }
         Some(AuthenticationOperation(PublishedSource(Source::Local(

@@ -219,10 +219,10 @@ impl DocumentRegistry {
                     },
                 )
             }
-            Discovery::Directory(kind, cert) => (
-                kind,
-                AuthenticationLeaf::from_certificate(cert),
-                DocumentReadiness::Directory,
+            Discovery::Directory(admission) => (
+                admission.kind(),
+                admission.leaf().clone(),
+                DocumentReadiness::DirectoryToken,
             ),
             Discovery::Ready(kind, bundle) => (
                 kind,
@@ -324,7 +324,7 @@ impl DocumentRegistry {
         self.unresolved.push(insertion.clone());
     }
 
-    fn attach(
+    pub(super) fn attach(
         &mut self,
         insertion: CardInsertion,
         kind: super::DocumentKind,
