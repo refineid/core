@@ -444,6 +444,23 @@ operation. After consent SCS serializes the final publication check and
 card transaction with inventory changes. Independently loaded libraries, processes and backends own
 separate registries. No insertion or authorization crosses those boundaries. A failed inventory retires the observed insertions.
 
+The [Web eID host](../../crates/web-eid-host) has a single-use registry
+per browser request. It opens an authentication snapshot, admits a
+confirmed RAPP offer only when inventory permits, and selects one ready
+document. A local provider gets the selected insertion and credential
+after site approval. The phone receives the existing
+`WebEidAuthenticate` operation. Core checks the same publication before and
+after signing and verifies the returned signature over the bound origin
+and challenge. The [Web eID protocol](https://github.com/web-eid/web-eid-system-architecture-doc)
+defines the browser exchange. The platform authenticates the extension
+and owns the consent UI, key provider and phone transport.
+
+A desktop picker may omit an unrecognized proximity presentation while
+a contact card answers. Some dual-interface readers intermittently detect
+the seated contact card over NFC. The registry still tracks every physical
+slot. The picker proves neither common identity nor permission to switch
+sources. Toggling a reader's hardware configuration is unnecessary.
+
 For EstEID, a directory path alone cannot offer authentication. A live
 directory token binds the parsed leaf, key reference and PIN object.
 PKCS#11 and [local SCS](../../crates/scs-local/src/credential.rs) use

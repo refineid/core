@@ -75,6 +75,9 @@ from one insertion to the Windows and PKCS#11 clients.
   ECDSA signing chains, over both the citizen chain (PSO:HASH then an empty
   PSO:CDS) and the organizational chain (an inline-digest PSO:CDS), plus
   RSA decipher (PSO:DECIPHER over a command-chained cryptogram).
+- `crates/web-eid` binds Web eID challenges to HTTPS origins. The
+  [native host](crates/web-eid-host) selects a registry credential and
+  verifies each authentication proof before returning it to the extension.
 - `crates/x509` (`refineid-x509`) -- SubjectPublicKeyInfo extraction from a
   certificate: classifies the public key (RSA size, or a NIST curve) and
   exposes the SPKI bytes, pairing a certificate with the right signing
