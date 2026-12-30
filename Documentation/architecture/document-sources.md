@@ -15,6 +15,30 @@ dependencies from Cargo manifests. Regenerate it with
 `python Documentation/architecture/core_dependencies.py` using Python 3.11
 or newer.
 
+### Reader configuration
+
+Reader settings belong to the adapter and stay available with no document
+inserted. They never travel over RAPP. Use the registry for document
+operations and keep reader control out of the card APDU transport.
+
+For the [ACS ACR1581U](https://www.acs.com.hk/download-manual/13436/REF-ACR1581U-1.03.pdf#page=110),
+`refineid_pcsc::acr1581` owns the modes, command encoding, strict report
+decoding and readback. The platform identifies one physical reader, binds
+its public interfaces to that device and supplies `ReaderControl` for the
+duration of configuration. A PC/SC name is only a discovery hint. Do not
+pair interfaces by ordinal or send a command to the internal SAM.
+
+- Contact priority uses the ICC interface. Exclusive mode suspends NFC
+  polling while a card is in the contact slot. Shared mode allows both.
+- USB keyboard emulation uses the PICC interface. Keep smart-card access
+  in both states. Never select keyboard-only mode. A vendor-defined USB
+  HID collection alone does not establish that a keyboard is enabled.
+
+Read before presenting a switch. Recheck the mode on the same device
+before writing. Require both the acknowledgement and a matching new
+read. On disconnect or an uncertain result, discard that observation
+and rediscover before another user action. Never replay a write.
+
 ### Local authentication and issuer discovery
 
 A `LocalSource` belongs to one insertion. Its `AuthenticationReadiness` can
