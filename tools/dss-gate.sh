@@ -17,6 +17,7 @@
 # in memory, and DSS runs with no online source.
 #
 # Environment:
+#   REFINEID_DSS_MAVEN_CENTRAL  HTTPS Maven Central mirror base URL
 #   REFINEID_DSS_CACHE  where the jars live (default
 #                       ${XDG_CACHE_HOME:-$HOME/.cache}/refineid/dss-gate)
 #   JAVA_HOME           a JDK 17 or later; otherwise found as below
@@ -37,7 +38,8 @@ fi
 lock="$root/tools/dss-gate/dss.lock"
 source_file="$root/tools/dss-gate/DssGate.java"
 cache="${REFINEID_DSS_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/refineid/dss-gate}"
-central="https://repo1.maven.org/maven2"
+central=${REFINEID_DSS_MAVEN_CENTRAL:-https://repo1.maven.org/maven2}
+central=${central%/}
 
 fail() {
     echo "dss-gate: $*" >&2
@@ -81,7 +83,7 @@ while read -r digest coordinates; do
     if [ ! -f "$jar" ] || [ "$(sha256 "$jar")" != "$digest" ]; then
         url="$central/$(echo "$group" | tr . /)/$artifact/$version/$artifact-$version.jar"
         echo "dss-gate: fetching $coordinates"
-        curl -fsSL -o "$jar.part" "$url" || fail "cannot fetch $url"
+        curl -fsSL --proto =https -o "$jar.part" -- "$url" || fail "cannot fetch $url"
         if [ "$(sha256 "$jar.part")" != "$digest" ]; then
             rm -f "$jar.part"
             fail "$coordinates does not match its SHA-256 in tools/dss-gate/dss.lock"

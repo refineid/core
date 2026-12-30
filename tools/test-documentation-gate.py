@@ -5,6 +5,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -50,6 +51,27 @@ class DocumentationGateTests(unittest.TestCase):
         if mode == 'push':
             data = f'refs/heads/topic {self.git("rev-parse", "HEAD").strip()} refs/heads/topic {old or "0" * 40}\n'
         return subprocess.run(['python3', '-B', str(SCRIPT), mode, 'origin'], cwd=self.root, input=data, text=True, capture_output=True, env=self.env)
+
+    def test_meta_commit_checks_the_staged_header(self):
+        for name in ["tools/documentation-gate.py", "tools/check-spdx-headers.py",
+                     "tools/verify-commit.sh", "git/hook/pre-commit"]:
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(SCRIPT.parent.parent / name, target)
+        (self.root / "tools/run-source-checks.sh").write_bytes(b'test "$1" = "--meta-only"\n')
+        self.git("config", "user.name", "Petri Koistinen")
+        self.git("config", "user.email", "petri.koistinen@refineid.fi")
+        self.git("config", "core.hooksPath", "git/hook")
+        script = "tools/new script.sh"
+        self.write(script, "exit 0\n")
+        self.git("add", script)
+        self.write(script, "# Copyright 2026 Petri Koistinen\n# SPDX-License-Identifier: Apache-2.0\n")
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            self.git("hook", "run", "pre-commit")
+        self.assertIn(script + ": expected:", failed.exception.stderr)
+        self.git("add", script)
+        self.write(script, "exit 0\n")
+        self.git("hook", "run", "pre-commit")
 
     def test_prose_uses_index_not_worktree(self):
         self.write('README.md', 'Updated\n')
