@@ -22,3 +22,16 @@ fn raw_der_passes_through() {
     let der = SAMPLE_DER.to_vec();
     assert_eq!(decode_cert_pem_or_der(&der), Some(der));
 }
+
+#[test]
+fn decoding_preserves_wire_form_without_claiming_x509_validity() {
+    use super::UnvalidatedCertificate;
+    const TAG_ONLY: &[u8] = b"\x30";
+    let pem = b"-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----";
+    assert!(
+        matches!(UnvalidatedCertificate::decode(TAG_ONLY),Some(UnvalidatedCertificate::Der(body)) if body == TAG_ONLY)
+    );
+    assert!(
+        matches!(UnvalidatedCertificate::decode(pem),Some(UnvalidatedCertificate::Pem(body)) if body == TAG_ONLY)
+    );
+}

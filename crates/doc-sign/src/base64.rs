@@ -27,7 +27,7 @@ pub fn encode(input: &[u8]) -> String {
 ///
 /// # Errors
 /// Any alphabet, padding, length, or trailing-bits violation.
-pub(crate) fn decode(input: &str) -> Result<Vec<u8>, &'static str> {
+pub fn decode(input: &str) -> Result<Vec<u8>, &'static str> {
     Base64::decode_vec(input.trim_ascii()).map_err(|_| "malformed base64")
 }
 

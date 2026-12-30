@@ -99,7 +99,8 @@ const GLOBAL_UNICAST_V6: V6Prefix = V6Prefix {
 
 /// Extracts any IPv4 address embedded within recognized translation or
 /// transition IPv6 formats.
-fn embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+#[must_use]
+pub fn embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
     if v6.is_unspecified() || v6.is_loopback() {
         return None;
     }
@@ -127,7 +128,8 @@ fn embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
 /// Whether `ip` is anything but a public unicast address. IPv6 addresses
 /// embedding IPv4 destinations (IPv4-mapped, SIIT translated, IPv4-compatible,
 /// well-known NAT64, and 6to4) are judged as the IPv4 address they reach.
-pub(super) fn is_non_public(ip: IpAddr) -> bool {
+#[must_use]
+pub fn is_non_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_non_public_v4(v4),
         IpAddr::V6(v6) => is_non_public_v6(v6),

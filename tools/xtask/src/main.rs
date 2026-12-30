@@ -27,25 +27,27 @@ const USAGE_EXIT_CODE: i32 = 2;
 const POLICY_EXIT_CODE: i32 = 1;
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    match (args.next().as_deref(), args.next()) {
-        (Some("check-magic-numbers"), None) => {
-            let root = match workspace_root() {
-                Ok(root) => root,
-                Err(error) => {
-                    eprintln!("{error}");
-                    process::exit(POLICY_EXIT_CODE);
-                }
-            };
-            if let Err(error) = check_magic_numbers(&root) {
-                eprintln!("{error}");
-                process::exit(POLICY_EXIT_CODE);
-            }
+    let mut args = std::env::args_os().skip(1);
+    let command = args.next();
+    let result = match (
+        command.as_deref().and_then(OsStr::to_str),
+        args.next(),
+        args.next(),
+    ) {
+        (Some("check-magic-numbers"), None, None) => {
+            workspace_root().and_then(|root| check_magic_numbers(&root))
         }
+        (Some("check-rust-tree"), Some(path), None) => check_rust_tree(Path::new(&path)),
         _ => {
-            eprintln!("usage: cargo run -p xtask -- check-magic-numbers");
+            eprintln!(
+                "usage: cargo run -p xtask -- check-magic-numbers | check-rust-tree <source-directory>"
+            );
             process::exit(USAGE_EXIT_CODE);
         }
+    };
+    if let Err(error) = result {
+        eprintln!("{error}");
+        process::exit(POLICY_EXIT_CODE);
     }
 }
 
@@ -136,18 +138,11 @@ fn check_magic_numbers(root: &Path) -> Result<(), String> {
         let bytes = fs::read(entry.path())
             .map_err(|error| format!("cannot read {}: {error}", entry.path().display()))?;
         if entry.path().extension() == Some(OsStr::new("rs")) {
-            let source = String::from_utf8(bytes)
-                .map_err(|error| format!("{} is not UTF-8: {error}", entry.path().display()))?;
-            let syntax = syn::parse_file(&source)
-                .map_err(|error| format!("cannot parse {}: {error}", entry.path().display()))?;
-            inspect_rust_comments(entry.path(), &source, &mut all_violations);
             let relative = entry
                 .path()
                 .strip_prefix(root)
                 .map_err(|error| error.to_string())?;
-            let mut visitor = MagicNumberVisitor::new(relative);
-            visitor.visit_file(&syntax);
-            all_violations.extend(visitor.violations);
+            all_violations.extend(inspect_source(relative, &bytes)?);
         } else if !is_markdown_doc(entry.path()) {
             let relative = entry
                 .path()
@@ -164,6 +159,51 @@ fn check_magic_numbers(root: &Path) -> Result<(), String> {
     if verified != REFERENCE_DATA.len() {
         return Err("missing required document-signing reference data".to_owned());
     }
+    report_violations(all_violations)
+}
+
+fn inspect_source(path: &Path, bytes: &[u8]) -> Result<Vec<Violation>, String> {
+    let source = str::from_utf8(bytes)
+        .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
+    let syntax = syn::parse_file(source)
+        .map_err(|error| format!("cannot parse {}: {error}", path.display()))?;
+    let mut visitor = MagicNumberVisitor::new(path);
+    inspect_rust_comments(path, source, &mut visitor.violations);
+    visitor.visit_file(&syntax);
+    Ok(visitor.violations)
+}
+
+/// Platform repositories have their own Cargo manifests and non-Rust
+/// assets. Apply the same Rust visitor to all of their authored Rust,
+/// without granting Core-specific macro paths or fixture exceptions.
+fn check_rust_tree(root: &Path) -> Result<(), String> {
+    if !root.is_dir() || root.is_symlink() {
+        return Err("expected a Rust source directory".to_owned());
+    }
+    let mut seen = false;
+    let mut violations = Vec::new();
+    for entry in WalkDir::new(root) {
+        let entry = entry.map_err(|error| error.to_string())?;
+        reject_source_tree_symlink(&entry)?;
+        if entry.file_type().is_file() && entry.path().extension() == Some(OsStr::new("rs")) {
+            seen = true;
+            let relative = entry
+                .path()
+                .strip_prefix(root)
+                .map_err(|error| error.to_string())?;
+            let path = Path::new("platform").join(relative);
+            let bytes = fs::read(entry.path())
+                .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+            violations.extend(inspect_source(&path, &bytes)?);
+        }
+    }
+    if !seen {
+        return Err("no Rust sources found".to_owned());
+    }
+    report_violations(violations)
+}
+
+fn report_violations(mut all_violations: Vec<Violation>) -> Result<(), String> {
     if all_violations.is_empty() {
         println!("magic-number policy: clean");
         return Ok(());
@@ -183,8 +223,8 @@ fn check_magic_numbers(root: &Path) -> Result<(), String> {
             violation.column
         );
         match &violation.kind {
-            ViolationKind::AnonymousLiteral(literal) => {
-                eprintln!("{location}: anonymous numeric spelling `{literal}`");
+            ViolationKind::AnonymousLiteral(_) => {
+                eprintln!("{location}: anonymous numeric spelling");
             }
             ViolationKind::SourceIndirection(form) => {
                 eprintln!("{location}: source indirection `{form}` is prohibited");
@@ -671,6 +711,8 @@ impl<'path> MagicNumberVisitor<'path> {
                             ident.span(),
                             ViolationKind::SourceIndirection("macro-generated include!"),
                         );
+                    } else if is_qualified && nested_jni_call(self.path, &tokens, index) {
+                        // Each argument group is still traversed below.
                     } else if is_qualified || !is_trusted_macro_name(&name) {
                         self.record(
                             ident.span(),
@@ -793,6 +835,15 @@ impl<'path> MagicNumberVisitor<'path> {
 
 impl<'ast> Visit<'ast> for MagicNumberVisitor<'_> {
     fn visit_item(&mut self, node: &'ast Item) {
+        if let Item::ExternCrate(item) = node {
+            let name = item.rename.as_ref().map_or(&item.ident, |(_, alias)| alias);
+            if ident_is(name, "jni") && !ident_is(&item.ident, "jni") {
+                self.record(
+                    name.span(),
+                    ViolationKind::SourceIndirection("JNI dependency alias"),
+                );
+            }
+        }
         let outer_depth = self.named_value_depth;
         self.named_value_depth = 0;
         visit::visit_item(self, node);
@@ -992,9 +1043,62 @@ impl<'ast> Visit<'ast> for MagicNumberVisitor<'_> {
     }
 }
 
+/// An absolute JNI call inside another macro's arguments has the form
+/// ::jni::name!(...). Parse that call and use the same path rules.
+fn nested_jni_call(source: &Path, tokens: &[TokenTree], index: usize) -> bool {
+    let [.., colon, second, TokenTree::Ident(namespace), left, right] = &tokens[..index] else {
+        return false;
+    };
+    if !ident_is(namespace, "jni")
+        || ![colon, second, left, right]
+            .iter()
+            .all(|token| matches!(token, TokenTree::Punct(p) if p.as_char()==':'))
+    {
+        return false;
+    }
+    const ABSOLUTE_PREFIX_TOKENS: usize = 5;
+    let Some([name, bang, TokenTree::Group(group), ..]) = tokens.get(index..) else {
+        return false;
+    };
+    let mut call: TokenStream = tokens[index - ABSOLUTE_PREFIX_TOKENS..index]
+        .iter()
+        .cloned()
+        .collect();
+    call.extend([name.clone(), bang.clone(), TokenTree::Group(group.clone())]);
+    syn::parse2::<Macro>(call).is_ok_and(|node| reviewed_project_macro(source, &node))
+}
+
 // These macros are local to the files that use them. A macro with the
 // same name in another crate must still fail. Always inspect its arguments.
 fn reviewed_project_macro(source: &Path, node: &Macro) -> bool {
+    // Only the Android adapters use JNI. Require qualified calls to
+    // avoid treating a same-named local macro as a JNI binding.
+    if source == Path::new("platform/refineid-doc-sign-android/src/lib.rs")
+        && is_trusted_qualified_path(&node.path, &[&["uniffi", "setup_scaffolding"]])
+    {
+        return node.tokens.is_empty();
+    }
+    const JNI_ADAPTERS: &[&str] = &[
+        "platform/refineid-android-core/src/lib.rs",
+        "platform/refineid-android-core/src/organization_jni.rs",
+        "platform/refineid-android-core/src/travel.rs",
+        "platform/refineid-android-core/src/timestamp_trust.rs",
+        "platform/refineid-android-core/src/ccid_transport.rs",
+        "platform/refineid-android-core/src/jni_card_exchange.rs",
+    ];
+    if JNI_ADAPTERS.iter().any(|name| source == Path::new(name))
+        && node.path.leading_colon.is_some()
+        && matches_qualified_segments(
+            &node.path,
+            &[
+                &["jni", "native_method"],
+                &["jni", "jni_str"],
+                &["jni", "jni_sig"],
+            ],
+        )
+    {
+        return true;
+    }
     if source == Path::new("crates/rapp/src/types.rs")
         && path_is_ident(&node.path, "public_identifier")
     {
@@ -1079,17 +1183,20 @@ const TRUSTED_QUALIFIED_MACROS: &[&[&str]] =
 /// Whether `path` spells, segment for segment and with no leading `::` or
 /// generic arguments, one of the reviewed `trusted` paths.
 fn is_trusted_qualified_path(path: &syn::Path, trusted: &[&[&str]]) -> bool {
-    path.leading_colon.is_none()
-        && trusted.iter().any(|expected| {
-            path.segments.len() == expected.len()
-                && path
-                    .segments
-                    .iter()
-                    .zip(expected.iter())
-                    .all(|(segment, name)| {
-                        segment.arguments.is_none() && ident_is(&segment.ident, name)
-                    })
-        })
+    path.leading_colon.is_none() && matches_qualified_segments(path, trusted)
+}
+
+fn matches_qualified_segments(path: &syn::Path, trusted: &[&[&str]]) -> bool {
+    trusted.iter().any(|expected| {
+        path.segments.len() == expected.len()
+            && path
+                .segments
+                .iter()
+                .zip(expected.iter())
+                .all(|(segment, name)| {
+                    segment.arguments.is_none() && ident_is(&segment.ident, name)
+                })
+    })
 }
 
 fn is_trusted_inert_attribute(path: &syn::Path) -> bool {
@@ -1156,6 +1263,7 @@ fn is_trusted_macro_name(name: &str) -> bool {
         name,
         "assert"
             | "assert_eq"
+            | "assert_ne"
             | "concat"
             | "env"
             | "eprintln"

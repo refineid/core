@@ -5,39 +5,58 @@
 //! auto-detect (RFC 7468) over [`crate::base64`] and RFC 3339 timestamp
 //! formatting.
 
-/// DER SEQUENCE tag byte (universal class, constructed, tag 16).
+/// ITU-T X.690 section 8.9, DER SEQUENCE tag byte (universal class, constructed, tag 16).
 /// A DER-encoded `Certificate`, `SubjectPublicKeyInfo`, etc. all
 /// start with this byte.
 const DER_SEQUENCE_TAG: u8 = 0x30;
 
-/// Auto-detect a certificate blob's wire form.
-///
-/// Accepts either raw DER (starts with the universal constructed
-/// SEQUENCE tag) or a PEM `CERTIFICATE` block (RFC 7468), and returns
-/// the decoded DER body. Whitespace inside the base64 body is stripped
-/// before decode. Every caller loads certificates, so the PEM label is
-/// fixed rather than a parameter.
-///
-/// Returns `None` for input that's neither.
-#[must_use]
+/// Certificate input after removal of its RFC 7468 envelope, if any.
+/// Neither branch establishes that the bytes form a valid certificate.
+/// Pass them to the X.509 parser before accessing certificate fields.
+#[derive(PartialEq, Eq)]
+pub enum UnvalidatedCertificate<'a> {
+    /// Raw input beginning with a SEQUENCE tag.
+    Der(&'a [u8]),
+    /// Decoded body of a CERTIFICATE block.
+    Pem(Vec<u8>),
+}
+
+impl<'a> UnvalidatedCertificate<'a> {
+    /// Decode the envelope once, retaining the original wire form.
+    #[must_use]
+    pub fn decode(bytes: &'a [u8]) -> Option<Self> {
+        if bytes.first() == Some(&DER_SEQUENCE_TAG) {
+            return Some(Self::Der(bytes));
+        }
+        let s = core::str::from_utf8(bytes).ok()?;
+        let begin_marker = "-----BEGIN CERTIFICATE-----";
+        let end_marker = "-----END CERTIFICATE-----";
+        let begin = s.find(begin_marker)?;
+        let body_start = begin.checked_add(begin_marker.len())?;
+        let tail = s.get(begin..)?;
+        let end_offset = tail.find(end_marker)?;
+        let body_end = begin.checked_add(end_offset)?;
+        if body_end < body_start {
+            return None;
+        }
+        let body = s.get(body_start..body_end)?;
+        let cleaned: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        crate::base64::decode(&cleaned).ok().map(Self::Pem)
+    }
+
+    /// Take the input for a separate X.509 parse.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Der(bytes) => bytes.to_vec(),
+            Self::Pem(bytes) => bytes,
+        }
+    }
+}
+
+/// Decode a certificate envelope for the X.509 parser.
 pub(crate) fn decode_cert_pem_or_der(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.first() == Some(&DER_SEQUENCE_TAG) {
-        return Some(bytes.to_vec());
-    }
-    let s = core::str::from_utf8(bytes).ok()?;
-    let begin_marker = "-----BEGIN CERTIFICATE-----";
-    let end_marker = "-----END CERTIFICATE-----";
-    let begin = s.find(begin_marker)?;
-    let body_start = begin.checked_add(begin_marker.len())?;
-    let tail = s.get(begin..)?;
-    let end_offset = tail.find(end_marker)?;
-    let body_end = begin.checked_add(end_offset)?;
-    if body_end < body_start {
-        return None;
-    }
-    let body = s.get(body_start..body_end)?;
-    let cleaned: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-    crate::base64::decode(&cleaned).ok()
+    UnvalidatedCertificate::decode(bytes).map(UnvalidatedCertificate::into_bytes)
 }
 
 /// Render a [`DateTime`](refineid_cms::x509::DateTime) as
