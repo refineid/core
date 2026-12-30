@@ -14,7 +14,7 @@ use core::time::Duration;
 use refineid_doc_sign::crl::OwnedCrl;
 use refineid_doc_sign::ocsp::OwnedOcspResponse;
 use refineid_doc_sign::timestamp::claimed_generation_time;
-use refineid_doc_sign::verification::asic::AsicContainer;
+use refineid_doc_sign::verification::asic::{AsicContainer, AsicSource};
 use refineid_doc_sign::verification::cades::CadesSignature;
 use refineid_doc_sign::verification::pdf::PdfDocument;
 use refineid_doc_sign::verification::xml::XmlDocument;
@@ -30,9 +30,11 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
             let _ = signature.cms();
         }
     }
-    if let Ok(container) = AsicContainer::parse(bytes) {
+    if let Ok(container) =
+        AsicSource::new(std::io::Cursor::new(bytes.to_vec())).and_then(AsicContainer::parse)
+    {
         for entry in container.data_files() {
-            let _ = (entry.name(), entry.content().len());
+            let _ = (entry.name(), entry.uncompressed_len());
         }
         for entry in container.cades_signatures() {
             let _ = container.manifest_intact(entry);
@@ -48,7 +50,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     let _ = extract_ca_issuers_urls(bytes);
 
     let now = DateTime::from_unix_duration(Duration::ZERO).expect("the epoch is a date");
-    if let Ok(file) = DocumentFile::from_file(bytes.to_vec()) {
+    if let Ok(file) = DocumentFile::from_file(std::io::Cursor::new(bytes.to_vec())) {
         let _ = verify(&file, &TrustAnchors::new(Vec::new()), now);
     }
 });

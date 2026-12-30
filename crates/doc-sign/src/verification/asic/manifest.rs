@@ -98,7 +98,7 @@ impl AsicContainer {
         let Some(manifest) = &entry.manifest else {
             return false;
         };
-        let Ok(document) = XmlDocument::parse(manifest.content.clone()) else {
+        let Ok(document) = XmlDocument::parse(manifest.content().to_vec()) else {
             return false;
         };
         let root = document.root();
@@ -131,7 +131,7 @@ impl AsicContainer {
             else {
                 return false;
             };
-            if method.digest(&file.content) != value {
+            if !file.digest_matches(method, &value) {
                 return false;
             }
             referenced.insert(&file.name);
@@ -156,7 +156,7 @@ impl AsicContainer {
     pub fn archive_manifests_of(&self, entry: &CadesEntry) -> Vec<ArchiveManifest<'_>> {
         let mut found = Vec::new();
         for archive in &self.archive_manifests {
-            let Ok(document) = XmlDocument::parse(archive.content.clone()) else {
+            let Ok(document) = XmlDocument::parse(archive.content().to_vec()) else {
                 continue;
             };
             let root = document.root();
@@ -180,14 +180,11 @@ impl AsicContainer {
                 self.timestamp_tokens
                     .iter()
                     .find(|token| uri_names(&uri, &token.name))
-                    .map(|token| token.content.as_slice())
+                    .map(|token| token.content())
             });
             let mut broken = None;
             for reference in &references {
-                let Some(target) = reference
-                    .attribute(ATTRIBUTE_URI)
-                    .and_then(|uri| self.entry_named(uri))
-                else {
+                let Some(uri) = reference.attribute(ATTRIBUTE_URI) else {
                     broken = Some("an archive manifest reference names no entry");
                     break;
                 };
@@ -202,7 +199,11 @@ impl AsicContainer {
                 let holds = reference
                     .child(NAMESPACE_DSIG, ELEMENT_DIGEST_VALUE)
                     .and_then(|value| base64::decode_wrapped(&value.text()).ok())
-                    .is_some_and(|value| method.digest(target) == value);
+                    .and_then(|value| self.entry_digest_matches(uri, method, &value));
+                let Some(holds) = holds else {
+                    broken = Some("an archive manifest reference names no entry");
+                    break;
+                };
                 if !holds {
                     broken = Some("an archive manifest digest does not match its entry");
                     break;
@@ -218,7 +219,7 @@ impl AsicContainer {
                     Some("an archive manifest leaves out a data file or the signature's manifest");
             }
             found.push(ArchiveManifest {
-                manifest: &archive.content,
+                manifest: archive.content(),
                 token,
                 broken,
             });
@@ -226,12 +227,21 @@ impl AsicContainer {
         found
     }
 
-    /// The content of the entry `uri` names, among every entry this
-    /// reader sorted.
-    fn entry_named(&self, uri: &str) -> Option<&[u8]> {
-        self.data_files
+    /// Whether the entry `uri` names, among every entry this reader
+    /// sorted, digests to `value` under `method`; `None` when no
+    /// entry is so named. A data file answers from the digests
+    /// computed as it inflated; a metadata entry from its held
+    /// content.
+    fn entry_digest_matches(&self, uri: &str, method: DigestMethod, value: &[u8]) -> Option<bool> {
+        if let Some(file) = self
+            .data_files
             .iter()
-            .chain(&self.xades_signature_files)
+            .find(|file| uri_names(uri, &file.name))
+        {
+            return Some(file.digest_matches(method, value));
+        }
+        self.xades_signature_files
+            .iter()
             .chain(
                 self.cades_signatures
                     .iter()
@@ -240,7 +250,7 @@ impl AsicContainer {
             .chain(&self.archive_manifests)
             .chain(&self.timestamp_tokens)
             .find(|entry| uri_names(uri, &entry.name))
-            .map(|entry| entry.content.as_slice())
+            .map(|entry| method.digest(entry.content()) == value)
     }
 }
 
@@ -248,7 +258,7 @@ impl AsicContainer {
 /// `ASiCManifest` holding exactly one; `None` for a manifest that does
 /// not parse or holds none or several.
 pub(super) fn sole_signature_reference(manifest: &Entry) -> Option<String> {
-    let document = XmlDocument::parse(manifest.content.clone()).ok()?;
+    let document = XmlDocument::parse(manifest.content().to_vec()).ok()?;
     let root = document.root();
     if !root.is(NAMESPACE_ASIC, ELEMENT_MANIFEST) {
         return None;

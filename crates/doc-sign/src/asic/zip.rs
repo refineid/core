@@ -156,24 +156,51 @@ impl ZipWriter {
 
 /// CRC-32 as ZIP defines it (IEEE 802.3 polynomial, reflected).
 ///
-/// Computed bitwise rather than from a table: this runs once per entry
-/// over files measured in kilobytes, and a 1 KiB table earns nothing
-/// here but a thing to get wrong.
+/// Table-driven, the table generated from the polynomial at compile
+/// time: the reader checks data files measured in gibibytes as they
+/// stream past, where a bitwise loop would cost more than the
+/// digests beside it.
 pub(crate) fn crc32(data: &[u8]) -> u32 {
+    !crc32_update(u32::MAX, data)
+}
+
+/// Feed `data` into a running CRC-32 whose state starts at
+/// `u32::MAX`; the finished value is the bitwise negation of the
+/// state after the last chunk, as [`crc32`] computes in one call.
+/// Chunked feeding gives the one-shot value, so a reader can check
+/// an entry it streams instead of holding.
+pub(crate) fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
     /// Reflected IEEE 802.3 polynomial.
     const POLYNOMIAL: u32 = 0xEDB8_8320;
     /// Bits per input byte.
-    const BITS: usize = 8;
-    let mut crc = u32::MAX;
-    for byte in data {
-        crc ^= u32::from(*byte);
-        for _ in 0..BITS {
-            let carry = crc & 1;
-            crc >>= 1;
-            if carry != 0 {
-                crc ^= POLYNOMIAL;
+    const BITS: u32 = 8;
+    /// One table entry per byte value.
+    const TABLE_LEN: usize = 256;
+    /// The low byte of the running state, which indexes the table.
+    const LOW_BYTE: u32 = 0xFF;
+    /// `TABLE[i]` is the state a byte `i` leaves from a zero state,
+    /// the bitwise loop unrolled over every byte value once.
+    const TABLE: [u32; TABLE_LEN] = {
+        let mut table = [0_u32; TABLE_LEN];
+        let mut index = 0_u32;
+        while index < TABLE_LEN as u32 {
+            let mut crc = index;
+            let mut bit = 0_u32;
+            while bit < BITS {
+                let carry = crc & 1;
+                crc >>= 1;
+                if carry != 0 {
+                    crc ^= POLYNOMIAL;
+                }
+                bit += 1;
             }
+            table[index as usize] = crc;
+            index += 1;
         }
+        table
+    };
+    for byte in data {
+        crc = TABLE[((crc ^ u32::from(*byte)) & LOW_BYTE) as usize] ^ (crc >> BITS);
     }
-    !crc
+    crc
 }

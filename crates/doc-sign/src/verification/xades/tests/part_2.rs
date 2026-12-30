@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    CANONICALIZATION_EXCLUSIVE, CANONICALIZATION_EXCLUSIVE_COMMENTS, DigestAlgorithm, FIRST_TOKEN,
-    KIT_FIRST_DAY, KIT_LAST_DAY, KIT_PSS_SALT, KIT_SIGNED_DAY, KIT_SIGNING_TIME, KIT_TSA_SERIAL,
-    NAMESPACE_ASIC, NAMESPACE_DSIG, NAMESPACE_XADES_141, OwnedCert, SIGNATURE_METHOD_RSA_SHA256,
-    SignaturePlan, SignerParameters, TestCurve, TestKey, UNSIGNED_VALUE, ValidationMaterial,
-    WRAP_COLUMN, XadesReadError, base64, certificate_der, container, digest, document,
-    document_with, ecdsa_signer, element, exactly, flipped, judged, kit, kit_certificate, objects,
-    plan, read, redigest, resign, respell, rsa_signer, signatures, signed_document, supported,
+    AsicContainer, CANONICALIZATION_EXCLUSIVE, CANONICALIZATION_EXCLUSIVE_COMMENTS,
+    DigestAlgorithm, FIRST_TOKEN, KIT_FIRST_DAY, KIT_LAST_DAY, KIT_PSS_SALT, KIT_SIGNED_DAY,
+    KIT_SIGNING_TIME, KIT_TSA_SERIAL, NAMESPACE_ASIC, NAMESPACE_DSIG, NAMESPACE_XADES_141,
+    OwnedCert, SIGNATURE_METHOD_RSA_SHA256, SignaturePlan, SignerParameters, TestCurve, TestKey,
+    UNSIGNED_VALUE, ValidationMaterial, WRAP_COLUMN, XadesReadError, base64, certificate_der,
+    container_archive, digest, document, document_with, ecdsa_signer, element, exactly, flipped,
+    judged, kit, kit_certificate, objects, plan, read, redigest, resign, respell, rsa_signer,
+    signatures, signed_document, supported,
 };
 
 /// One malformed signature leaves the others in the same file
@@ -21,7 +22,14 @@ fn a_malformed_signature_does_not_hide_its_neighbours() {
         .replace("SIG-1", "SIG-2")
         .replace(&digest(&certificate_der()), &base64::encode(b"short"));
     let file = document.replacen(signature, &format!("{signature}{neighbour}"), 1);
-    let container = container(&objects(), &file);
+    let archive_container = container_archive(&objects(), &file);
+    let container = AsicContainer::parse(
+        crate::verification::asic::AsicSource::new(std::io::Cursor::new(
+            archive_container.to_vec(),
+        ))
+        .expect("source"),
+    )
+    .expect("container reads");
     let read = signatures(&container).expect("the file reads");
     let [first, second] = exactly(&read, "two signatures");
     assert!(first.is_ok());
@@ -74,7 +82,8 @@ fn a_sha_512_reference_recomputes() {
 fn our_ecdsa_signature_is_intact_and_valid() {
     let (key, certificate) = ecdsa_signer();
     let document = signed_document(&key, &certificate, |_value| Vec::new());
-    let (container, signature) = read(&objects(), &document);
+    let archive = container_archive(&objects(), &document);
+    let (container, signature) = read(&archive);
     assert_eq!(
         signature
             .signer_certificate()
@@ -134,7 +143,8 @@ fn a_binding_naming_another_certificate_is_not_valid() {
         |signed_info| signed_info.to_owned(),
     );
     let rebound = resign(&rebound, |signed_info| key.sign_raw(signed_info));
-    let (container, signature) = read(&objects(), &rebound);
+    let archive = container_archive(&objects(), &rebound);
+    let (container, signature) = read(&archive);
     assert_eq!(
         signature.signer_certificate(),
         None,
@@ -201,7 +211,8 @@ fn signature_timestamps_verify_and_archive_timestamps_are_counted() {
         base64::encode(FIRST_TOKEN)
     );
     let archived = document.replace("</xades:UnsignedSignatureProperties>", &archive);
-    let (container, signature) = read(&objects(), &archived);
+    let archive = container_archive(&objects(), &archived);
+    let (container, signature) = read(&archive);
     let [timestamp] = exactly(signature.signature_timestamps(), "one signature timestamp");
     let input = timestamp
         .imprint_input()
@@ -213,7 +224,13 @@ fn signature_timestamps_verify_and_archive_timestamps_are_counted() {
     let judgement = supported(signature.verify(&container));
     assert!(judgement.signature_valid());
     assert_eq!(judgement.signature_timestamps_present(), 1);
-    assert_eq!(signature.archive_timestamps(&container).len(), 1);
+    assert_eq!(
+        signature
+            .archive_timestamps(&mut container.replay())
+            .expect("timestamp inputs")
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -298,7 +315,8 @@ fn signature_timestamps_under_inclusive_canonicalisation_imprint_their_form() {
             1,
         );
         assert!(renamed != with_comment, "{uri}");
-        let (_container, signature) = read(&objects(), &renamed);
+        let archive = container_archive(&objects(), &renamed);
+        let (_container, signature) = read(&archive);
         let [timestamp] = exactly(signature.signature_timestamps(), "one timestamp");
         assert_eq!(
             timestamp.imprint_input(),
@@ -323,7 +341,14 @@ fn duplicate_singleton_dsig_and_xades_elements_are_refused() {
         1,
     );
     assert!(dup_signed_info != document);
-    let container_si = container(&objects(), &dup_signed_info);
+    let archive_container_si = container_archive(&objects(), &dup_signed_info);
+    let container_si = AsicContainer::parse(
+        crate::verification::asic::AsicSource::new(std::io::Cursor::new(
+            archive_container_si.to_vec(),
+        ))
+        .expect("source"),
+    )
+    .expect("container reads");
     let sigs_si = signatures(&container_si).expect("XML container parses");
     let [sig_si] = exactly(&sigs_si, "one signature");
     assert_eq!(
@@ -335,7 +360,14 @@ fn duplicate_singleton_dsig_and_xades_elements_are_refused() {
     let digest_value = element(&document, "<ds:DigestValue", "</ds:DigestValue>").to_owned();
     let dup_digest = document.replacen(&digest_value, &format!("{digest_value}{digest_value}"), 1);
     assert!(dup_digest != document);
-    let container_dv = container(&objects(), &dup_digest);
+    let archive_container_dv = container_archive(&objects(), &dup_digest);
+    let container_dv = AsicContainer::parse(
+        crate::verification::asic::AsicSource::new(std::io::Cursor::new(
+            archive_container_dv.to_vec(),
+        ))
+        .expect("source"),
+    )
+    .expect("container reads");
     let sigs_dv = signatures(&container_dv).expect("XML container parses");
     let [sig_dv] = exactly(&sigs_dv, "one signature");
     assert_eq!(

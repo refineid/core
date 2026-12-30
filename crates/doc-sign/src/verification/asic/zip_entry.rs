@@ -3,10 +3,16 @@
 
 //! Local ZIP entry headers, extra fields, path validation, and decompression.
 
-use crate::asic::{METHOD_STORED, SIGNATURE_LOCAL_HEADER, crc32};
+use refineid_digest::{Sha256, Sha384, Sha512};
+use sha2::Digest as _;
 
-use super::container::{AsicReadError, Entry};
-use super::zip::{CentralRecord, Cursor, LocalExtent, LocatedEntry};
+use crate::asic::{METHOD_STORED, SIGNATURE_LOCAL_HEADER};
+
+use super::AsicSource;
+use super::container::{AsicReadError, DataFile, Entry};
+use super::stream::Payload;
+use super::zip::{CentralRecord, Cursor, LocatedEntry, is_metadata_name};
+use super::zip_end::ZIP64_MARKER_U32;
 
 /// Data descriptor signature, which may precede one (APPNOTE 4.3.9.3).
 pub(super) const SIGNATURE_DATA_DESCRIPTOR: u32 = 0x0807_4B50;
@@ -50,17 +56,24 @@ const PARENT_DIRECTORY: &str = "..";
 
 /// Walk an extra field as the (id, size, data) records APPNOTE 4.5.1
 /// defines, refusing a malformed one and any that would give an
-/// extractor another name or size.
-pub(super) fn require_plain_extra_field(extra: &[u8]) -> Result<(), AsicReadError> {
+/// extractor another name. Returns the ZIP64 extended information
+/// record's data when one is present; a second one is malformed,
+/// since two readers could pick different values.
+pub(super) fn plain_extra_field(extra: &[u8]) -> Result<Option<&[u8]>, AsicReadError> {
     /// The extra field is not a sequence of records.
     const MALFORMED: AsicReadError = AsicReadError::Malformed("malformed extra field");
     let mut cursor = Cursor::new(extra);
+    let mut zip64 = None;
     while cursor.position() < extra.len() {
         let id = cursor.u16().ok_or(MALFORMED)?;
         let size = cursor.u16().ok_or(MALFORMED)?;
-        cursor.take(usize::from(size)).ok_or(MALFORMED)?;
+        let data = cursor.take(usize::from(size)).ok_or(MALFORMED)?;
         match id {
-            EXTRA_ZIP64 => return Err(AsicReadError::Unsupported("ZIP64")),
+            EXTRA_ZIP64 => {
+                if zip64.replace(data).is_some() {
+                    return Err(MALFORMED);
+                }
+            }
             EXTRA_UNICODE_PATH => {
                 return Err(AsicReadError::Unsupported("Unicode Path extra field"));
             }
@@ -70,16 +83,58 @@ pub(super) fn require_plain_extra_field(extra: &[u8]) -> Result<(), AsicReadErro
             _ => {}
         }
     }
-    Ok(())
+    Ok(zip64)
+}
+
+/// APPNOTE 4.5.3. Central records carry only marked fields. A local
+/// extra carries both sizes, including any repeated classic value.
+pub(super) fn resolve_zip64_fields<const N: usize>(
+    data: Option<&[u8]>,
+    fields: &[(bool, u64); N],
+) -> Result<[u64; N], AsicReadError> {
+    /// The ZIP64 record contradicts or omits a field it must carry.
+    const DISAGREES: AsicReadError =
+        AsicReadError::Malformed("ZIP64 extra field disagrees with its header");
+    /// Fields in a central record's ZIP64 record, the disk number
+    /// last and 32-bit (APPNOTE 4.5.3).
+    const CENTRAL_FIELDS: usize = 4;
+    let mut resolved = [0_u64; N];
+    for (slot, (_marker, classic)) in resolved.iter_mut().zip(fields) {
+        *slot = *classic;
+    }
+    let Some(data) = data else {
+        if fields.iter().any(|(marker, _classic)| *marker) {
+            return Err(AsicReadError::Malformed("ZIP64 extra field missing"));
+        }
+        return Ok(resolved);
+    };
+    let mut cursor = Cursor::new(data);
+    for (index, (marker, classic)) in fields.iter().enumerate() {
+        if N == CENTRAL_FIELDS && !marker {
+            continue;
+        }
+        let value = if index + 1 == N && N == CENTRAL_FIELDS {
+            cursor.u32().map(u64::from)
+        } else {
+            cursor.u64()
+        }
+        .ok_or(DISAGREES)?;
+        if !marker && value != *classic {
+            return Err(DISAGREES);
+        }
+        resolved[index] = value;
+    }
+    if cursor.position() != data.len() || data.is_empty() {
+        return Err(DISAGREES);
+    }
+    Ok(resolved)
 }
 
 /// The entry name as a plain relative path: UTF-8, not absolute, no
 /// backslash or control character, every component non-empty and
 /// neither `.` nor `..`. `Ok(None)` for a directory entry, which an
 /// archiver may list and which carries no file.
-fn plain_entry_name(name: &[u8]) -> Result<Option<String>, AsicReadError> {
-    let name = String::from_utf8(name.to_vec())
-        .map_err(|_ignored| AsicReadError::Malformed("entry name is not UTF-8"))?;
+fn plain_entry_name(name: &str) -> Result<bool, AsicReadError> {
     if name.is_empty() {
         return Err(AsicReadError::Malformed("empty entry name"));
     }
@@ -96,14 +151,14 @@ fn plain_entry_name(name: &[u8]) -> Result<Option<String>, AsicReadError> {
     }
     let (path, directory) = match name.strip_suffix(ENTRY_SEPARATOR) {
         Some(path) => (path, true),
-        None => (name.as_str(), false),
+        None => (name, false),
     };
     for component in path.split(ENTRY_SEPARATOR) {
         if component.is_empty() || component == CURRENT_DIRECTORY || component == PARENT_DIRECTORY {
             return Err(AsicReadError::Malformed("entry name is not a plain path"));
         }
     }
-    Ok((!directory).then_some(name))
+    Ok(directory)
 }
 
 /// The local header fields a reader compares with the central record
@@ -115,10 +170,11 @@ struct LocalHeader {
     method: u16,
     /// CRC-32, zero when a data descriptor carries it.
     crc: u32,
-    /// Stored length, zero when a data descriptor carries it.
-    compressed_len: usize,
-    /// Decompressed length, zero when a data descriptor carries it.
-    uncompressed_len: usize,
+    /// Stored length as stored, zero when a data descriptor carries
+    /// it and the ZIP64 marker when the extra field does.
+    compressed: u32,
+    /// Decompressed length as stored, likewise.
+    uncompressed: u32,
     /// Name length.
     name_len: usize,
     /// Extra field length.
@@ -142,22 +198,30 @@ impl LocalHeader {
             flags,
             method,
             crc,
-            compressed_len: usize::try_from(compressed).ok()?,
-            uncompressed_len: usize::try_from(uncompressed).ok()?,
+            compressed,
+            uncompressed,
             name_len: usize::from(name_len),
             extra_len: usize::from(extra_len),
         })
     }
 }
 
-/// Read the local entry a central record points at, requiring the two
-/// to agree on everything that decides what the entry is. `None` for a
-/// directory entry.
+pub(super) struct LocalEntry {
+    record: CentralRecord,
+    payload: Payload,
+    directory: bool,
+    stored_plain: bool,
+}
+
+/// Match each local record against its central declaration before inflation.
 pub(super) fn read_local_entry(
-    bytes: &[u8],
-    record: &CentralRecord,
-) -> Result<(Option<LocatedEntry>, LocalExtent), AsicReadError> {
-    let mut cursor = Cursor::at(bytes, record.local_offset);
+    source: &AsicSource,
+    record: CentralRecord,
+) -> Result<(LocalEntry, u64), AsicReadError> {
+    /// Fixed local header, APPNOTE 4.3.7.
+    const HEADER: usize = 30;
+    let fixed = source.block(record.local_offset, HEADER)?;
+    let mut cursor = Cursor::new(&fixed);
     if cursor.u32() != Some(SIGNATURE_LOCAL_HEADER) {
         return Err(AsicReadError::Malformed(
             "central directory names an offset that is not a local header",
@@ -165,94 +229,127 @@ pub(super) fn read_local_entry(
     }
     let header =
         LocalHeader::read(&mut cursor).ok_or(AsicReadError::Malformed("truncated local header"))?;
-    let name_bytes = cursor
-        .take(header.name_len)
-        .ok_or(AsicReadError::Malformed("truncated entry name"))?;
-    let extra = cursor
-        .take(header.extra_len)
-        .ok_or(AsicReadError::Malformed("truncated extra field"))?;
+    let name_at = record.local_offset + HEADER as u64;
+    let name_bytes = source.block(name_at, header.name_len)?;
+    let extra_at = name_at + header.name_len as u64;
+    let extra = source.block(extra_at, header.extra_len)?;
     if header.flags & (FLAG_ENCRYPTED | FLAG_STRONG_ENCRYPTION) != 0 {
         return Err(AsicReadError::Unsupported("encrypted entry"));
     }
     let descriptor = header.flags & FLAG_DATA_DESCRIPTOR != 0;
-    // With a data descriptor the local header may carry zeros where the
-    // CRC and sizes go; the central record and the descriptor carry
-    // them (APPNOTE 4.4.4 bit 3).
-    let sizes_agree = if descriptor {
-        (header.crc == 0 || header.crc == record.crc)
-            && (header.compressed_len == 0 || header.compressed_len == record.compressed_len)
-            && (header.uncompressed_len == 0 || header.uncompressed_len == record.uncompressed_len)
-    } else {
-        header.crc == record.crc
-            && header.compressed_len == record.compressed_len
-            && header.uncompressed_len == record.uncompressed_len
-    };
+    // The local ZIP64 record carries the uncompressed size first,
+    // then the compressed size (APPNOTE 4.5.3). With a data
+    // descriptor the classic fields may instead be zero, which the
+    // resolver would read as a value, so a zero classic size beside
+    // a descriptor defers to the extra field or the central record.
+    let zip64_data = plain_extra_field(&extra)?;
+    let local_fields = [
+        (
+            header.uncompressed == ZIP64_MARKER_U32
+                || (descriptor && header.uncompressed == 0 && zip64_data.is_some()),
+            u64::from(header.uncompressed),
+        ),
+        (
+            header.compressed == ZIP64_MARKER_U32
+                || (descriptor && header.compressed == 0 && zip64_data.is_some()),
+            u64::from(header.compressed),
+        ),
+    ];
+    let [local_uncompressed, local_compressed] = resolve_zip64_fields(zip64_data, &local_fields)?;
+    // Bit 3 permits zero placeholders until the descriptor.
+    let size_agrees = |local: u64, central: u64| local == central || (descriptor && local == 0);
+    let sizes_agree = size_agrees(local_compressed, record.compressed_len)
+        && size_agrees(local_uncompressed, record.uncompressed_len);
+    let crc_agrees = header.crc == record.crc || (descriptor && header.crc == 0);
     if header.flags != record.flags
         || header.method != record.method
+        || !crc_agrees
         || !sizes_agree
-        || name_bytes != record.name.as_slice()
+        || name_bytes != record.name.as_bytes()
     {
         return Err(AsicReadError::Malformed(
             "central directory and local header disagree",
         ));
     }
-    require_plain_extra_field(extra)?;
-    let stored = cursor
-        .take(record.compressed_len)
-        .ok_or(AsicReadError::Malformed("truncated entry data"))?;
-    if descriptor {
-        read_data_descriptor(&mut cursor, record)?;
-    }
-    let extent = LocalExtent::new(record.local_offset, cursor.position());
-    let Some(name) = plain_entry_name(&record.name)? else {
-        if record.uncompressed_len != 0 {
-            return Err(AsicReadError::Malformed("directory entry with content"));
-        }
-        return Ok((None, extent));
+    let range = source.range(extra_at + header.extra_len as u64, record.compressed_len)?;
+    let payload = Payload::new(range, header.method, record.uncompressed_len, record.crc)?;
+    let after = if descriptor {
+        read_data_descriptor(
+            source,
+            range.end(),
+            &record,
+            zip64_data.is_some() || record.wide_sizes,
+        )?
+    } else {
+        range.end()
     };
-    if record.directory_attribute {
+    let directory = plain_entry_name(&record.name)?;
+    if directory && record.uncompressed_len != 0 {
+        return Err(AsicReadError::Malformed("directory entry with content"));
+    }
+    if !directory && record.directory_attribute {
         return Err(AsicReadError::Malformed(
             "directory attribute on a file entry",
         ));
     }
-    let content = match header.method {
-        METHOD_STORED => stored.to_vec(),
-        METHOD_DEFLATED => {
-            miniz_oxide::inflate::decompress_to_vec_with_limit(stored, record.uncompressed_len)
-                .map_err(|_ignored| {
-                    AsicReadError::Malformed("deflated data does not inflate to its size")
-                })?
-        }
-        _ => return Err(AsicReadError::Unsupported("compression method")),
-    };
-    if content.len() != record.uncompressed_len {
-        return Err(AsicReadError::Malformed(
-            "entry size does not match its header",
-        ));
-    }
-    if crc32(&content) != record.crc {
-        return Err(AsicReadError::Malformed(
-            "entry data does not match its CRC-32",
-        ));
-    }
     let stored_plain = header.method == METHOD_STORED && extra.is_empty() && !record.has_extra;
     Ok((
-        Some(LocatedEntry {
-            entry: Entry { name, content },
-            local_offset: record.local_offset,
+        LocalEntry {
+            record,
+            payload,
+            directory,
             stored_plain,
-        }),
-        extent,
+        },
+        after,
     ))
+}
+
+impl LocalEntry {
+    pub(super) fn digest(self, source: &AsicSource) -> Result<Option<LocatedEntry>, AsicReadError> {
+        let payload = self.payload;
+        let name = self.record.name;
+        if self.directory {
+            payload.feed(source, |_| {})?;
+            return Ok(None);
+        }
+        if is_metadata_name(&name) {
+            return Ok(Some(LocatedEntry::Metadata {
+                entry: Entry::read(name, source, payload)?,
+                local_offset: self.record.local_offset,
+                stored_plain: self.stored_plain,
+            }));
+        }
+        let mut sha256 = sha2::Sha256::new();
+        let mut sha384 = sha2::Sha384::new();
+        let mut sha512 = sha2::Sha512::new();
+        payload.feed(source, |chunk| {
+            sha256.update(chunk);
+            sha384.update(chunk);
+            sha512.update(chunk);
+        })?;
+        Ok(Some(LocatedEntry::Data(DataFile {
+            name,
+            payload,
+            sha256: Sha256::from_bytes(sha256.finalize().into()),
+            sha384: Sha384::from_bytes(sha384.finalize().into()),
+            sha512: Sha512::from_bytes(sha512.finalize().into()),
+        })))
+    }
 }
 
 /// Read the data descriptor after an entry's data (APPNOTE 4.3.9): an
 /// optional signature, the CRC-32 and both sizes, which must equal the
 /// central record's.
 fn read_data_descriptor(
-    cursor: &mut Cursor<'_>,
+    source: &AsicSource,
+    offset: u64,
     record: &CentralRecord,
-) -> Result<(), AsicReadError> {
+    wide_sizes: bool,
+) -> Result<u64, AsicReadError> {
+    /// APPNOTE 4.3.9: signature, CRC and two ZIP64 sizes.
+    const MAX_DESCRIPTOR: usize = 24;
+    let bytes = source.block(offset, MAX_DESCRIPTOR)?;
+    let mut cursor = Cursor::new(&bytes);
     /// The descriptor is cut short or disagrees with the record.
     const DISAGREES: AsicReadError =
         AsicReadError::Malformed("data descriptor disagrees with the central directory");
@@ -261,13 +358,23 @@ fn read_data_descriptor(
         cursor.u32().ok_or(DISAGREES)?;
     }
     let crc = cursor.u32().ok_or(DISAGREES)?;
-    let compressed = cursor.u32().ok_or(DISAGREES)?;
-    let uncompressed = cursor.u32().ok_or(DISAGREES)?;
+    // ZIP64 sizes in either header widen the descriptor. An offset alone does not.
+    let (compressed, uncompressed) = if wide_sizes {
+        (
+            cursor.u64().ok_or(DISAGREES)?,
+            cursor.u64().ok_or(DISAGREES)?,
+        )
+    } else {
+        (
+            u64::from(cursor.u32().ok_or(DISAGREES)?),
+            u64::from(cursor.u32().ok_or(DISAGREES)?),
+        )
+    };
     if crc != record.crc
-        || usize::try_from(compressed).ok() != Some(record.compressed_len)
-        || usize::try_from(uncompressed).ok() != Some(record.uncompressed_len)
+        || compressed != record.compressed_len
+        || uncompressed != record.uncompressed_len
     {
         return Err(DISAGREES);
     }
-    Ok(())
+    Ok(offset + cursor.position() as u64)
 }

@@ -299,7 +299,7 @@ pub(super) fn archive_kinds(signature: &SignatureReport) -> Vec<(ArchiveForm, Ki
 /// Verify `bytes` on [`EXPIRED`] under `anchors`.
 pub(super) fn verify_expired(bytes: Vec<u8>, anchors: &TrustAnchors) -> DocumentReport {
     verify(
-        &DocumentFile::from_file(bytes).expect("a known shape"),
+        &DocumentFile::from_file(std::io::Cursor::new(bytes)).expect("a known shape"),
         anchors,
         day(EXPIRED),
     )

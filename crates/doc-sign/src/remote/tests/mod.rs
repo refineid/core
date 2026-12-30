@@ -231,7 +231,7 @@ impl RemoteSigner for ScriptedPhone {
 fn require_verified(path: &std::path::Path) -> TestResult {
     let bytes = std::fs::read(path)?;
     let report = verify(
-        &DocumentFile::from_file(bytes)?,
+        &DocumentFile::from_file(std::io::Cursor::new(bytes))?,
         &TrustAnchors::new(Vec::new()),
         day(VERIFIED_ON),
     )?;

@@ -3,7 +3,8 @@
 
 pub(super) use super::{
     AsicContainer, AsicReadError, DOS_DIRECTORY_ATTRIBUTE, EXTRA_UNICODE_PATH, EXTRA_ZIP64, Entry,
-    FLAG_DATA_DESCRIPTOR, FLAG_ENCRYPTED, METHOD_DEFLATED, MIMETYPE_BDOC, Mimetype,
+    FLAG_DATA_DESCRIPTOR, FLAG_ENCRYPTED, MAX_DATA_FILES, MAX_ENTRIES, MAX_ENTRY_BYTES,
+    MAX_METADATA_BYTES, MAX_TOTAL_BYTES, METHOD_DEFLATED, MIMETYPE_BDOC, Mimetype,
     SIGNATURE_DATA_DESCRIPTOR, UNIX_DIRECTORY, UNIX_MODE_SHIFT, UNIX_REGULAR_FILE,
     UNIX_SYMBOLIC_LINK, percent_decode, uri_names,
 };
@@ -18,12 +19,15 @@ mod part_1;
 
 mod part_2;
 
+mod part_3;
+
 /// Test-only archive assembler: every record is a plain function,
 /// so a test can duplicate, hide, misplace or contradict one.
 mod raw {
     use super::super::{
         METHOD_DEFLATED, METHOD_STORED, SIGNATURE_CENTRAL_HEADER, SIGNATURE_END_OF_DIRECTORY,
-        SIGNATURE_LOCAL_HEADER, SIGNATURE_ZIP64_LOCATOR, ZIP64_LOCATOR_LEN, crc32,
+        SIGNATURE_LOCAL_HEADER, SIGNATURE_ZIP64_END, SIGNATURE_ZIP64_LOCATOR, ZIP64_LOCATOR_LEN,
+        ZIP64_MARKER_U16, ZIP64_MARKER_U32, crc32,
     };
 
     /// Version needed to extract: 2.0 (APPNOTE 4.4.3.2).
@@ -37,6 +41,11 @@ mod raw {
     const PLAIN_FILE: u32 = 0;
     /// `deflate` level for the hand-built archives: the default.
     const DEFLATE_LEVEL: u8 = 6;
+    /// Size of a ZIP64 end record past its signature and size field
+    /// (APPNOTE 4.3.14).
+    const ZIP64_END_SIZE: u64 = 44;
+    /// Total disks a single-volume ZIP64 locator declares.
+    const SINGLE_DISK_COUNT: u32 = 1;
 
     /// What a header declares about its data; a test may declare
     /// something other than the truth.
@@ -144,6 +153,17 @@ mod raw {
         pub disk: u16,
         pub comment: Vec<u8>,
         pub zip64_locator: bool,
+        /// Write a truthful ZIP64 end record and locator before
+        /// the classic record.
+        pub zip64_end: bool,
+        /// Classic fields carry ZIP64 markers instead of values.
+        pub classic_markers: bool,
+        /// The ZIP64 record declares this count instead of the
+        /// truth.
+        pub zip64_count: Option<u64>,
+        /// The ZIP64 record declares this central offset instead
+        /// of the truth.
+        pub zip64_central_offset: Option<u64>,
     }
 
     impl Default for Ending {
@@ -152,6 +172,10 @@ mod raw {
                 disk: DISK,
                 comment: Vec::new(),
                 zip64_locator: false,
+                zip64_end: false,
+                classic_markers: false,
+                zip64_count: None,
+                zip64_central_offset: None,
             }
         }
     }
@@ -231,20 +255,59 @@ mod raw {
             let directory: Vec<u8> = self.directory.concat();
             let directory_size = u32::try_from(directory.len()).expect("fixture fits");
             self.body.extend_from_slice(&directory);
+            if ending.zip64_end {
+                let end_at = u64::try_from(self.body.len()).expect("fixture fits");
+                let declared_count = ending
+                    .zip64_count
+                    .unwrap_or_else(|| u64::try_from(self.directory.len()).expect("fits"));
+                let declared_offset = ending
+                    .zip64_central_offset
+                    .unwrap_or_else(|| u64::from(directory_at));
+                // ZIP64 end record (APPNOTE 4.3.14), then its
+                // locator (4.3.15).
+                self.body
+                    .extend_from_slice(&SIGNATURE_ZIP64_END.to_le_bytes());
+                self.body.extend_from_slice(&ZIP64_END_SIZE.to_le_bytes());
+                self.body.extend_from_slice(&VERSION.to_le_bytes());
+                self.body.extend_from_slice(&VERSION.to_le_bytes());
+                self.body.extend_from_slice(&u32::MIN.to_le_bytes());
+                self.body.extend_from_slice(&u32::MIN.to_le_bytes());
+                self.body.extend_from_slice(&declared_count.to_le_bytes());
+                self.body.extend_from_slice(&declared_count.to_le_bytes());
+                self.body
+                    .extend_from_slice(&u64::from(directory_size).to_le_bytes());
+                self.body.extend_from_slice(&declared_offset.to_le_bytes());
+                self.body
+                    .extend_from_slice(&SIGNATURE_ZIP64_LOCATOR.to_le_bytes());
+                self.body.extend_from_slice(&u32::MIN.to_le_bytes());
+                self.body.extend_from_slice(&end_at.to_le_bytes());
+                self.body
+                    .extend_from_slice(&SINGLE_DISK_COUNT.to_le_bytes());
+            }
             if ending.zip64_locator {
                 self.body
                     .extend_from_slice(&SIGNATURE_ZIP64_LOCATOR.to_le_bytes());
                 let padding = ZIP64_LOCATOR_LEN - SIGNATURE_ZIP64_LOCATOR.to_le_bytes().len();
-                self.body.extend(core::iter::repeat_n(u8::MIN, padding));
+                self.body
+                    .extend(core::iter::repeat_n(u8::MIN, padding - size_of::<u32>()));
+                self.body
+                    .extend_from_slice(&SINGLE_DISK_COUNT.to_le_bytes());
             }
             self.body
                 .extend_from_slice(&SIGNATURE_END_OF_DIRECTORY.to_le_bytes());
             self.body.extend_from_slice(&ending.disk.to_le_bytes());
             self.body.extend_from_slice(&ending.disk.to_le_bytes());
-            self.body.extend_from_slice(&count.to_le_bytes());
-            self.body.extend_from_slice(&count.to_le_bytes());
-            self.body.extend_from_slice(&directory_size.to_le_bytes());
-            self.body.extend_from_slice(&directory_at.to_le_bytes());
+            if ending.classic_markers {
+                self.body.extend_from_slice(&ZIP64_MARKER_U16.to_le_bytes());
+                self.body.extend_from_slice(&ZIP64_MARKER_U16.to_le_bytes());
+                self.body.extend_from_slice(&ZIP64_MARKER_U32.to_le_bytes());
+                self.body.extend_from_slice(&ZIP64_MARKER_U32.to_le_bytes());
+            } else {
+                self.body.extend_from_slice(&count.to_le_bytes());
+                self.body.extend_from_slice(&count.to_le_bytes());
+                self.body.extend_from_slice(&directory_size.to_le_bytes());
+                self.body.extend_from_slice(&directory_at.to_le_bytes());
+            }
             let comment_len = u16::try_from(ending.comment.len()).expect("fixture fits");
             self.body.extend_from_slice(&comment_len.to_le_bytes());
             self.body.extend_from_slice(&ending.comment);
@@ -277,7 +340,18 @@ fn container() -> raw::Archive {
 }
 
 fn parse(bytes: &[u8]) -> Result<AsicContainer, AsicReadError> {
-    AsicContainer::parse(bytes)
+    AsicContainer::parse(super::AsicSource::new(std::io::Cursor::new(
+        bytes.to_vec(),
+    ))?)
+}
+
+fn content_of(container: &AsicContainer, file: &super::DataFile) -> Vec<u8> {
+    let mut content = Vec::new();
+    container
+        .replay()
+        .feed(file, &mut |chunk| content.extend_from_slice(chunk))
+        .expect("replay");
+    content
 }
 
 /// One data entry behind the mimetype, both declaring `declared`
@@ -319,7 +393,7 @@ fn signed_objects() -> Vec<DataObject> {
 
 /// A `CAdES` container with `objects` as data files and `manifest`
 /// in place of the writer's.
-fn cades_container(objects: &[DataObject], manifest: Option<Vec<u8>>) -> AsicContainer {
+fn cades_container(objects: &[DataObject], manifest: Option<Vec<u8>>) -> Vec<u8> {
     let plan = plan(signed_objects(), DigestAlgorithm::Sha256);
     let manifest = manifest.unwrap_or_else(|| plan.manifest().to_vec());
     let mut archive = container();
@@ -328,20 +402,18 @@ fn cades_container(objects: &[DataObject], manifest: Option<Vec<u8>>) -> AsicCon
     }
     archive.add(MANIFEST_NAME.as_bytes(), &manifest);
     archive.add(CADES_NAME.as_bytes(), CMS);
-    parse(&archive.finish()).expect("reads")
+    archive.finish()
 }
 
-fn manifest_intact(container: &AsicContainer) -> bool {
+fn manifest_intact(archive: &[u8]) -> bool {
+    let container = parse(archive).expect("reads");
     let [cades] = exactly(container.cades_signatures(), "one CAdES signature");
     container.manifest_intact(cades)
 }
 
 /// A `CAdES` container with `objects` and the manifests
 /// `manifests`, named in turn, read back.
-fn cades_archive(
-    objects: &[DataObject],
-    manifests: &[Vec<u8>],
-) -> Result<AsicContainer, AsicReadError> {
+fn cades_archive(objects: &[DataObject], manifests: &[Vec<u8>]) -> Vec<u8> {
     let mut archive = container();
     for object in objects {
         archive.add(object.name.as_bytes(), &object.content);
@@ -355,7 +427,7 @@ fn cades_archive(
         archive.add(name.as_bytes(), manifest);
     }
     archive.add(CADES_NAME.as_bytes(), CMS);
-    parse(&archive.finish())
+    archive.finish()
 }
 
 /// The writer's manifest over [`signed_objects`].

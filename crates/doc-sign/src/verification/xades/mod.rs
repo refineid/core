@@ -67,7 +67,9 @@ pub use read::signatures;
 pub use signature::{
     XadesJudgement, XadesReadError, XadesSignature, XadesUnsupported, XadesVerdict,
 };
-pub use timestamps::{ArchiveInput, ArchiveTimestamp, ArchiveUncomputable, SignatureTimestamp};
+pub use timestamps::{
+    ArchiveDigests, ArchiveInput, ArchiveTimestamp, ArchiveUncomputable, SignatureTimestamp,
+};
 
 pub(crate) use algorithms::{
     DigestMethod, DigestValue, canonicalization_method, default_canonicalization, signature_method,

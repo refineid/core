@@ -3,7 +3,7 @@
 
 use super::{
     DataObject, MANIFEST_ENTRY, MIMETYPE_ASICE, MIMETYPE_ENTRY, SIGNATURE_ENTRY, ZipWriter, crc32,
-    plan,
+    crc32_update, plan,
 };
 use crate::cades::DigestAlgorithm;
 
@@ -28,6 +28,12 @@ const CRC32_CHECK_VALUE: u32 = 0xCBF4_3926;
 fn crc32_matches_the_known_check_value() {
     assert_eq!(crc32(CRC32_CHECK_INPUT), CRC32_CHECK_VALUE);
     assert_eq!(crc32(b""), 0);
+    // Chunked feeding is the one-shot value.
+    /// Where the check input is split between the two feedings.
+    const CHUNK_SPLIT: usize = 4;
+    let (first, rest) = CRC32_CHECK_INPUT.split_at(CHUNK_SPLIT);
+    let state = crc32_update(u32::MAX, first);
+    assert_eq!(!crc32_update(state, rest), crc32(CRC32_CHECK_INPUT));
 }
 
 #[test]

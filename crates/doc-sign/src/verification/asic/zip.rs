@@ -5,33 +5,14 @@
 
 use std::collections::HashSet;
 
-use crate::asic::{SIGNATURE_CENTRAL_HEADER, SIGNATURE_END_OF_DIRECTORY, SIGNATURE_LOCAL_HEADER};
+use crate::asic::{MIMETYPE_ENTRY, SIGNATURE_CENTRAL_HEADER, SIGNATURE_LOCAL_HEADER};
 
-use super::container::{AsicReadError, Entry};
-use super::zip_entry::{read_local_entry, require_plain_extra_field};
-
-/// ZIP64 end of central directory locator signature (APPNOTE 4.3.15).
-pub(super) const SIGNATURE_ZIP64_LOCATOR: u32 = 0x0706_4B50;
-
-/// Length of the ZIP64 end of central directory locator (APPNOTE 4.3.15).
-pub(super) const ZIP64_LOCATOR_LEN: usize = 20;
-
-/// Fixed part of the end of central directory record, signature
-/// included (APPNOTE 4.3.16).
-const END_OF_DIRECTORY_LEN: usize = 22;
-
-/// Longest archive comment: its length field is 16 bits.
-const MAX_ARCHIVE_COMMENT_LEN: usize = 0xFFFF;
-
-/// A 16-bit field holding this value defers to a ZIP64 record
-/// (APPNOTE 4.4.1.4).
-const ZIP64_MARKER_U16: u16 = u16::MAX;
-
-/// A 32-bit field holding this value defers to a ZIP64 record.
-const ZIP64_MARKER_U32: u32 = u32::MAX;
-
-/// The only disk number a single-volume archive carries.
-const SINGLE_DISK: u16 = 0;
+use super::AsicSource;
+use super::container::{AsicReadError, DataFile, Entry, META_INF};
+use super::zip_end::{
+    EndOfDirectory, SINGLE_DISK, ZIP64_MARKER_U16, ZIP64_MARKER_U32, find_end_of_directory,
+};
+use super::zip_entry::{LocalEntry, plain_extra_field, read_local_entry, resolve_zip64_fields};
 
 /// Shift to the host-dependent upper half of the external attributes,
 /// where a Unix archiver stores the file mode (APPNOTE 4.4.15).
@@ -57,10 +38,23 @@ const UNIX_NO_TYPE: u32 = 0;
 pub(super) const DOS_DIRECTORY_ATTRIBUTE: u32 = 0x10;
 
 /// Most entries a container may carry.
-const MAX_ENTRIES: usize = 4096;
+pub(super) const MAX_ENTRIES: u64 = 2000;
 
-/// Most decompressed bytes in the whole container: 512 MiB.
-const MAX_TOTAL_BYTES: usize = 512 << 20;
+/// Most data files a container may carry: entries outside
+/// `META-INF/` other than `mimetype`.
+pub(super) const MAX_DATA_FILES: u64 = 1000;
+
+/// Most decompressed bytes one entry may carry: 1 GiB.
+pub(super) const MAX_ENTRY_BYTES: u64 = 1 << 30;
+
+/// Maximum aggregate expanded size, including metadata.
+pub(super) const MAX_TOTAL_BYTES: u64 = 2 << 30;
+
+/// Most decompressed bytes the metadata may carry in total: the
+/// `mimetype` entry and everything under `META-INF/`, 10 MiB.
+/// Metadata is parsed, never merely carried, so it is capped small
+/// even though data files may be large.
+pub(super) const MAX_METADATA_BYTES: u64 = 10 << 20;
 
 /// Octets of a little-endian `u16`.
 const U16_LEN: usize = 2;
@@ -68,26 +62,32 @@ const U16_LEN: usize = 2;
 /// Octets of a little-endian `u32`.
 const U32_LEN: usize = 4;
 
-/// One file entry with the facts about its placement that the
+/// Octets of a little-endian `u64`.
+const U64_LEN: usize = 8;
+
+/// One file entry as read: a data file digested in passing, or a
+/// metadata entry held with the facts about its placement that the
 /// `mimetype` rules consult.
-pub(super) struct LocatedEntry {
-    /// The entry.
-    pub(super) entry: Entry,
-    /// Offset of its local header.
-    pub(super) local_offset: usize,
-    /// Whether it is stored uncompressed with no extra field in either
-    /// header.
-    pub(super) stored_plain: bool,
+pub(super) enum LocatedEntry {
+    /// Outside `META-INF/`, `mimetype` excluded.
+    Data(DataFile),
+    /// The `mimetype` entry or an entry inside `META-INF/`.
+    Metadata {
+        /// The entry, content held.
+        entry: Entry,
+        /// Offset of its local header.
+        local_offset: u64,
+        /// Whether it is stored uncompressed with no extra field in
+        /// either header.
+        stored_plain: bool,
+    },
 }
 
-/// Where the central directory sits, from the end record.
-struct EndOfDirectory {
-    /// Offset of the end record: where the central directory must end.
-    offset: usize,
-    /// Number of central directory records.
-    count: usize,
-    /// Offset of the first central directory record.
-    central_offset: usize,
+/// Whether an entry name is metadata this reader holds: the
+/// `mimetype` entry or anything inside `META-INF/`. Every other
+/// file entry is a data file, digested as it inflates.
+pub(super) fn is_metadata_name(name: &str) -> bool {
+    name == MIMETYPE_ENTRY || name.starts_with(META_INF)
 }
 
 /// One central directory record.
@@ -99,32 +99,91 @@ pub(super) struct CentralRecord {
     /// CRC-32 of the uncompressed data.
     pub(super) crc: u32,
     /// Stored length.
-    pub(super) compressed_len: usize,
+    pub(super) compressed_len: u64,
     /// Decompressed length.
-    pub(super) uncompressed_len: usize,
-    /// Entry name as stored.
-    pub(super) name: Vec<u8>,
+    pub(super) uncompressed_len: u64,
+    /// APPNOTE 4.3.9.2 size markers, independent of offset width.
+    pub(super) wide_sizes: bool,
+    /// UTF-8 entry name.
+    pub(super) name: String,
     /// Whether the record carries an extra field.
     pub(super) has_extra: bool,
     /// Whether the external attributes declare a directory.
     pub(super) directory_attribute: bool,
     /// Offset of the local file header.
-    pub(super) local_offset: usize,
+    pub(super) local_offset: u64,
 }
 
-/// The archive extent one local entry occupies.
-pub(super) struct LocalExtent {
-    /// The local header's offset.
-    start: usize,
-    /// One past the data, or the data descriptor.
-    end: usize,
-}
+/// Only a fully tiled archive can enter the digest phase.
+struct Tiled(Vec<LocalEntry>);
 
-impl LocalExtent {
-    /// Record an extent spanning `[start, end)`.
-    pub(super) const fn new(start: usize, end: usize) -> Self {
-        Self { start, end }
+impl Tiled {
+    fn parse(source: &AsicSource) -> Result<Self, AsicReadError> {
+        let end = find_end_of_directory(source)?;
+        let records = read_central_directory(source, &end)?;
+        let mut total = 0;
+        let mut metadata = 0;
+        let mut files = 0;
+        let mut names = HashSet::new();
+        for record in &records {
+            let size = record.uncompressed_len;
+            bound("entry bytes", size, MAX_ENTRY_BYTES)?;
+            // Each term is at most 1 GiB and there are at most 2000.
+            total += size;
+            bound("decompressed bytes", total, MAX_TOTAL_BYTES)?;
+            if is_metadata_name(&record.name) {
+                metadata += size;
+                bound("metadata bytes", metadata, MAX_METADATA_BYTES)?;
+            } else if !record.name.ends_with('/') {
+                files += 1;
+                bound("data files", files, MAX_DATA_FILES)?;
+            }
+            if !names.insert(record.name.to_lowercase()) {
+                return Err(AsicReadError::Malformed("duplicate entry name"));
+            }
+        }
+        let mut entries = Vec::with_capacity(records.len());
+        let mut extents = Vec::with_capacity(records.len());
+        for record in records {
+            let start = record.local_offset;
+            let (entry, after) = read_local_entry(source, record)?;
+            extents.push((start, after));
+            entries.push(entry);
+        }
+        extents.sort_unstable();
+        let mut expected = 0;
+        for (start, after) in extents {
+            if start != expected {
+                return Err(GAP);
+            }
+            expected = after;
+        }
+        if expected != end.central_offset {
+            return Err(GAP);
+        }
+        Ok(Self(entries))
     }
+
+    fn digest(self, source: &AsicSource) -> Result<Vec<LocatedEntry>, AsicReadError> {
+        self.0
+            .into_iter()
+            .filter_map(|entry| entry.digest(source).transpose())
+            .collect()
+    }
+}
+
+const GAP: AsicReadError =
+    AsicReadError::Malformed("local entries do not tile the archive exactly");
+
+fn bound(what: &'static str, declared: u64, limit: u64) -> Result<(), AsicReadError> {
+    if declared > limit {
+        return Err(AsicReadError::TooLarge {
+            what,
+            declared,
+            limit,
+        });
+    }
+    Ok(())
 }
 
 /// Whether `file` starts with a ZIP local file header, as every `ASiC`
@@ -134,122 +193,21 @@ pub(crate) fn starts_as_zip(file: &[u8]) -> bool {
 }
 
 /// Read every entry the central directory lists.
-pub(super) fn read_zip(bytes: &[u8]) -> Result<Vec<LocatedEntry>, AsicReadError> {
-    if Cursor::new(bytes).u32() != Some(SIGNATURE_LOCAL_HEADER) {
-        return Err(AsicReadError::NotAZip);
-    }
-    let end = find_end_of_directory(bytes)?;
-    let records = read_central_directory(bytes, &end)?;
-    let mut entries = Vec::with_capacity(records.len());
-    let mut extents = Vec::with_capacity(records.len());
-    let mut folded_names: HashSet<String> = HashSet::with_capacity(records.len());
-    let mut total = 0_usize;
-    for record in &records {
-        total = total
-            .checked_add(record.uncompressed_len)
-            .filter(|declared| *declared <= MAX_TOTAL_BYTES)
-            .ok_or(AsicReadError::Unsupported(
-                "container exceeds the decompressed-size bound",
-            ))?;
-        let (entry, extent) = read_local_entry(bytes, record)?;
-        extents.push(extent);
-        let Some(entry) = entry else {
-            continue;
-        };
-        if !folded_names.insert(entry.entry.name.to_lowercase()) {
-            return Err(AsicReadError::Malformed("duplicate entry name"));
-        }
-        entries.push(entry);
-    }
-    require_exact_tiling(extents, end.central_offset)?;
-    Ok(entries)
+pub(super) fn read_zip(source: &AsicSource) -> Result<Vec<LocatedEntry>, AsicReadError> {
+    Tiled::parse(source)?.digest(source)
 }
 
-/// Locate the end of central directory record, which must end exactly
-/// at the end of the file, and check the geometry it declares.
-///
-/// An archive comment may itself contain the signature bytes, so a
-/// candidate whose comment does not reach the end of the file is
-/// skipped rather than refused.
-fn find_end_of_directory(bytes: &[u8]) -> Result<EndOfDirectory, AsicReadError> {
-    /// No candidate record ends the file.
-    const MISSING: AsicReadError =
-        AsicReadError::Malformed("no end of central directory record ends the file");
-    /// A candidate record is cut short.
-    const TRUNCATED: AsicReadError =
-        AsicReadError::Malformed("truncated end of central directory record");
-    let latest = bytes
-        .len()
-        .checked_sub(END_OF_DIRECTORY_LEN)
-        .ok_or(MISSING)?;
-    let earliest = latest.saturating_sub(MAX_ARCHIVE_COMMENT_LEN);
-    for offset in (earliest..=latest).rev() {
-        let mut cursor = Cursor::at(bytes, offset);
-        if cursor.u32() != Some(SIGNATURE_END_OF_DIRECTORY) {
-            continue;
-        }
-        let disk = cursor.u16().ok_or(TRUNCATED)?;
-        let directory_disk = cursor.u16().ok_or(TRUNCATED)?;
-        let count_on_disk = cursor.u16().ok_or(TRUNCATED)?;
-        let count = cursor.u16().ok_or(TRUNCATED)?;
-        let central_size = cursor.u32().ok_or(TRUNCATED)?;
-        let central_offset = cursor.u32().ok_or(TRUNCATED)?;
-        let comment_len = cursor.u16().ok_or(TRUNCATED)?;
-        if cursor.position().checked_add(usize::from(comment_len)) != Some(bytes.len()) {
-            continue;
-        }
-        if count_on_disk == ZIP64_MARKER_U16
-            || count == ZIP64_MARKER_U16
-            || central_size == ZIP64_MARKER_U32
-            || central_offset == ZIP64_MARKER_U32
-            || offset
-                .checked_sub(ZIP64_LOCATOR_LEN)
-                .is_some_and(|at| Cursor::at(bytes, at).u32() == Some(SIGNATURE_ZIP64_LOCATOR))
-        {
-            return Err(AsicReadError::Unsupported("ZIP64"));
-        }
-        if disk != SINGLE_DISK || directory_disk != SINGLE_DISK {
-            return Err(AsicReadError::Unsupported("multi-volume archive"));
-        }
-        if count_on_disk != count {
-            return Err(AsicReadError::Malformed("entry counts disagree"));
-        }
-        let central_offset = usize::try_from(central_offset).map_err(|_ignored| TRUNCATED)?;
-        let central_size = usize::try_from(central_size).map_err(|_ignored| TRUNCATED)?;
-        if central_offset.checked_add(central_size) != Some(offset) {
-            return Err(AsicReadError::Malformed(
-                "central directory does not end at the end record",
-            ));
-        }
-        return Ok(EndOfDirectory {
-            offset,
-            count: usize::from(count),
-            central_offset,
-        });
-    }
-    Err(MISSING)
-}
-
-/// Read exactly the declared number of central directory records,
-/// which must fill the central directory to the byte.
 fn read_central_directory(
-    bytes: &[u8],
+    source: &AsicSource,
     end: &EndOfDirectory,
 ) -> Result<Vec<CentralRecord>, AsicReadError> {
-    if end.count > MAX_ENTRIES {
-        return Err(AsicReadError::Unsupported("too many entries"));
-    }
-    let mut cursor = Cursor::at(bytes, end.central_offset);
-    let mut records = Vec::with_capacity(end.count);
+    bound("entries", end.count, MAX_ENTRIES)?;
+    let mut offset = end.central_offset;
+    let mut records = Vec::new();
     for _ in 0..end.count {
-        if cursor.u32() != Some(SIGNATURE_CENTRAL_HEADER) {
-            return Err(AsicReadError::Malformed(
-                "central directory record without its signature",
-            ));
-        }
-        records.push(CentralRecord::read(&mut cursor)?);
+        records.push(CentralRecord::read(source, &mut offset)?);
     }
-    if cursor.position() != end.offset {
+    if offset != end.offset {
         return Err(AsicReadError::Malformed(
             "central directory does not end at the end record",
         ));
@@ -258,8 +216,16 @@ fn read_central_directory(
 }
 
 impl CentralRecord {
-    /// Read one record past its signature (APPNOTE 4.3.12).
-    fn read(cursor: &mut Cursor<'_>) -> Result<Self, AsicReadError> {
+    fn read(source: &AsicSource, offset: &mut u64) -> Result<Self, AsicReadError> {
+        /// Fixed central directory header, APPNOTE 4.3.12.
+        const HEADER: usize = 46;
+        let header = source.block(*offset, HEADER)?;
+        let mut cursor = Cursor::new(&header);
+        if cursor.u32() != Some(SIGNATURE_CENTRAL_HEADER) {
+            return Err(AsicReadError::Malformed(
+                "central directory record without its signature",
+            ));
+        }
         /// The record is cut short.
         const TRUNCATED: AsicReadError =
             AsicReadError::Malformed("truncated central directory record");
@@ -279,33 +245,43 @@ impl CentralRecord {
         let _internal_attributes = cursor.u16().ok_or(TRUNCATED)?;
         let external_attributes = cursor.u32().ok_or(TRUNCATED)?;
         let local_offset = cursor.u32().ok_or(TRUNCATED)?;
-        let name = cursor
-            .take(usize::from(name_len))
-            .ok_or(TRUNCATED)?
-            .to_vec();
-        let extra = cursor.take(usize::from(extra_len)).ok_or(TRUNCATED)?;
-        cursor.take(usize::from(comment_len)).ok_or(TRUNCATED)?;
-        if compressed == ZIP64_MARKER_U32
-            || uncompressed == ZIP64_MARKER_U32
-            || local_offset == ZIP64_MARKER_U32
-        {
-            return Err(AsicReadError::Unsupported("ZIP64"));
-        }
-        if disk != SINGLE_DISK {
+        let name_at = *offset + HEADER as u64;
+        let name = String::from_utf8(source.block(name_at, usize::from(name_len))?)
+            .map_err(|_| AsicReadError::Malformed("entry name is not UTF-8"))?;
+        let extra_at = name_at + u64::from(name_len);
+        let extra = source.block(extra_at, usize::from(extra_len))?;
+        *offset = source
+            .range(extra_at + u64::from(extra_len), u64::from(comment_len))?
+            .end();
+        let directory_attribute = file_type_is_directory(external_attributes)?;
+        let zip64_data = plain_extra_field(&extra)?;
+        // The ZIP64 extended information carries, in order, the
+        // uncompressed size, the compressed size, the local header
+        // offset and the disk number (APPNOTE 4.5.3), omitting
+        // every field that fits its classic slot.
+        let wide_sizes = compressed == ZIP64_MARKER_U32 || uncompressed == ZIP64_MARKER_U32;
+        let fields = [
+            (uncompressed == ZIP64_MARKER_U32, u64::from(uncompressed)),
+            (compressed == ZIP64_MARKER_U32, u64::from(compressed)),
+            (local_offset == ZIP64_MARKER_U32, u64::from(local_offset)),
+            (disk == ZIP64_MARKER_U16, u64::from(disk)),
+        ];
+        let resolved = resolve_zip64_fields(zip64_data, &fields)?;
+        let [uncompressed, compressed, local_offset, disk] = resolved;
+        if disk != u64::from(SINGLE_DISK) {
             return Err(AsicReadError::Unsupported("multi-volume archive"));
         }
-        let directory_attribute = file_type_is_directory(external_attributes)?;
-        require_plain_extra_field(extra)?;
         Ok(Self {
             flags,
             method,
             crc,
-            compressed_len: usize::try_from(compressed).map_err(|_ignored| TRUNCATED)?,
-            uncompressed_len: usize::try_from(uncompressed).map_err(|_ignored| TRUNCATED)?,
+            wide_sizes,
+            compressed_len: compressed,
+            uncompressed_len: uncompressed,
             name,
             has_extra: !extra.is_empty(),
             directory_attribute,
-            local_offset: usize::try_from(local_offset).map_err(|_ignored| TRUNCATED)?,
+            local_offset,
         })
     }
 }
@@ -325,32 +301,9 @@ fn file_type_is_directory(external: u32) -> Result<bool, AsicReadError> {
     Ok(unix_directory || external & DOS_DIRECTORY_ATTRIBUTE != 0)
 }
 
-/// The listed local entries must cover the bytes before the central
-/// directory exactly, so nothing hides between or beside them.
-fn require_exact_tiling(
-    mut extents: Vec<LocalExtent>,
-    central_offset: usize,
-) -> Result<(), AsicReadError> {
-    /// Bytes outside every listed entry.
-    const GAP: AsicReadError =
-        AsicReadError::Malformed("local entries do not tile the archive exactly");
-    extents.sort_unstable_by_key(|extent| extent.start);
-    let mut expected = 0_usize;
-    for extent in &extents {
-        if extent.start != expected {
-            return Err(GAP);
-        }
-        expected = extent.end;
-    }
-    if expected != central_offset {
-        return Err(GAP);
-    }
-    Ok(())
-}
-
-/// Byte cursor that fails closed instead of slicing out of range.
+/// Decoder for a bounded ZIP header or extra field.
 pub(super) struct Cursor<'a> {
-    /// The whole input.
+    /// A single bounded block.
     pub(super) bytes: &'a [u8],
     /// The next unread offset.
     position: usize,
@@ -384,6 +337,12 @@ impl<'a> Cursor<'a> {
     pub(super) fn u16(&mut self) -> Option<u16> {
         let pair: [u8; U16_LEN] = self.take(U16_LEN)?.try_into().ok()?;
         Some(u16::from_le_bytes(pair))
+    }
+
+    /// A little-endian `u64`.
+    pub(super) fn u64(&mut self) -> Option<u64> {
+        let octets: [u8; U64_LEN] = self.take(U64_LEN)?.try_into().ok()?;
+        Some(u64::from_le_bytes(octets))
     }
 
     /// A little-endian `u32`.

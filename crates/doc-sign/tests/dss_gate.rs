@@ -184,7 +184,8 @@ const fn anchored(report: &TimestampReport) -> bool {
 /// archive timestamp).
 fn own_verifier_agrees(pki: &Pki, signed: &[u8]) -> Result<(), String> {
     let anchors = anchors(pki).map_err(|error| error.to_string())?;
-    let file = DocumentFile::from_file(signed.to_vec()).map_err(|error| error.to_string())?;
+    let file = DocumentFile::from_file(std::io::Cursor::new(signed.to_vec()))
+        .map_err(|error| error.to_string())?;
     let report = verify(&file, &anchors, now_date_time()).map_err(|error| error.to_string())?;
     let [row] = report.rows() else {
         return Err(format!("{} signatures, one expected", report.rows().len()));

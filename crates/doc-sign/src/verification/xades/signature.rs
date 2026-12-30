@@ -6,10 +6,11 @@
 
 use super::properties::{Reference, SignerBinding, Target};
 use super::timestamps::{
-    ArchiveInput, ArchivePlan, ArchiveTimestamp, ArchiveUncomputable, SignatureTimestamp,
+    ArchiveAfter, ArchiveInput, ArchivePlan, ArchiveTimestamp, ArchiveUncomputable, ImprintHashers,
+    SignatureTimestamp,
 };
 use crate::validation::ValidationMaterial;
-use crate::verification::asic::{AsicContainer, uri_names};
+use crate::verification::asic::{ArchiveReplay, AsicContainer, AsicReadError, uri_names};
 use crate::verification::xml::XmlError;
 use refineid_cms::x509::{DateTime, MessageSignatureAlgorithm, OwnedCert};
 
@@ -214,21 +215,37 @@ impl XadesSignature {
     }
 
     /// Every `ArchiveTimeStamp` token, in document order, with the
-    /// octets its imprint must digest over the data files of
-    /// `container`.
-    #[must_use]
-    pub fn archive_timestamps(&self, container: &AsicContainer) -> Vec<ArchiveTimestamp> {
-        let references = self.reference_octets(container);
-        self.archive_timestamps
+    /// digests of the octets its imprint must digest over the data
+    /// files in the current replay pass.
+    ///
+    /// # Errors
+    /// Refuses unreadable or changed members and excessive replay work.
+    pub fn archive_timestamps(
+        &self,
+        replay: &mut ArchiveReplay<'_>,
+    ) -> Result<Vec<ArchiveTimestamp>, AsicReadError> {
+        let references = if self
+            .archive_timestamps
+            .iter()
+            .any(|plan| matches!(plan.after_references, ArchiveAfter::Computed(_)))
+        {
+            self.reference_hashers(replay)?
+        } else {
+            None
+        };
+        Ok(self
+            .archive_timestamps
             .iter()
             .flat_map(|plan| {
                 let input = match (&references, &plan.after_references) {
-                    (_, ArchiveInput::Uncomputable(reason)) => ArchiveInput::Uncomputable(*reason),
-                    (None, ArchiveInput::Computed(_)) => {
+                    (_, ArchiveAfter::Uncomputable(reason)) => ArchiveInput::Uncomputable(*reason),
+                    (None, ArchiveAfter::Computed(_)) => {
                         ArchiveInput::Uncomputable(ArchiveUncomputable::Reference)
                     }
-                    (Some(references), ArchiveInput::Computed(after)) => {
-                        ArchiveInput::Computed([references.as_slice(), after].concat())
+                    (Some(hashers), ArchiveAfter::Computed(after)) => {
+                        let mut hashers = hashers.clone();
+                        hashers.update(after);
+                        ArchiveInput::Computed(hashers.finish())
                     }
                 };
                 plan.tokens.iter().map(move |token| ArchiveTimestamp {
@@ -238,33 +255,42 @@ impl XadesSignature {
                     authority_material: plan.authority_material.clone(),
                 })
             })
-            .collect()
+            .collect())
     }
 
-    /// The octets every `ds:Reference` digests, in order, as reference
-    /// verification computes them (EN 319 132-1 sec.5.5.2.3 step 3): a
-    /// same-document element after its canonicalisation transform, or a
-    /// data file's content. A data file is only ever a target without a
-    /// transform; a reference with a transform over one makes the whole
-    /// signature unsupported. `None` when one does not resolve.
-    fn reference_octets(&self, container: &AsicContainer) -> Option<Vec<u8>> {
-        let mut octets = Vec::new();
+    /// Hashers fed the octets every `ds:Reference` digests, in
+    /// order, as reference verification computes them (EN 319 132-1
+    /// sec.5.5.2.3 step 3): a same-document element after its
+    /// canonicalisation transform, or a data file's content streamed
+    /// in chunks. A data file is only ever a target without a
+    /// transform; a reference with a transform over one makes the
+    /// whole signature unsupported. `None` when one does not
+    /// resolve.
+    fn reference_hashers(
+        &self,
+        replay: &mut ArchiveReplay<'_>,
+    ) -> Result<Option<ImprintHashers>, AsicReadError> {
+        let mut hashers = ImprintHashers::new();
         for reference in &self.references {
             match &reference.target {
-                Target::DataFile(uri) => octets.extend_from_slice(
-                    container
+                Target::DataFile(uri) => {
+                    let Some(file) = replay
+                        .container
                         .data_files()
                         .iter()
-                        .find(|entry| uri_names(uri, entry.name()))?
-                        .content(),
-                ),
+                        .find(|entry| uri_names(uri, entry.name()))
+                    else {
+                        return Ok(None);
+                    };
+                    replay.feed(file, &mut |chunk| hashers.update(chunk))?;
+                }
                 Target::SignedProperties(element)
                 | Target::Countersigned(element)
-                | Target::SameDocument(element) => octets.extend_from_slice(element),
-                Target::Unresolvable => return None,
+                | Target::SameDocument(element) => hashers.update(element),
+                Target::Unresolvable => return Ok(None),
             }
         }
-        Some(octets)
+        Ok(Some(hashers))
     }
 
     /// Every reference matches, one covers the signed properties, and
@@ -280,7 +306,7 @@ impl XadesSignature {
                         .data_files()
                         .iter()
                         .find(|entry| uri_names(uri, entry.name()))
-                        .is_some_and(|entry| digest.matches(entry.content())),
+                        .is_some_and(|entry| digest.matches_data_file(entry)),
                     Target::SignedProperties(octets)
                     | Target::Countersigned(octets)
                     | Target::SameDocument(octets) => digest.matches(octets),

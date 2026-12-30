@@ -13,6 +13,7 @@ use super::constants::{
 };
 use super::signature::XadesReadError;
 use crate::base64;
+use crate::verification::asic::DataFile;
 use crate::verification::xml::{
     Algorithm, Canonicalization, Comments, ElementRef, InclusivePrefixes,
 };
@@ -108,6 +109,12 @@ impl DigestValue {
     /// Whether `input` digests to this value.
     pub(crate) fn matches(&self, input: &[u8]) -> bool {
         self.method.digest(input) == self.value
+    }
+
+    /// Whether `file`'s content digests to this value, from the
+    /// digests computed as the file inflated.
+    pub(crate) fn matches_data_file(&self, file: &DataFile) -> bool {
+        file.digest_matches(self.method, &self.value)
     }
 }
 

@@ -3,18 +3,24 @@
 
 //! Container types, error reporting, and entry classification by role.
 
-use crate::asic::{MIMETYPE_ASICE, MIMETYPE_ENTRY};
+use refineid_digest::{Sha256, Sha384, Sha512};
 
+use crate::asic::{MIMETYPE_ASICE, MIMETYPE_ENTRY};
+use crate::verification::xades::DigestMethod;
+
+use super::AsicSource;
 use super::manifest::{sole_signature_reference, uri_names};
+use super::stream::Payload;
 use super::zip::{LocatedEntry, read_zip};
 use super::zip_entry::ENTRY_SEPARATOR;
+use sha2::Digest as _;
 
 /// Media type of a `BDOC 1.0` container; `BDOC 2.1` carries the
 /// `ASiC-E` media type.
 pub(super) const MIMETYPE_BDOC: &str = "application/vnd.bdoc-1.0";
 
 /// The folder holding signatures and manifests (EN 319 162-1 A.4).
-const META_INF: &str = "META-INF/";
+pub(super) const META_INF: &str = "META-INF/";
 
 /// What an `XAdES` signature file's name contains (EN 319 162-1
 /// clause 4.4.3.2).
@@ -56,17 +62,32 @@ const EXTENSION_TST: &str = ".tst";
 
 /// Offset of the first local header: where the `mimetype` entry sits
 /// (EN 319 162-1 annex A.1).
-const FIRST_ENTRY_OFFSET: usize = 0;
+const FIRST_ENTRY_OFFSET: u64 = 0;
 
 /// Why a container yielded no entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AsicReadError {
     /// The file does not start as a ZIP archive does.
     NotAZip,
+    /// A read or seek failed.
+    Read,
     /// The archive structure is inconsistent.
     Malformed(&'static str),
     /// A ZIP feature outside the `ASiC` profile.
     Unsupported(&'static str),
+    /// A declared size or count past this reader's bound. `what`
+    /// names the bounded quantity with its unit, `declared` is the
+    /// size or count the container declares, and `limit` is the
+    /// bound it exceeds, so a caller can say how much too large
+    /// the container is instead of calling it unsupported.
+    TooLarge {
+        /// The bounded quantity, with its unit.
+        what: &'static str,
+        /// The declared size or count.
+        declared: u64,
+        /// The bound `declared` exceeds.
+        limit: u64,
+    },
     /// The archive has no `mimetype` entry, so it does not say it is an
     /// `ASiC-E` or `BDOC` container.
     MissingMimetype,
@@ -86,9 +107,18 @@ pub enum AsicReadError {
 impl core::fmt::Display for AsicReadError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::Read => f.write_str("container input failed"),
             Self::NotAZip => f.write_str("not a ZIP archive"),
             Self::Malformed(what) => write!(f, "malformed container: {what}"),
             Self::Unsupported(what) => write!(f, "unsupported container: {what}"),
+            Self::TooLarge {
+                what,
+                declared,
+                limit,
+            } => write!(
+                f,
+                "container too large: {what} declares {declared}, the limit is {limit}"
+            ),
             Self::MissingMimetype => f.write_str("unsupported container: no mimetype entry"),
             Self::UnknownMimetype => {
                 f.write_str("unsupported container: the mimetype is neither ASiC-E nor BDOC")
@@ -128,16 +158,31 @@ impl Mimetype {
     }
 }
 
-/// One file inside the container.
+/// One metadata file inside the container: the `mimetype` entry and
+/// everything under `META-INF/`, whose content is parsed and so
+/// held, bounded by the metadata cap. A data file is a
+/// [`DataFile`]: digested as it inflates, never held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     /// The entry name: a plain relative path from the container root.
     pub(super) name: String,
     /// The decompressed content, CRC-checked.
-    pub(super) content: Vec<u8>,
+    content: Vec<u8>,
 }
 
 impl Entry {
+    /// Metadata is bounded in aggregate by the directory pass and
+    /// accepted only after exact inflation and CRC verification.
+    pub(super) fn read(
+        name: String,
+        source: &AsicSource,
+        payload: Payload,
+    ) -> Result<Self, AsicReadError> {
+        let mut content = Vec::new();
+        payload.feed(source, |chunk| content.extend_from_slice(chunk))?;
+        Ok(Self { name, content })
+    }
+
     /// The entry name: a plain relative path from the container root.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -148,6 +193,52 @@ impl Entry {
     #[must_use]
     pub fn content(&self) -> &[u8] {
         &self.content
+    }
+}
+
+/// Digests of a data member and its checked location for timestamp replay.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DataFile {
+    pub(super) name: String,
+    pub(super) payload: Payload,
+    /// SHA-256 of the content.
+    pub(super) sha256: Sha256,
+    /// SHA-384 of the content.
+    pub(super) sha384: Sha384,
+    /// SHA-512 of the content.
+    pub(super) sha512: Sha512,
+}
+
+impl core::fmt::Debug for DataFile {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DataFile")
+            .field("name", &self.name)
+            .field("uncompressed_len", &self.uncompressed_len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl DataFile {
+    /// The entry name: a plain relative path from the container root.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The decompressed length.
+    #[must_use]
+    pub const fn uncompressed_len(&self) -> u64 {
+        self.payload.length()
+    }
+
+    /// Whether the content digests to `value` under `method`.
+    #[must_use]
+    pub(crate) fn digest_matches(&self, method: DigestMethod, value: &[u8]) -> bool {
+        match method {
+            DigestMethod::Sha256 => self.sha256.as_bytes().as_slice() == value,
+            DigestMethod::Sha384 => self.sha384.as_bytes().as_slice() == value,
+            DigestMethod::Sha512 => self.sha512.as_bytes().as_slice() == value,
+        }
     }
 }
 
@@ -176,13 +267,14 @@ impl CadesEntry {
     }
 }
 
-/// A read container, its entries sorted by role.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Verified ZIP geometry and digests, with bounded access for timestamp replay.
+#[derive(Debug, Clone)]
 pub struct AsicContainer {
+    source: AsicSource,
     /// From the `mimetype` entry.
     mimetype: Mimetype,
     /// Entries outside `META-INF/`, `mimetype` excluded.
-    pub(super) data_files: Vec<Entry>,
+    pub(super) data_files: Vec<DataFile>,
     /// `META-INF/*signatures*.xml`.
     pub(super) xades_signature_files: Vec<Entry>,
     /// `META-INF/*signature*.p7s` with their manifests.
@@ -195,7 +287,7 @@ pub struct AsicContainer {
 }
 
 impl AsicContainer {
-    /// Read the container in `file`.
+    /// Read and digest a container from a seekable source.
     ///
     /// # Errors
     /// [`AsicReadError::NotAZip`] when the file does not start with a
@@ -203,13 +295,21 @@ impl AsicContainer {
     /// [`AsicReadError::UnknownMimetype`] for an archive that is not an
     /// `ASiC-E` or `BDOC` container, and otherwise the structural
     /// refusals the module documentation lists.
-    pub fn parse(file: &[u8]) -> Result<Self, AsicReadError> {
-        let entries = read_zip(file)?;
-        Self::sort(entries)
+    pub fn parse(source: AsicSource) -> Result<Self, AsicReadError> {
+        let entries = read_zip(&source)?;
+        Self::sort(source, entries)
     }
 
-    /// Check the `mimetype` entry and sort the others by role.
-    fn sort(entries: Vec<LocatedEntry>) -> Result<Self, AsicReadError> {
+    /// One shared pass for the archive timestamps of all signatures.
+    #[must_use]
+    pub const fn replay(&self) -> ArchiveReplay<'_> {
+        ArchiveReplay {
+            container: self,
+            used: 0,
+        }
+    }
+
+    fn sort(source: AsicSource, entries: Vec<LocatedEntry>) -> Result<Self, AsicReadError> {
         let mut mimetype = None;
         let mut data_files = Vec::new();
         let mut xades_signature_files = Vec::new();
@@ -218,12 +318,22 @@ impl AsicContainer {
         let mut archive_manifests = Vec::new();
         let mut timestamp_tokens = Vec::new();
         for located in entries {
-            let entry = located.entry;
+            let (entry, local_offset, stored_plain) = match located {
+                LocatedEntry::Data(file) => {
+                    data_files.push(file);
+                    continue;
+                }
+                LocatedEntry::Metadata {
+                    entry,
+                    local_offset,
+                    stored_plain,
+                } => (entry, local_offset, stored_plain),
+            };
             if entry.name == MIMETYPE_ENTRY {
-                if located.local_offset != FIRST_ENTRY_OFFSET {
+                if local_offset != FIRST_ENTRY_OFFSET {
                     return Err(AsicReadError::Malformed("mimetype is not the first entry"));
                 }
-                if !located.stored_plain {
+                if !stored_plain {
                     return Err(AsicReadError::Malformed(
                         "mimetype is compressed or carries an extra field",
                     ));
@@ -233,10 +343,12 @@ impl AsicContainer {
                 );
                 continue;
             }
-            let Some(inside) = entry.name.strip_prefix(META_INF) else {
-                data_files.push(entry);
-                continue;
-            };
+            // Reading classified every other entry outside META-INF
+            // as a data file, so a metadata entry here is inside it.
+            let inside = entry
+                .name
+                .strip_prefix(META_INF)
+                .ok_or(AsicReadError::UnexpectedMetadata)?;
             // Every entry of META-INF is one this reader names, and sits
             // directly in it.
             if inside.contains(ENTRY_SEPARATOR) {
@@ -296,6 +408,7 @@ impl AsicContainer {
             })
             .collect();
         Ok(Self {
+            source,
             mimetype,
             data_files,
             xades_signature_files,
@@ -314,7 +427,7 @@ impl AsicContainer {
     /// Every entry outside `META-INF/` other than `mimetype`, in
     /// central directory order.
     #[must_use]
-    pub fn data_files(&self) -> &[Entry] {
+    pub fn data_files(&self) -> &[DataFile] {
         &self.data_files
     }
 
@@ -333,7 +446,7 @@ impl AsicContainer {
 
     /// The data file of this name.
     #[must_use]
-    pub fn data_file(&self, name: &str) -> Option<&Entry> {
+    pub fn data_file(&self, name: &str) -> Option<&DataFile> {
         self.data_files.iter().find(|entry| entry.name == name)
     }
 }
@@ -344,4 +457,44 @@ impl AsicContainer {
 /// profile.
 fn is_passive_metadata(inside: &str) -> bool {
     inside == OPENDOCUMENT_MANIFEST || inside == CONTAINER_XML
+}
+
+/// Replays data references in XML order within one further archive budget.
+pub struct ArchiveReplay<'a> {
+    pub(crate) container: &'a AsicContainer,
+    used: u64,
+}
+
+impl ArchiveReplay<'_> {
+    pub(super) fn charge(&mut self, length: u64) -> Result<(), AsicReadError> {
+        let declared = self.used.saturating_add(length);
+        if declared > super::zip::MAX_TOTAL_BYTES {
+            return Err(AsicReadError::TooLarge {
+                what: "archive timestamp replay bytes",
+                declared,
+                limit: super::zip::MAX_TOTAL_BYTES,
+            });
+        }
+        self.used = declared;
+        Ok(())
+    }
+
+    pub(crate) fn feed(
+        &mut self,
+        file: &DataFile,
+        sink: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), AsicReadError> {
+        self.charge(file.uncompressed_len())?;
+        let mut digest = sha2::Sha256::new();
+        file.payload.feed(&self.container.source, |chunk| {
+            digest.update(chunk);
+            sink(chunk);
+        })?;
+        if Sha256::from_bytes(digest.finalize().into()) != file.sha256 {
+            return Err(AsicReadError::Malformed(
+                "entry changed during timestamp replay",
+            ));
+        }
+        Ok(())
+    }
 }

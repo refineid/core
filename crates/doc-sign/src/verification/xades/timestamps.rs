@@ -13,8 +13,12 @@ use super::constants::{
     ELEMENT_QUALIFYING_PROPERTIES, ELEMENT_REVOCATION_VALUES, ELEMENT_SIGNATURE_TIMESTAMP,
     ELEMENT_TIMESTAMP_VALIDATION_DATA, ELEMENT_X509_CERTIFICATE, ELEMENT_X509_DATA, FRAGMENT_MARK,
 };
+use refineid_digest::{Sha256, Sha384, Sha512};
+use sha2::Digest as _;
+
 use super::signature::XadesReadError;
 use crate::base64;
+use crate::cades::DigestAlgorithm;
 use crate::validation::ValidationMaterial;
 use crate::verification::xml::{ATTRIBUTE_ID, ElementRef};
 use crate::xades::{NAMESPACE_DSIG, NAMESPACE_XADES, NAMESPACE_XADES_141};
@@ -61,17 +65,95 @@ pub enum ArchiveUncomputable {
     Reference,
 }
 
-/// The octets an `ArchiveTimeStamp` token must imprint, or why they are
-/// not computed.
+/// The digests of the octets an `ArchiveTimeStamp` token must
+/// imprint, under every algorithm a token may name. The octets
+/// themselves are never assembled: a data file reference streams
+/// through the hashers in chunks, so an archive time-stamp over a
+/// container at the size bound costs a buffer, not the container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveDigests {
+    /// SHA-256 of the imprint octets.
+    sha256: Sha256,
+    /// SHA-384 of the imprint octets.
+    sha384: Sha384,
+    /// SHA-512 of the imprint octets.
+    sha512: Sha512,
+}
+
+impl ArchiveDigests {
+    /// The digest a token imprinting under `algorithm` must carry.
+    #[must_use]
+    pub fn digest(&self, algorithm: DigestAlgorithm) -> Vec<u8> {
+        match algorithm {
+            DigestAlgorithm::Sha256 => self.sha256.as_bytes().to_vec(),
+            DigestAlgorithm::Sha384 => self.sha384.as_bytes().to_vec(),
+            DigestAlgorithm::Sha512 => self.sha512.as_bytes().to_vec(),
+        }
+    }
+}
+
+/// The three hashers an archive imprint is fed through, cloned per
+/// time-stamp plan once the references' octets are in.
+#[derive(Clone)]
+pub(super) struct ImprintHashers {
+    /// SHA-256 in progress.
+    sha256: sha2::Sha256,
+    /// SHA-384 in progress.
+    sha384: sha2::Sha384,
+    /// SHA-512 in progress.
+    sha512: sha2::Sha512,
+}
+
+impl ImprintHashers {
+    /// Hashers that have seen nothing.
+    pub(super) fn new() -> Self {
+        Self {
+            sha256: sha2::Sha256::new(),
+            sha384: sha2::Sha384::new(),
+            sha512: sha2::Sha512::new(),
+        }
+    }
+
+    /// Feed one chunk of imprint octets.
+    pub(super) fn update(&mut self, chunk: &[u8]) {
+        self.sha256.update(chunk);
+        self.sha384.update(chunk);
+        self.sha512.update(chunk);
+    }
+
+    /// The digests of everything fed so far.
+    pub(super) fn finish(self) -> ArchiveDigests {
+        ArchiveDigests {
+            sha256: Sha256::from_bytes(self.sha256.finalize().into()),
+            sha384: Sha384::from_bytes(self.sha384.finalize().into()),
+            sha512: Sha512::from_bytes(self.sha512.finalize().into()),
+        }
+    }
+}
+
+/// What an `ArchiveTimeStamp` token must imprint, or why it is not
+/// computed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArchiveInput {
-    /// The octets of EN 319 132-1 sec.5.5.2.3: those every
-    /// `ds:Reference` digests, in order, after its transform; then
-    /// `ds:SignedInfo`, `ds:SignatureValue`, `ds:KeyInfo` when present,
-    /// every unsigned signature property before the `ArchiveTimeStamp`
-    /// and every `ds:Object` but the one holding `QualifyingProperties`,
-    /// each under the timestamp's canonicalisation, Canonical XML 1.0
-    /// when it names none.
+    /// The digests of the octets of EN 319 132-1 sec.5.5.2.3: those
+    /// every `ds:Reference` digests, in order, after its transform;
+    /// then `ds:SignedInfo`, `ds:SignatureValue`, `ds:KeyInfo` when
+    /// present, every unsigned signature property before the
+    /// `ArchiveTimeStamp` and every `ds:Object` but the one holding
+    /// `QualifyingProperties`, each under the timestamp's
+    /// canonicalisation, Canonical XML 1.0 when it names none.
+    Computed(ArchiveDigests),
+    /// Not computed, for this reason.
+    Uncomputable(ArchiveUncomputable),
+}
+
+/// Steps 4 to 6 of EN 319 132-1 sec.5.5.2.3 as read, before the
+/// references' octets are streamed in front of them: canonicalised
+/// signature octets, small enough to hold, or why they are not
+/// computed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ArchiveAfter {
+    /// The canonical octets after the references.
     Computed(Vec<u8>),
     /// Not computed, for this reason.
     Uncomputable(ArchiveUncomputable),
@@ -97,8 +179,8 @@ impl ArchiveTimestamp {
         &self.token
     }
 
-    /// The octets the token's message imprint must digest, or why they
-    /// are not computed.
+    /// The digests of the octets the token's message imprint must
+    /// digest, or why they are not computed.
     #[must_use]
     pub const fn imprint_input(&self) -> &ArchiveInput {
         &self.imprint_input
@@ -133,7 +215,7 @@ pub(super) struct ArchivePlan {
     /// Every `EncapsulatedTimeStamp` token.
     pub(super) tokens: Vec<Vec<u8>>,
     /// Steps 4 to 6 of EN 319 132-1 sec.5.5.2.3, or why not computed.
-    pub(super) after_references: ArchiveInput,
+    pub(super) after_references: ArchiveAfter,
     /// The material before it.
     pub(super) covered: ValidationMaterial,
     /// The `TimeStampValidationData` after it for it.
@@ -224,9 +306,9 @@ pub(super) fn read_archive_timestamps(
                     || child.is(NAMESPACE_XADES_141, ELEMENT_INCLUDE)
             });
             let after_references = match method {
-                _ if !current => ArchiveInput::Uncomputable(ArchiveUncomputable::Namespace132),
-                _ if distributed => ArchiveInput::Uncomputable(ArchiveUncomputable::Distributed),
-                None => ArchiveInput::Uncomputable(ArchiveUncomputable::Canonicalization),
+                _ if !current => ArchiveAfter::Uncomputable(ArchiveUncomputable::Namespace132),
+                _ if distributed => ArchiveAfter::Uncomputable(ArchiveUncomputable::Distributed),
+                None => ArchiveAfter::Uncomputable(ArchiveUncomputable::Canonicalization),
                 Some(method) => {
                     let mut octets = signed_info.canonicalize(&method);
                     octets.extend_from_slice(&signature_value.canonicalize(&method));
@@ -244,7 +326,7 @@ pub(super) fn read_archive_timestamps(
                             octets.extend_from_slice(&object.canonicalize(&method));
                         }
                     }
-                    ArchiveInput::Computed(octets)
+                    ArchiveAfter::Computed(octets)
                 }
             };
             plans.push(ArchivePlan {

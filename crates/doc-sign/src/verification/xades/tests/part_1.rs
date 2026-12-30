@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    CANONICALIZATION_20, CANONICALIZATION_EXCLUSIVE, CANONICALIZATION_EXCLUSIVE_COMMENTS,
-    Canonicalization, Comments, DIGEST_METHOD_SHA1, DataObject, FIRST_TOKEN, NAMESPACE_ASIC,
-    NAMESPACE_DSIG, NAMESPACE_XADES, NAMESPACE_XADES_141, OwnedCert, SECOND_TOKEN,
-    SIGNATURE_METHOD_RSA_SHA1, SignaturePlan, TRANSFORM_ENVELOPED, UNSIGNED_VALUE,
-    ValidationMaterial, XadesReadError, XadesUnsupported, XadesVerdict, XmlDocument, XmlError,
-    base64, certificate_der, container, digest, document, document_with, element, exactly, judged,
-    objects, read, redigest, respell, signature_plan, signatures, supported,
+    AsicContainer, CANONICALIZATION_20, CANONICALIZATION_EXCLUSIVE,
+    CANONICALIZATION_EXCLUSIVE_COMMENTS, Canonicalization, Comments, DIGEST_METHOD_SHA1,
+    DataObject, FIRST_TOKEN, NAMESPACE_ASIC, NAMESPACE_DSIG, NAMESPACE_XADES, NAMESPACE_XADES_141,
+    OwnedCert, SECOND_TOKEN, SIGNATURE_METHOD_RSA_SHA1, SignaturePlan, TRANSFORM_ENVELOPED,
+    UNSIGNED_VALUE, ValidationMaterial, XadesReadError, XadesUnsupported, XadesVerdict,
+    XmlDocument, XmlError, base64, certificate_der, container_archive, digest, document,
+    document_with, element, exactly, judged, objects, read, redigest, respell, signature_plan,
+    signatures, supported,
 };
 
 const TEST_YEAR: u16 = 2026;
@@ -102,7 +103,8 @@ fn more_than_one_signing_time_claims_none() {
 #[test]
 fn the_writers_signature_reads_and_its_references_resolve() {
     let cert_der = certificate_der();
-    let (container, signature) = read(&objects(), &document());
+    let archive = container_archive(&objects(), &document());
+    let (container, signature) = read(&archive);
     assert_eq!(signature.unsupported(), None);
     assert_eq!(
         signature
@@ -121,7 +123,12 @@ fn the_writers_signature_reads_and_its_references_resolve() {
         "the placeholder value verifies under no key"
     );
     assert_eq!(judgement.signature_timestamps_present(), 0);
-    assert!(signature.archive_timestamps(&container).is_empty());
+    assert!(
+        signature
+            .archive_timestamps(&mut container.replay())
+            .expect("timestamp inputs")
+            .is_empty()
+    );
 }
 
 #[test]
@@ -219,7 +226,8 @@ fn a_transform_chain_the_reader_does_not_model_is_unsupported() {
     );
     assert!(doubled != document());
     for chained in [enveloped, doubled] {
-        let (container, signature) = read(&objects(), &chained);
+        let archive = container_archive(&objects(), &chained);
+        let (container, signature) = read(&archive);
         assert_eq!(
             signature.verify(&container),
             XadesVerdict::Unsupported(XadesUnsupported::TransformChain)
@@ -236,7 +244,8 @@ fn an_algorithm_the_reader_does_not_accept_is_unsupported() {
         &signed_info.replacen(crate::xades::DIGEST_METHOD_SHA256, DIGEST_METHOD_SHA1, 1),
         1,
     );
-    let (container, signature) = read(&objects(), &sha1);
+    let archive = container_archive(&objects(), &sha1);
+    let (container, signature) = read(&archive);
     assert_eq!(
         signature.verify(&container),
         XadesVerdict::Unsupported(XadesUnsupported::DigestAlgorithm)
@@ -247,7 +256,8 @@ fn an_algorithm_the_reader_does_not_accept_is_unsupported() {
         1,
     );
     assert!(rsa_sha1 != document);
-    let (container, signature) = read(&objects(), &rsa_sha1);
+    let archive = container_archive(&objects(), &rsa_sha1);
+    let (container, signature) = read(&archive);
     assert_eq!(
         signature.verify(&container),
         XadesVerdict::Unsupported(XadesUnsupported::SignatureAlgorithm)
@@ -312,7 +322,8 @@ fn signature_timestamps_are_collected_with_their_imprint_input() {
         &format!("{unnamed}{archive}"),
     );
 
-    let (container, signature) = read(&objects(), &extended);
+    let archive = container_archive(&objects(), &extended);
+    let (container, signature) = read(&archive);
     let expected = SignaturePlan::signature_value_element(UNSIGNED_VALUE);
     let collected = signature.signature_timestamps();
     let [first, second, unnamed] = exactly(collected, "three signature timestamps");
@@ -332,7 +343,9 @@ fn signature_timestamps_are_collected_with_their_imprint_input() {
     assert!(judgement.document_intact());
     assert_eq!(judgement.signature_timestamps_present(), collected.len());
     let [archive] = exactly(
-        &signature.archive_timestamps(&container),
+        &signature
+            .archive_timestamps(&mut container.replay())
+            .expect("timestamp inputs"),
         "one archive timestamp",
     )
     .clone();
@@ -350,7 +363,8 @@ fn validation_material_is_read_from_the_unsigned_properties() {
         ocsp_responses: vec![b"ocsp response".to_vec()],
         crls: vec![b"crl".to_vec()],
     };
-    let (_container, signature) = read(&objects(), &document_with(&[], &material));
+    let archive = container_archive(&objects(), &document_with(&[], &material));
+    let (_container, signature) = read(&archive);
     assert_eq!(signature.embedded_material(), &material);
     assert_eq!(
         signature.embedded_certificates(),
@@ -369,7 +383,8 @@ fn another_signed_info_canonicalisation_is_unsupported() {
         &format!("<ds:CanonicalizationMethod Algorithm=\"{CANONICALIZATION_20}\">"),
         1,
     );
-    let (container, signature) = read(&objects(), &unknown);
+    let archive = container_archive(&objects(), &unknown);
+    let (container, signature) = read(&archive);
     assert_eq!(
         signature.verify(&container),
         XadesVerdict::Unsupported(XadesUnsupported::SignedInfoCanonicalization)
@@ -383,7 +398,8 @@ fn another_signed_info_canonicalisation_is_unsupported() {
         ),
         1,
     );
-    let (container, signature) = read(&objects(), &prefix_list);
+    let archive = container_archive(&objects(), &prefix_list);
+    let (container, signature) = read(&archive);
     assert!(
         matches!(signature.verify(&container), XadesVerdict::Judged(_)),
         "a prefix list is read and applied"
@@ -394,7 +410,8 @@ fn another_signed_info_canonicalisation_is_unsupported() {
         &format!("{method}<other/></ds:CanonicalizationMethod>"),
         1,
     );
-    let (container, signature) = read(&objects(), &other_child);
+    let archive = container_archive(&objects(), &other_child);
+    let (container, signature) = read(&archive);
     assert_eq!(
         signature.verify(&container),
         XadesVerdict::Unsupported(XadesUnsupported::SignedInfoCanonicalization)
@@ -403,7 +420,14 @@ fn another_signed_info_canonicalisation_is_unsupported() {
 
 #[test]
 fn a_file_without_a_signature_is_refused() {
-    let container = container(&objects(), "<other/>");
+    let archive_container = container_archive(&objects(), "<other/>");
+    let container = AsicContainer::parse(
+        crate::verification::asic::AsicSource::new(std::io::Cursor::new(
+            archive_container.to_vec(),
+        ))
+        .expect("source"),
+    )
+    .expect("container reads");
     assert_eq!(
         signatures(&container).err(),
         Some(XadesReadError::NoSignature)
@@ -413,7 +437,14 @@ fn a_file_without_a_signature_is_refused() {
 #[test]
 fn a_repeated_id_is_refused() {
     let repeated = document().replace("Id=\"SIG-1-REF-1\"", "Id=\"SIG-1-REF-0\"");
-    let container = container(&objects(), &repeated);
+    let archive_container = container_archive(&objects(), &repeated);
+    let container = AsicContainer::parse(
+        crate::verification::asic::AsicSource::new(std::io::Cursor::new(
+            archive_container.to_vec(),
+        ))
+        .expect("source"),
+    )
+    .expect("container reads");
     assert_eq!(
         signatures(&container).err(),
         Some(XadesReadError::Xml(XmlError::Malformed("duplicate Id")))
@@ -426,7 +457,14 @@ fn a_certificate_digest_of_the_wrong_length_is_malformed() {
     let certificate_digest = digest(&certificate_der());
     let truncated = document.replace(&certificate_digest, &base64::encode(b"short"));
     assert!(truncated.as_str() != document);
-    let container = container(&objects(), &truncated);
+    let archive_container = container_archive(&objects(), &truncated);
+    let container = AsicContainer::parse(
+        crate::verification::asic::AsicSource::new(std::io::Cursor::new(
+            archive_container.to_vec(),
+        ))
+        .expect("source"),
+    )
+    .expect("container reads");
     let read = signatures(&container).expect("the file reads");
     let [only] = exactly(&read, "one signature");
     assert_eq!(
