@@ -50,12 +50,16 @@ fn preserve_enclosed_and_colored_pixels_even_on_a_bordered_scan() {
     let center = CENTER * SIDE + CENTER;
     photo[center] = WHITE;
     let color = Bgra { blue: 0, ..WHITE };
+    // A coloured mark on the detached frame is noise. A coloured pixel
+    // touching the portrait still belongs to the foreground.
     photo[SIDE + 1] = color;
+    photo[center + FACE] = color;
     photo[0] = WHITE;
     Preview::new(&mut photo, SIDE, SIDE)
         .expect("photo")
         .portrait();
-    assert!(photo[0].alpha == 0 && photo[center] == WHITE && photo[SIDE + 1] == color);
+    assert!(photo[0].alpha == 0 && photo[SIDE + 1].alpha == 0);
+    assert!(photo[center] == WHITE && photo[center + FACE] == color);
     assert_eq!(photo[SIDE + CENTER].alpha, 0);
 }
 
@@ -127,4 +131,70 @@ fn edge_matte_is_symmetric_and_premultiplied_on_grey_paper() {
         scan.iter()
             .all(|p| p.blue.max(p.green).max(p.red) <= p.alpha)
     );
+}
+
+#[test]
+fn remove_measured_paper_between_strands_but_keep_inner_highlights() {
+    const SIDE: usize = 160;
+    const HAIR: Bgra = grey(32);
+    const CENTER: usize = SIDE / 2;
+    const OUTLINE: usize = SIDE / 4;
+    const GAP: usize = OUTLINE + 3;
+    const STRAND: usize = OUTLINE - 1;
+    const TIP: usize = STRAND - 1;
+    const SPECK: usize = TIP - 1;
+    let mut scan = [[WHITE; SIDE]; SIDE];
+    for row in &mut scan {
+        row[OUTLINE..SIDE - OUTLINE].fill(HAIR);
+    }
+    const SKIN: Bgra = Bgra {
+        red: 252,
+        green: 217,
+        blue: 198,
+        alpha: OPAQUE,
+    };
+    scan[CENTER][GAP] = WHITE;
+    scan[CENTER + 1][GAP] = SKIN;
+    // A diagonal connection counts. The matching speck has no path
+    // back to the portrait.
+    scan[CENTER][STRAND] = HAIR;
+    scan[CENTER - 1][TIP] = HAIR;
+    scan[CENTER + 1][SPECK] = HAIR;
+    scan[CENTER][CENTER] = WHITE;
+    Preview::new(scan.as_flattened_mut(), SIDE, SIDE)
+        .expect("portrait")
+        .portrait();
+    assert_eq!(scan[CENTER][GAP].alpha, 0);
+    assert!(scan[CENTER + 1][GAP] == SKIN);
+    assert!(scan[CENTER - 1][TIP] == HAIR);
+    assert_eq!(scan[CENTER + 1][SPECK].alpha, 0);
+    assert!(scan[CENTER][GAP - 1] == HAIR && scan[CENTER][GAP + 1] == HAIR);
+    assert!(scan[CENTER][CENTER] == WHITE);
+}
+
+#[test]
+fn remove_a_detached_patch_even_if_it_has_its_own_interior() {
+    const SIDE: usize = 160;
+    const CENTER: usize = SIDE / 2;
+    const MARGIN: usize = SIDE / 4;
+    const PATCH: usize = MARGIN / 2;
+    let mut scan = [[WHITE; SIDE]; SIDE];
+    for row in &mut scan {
+        row[MARGIN..SIDE - MARGIN].fill(BLACK);
+    }
+    for row in &mut scan[CENTER..CENTER + PATCH] {
+        row[PATCH..MARGIN].fill(BLACK);
+        row[MARGIN - 1] = WHITE;
+    }
+    Preview::new(scan.as_flattened_mut(), SIDE, SIDE)
+        .expect("portrait")
+        .portrait();
+    for row in scan {
+        assert!(row[..MARGIN].iter().all(|pixel| pixel.alpha == 0));
+        assert!(
+            row[MARGIN..SIDE - MARGIN]
+                .iter()
+                .all(|pixel| *pixel == BLACK)
+        );
+    }
 }
