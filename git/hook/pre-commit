@@ -42,9 +42,7 @@ fi
 
 # Non-Rust script/hook/workflow edits skip cargo fmt and xtask compilation.
 if ! git diff --cached --name-only | grep -q -E '\.rs$|^Cargo\.(toml|lock)$|/Cargo\.toml$|^crates/|^tools/xtask/|^tools/rapp-vectors/'; then
-    sh "$root/tools/run-source-checks.sh" --meta-only
-    echo "pre-commit gates passed (meta-only)"
-    exit 0
+    exec "$root/tools/verify-commit.sh" --meta-only
 fi
 
 exec "$root/tools/verify-commit.sh"

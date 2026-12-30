@@ -79,7 +79,9 @@ sh tools/dss-gate.sh
 
 It needs a JDK 17 or later (`JAVA_HOME`, `/usr/libexec/java_home`,
 Homebrew's `openjdk`, or `javac` on `PATH`) and, the first time only,
-network access to Maven Central; the jars are kept under
+network access to Maven Central. Set `REFINEID_DSS_MAVEN_CENTRAL` to the
+HTTPS base URL of a Maven Central mirror to change the download source.
+Every jar must match the SHA-256 in `dss.lock`. The cache lives under
 `${XDG_CACHE_HOME:-$HOME/.cache}/refineid/dss-gate`, or
 `REFINEID_DSS_CACHE`. After that it runs offline. Arguments go to the test binary, so one
 format runs alone:
