@@ -471,8 +471,10 @@ separate registries. No insertion or authorization crosses those boundaries. A f
 The [Web eID host](../../crates/web-eid-host) has a single-use registry
 per browser request. It opens an authentication snapshot, admits a
 confirmed RAPP offer only when inventory permits, and selects one ready
-document. A local provider gets the selected insertion and credential
-after site approval. The phone receives the existing
+document. A local provider receives one `LocalLogin` binding the selected
+insertion and credential to the HTTPS origin and challenge digest. It can
+show that origin and obtain approval in the native PIN prompt. Each login
+requires a new decision even when a PIN is cached. The phone receives the existing
 `WebEidAuthenticate` operation. Core checks the same publication before and
 after signing and verifies the returned signature over the bound origin
 and challenge. The [Web eID protocol](https://github.com/web-eid/web-eid-system-architecture-doc)

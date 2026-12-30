@@ -3,9 +3,8 @@
 
 use super::serve;
 use crate::{
-    Can, CardInsertion, CardOperation, Challenge, CitizenNfc, DocumentKind, Failure,
-    LocalDocumentReader, LoginDigest, Origin, OwnedCert, Platform, Proof, RemoteOffer,
-    RemoteSource, Request,
+    Can, CardOperation, Challenge, CitizenNfc, Failure, LocalDocumentReader, LocalLogin,
+    LoginDigest, Origin, OwnedCert, Platform, Proof, RemoteOffer, RemoteSource, Request,
 };
 use base64ct::{Base64, Encoding as _};
 use refineid_card_ops::document::{
@@ -186,17 +185,7 @@ impl Platform for Phone {
     fn access_number(&self, _: CitizenNfc) -> Option<Can> {
         None
     }
-    fn consent(&self, _: Origin<'_>) -> Result<(), Failure> {
-        Err(Failure::Unavailable)
-    }
-    fn sign_local(
-        &self,
-        _: &CardInsertion,
-        _: DocumentKind,
-        _: &OwnedCert,
-        _: LoginDigest,
-        _: &mut [u8],
-    ) -> Result<(), Failure> {
+    fn sign_local(&self, _: LocalLogin<'_>, _: &mut [u8]) -> Result<(), Failure> {
         Err(Failure::Unavailable)
     }
     fn phone(&self) -> Option<RemoteOffer> {
@@ -344,6 +333,17 @@ fn framed_login_accepts_one_request_only_and_refuses_truncation() {
     output.clear();
     let second = input.clone();
     input.extend_from_slice(&second);
+    let mut cancelled = input.as_slice();
+    super::exchange(&mut cancelled, &mut output, "release", |req| {
+        assert_eq!(req.origin.as_str(), SITE);
+        Err(Failure::Cancelled)
+    })
+    .expect("pipe");
+    assert_eq!(cancelled, second);
+    let reply = String::from_utf8_lossy(&output);
+    assert!(reply.contains("ERR_WEBEID_USER_CANCELLED"));
+    assert!(!reply.contains("signature"));
+    output.clear();
     let mut frames = input.as_slice();
     super::exchange(&mut frames, &mut output, "release", |req| {
         req.complete(&mut reader, &platform)
