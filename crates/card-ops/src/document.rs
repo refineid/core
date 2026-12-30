@@ -18,6 +18,10 @@
 
 #[cfg(feature = "pcsc")]
 mod authentication;
+#[cfg(feature = "pcsc")]
+mod directory;
+#[cfg(feature = "pcsc")]
+pub use directory::DirectoryPin;
 mod bundle;
 #[cfg(feature = "pcsc")]
 mod capabilities;
@@ -78,7 +82,9 @@ use crate::CardSessionTransport;
 #[cfg(feature = "pcsc")]
 use refineid_cms::x509::OwnedCert;
 #[cfg(feature = "pcsc")]
-use refineid_pcsc::{CardInsertion, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo};
+use refineid_pcsc::{
+    CardInsertion, DocumentSession, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo,
+};
 
 /// A single catalog of certificate-bearing documents and travel-only insertions.
 /// Re-resolve a source after each change. Observations grant no operation.
@@ -137,9 +143,8 @@ impl LocalSource {
     #[must_use]
     pub const fn authentication(&self) -> AuthenticationReadiness {
         match &self.readiness {
-            DocumentReadiness::Directory | DocumentReadiness::DirectoryToken => {
-                AuthenticationReadiness::Unavailable
-            }
+            DocumentReadiness::Directory => AuthenticationReadiness::Unavailable,
+            DocumentReadiness::DirectoryToken => AuthenticationReadiness::Ready,
             DocumentReadiness::Fineid { authentication, .. } => *authentication,
             DocumentReadiness::Bundled(_) => AuthenticationReadiness::Ready,
         }
@@ -272,6 +277,9 @@ pub struct LocalDocumentReader<B> {
 }
 
 #[cfg(feature = "pcsc")]
+mod workstation;
+
+#[cfg(feature = "pcsc")]
 impl<B: ReaderBackend> LocalDocumentReader<B> {
     /// Start with an empty registry for this backend.
     #[must_use]
@@ -326,20 +334,22 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
     /// a successful inventory confirms absence.
     pub fn refresh(&mut self) -> Result<&DocumentRegistry, B::Error>
     where
-        B::Transport: CardSessionTransport,
+        B::Transport: CardSessionTransport + DocumentSession,
     {
         self.refresh_observations(
             |backend, source| {
-                let mut channel = backend
+                let channel = backend
                     .open_session(source.reader(), ReaderAccessCap::Read)
                     .ok()?;
-                Discovery::read(&mut channel)
+                Discovery::read(channel)
             },
             |backend, source, profile| {
-                let mut channel = backend
+                let channel = backend
                     .open_session(source.reader(), ReaderAccessCap::Read)
                     .ok()?;
-                profile.recheck(&mut channel)
+                channel
+                    .read_document(|mut tx| profile.recheck(&mut tx))
+                    .ok()?
             },
         )
     }
@@ -356,7 +366,7 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
         accepts: impl FnMut(&ReaderId, &B::Transport) -> bool,
     ) -> Result<&DocumentRegistry, B::Error>
     where
-        B::Transport: refineid_pcsc::DocumentSession + CardSessionTransport,
+        B::Transport: DocumentSession + CardSessionTransport,
     {
         self.refresh_bundles_with_can(registered, accepts, |_| None)
     }
@@ -373,7 +383,7 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
         mut lookup: impl FnMut(refineid_atr::fineid::CitizenNfc) -> Option<refineid_pace::Can>,
     ) -> Result<&DocumentRegistry, B::Error>
     where
-        B::Transport: refineid_pcsc::DocumentSession + CardSessionTransport,
+        B::Transport: DocumentSession + CardSessionTransport,
     {
         self.registry.clear_local_documents();
         self.refresh_observations(
@@ -422,7 +432,9 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
             let Some(source) = self.registry.insertion(&reader.id).cloned() else {
                 continue;
             };
-            if let Some(entry) = self.registry.source_mut(&source) {
+            if let Some(entry) = self.registry.source_mut(&source)
+                && !matches!(entry.readiness, DocumentReadiness::Directory)
+            {
                 if !reader.card_mute
                     && let Some(profile) = entry.profile()
                 {
@@ -449,7 +461,11 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
         Ok(&self.registry)
     }
 
-    fn inventory(&mut self) -> Result<Vec<ReaderInfo>, B::Error> {
+    /// Observe slot changes without opening a card.
+    ///
+    /// # Errors
+    /// An inventory failure invalidates all selections.
+    pub fn inventory(&mut self) -> Result<Vec<ReaderInfo>, B::Error> {
         let readers = self.backend.enumerate().inspect_err(|_| {
             self.registry = DocumentRegistry::default();
         })?;

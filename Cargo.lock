@@ -1211,6 +1211,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "refineid-scs-local"
+version = "26.12.30"
+dependencies = [
+ "refineid-apdu",
+ "refineid-auth",
+ "refineid-card-ops",
+ "refineid-cms",
+ "refineid-digest",
+ "refineid-pcsc",
+ "refineid-pkcs15",
+ "refineid-scs",
+ "refineid-sign",
+]
+
+[[package]]
 name = "refineid-sign"
 version = "26.12.30"
 dependencies = [

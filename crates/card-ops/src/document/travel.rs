@@ -4,7 +4,7 @@
 //! A foreground read of the selected Finnish identity card. The registry
 //! owns insertion continuity. Core owns PACE, LDS parsing and DG integrity.
 
-use super::{DocumentKind, DocumentRegistry, TravelAccess};
+use super::{DocumentKind, LocalDocumentReader, TravelAccess};
 use crate::{ChipSerial, pin::ensure_serial};
 use refineid_emrtd::{
     MrzFormat, TravelDocument, TravelSelection, read_local_identity, read_travel_document,
@@ -25,38 +25,35 @@ pub fn eligible(kind: DocumentKind) -> bool {
 /// Snapshot token for the selected slot. Checking the counter alone never
 /// authorizes publication. The selected serial must also match inside PACE.
 #[derive(Clone, PartialEq, Eq)]
-pub struct LocalTravel {
-    reader: ReaderId,
-    events: u32,
-}
+pub struct LocalTravel(CardInsertion);
 
 impl LocalTravel {
-    /// Reconstruct the exact displayed slot, without a reader-name search.
-    #[must_use]
-    pub const fn new(reader: String, events: u32) -> Self {
-        Self {
-            reader: ReaderId::new(reader),
-            events,
-        }
+    /// Bind the exact displayed slot to a registry generation before reading.
+    ///
+    /// # Errors
+    /// The displayed reader or counter no longer identifies a responsive card.
+    pub fn select(reader: String, events: u32) -> Result<Self, Failure> {
+        let id = ReaderId::new(reader);
+        LocalDocumentReader::with_workstation(|local| {
+            let slots = local.inventory().map_err(|_| Failure::Changed)?;
+            if !slots.iter().any(|slot| {
+                slot.id == id && slot.card_present && !slot.card_mute && slot.card_events == events
+            }) {
+                return Err(Failure::Changed);
+            }
+            local
+                .registry()
+                .insertion(&id)
+                .cloned()
+                .map(Self)
+                .ok_or(Failure::Changed)
+        })
     }
 
-    /// Check for removal or replacement without opening the card.
+    /// Check both generation and events outside an open PC/SC transaction.
     #[must_use]
     pub fn current(&self) -> bool {
-        PcscBackend
-            .card_events(&self.reader)
-            .is_ok_and(|n| n == self.events)
-    }
-
-    fn resolve(&self) -> Result<CardInsertion, Failure> {
-        let mut registry = DocumentRegistry::default();
-        let slots = PcscBackend.enumerate().map_err(|_| Failure::Changed)?;
-        let _ = registry.observe(&slots);
-        registry
-            .insertion(&self.reader)
-            .filter(|_| self.current())
-            .cloned()
-            .ok_or(Failure::Changed)
+        self.0.is_observed() && self.0.events_unchanged(&PcscBackend).unwrap_or(false)
     }
 }
 
@@ -69,19 +66,19 @@ pub struct LocalTravelCache(Mutex<State>);
 #[derive(Default)]
 struct State {
     generation: Arc<()>,
+    selection: Option<Selection>,
     verified: Option<VerifiedTravel>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct Selection {
     slot: LocalTravel,
-    insertion: CardInsertion,
     serial: ChipSerial,
 }
 
 // Never clone the credential into an outstanding status poll. Revocation
 // must release the CAN even when a reader stops answering.
 struct VerifiedTravel {
-    source: Selection,
     _can: Can,
     document: Arc<TravelDocument>,
 }
@@ -89,7 +86,21 @@ struct VerifiedTravel {
 impl State {
     fn invalidate(&mut self) {
         self.generation = Arc::default();
+        self.selection = None;
         self.verified = None;
+    }
+
+    fn begin(&mut self, entry: &Selection, with_can: bool) -> Result<Arc<()>, Failure> {
+        if self.selection.as_ref() != Some(entry) {
+            if with_can {
+                return Err(Failure::Changed);
+            }
+            self.invalidate();
+            self.selection = Some(entry.clone());
+        }
+        // Only the most recent lookup or unlock can publish.
+        self.generation = Arc::default();
+        Ok(self.generation.clone())
     }
 
     fn accepts(&self, generation: &Arc<()>) -> bool {
@@ -111,24 +122,36 @@ impl LocalTravelCache {
     #[must_use]
     pub fn retain_current(&self) -> bool {
         let Some((generation, slot)) = self.0.lock().ok().and_then(|state| {
+            state.verified.as_ref()?;
             Some((
                 state.generation.clone(),
-                state.verified.as_ref()?.source.slot.clone(),
+                state.selection.as_ref()?.slot.clone(),
             ))
         }) else {
             return false;
         };
-        if !slot.current()
-            && let Ok(mut state) = self.0.lock()
-            && state.accepts(&generation)
-        {
-            state.invalidate();
-        }
+        self.check_current(&generation, slot.current());
         self.0.lock().is_ok_and(|state| state.verified.is_some())
     }
 
+    // A failed slot query loses continuity even if the next poll succeeds.
+    // A late query must never revoke a newer selection.
+    fn check_current(&self, generation: &Arc<()>, present: bool) -> bool {
+        let Ok(mut state) = self.0.lock() else {
+            return false;
+        };
+        if !state.accepts(generation) {
+            return false;
+        }
+        if !present {
+            state.invalidate();
+        }
+        present
+    }
+
     /// Reopen a checked result, or explicitly unlock the selected card.
-    /// Passing no CAN never opens a card or retries a credential.
+    /// First pass no CAN to select the insertion and check the cache without
+    /// opening a card. Only that selection can subsequently accept a CAN.
     ///
     /// # Errors
     /// Returns a cache miss, a stale selection or the first card failure.
@@ -139,13 +162,17 @@ impl LocalTravelCache {
         can: Option<Can>,
         live: impl Fn() -> bool,
     ) -> Result<Arc<TravelDocument>, Failure> {
+        if serial.as_str().is_empty() || !live() {
+            return Err(Failure::Changed);
+        }
+        let entry = Selection { slot, serial };
         let generation = self
             .0
             .lock()
             .map_err(|_| Failure::Changed)?
-            .generation
-            .clone();
-        if serial.as_str().is_empty() || !live() || !slot.current() || !live() {
+            .begin(&entry, can.is_some())?;
+        let current = || live() && self.check_current(&generation, entry.slot.current());
+        if !current() {
             return Err(Failure::Changed);
         }
         let Some(can) = can else {
@@ -153,22 +180,8 @@ impl LocalTravelCache {
             if !state.accepts(&generation) {
                 return Err(Failure::Changed);
             }
-            let cached = state
-                .verified
-                .as_ref()
-                .filter(|v| v.source.slot == slot && v.source.serial == serial)
-                .ok_or(Failure::Required)?;
+            let cached = state.verified.as_ref().ok_or(Failure::Required)?;
             return Ok(cached.document.clone());
-        };
-        let entry = Selection {
-            insertion: slot.resolve()?,
-            slot,
-            serial,
-        };
-        let current = || {
-            live()
-                && self.0.lock().is_ok_and(|state| state.accepts(&generation))
-                && matches!(entry.insertion.events_unchanged(&PcscBackend), Ok(true))
         };
         let document = Arc::new(entry.read(&can, current, &live)?);
         if !current() {
@@ -178,9 +191,7 @@ impl LocalTravelCache {
         if !state.accepts(&generation) {
             return Err(Failure::Changed);
         }
-        state.invalidate();
         state.verified = Some(VerifiedTravel {
-            source: entry,
             _can: can,
             document: document.clone(),
         });
@@ -199,7 +210,7 @@ impl Selection {
             return Err(Failure::Changed);
         }
         let card = PcscBackend
-            .open_session(self.insertion.reader(), ReaderAccessCap::PinSequence)
+            .open_session(self.slot.0.reader(), ReaderAccessCap::PinSequence)
             .map_err(|_| Failure::Changed)?;
         let kind = DocumentKind::from_atr(&card.atr().map_err(|_| Failure::Changed)?);
         if !eligible(kind) {

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{ReaderId, ReaderInfo};
 
@@ -17,11 +18,20 @@ use crate::{ReaderId, ReaderInfo};
 pub struct CardInsertion(Arc<Arrival>);
 
 struct Arrival {
+    retired: AtomicBool,
     reader: ReaderId,
     events: u32,
 }
 
 impl CardInsertion {
+    /// Is the inventory that supplied this selection still observing it?
+    /// Consult this without taking a registry lock inside a card transaction.
+    /// The caller must also check live device events and card identity.
+    #[must_use]
+    pub fn is_observed(&self) -> bool {
+        !self.0.retired.load(Ordering::Acquire)
+    }
+
     /// The PC/SC slot in which this insertion was observed.
     #[must_use]
     pub fn reader(&self) -> &ReaderId {
@@ -58,6 +68,17 @@ impl core::fmt::Debug for CardInsertion {
 struct SmartCardAdapterSlot {
     events: u32,
     insertion: Option<CardInsertion>,
+}
+
+// A continuing insertion moves to the next inventory with Option::take.
+// Dropping any other occupied slot retires all outstanding references,
+// including on inventory failure or when the registry itself is dropped.
+impl Drop for SmartCardAdapterSlot {
+    fn drop(&mut self) {
+        if let Some(insertion) = &self.insertion {
+            insertion.0.retired.store(true, Ordering::Release);
+        }
+    }
 }
 
 /// Tracks all slots in a single PC/SC inventory. Each complete observation
@@ -110,6 +131,7 @@ impl SmartCardAdapter {
                     .and_then(|slot| slot.insertion.take())
                     .unwrap_or_else(|| {
                         CardInsertion(Arc::new(Arrival {
+                            retired: AtomicBool::new(false),
                             reader: reader.id.clone(),
                             events: reader.card_events,
                         }))
@@ -125,7 +147,7 @@ impl SmartCardAdapter {
         }
         core::mem::replace(&mut self.slots, next)
             .into_values()
-            .filter_map(|slot| slot.insertion)
+            .filter_map(|slot| slot.insertion.clone())
             .collect()
     }
 
@@ -139,7 +161,7 @@ impl SmartCardAdapter {
     /// fresh arrival, even when the platform reports no event count. The
     /// next observation of an occupied slot starts a new insertion.
     pub fn retire_slot(&mut self, reader: &ReaderId) -> Option<CardInsertion> {
-        self.slots.remove(reader)?.insertion
+        self.slots.remove(reader)?.insertion.clone()
     }
 
     /// The current insertion of this slot, if occupied.

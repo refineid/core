@@ -8,9 +8,7 @@ use refineid_card_ops::document::{AuthenticationProfile, AuthenticationReadiness
 use refineid_pcsc::{
     PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId, ReaderIdentity, ReaderInfo,
 };
-use refineid_pkcs15::{
-    ApplicationLabel, ESTONIAN_EID_APPLICATION_LABEL, Pkcs15Error, Pkcs15Ops as _,
-};
+use refineid_pkcs15::{Pkcs15Error, Pkcs15Ops as _};
 
 use crate::ck::{CKR_DEVICE_ERROR, CkRv};
 use crate::token::{TokenObjects, build_token_objects};
@@ -126,10 +124,7 @@ pub(super) fn probe_card_transport<T: CardTransport>(card: &mut T) -> FineidCard
             | Pkcs15Error::InvalidData(_),
         ) => {}
     }
-    let Ok(label) = ESTONIAN_EID_APPLICATION_LABEL.parse::<ApplicationLabel>() else {
-        return FineidCardObservation::Absent;
-    };
-    let aid = match card.discover_application_by_label(&label) {
+    let aid = match card.estonian_application() {
         Ok(aid) => aid,
         Err(Pkcs15Error::Transport(error)) => {
             return FineidCardObservation::from_transport_error(error.kind());

@@ -1,0 +1,26 @@
+[package]
+name = "refineid-scs-local"
+description = "Document registry backed local PC/SC signing for the Signature Creation Service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+refineid-apdu.workspace = true
+refineid-auth.workspace = true
+refineid-card-ops.workspace = true
+refineid-cms.workspace = true
+refineid-digest.workspace = true
+refineid-pcsc.workspace = true
+refineid-pkcs15.workspace = true
+refineid-scs.workspace = true
+refineid-sign.workspace = true

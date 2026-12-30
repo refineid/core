@@ -6,15 +6,13 @@
 use alloc::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use refineid_apdu::{Aid, CardTransport};
+use refineid_apdu::CardTransport;
 use refineid_auth::{
     CardPinParameters, FlooredCredential, PasswordLengthRange, PinOps as _, PinReferenceScheme,
-    PinSlot, PinStatus, RetryFloorRefusal, check_retry_floor_with_scheme,
+    PinStatus, RetryFloorRefusal, check_retry_floor_with_scheme,
 };
 use refineid_pcsc::{PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderId};
-use refineid_pkcs15::{
-    ChipSerial, DocumentNumber, ObjectIdentifier, Pkcs15Ops as _, Pkcs15Path, render_chip_serial,
-};
+use refineid_pkcs15::{ChipSerial, DocumentNumber, Pkcs15Ops as _, render_chip_serial};
 
 use crate::ck::{CKR_DEVICE_ERROR, CKR_PIN_LOCKED, CkRv};
 use crate::pin_cache::PinSafetyCache;
@@ -25,87 +23,64 @@ use crate::slot_kind::SlotKind;
 /// EF.CDF + EF.PrKDF + EF.AOD.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DirectoryAuthProfile {
-    application_aid: Aid,
+    binding: refineid_card_ops::document::DirectoryPin,
     auth_key_reference: refineid_pkcs15::AuthenticationKeyReference,
     document: DocumentNumber,
-    auth_cert_path: Pkcs15Path,
-    aod_path: Pkcs15Path,
-    pin1_auth_id: ObjectIdentifier,
-    pin1: CardPinParameters,
+    kind: refineid_card_ops::document::DocumentKind,
     accepted_for_change: bool,
 }
 
 impl DirectoryAuthProfile {
-    pub(crate) const fn new(
-        application_aid: Aid,
+    #[cfg(test)]
+    pub(crate) fn new(
+        aid: refineid_apdu::Aid,
         auth_key_reference: refineid_pkcs15::AuthenticationKeyReference,
         document: DocumentNumber,
-        auth_cert_path: Pkcs15Path,
-        aod_path: Pkcs15Path,
-        pin1_auth_id: ObjectIdentifier,
-        pin1: CardPinParameters,
+        cert: refineid_pkcs15::Pkcs15Path,
+        path: refineid_pkcs15::Pkcs15Path,
+        id: refineid_pkcs15::ObjectIdentifier,
+        pin: CardPinParameters,
     ) -> Self {
         Self {
-            application_aid,
+            binding: refineid_card_ops::document::DirectoryPin::from_parameters(aid, path, id, pin)
+                .expect("synthetic directory binding"),
             auth_key_reference,
             document,
-            auth_cert_path,
-            aod_path,
-            pin1_auth_id,
-            pin1,
+            kind: refineid_card_ops::document::DocumentKind::from_estonian_directory(&cert),
             accepted_for_change: false,
         }
     }
 
-    /// Bind directory evidence once, before publishing a token. GED24035_015
-    /// sections 8.3 and 8.5 specify the PIN1 block and authentication file.
-    /// Custom directory profiles remain usable for login and signing.
+    pub(super) fn discovered(
+        admission: &refineid_card_ops::document::DirectoryAuthentication,
+        document: DocumentNumber,
+    ) -> Self {
+        Self {
+            binding: admission.directory_pin().clone(),
+            auth_key_reference: admission.reference(),
+            document,
+            kind: admission.kind(),
+            accepted_for_change: false,
+        }
+    }
+
     pub(super) fn bind(mut self, token: &super::TokenObjects) -> CardSessionProfile {
-        use refineid_auth::{PinBlockEncoding, PinReferenceScheme::Estonian};
-        use refineid_card_ops::document::DocumentKind;
         self.accepted_for_change = token.pending_directory()
-            && token.kind == DocumentKind::EstonianId2025
-            && DocumentKind::from_estonian_directory(&self.auth_cert_path) == token.kind
+            && token.kind == self.kind
+            && self.kind == refineid_card_ops::document::DocumentKind::EstonianId2025
             && token.key_profile() == crate::sign::KeyProfile::P384
-            && self.pin1.scheme() == Estonian
-            && self.pin1.reference() == Estonian.reference(PinSlot::Pin1)
-            && self.pin1.lengths().min() == crate::state::PIN1_MIN_DIGITS
-            && self.pin1.lengths().max() == crate::state::PIN1_MAX_DIGITS
-            && matches!(self.pin1.encoding(), PinBlockEncoding::Padded { stored_length, pad }
-                if usize::from(stored_length) == refineid_auth::PIN_STORED_LENGTH && pad == Estonian.pad());
+            && self.binding.standard_pin1();
         CardSessionProfile::Directory(self)
     }
 
     pub(super) const fn accepted_for_change(&self) -> bool {
         self.accepted_for_change
     }
-
-    /// Card-published application identifier selected for PIN and signing
-    /// commands.
-    pub(crate) const fn application_aid(&self) -> &Aid {
-        &self.application_aid
-    }
-
-    /// Authentication private-key reference from EF.PrKDF for MSE:Set.
     pub(crate) const fn auth_key_reference(&self) -> refineid_pkcs15::AuthenticationKeyReference {
         self.auth_key_reference
     }
-
-    /// EF.AOD path from EF.ODF, re-read live before credential APDUs.
-    pub(crate) const fn aod_path(&self) -> &Pkcs15Path {
-        &self.aod_path
-    }
-
-    /// Authentication-object identifier (`authId`) linking the
-    /// authentication private key to its PIN1 record in EF.AOD.
-    pub(crate) const fn pin1_auth_id(&self) -> &ObjectIdentifier {
-        &self.pin1_auth_id
-    }
-
-    /// Exact EF.AOD PIN1 parameters (`pwdReference`, length range,
-    /// `storedLength`, `padChar`) discovered from the card.
     pub(crate) const fn pin1(&self) -> CardPinParameters {
-        self.pin1
+        self.binding.parameters()
     }
 }
 
@@ -209,42 +184,13 @@ impl CardSessionProfile {
     }
 }
 
-/// Re-read the card's live EF.AOD at `profile.aod_path()` inside the
-/// current card transaction, validate the PIN1 record identified by
-/// `profile.pin1_auth_id()`, confirm that its live parameters match the
-/// discovered `profile.pin1()`, and select `profile.application_aid()`.
-///
-/// Fails closed with [`CKR_DEVICE_ERROR`] before any credential APDU is
-/// sent if EF.AOD is unreadable, omits `padChar` when `needs-padding` is
-/// set, or disagrees with the cached discovery profile.
 pub(super) fn confirm_live_directory_pin1<T: CardTransport>(
     card: &mut T,
     profile: &DirectoryAuthProfile,
 ) -> Result<CardPinParameters, CkRv> {
-    if !profile.aod_path().is_absolute_from_mf() {
-        card.select_application(profile.application_aid())
-            .map_err(|_select_err| CKR_DEVICE_ERROR)?;
-    }
-    let aod = card
-        .read_authentication_objects_at(profile.aod_path())
-        .map_err(|_aod_err| CKR_DEVICE_ERROR)?;
-    let pin_obj = aod
-        .unique_by_auth_id(profile.pin1_auth_id())
-        .ok_or(CKR_DEVICE_ERROR)?;
-    if pin_obj.flags().unblocking_password() {
-        return Err(CKR_DEVICE_ERROR);
-    }
-    let live = CardPinParameters::from_aod(profile.pin1().scheme(), pin_obj)
-        .map_err(|_param_err| CKR_DEVICE_ERROR)?;
-    if live != profile.pin1() {
-        return Err(CKR_DEVICE_ERROR);
-    }
-    card.select_application(profile.application_aid())
-        .map_err(|_select_err| CKR_DEVICE_ERROR)?;
-    Ok(live)
+    profile.binding.confirm(card).ok_or(CKR_DEVICE_ERROR)
 }
 
-/// Probe the live PIN1 retry state without consuming a retry.
 #[cfg(test)]
 pub(super) fn card_pin1_status(kind: &SlotKind) -> Result<PinStatus, CkRv> {
     card_pin1_status_with_profile(kind, &CardSessionProfile::Fineid, None).map(|(_, status)| status)
@@ -383,7 +329,7 @@ pub(super) fn live_token_serial_in_application<T: CardTransport>(
             Some(profile) if profile.document != number => {
                 return Err(crate::ck::CKR_DEVICE_REMOVED);
             }
-            Some(profile) => card.select_application(profile.application_aid()),
+            Some(profile) => card.select_application(profile.binding.application()),
             None => card.select_pkcs15_application(),
         }
         .map_err(|_| CKR_DEVICE_ERROR)?;

@@ -113,7 +113,8 @@ impl core::fmt::Debug for AuthenticationLeaf {
 pub struct DirectoryAuthentication {
     scan: std::sync::Weak<()>,
     leaf: AuthenticationLeaf,
-    pin: refineid_auth::CardPinParameters,
+    pin: super::DirectoryPin,
+    reference: refineid_pkcs15::AuthenticationKeyReference,
     kind: super::DocumentKind,
 }
 
@@ -129,14 +130,10 @@ impl DirectoryAuthentication {
         card: &mut T,
         aid: &refineid_apdu::Aid,
         scan: Option<&super::LocalScan>,
-    ) -> Result<(Self, refineid_pkcs15::DiscoveredAuthenticationProfile), Pkcs15Error<T::Error>>
-    {
+    ) -> Result<Self, Pkcs15Error<T::Error>> {
         let profile = card.discover_authentication_profile(aid)?;
-        let pin = refineid_auth::CardPinParameters::from_aod(
-            refineid_auth::PinReferenceScheme::Estonian,
-            profile.pin1(),
-        )
-        .map_err(|_| Pkcs15Error::InvalidData("directory PIN1"))?;
+        let pin = super::DirectoryPin::discover(&profile)
+            .ok_or(Pkcs15Error::InvalidData("directory PIN1"))?;
         let file = card.read_certificate_at(profile.auth_cert_path())?;
         let certificate = OwnedCert::from_der(file.as_bytes())
             .map_err(|_| Pkcs15Error::InvalidData("directory certificate"))?;
@@ -145,15 +142,25 @@ impl DirectoryAuthentication {
             .ok_or(Pkcs15Error::InvalidData("directory public key"))?;
         let kind = super::DocumentKind::from_estonian_directory(profile.auth_cert_path());
         let scan = scan.map(super::LocalScan::evidence).unwrap_or_default();
-        Ok((
-            Self {
-                scan,
-                leaf,
-                pin,
-                kind,
-            },
-            profile,
-        ))
+        Ok(Self {
+            scan,
+            leaf,
+            pin,
+            kind,
+            reference: profile.auth_key_reference(),
+        })
+    }
+
+    /// Authentication-only key reference from the same directory as the leaf.
+    #[must_use]
+    pub const fn reference(&self) -> refineid_pkcs15::AuthenticationKeyReference {
+        self.reference
+    }
+
+    /// The selected application and its live PIN binding.
+    #[must_use]
+    pub const fn directory_pin(&self) -> &super::DirectoryPin {
+        &self.pin
     }
 
     pub(super) fn belongs_to(&self, scan: &super::LocalScan) -> bool {
@@ -169,7 +176,7 @@ impl DirectoryAuthentication {
     /// The PIN1 parameters for this directory key.
     #[must_use]
     pub const fn pin(&self) -> refineid_auth::CardPinParameters {
-        self.pin
+        self.pin.parameters()
     }
 
     /// Document family derived from the authentication certificate path.

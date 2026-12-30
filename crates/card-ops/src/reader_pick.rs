@@ -258,18 +258,13 @@ where
     Ok(matched)
 }
 
-pub(crate) fn directory_authentication_certificate(
+fn directory_authentication_certificate(
     transport: &mut impl refineid_apdu::CardTransport,
-) -> Option<(crate::document::DocumentKind, OwnedCert)> {
-    let profile = transport.discover_estonian_authentication_profile().ok()?;
-    let kind = crate::document::DocumentKind::from_estonian_directory(profile.auth_cert_path());
-    if kind == crate::document::DocumentKind::Unrecognized {
-        return None;
-    }
-    let certificate = transport
-        .read_certificate_at(profile.auth_cert_path())
-        .ok()?;
-    Some((kind, OwnedCert::from_der(certificate.as_bytes()).ok()?))
+) -> Option<OwnedCert> {
+    let aid = transport.estonian_application().ok()?;
+    let proof = crate::document::DirectoryAuthentication::read(transport, &aid, None).ok()?;
+    (proof.kind() == crate::document::DocumentKind::EstonianId2025)
+        .then(|| proof.leaf().certificate().clone())
 }
 
 /// Only a primary authentication certificate supplies the citizen issuance date.
@@ -296,10 +291,7 @@ impl ContactIdentity {
                 let start = cert.as_ref().map(|cert| cert.view().not_before);
                 (cert, start)
             }
-            Err(_) => (
-                directory_authentication_certificate(tx).map(|(_, cert)| cert),
-                None,
-            ),
+            Err(_) => (directory_authentication_certificate(tx), None),
         };
         let mut identity = cert
             .as_ref()

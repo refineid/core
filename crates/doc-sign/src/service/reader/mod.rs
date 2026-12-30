@@ -21,7 +21,7 @@ mod flow;
 mod session;
 
 pub use self::error::ReaderSignError;
-pub use self::flow::{CARD_CHANGED_DURING_PROMPT, SignOptions, sign};
+pub use self::flow::{CARD_CHANGED_DURING_PROMPT, SignOptions, sign, sign_local};
 pub use self::session::SigningSession;
 
 #[cfg(test)]

@@ -12,10 +12,7 @@ use refineid_card_ops::document::{
 };
 use refineid_cms::x509::OwnedCert;
 use refineid_pcsc::{PcscBackend, ReaderAccessCap, ReaderBackend as _, ReaderIdentity, ReaderInfo};
-use refineid_pkcs15::{
-    ApplicationLabel, ESTONIAN_EID_APPLICATION_LABEL, Pkcs15Error, Pkcs15Ops as _, TokenInfo,
-    derive_printed_serial,
-};
+use refineid_pkcs15::{Pkcs15Error, Pkcs15Ops as _, TokenInfo, derive_printed_serial};
 
 use crate::ck::{CKR_DEVICE_ERROR, CkRv};
 
@@ -145,48 +142,28 @@ pub(super) fn build_token_objects_from_card<T: CardTransport>(
                     ),
                 ),
             ) => return Err(CKR_DEVICE_ERROR),
-            Err(_) => {
-                let label = ESTONIAN_EID_APPLICATION_LABEL
-                    .parse::<ApplicationLabel>()
-                    .map_err(|_empty| CKR_DEVICE_ERROR)?;
-                match card.discover_application_by_label(&label) {
-                    Ok(aid) => {
-                        let (admission, discovered) =
-                            DirectoryAuthentication::read(card, &aid, scan)
-                                .map_err(|_| CKR_DEVICE_ERROR)?;
-                        let pin1 = admission.pin();
-                        if pin1.lengths().max() < crate::state::PIN1_MIN_DIGITS
-                            || pin1.lengths().min() > crate::state::PIN1_MAX_DIGITS
-                        {
-                            return Err(CKR_DEVICE_ERROR);
-                        }
-                        let document = card.read_document_number().map_err(|_| CKR_DEVICE_ERROR)?;
-                        let serial = document.as_str().to_owned();
-                        let profile = DirectoryAuthProfile::new(
-                            discovered.application_aid().clone(),
-                            discovered.auth_key_reference(),
-                            document,
-                            discovered.auth_cert_path().clone(),
-                            discovered.aod_path().clone(),
-                            discovered.pin1_auth_id().clone(),
-                            pin1,
-                        );
-                        (admission, profile, serial)
-                    }
-                    Err(
-                        Pkcs15Error::Transport(_)
-                        | Pkcs15Error::Outcome(_)
-                        | Pkcs15Error::Status(
-                            StatusWord::SecurityNotSatisfied | StatusWord::SmDataObjectsIncorrect,
-                        ),
-                    ) => return Err(CKR_DEVICE_ERROR),
-                    Err(_) => {
-                        let cert = LocalAuthentication::read(card, AuthenticationFile::Alternate)
-                            .map_err(|_read_err| CKR_DEVICE_ERROR)?;
-                        return fineid_objects(card, cert, profile, load_anchors);
-                    }
+            Err(_) => match card.estonian_application() {
+                Ok(aid) => {
+                    let admission = DirectoryAuthentication::read(card, &aid, scan)
+                        .map_err(|_| CKR_DEVICE_ERROR)?;
+                    let document = card.read_document_number().map_err(|_| CKR_DEVICE_ERROR)?;
+                    let serial = document.as_str().to_owned();
+                    let profile = DirectoryAuthProfile::discovered(&admission, document);
+                    (admission, profile, serial)
                 }
-            }
+                Err(
+                    Pkcs15Error::Transport(_)
+                    | Pkcs15Error::Outcome(_)
+                    | Pkcs15Error::Status(
+                        StatusWord::SecurityNotSatisfied | StatusWord::SmDataObjectsIncorrect,
+                    ),
+                ) => return Err(CKR_DEVICE_ERROR),
+                Err(_) => {
+                    let cert = LocalAuthentication::read(card, AuthenticationFile::Alternate)
+                        .map_err(|_read_err| CKR_DEVICE_ERROR)?;
+                    return fineid_objects(card, cert, profile, load_anchors);
+                }
+            },
         };
 
     // Directory issuers come entirely from the offline registry. Never

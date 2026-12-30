@@ -7,8 +7,8 @@ use super::{
     AuthenticationFile, AuthenticationReadiness, CertBundle, DocumentCapabilities, DocumentKind,
     LocalAuthentication,
 };
-use crate::{CardSessionTransport, reader_pick::directory_authentication_certificate};
-use refineid_cms::x509::OwnedCert;
+use crate::CardSessionTransport;
+
 use refineid_pcsc::{CardInsertion, DocumentSession};
 use refineid_pkcs15::Pkcs15Ops as _;
 
@@ -44,22 +44,37 @@ pub(super) enum Discovery {
     Passport,
     Fineid(DocumentKind, LocalAuthentication),
     Ready(DocumentKind, CertBundle),
-    Directory(DocumentKind, OwnedCert),
+    Directory(Box<super::DirectoryAuthentication>),
 }
 
 impl Discovery {
-    pub(super) fn read(channel: &mut impl CardSessionTransport) -> Option<Self> {
-        let kind = DocumentKind::from_atr(&channel.atr().ok()?);
+    pub(super) fn read(session: impl CardSessionTransport + DocumentSession) -> Option<Self> {
+        let atr = session.atr();
+        // Consume even a rejected connection. A raw PC/SC handle resets on drop.
+        session
+            .read_document(|mut tx| {
+                let kind = DocumentKind::from_atr(&atr.ok()?);
+                Self::discover(kind, &mut tx)
+            })
+            .ok()?
+    }
+
+    fn discover(
+        kind: DocumentKind,
+        channel: &mut impl refineid_apdu::CardTransport,
+    ) -> Option<Self> {
         if kind == DocumentKind::FinnishPassport {
             return Some(Self::Passport);
         }
-        channel.read_token_info().ok()?;
         if kind.can_probe_fineid() {
+            channel.read_token_info().ok()?;
             let auth = LocalAuthentication::read(channel, AuthenticationFile::Primary).ok()?;
             return Some(Self::Fineid(kind, auth));
         }
-        let (kind, cert) = directory_authentication_certificate(channel)?;
-        Some(Self::Directory(kind, cert))
+        let aid = channel.estonian_application().ok()?;
+        let admission = super::DirectoryAuthentication::read(channel, &aid, None).ok()?;
+        (admission.kind() != DocumentKind::Unrecognized)
+            .then(|| Self::Directory(Box::new(admission)))
     }
 
     pub(super) fn publication(

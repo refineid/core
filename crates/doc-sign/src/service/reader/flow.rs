@@ -20,7 +20,10 @@ use crate::signed_name::BestSignatureTime;
 use refineid_apdu::status_word::StatusWord;
 use refineid_auth::PinSlot;
 use refineid_pace::{Can, SmTransport, read_card_access, run_pace};
-use refineid_pcsc::{CardInsertion, PcscError, ReaderAccessCap, ReaderBackend, ReaderFilter};
+use refineid_pcsc::{
+    CardInsertion, PcscBackend, PcscError, ReaderAccessCap, ReaderBackend, ReaderFilter,
+    ReaderPickError,
+};
 use refineid_pkcs15::{CertSlot, Pkcs15Error, Pkcs15Ops as _};
 use refineid_remote::DocumentReader;
 use refineid_sign::KeyRef;
@@ -165,13 +168,41 @@ where
     B: ReaderBackend<Error = PcscError>,
     B::Transport: SigningSession,
 {
+    let mut registry = refineid_card_ops::document::DocumentRegistry::default();
+    sign_selected(backend, options, pin, |filter| {
+        registry.local_signing(backend, filter)
+    })
+}
+
+/// Sign through the native host's shared insertion registry.
+///
+/// # Errors
+/// As for [`sign`]. The registry is released before requesting a PIN.
+pub fn sign_local(
+    options: SignOptions,
+    pin: &mut dyn PinSource,
+) -> Result<SignReport, ReaderSignError> {
+    sign_selected(&PcscBackend, options, pin, |filter| {
+        refineid_card_ops::document::LocalDocumentReader::with_workstation(|reader| {
+            reader.operate(|registry, backend| registry.local_signing(backend, filter))
+        })
+    })
+}
+
+fn sign_selected<B>(
+    backend: &B,
+    options: SignOptions,
+    pin: &mut dyn PinSource,
+    select: impl FnOnce(Option<ReaderFilter>) -> Result<CardInsertion, ReaderPickError>,
+) -> Result<SignReport, ReaderSignError>
+where
+    B: ReaderBackend<Error = PcscError>,
+    B::Transport: SigningSession,
+{
     if let Some(request) = options.document.as_ref() {
         request.validate_signing_policy()?;
     }
-    let insertion = refineid_card_ops::document::DocumentRegistry::default().local_signing(
-        backend,
-        options.reader_filter.as_deref().map(ReaderFilter::new),
-    )?;
+    let insertion = select(options.reader_filter.as_deref().map(ReaderFilter::new))?;
     LocalSigningReader {
         backend,
         insertion,
@@ -202,7 +233,7 @@ where
         let backend = self.backend;
         let reader_id = self.insertion.reader();
         let confirm = || {
-            if self.insertion.events_unchanged(backend)? {
+            if self.insertion.is_observed() && self.insertion.events_unchanged(backend)? {
                 Ok(())
             } else {
                 Err(ReaderSignError::DisplayedCard(

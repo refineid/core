@@ -19,6 +19,7 @@ members = [
     "crates/rapp-requester",
     "crates/remote",
     "crates/scs",
+    "crates/scs-local",
     "crates/sign",
     "crates/x509",
     "crates/doc-sign",
@@ -51,6 +52,7 @@ refineid-pcsc = { path = "crates/pcsc" }
 refineid-pkcs15 = { path = "crates/pkcs15" }
 refineid-rapp = { path = "crates/rapp" }
 refineid-remote = { path = "crates/remote" }
+refineid-scs = { path = "crates/scs" }
 refineid-sign = { path = "crates/sign" }
 refineid-x509 = { path = "crates/x509" }
 pcsc = "2.9"

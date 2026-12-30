@@ -201,36 +201,47 @@ fn management_requires_the_exact_reader_and_chip_shown_by_the_platform() {
     let backend = OwnedMockBackend::new(CardState::citizen(POST_CUTOVER_YEAR, POST_CUTOVER_MONTH));
     let mut registry = crate::document::DocumentRegistry::default();
     let shown = registry.open_maintenance(&backend, None).expect("bound");
-    let submit = |reader| {
-        crate::pin::DisplayedMaintenance::capture(
+    let submit = |registry: &mut crate::document::DocumentRegistry, reader| {
+        registry.capture_maintenance(
             &backend,
             crate::pin::MaintenanceEntry::start().expect("entry"),
             reader,
         )
     };
-    let capture = |reader| submit(reader).expect("prompt");
+    let capture = |registry: &mut crate::document::DocumentRegistry| {
+        submit(registry, &shown.reader_id).expect("prompt")
+    };
     let prefix = refineid_pcsc::ReaderId::new("Mock Reader".into());
     let other = refineid_pkcs15::ChipSerial::new("different".to_owned());
     assert!(matches!(
-        submit(&prefix),
+        submit(&mut registry, &prefix),
         Err(CardPinError::CardSessionRevoked { .. })
     ));
+    let mismatched = capture(&mut registry);
     assert!(matches!(
-        registry.open_displayed_maintenance(&backend, capture(&shown.reader_id), &other),
+        registry.open_displayed_maintenance(&backend, mismatched, &other),
         Err(CardPinError::CardSessionRevoked { .. })
     ));
+    let selected = capture(&mut registry);
     let operation = registry
-        .open_displayed_maintenance(&backend, capture(&shown.reader_id), &shown.bound_serial)
+        .open_displayed_maintenance(&backend, selected, &shown.bound_serial)
         .expect("same reader");
     assert_eq!(operation.insertion(), shown.insertion());
-    let removed = capture(&shown.reader_id);
+    // Even a repeated hardware counter and identical chip cannot revive a retired slot.
+    let retired = capture(&mut registry);
+    registry.retire_slot(&shown.reader_id);
+    assert!(matches!(
+        registry.open_displayed_maintenance(&backend, retired, &shown.bound_serial),
+        Err(CardPinError::CardSessionRevoked { .. })
+    ));
+    let removed = capture(&mut registry);
     const REMOVE_INSERT: u32 = 2;
     backend.events.set(backend.events.get() + REMOVE_INSERT);
     assert!(matches!(
         registry.open_displayed_maintenance(&backend, removed, &shown.bound_serial),
         Err(CardPinError::CardSessionRevoked { .. })
     ));
-    let queued = capture(&shown.reader_id);
+    let queued = capture(&mut registry);
     operation
         .prompt
         .run(|| ())
@@ -239,6 +250,23 @@ fn management_requires_the_exact_reader_and_chip_shown_by_the_platform() {
         registry.open_displayed_maintenance(&backend, queued, &shown.bound_serial),
         Err(CardPinError::CardSessionRevoked { .. })
     ));
+}
+
+#[test]
+fn discovery_releases_the_public_connection_even_on_failure() {
+    let mut card = CardState::organizational();
+    card.on_release = Some(|_| Err("public transaction failed to close".into()));
+    let backend = OwnedMockBackend::new(card);
+    let observed = backend.state.clone();
+    let mut reader = crate::document::LocalDocumentReader::new(backend);
+    let snapshot = reader.refresh().expect("inventory");
+    assert!(snapshot.documents().is_empty());
+    assert_eq!(snapshot.unresolved().len(), 1);
+    let state = observed.borrow();
+    assert_eq!(state.read_opens, 1);
+    assert_eq!(state.read_releases, state.read_opens);
+    assert_eq!(state.pin_sequences_run, 0);
+    assert!(state.credential_ins_sent.is_empty());
 }
 
 #[test]

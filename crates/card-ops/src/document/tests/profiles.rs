@@ -165,9 +165,8 @@ impl CardSessionTransport for Passport<'_> {
 
 impl DocumentSession for Passport<'_> {
     type Channel<'a> = Passport<'a>;
-    fn read_document<R>(self, _: impl FnOnce(Self::Channel<'_>) -> R) -> Result<R, Self::Error> {
-        self.0.set(true);
-        Err("unexpected transaction")
+    fn read_document<R>(self, body: impl FnOnce(Self::Channel<'_>) -> R) -> Result<R, Self::Error> {
+        Ok(body(self))
     }
 }
 
@@ -183,10 +182,7 @@ fn passport_discovery_never_probes_eid_or_survives_replacement() {
     let mut reader =
         LocalDocumentReader::new(Inventory(RefCell::new(Some(vec![occupied("NFC", FIRST)]))));
     let registry = reader
-        .refresh_observations(
-            |_, _| Discovery::read(&mut Passport(&touched)),
-            |_, _, _| None,
-        )
+        .refresh_observations(|_, _| Discovery::read(Passport(&touched)), |_, _, _| None)
         .expect("read");
     assert!(!touched.get());
     assert!(registry.documents().is_empty() && registry.unresolved().is_empty());
