@@ -10,6 +10,9 @@
 //! which insertion. It grants no operation, reports local authentication
 //! readiness and writes no OS certificate store.
 //!
+//! With the `contactless` feature, readers can ask the registry which empty
+//! credential field to offer for a single NFC presentation without PC/SC.
+//!
 //! With `--no-default-features`, [`IssuerPath`], [`LeafSlot`], and
 //! [`MAX_CA_CERTS`] remain available over any `refineid_apdu::CardTransport`.
 
@@ -18,6 +21,8 @@ mod authentication;
 mod bundle;
 #[cfg(feature = "pcsc")]
 mod capabilities;
+#[cfg(feature = "contactless")]
+mod contactless;
 #[cfg(feature = "pcsc")]
 mod discovery;
 #[cfg(feature = "pcsc")]
@@ -28,12 +33,14 @@ mod offer;
 mod operations;
 #[cfg(feature = "pcsc")]
 mod registry;
+#[cfg(feature = "contactless")]
+pub use contactless::ContactlessEntry;
 #[cfg(feature = "pcsc")]
 pub use operations::{AuthenticationOperation, PublishedSource};
 #[cfg(feature = "pcsc")]
 pub use refineid_remote::{DocumentReader, ReaderOperation};
 #[cfg(feature = "pcsc")]
-pub use registry::{DocumentRegistry, LocalScan};
+pub use registry::LocalScan;
 #[cfg(feature = "pcsc")]
 mod remote;
 #[cfg(feature = "pcsc")]
@@ -66,6 +73,24 @@ use crate::CardSessionTransport;
 use refineid_cms::x509::OwnedCert;
 #[cfg(feature = "pcsc")]
 use refineid_pcsc::{CardInsertion, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo};
+
+/// A single catalog of certificate-bearing documents and travel-only insertions.
+/// Re-resolve a source after each change. Observations grant no operation.
+#[cfg(feature = "contactless")]
+pub struct DocumentRegistry {
+    #[cfg(feature = "pcsc")]
+    adapter: refineid_pcsc::SmartCardAdapter,
+    #[cfg(feature = "pcsc")]
+    probes: std::collections::BTreeMap<ReaderId, std::sync::Weak<()>>,
+    #[cfg(feature = "pcsc")]
+    phone: remote::PhoneDiscovery,
+    #[cfg(feature = "pcsc")]
+    documents: Vec<IdentityDocument>,
+    #[cfg(feature = "pcsc")]
+    passports: Vec<PassportSource>,
+    #[cfg(feature = "pcsc")]
+    unresolved: Vec<CardInsertion>,
+}
 
 /// One document observation. A second source for the same leaf does not
 /// inherit this insertion's readiness.

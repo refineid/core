@@ -5,7 +5,8 @@
 
 use super::{
     AuthenticationLeaf, AuthenticationReadiness, CertBundle, Discovery, DocumentCapabilities,
-    DocumentReadiness, DocumentSources, IdentityDocument, LocalSource, PassportSource,
+    DocumentReadiness, DocumentRegistry, DocumentSources, IdentityDocument, LocalSource,
+    PassportSource,
 };
 use refineid_cms::x509::OwnedCert;
 use refineid_pcsc::{CardInsertion, ReaderId, ReaderInfo, SmartCardAdapter};
@@ -25,17 +26,6 @@ impl LocalScan {
     pub(super) fn evidence(&self) -> Weak<()> {
         Arc::downgrade(&self.ticket)
     }
-}
-
-/// A single catalog of certificate-bearing documents and travel-only insertions.
-/// Re-resolve a source after each change. Observations grant no operation.
-pub struct DocumentRegistry {
-    adapter: SmartCardAdapter,
-    pub(super) probes: BTreeMap<ReaderId, Weak<()>>,
-    pub(super) phone: super::remote::PhoneDiscovery,
-    pub(super) documents: Vec<IdentityDocument>,
-    passports: Vec<PassportSource>,
-    unresolved: Vec<CardInsertion>,
 }
 
 impl Default for DocumentRegistry {
