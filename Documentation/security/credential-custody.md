@@ -23,6 +23,45 @@ any store that survives the process, a device restart, card removal, or
 RAPP identity removal.** (An OS-reaped process component such as macOS
 CryptoTokenKit extension memory is process memory, not storage.)
 
+## Removing RefineID
+
+Every platform must treat a full uninstall as the end of local custody.
+Reinstallation starts empty, including when a reader still holds the same
+card. An update or an OS offload that retains app data is a different
+operation. Card removal, lock and expiry still end the sessions defined
+below. No cache may extend a credential's permitted lifetime.
+
+- Delete all RefineID-owned data wherever the platform permits deletion.
+  Include credentials, stored identities, portraits, handwritten signature
+  images, certificate copies, RAPP keys and pairings, pending requests,
+  settings, diagnostics, temporary document copies and trust caches.
+  Remove the app's own token, browser, service and registry registrations.
+  Cover every component, including extensions and per-user stores.
+- Save user documents, drafts the holder elects to keep, signed output and
+  explicit exports to user-controlled storage outside the app container
+  when created. Preserve these files and original inputs. Unsaved working
+  copies and temporary drafts belong to the app. Never delete a shared
+  keychain, system trust store, unrelated registry entries or a directory
+  selected by the user for output.
+- Only when the OS prevents physical removal, require cryptographic erasure
+  on uninstall even if the app never runs again. Protect the record with
+  a random installation secret whose storage the OS deletes with the app.
+  Exclude both from backup, transfer and sync. Surviving metadata must
+  be anonymous. No residue may reveal cached data, restore a pairing or
+  unlock the cache. Remove inaccessible records at the first opportunity
+  before the app or an extension uses the store. A locked store or a
+  transient read failure must never be treated as a fresh installation.
+  See [Apple's Keychain deletion guidance](https://developer.apple.com/forums/thread/36442).
+- An uninstall ends local trust-list sequence history. A fresh install
+  must bootstrap trust under [certificate custody](certificate-custody.md)
+  before use. Verify signatures and freshness again. An update preserves
+  rollback protection and must never take this removal path.
+- Test with synthetic data. Populate every store, update in place, uninstall,
+  inspect for residues, then reinstall and exercise the app and extensions
+  before setup. Check that old sessions cannot resume and that a signed file
+  and an unrelated credential survive byte for byte. Record any OS-owned
+  residue and distinguish loss of access from physical record removal.
+
 ## FINEID activation before PIN use
 
 A previously spent retry is possible even on a factory card. Treating a
