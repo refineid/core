@@ -599,3 +599,53 @@ fn reviewed_project_macros_are_bound_to_exact_workspace_paths() {
         &diag
     ));
 }
+
+#[test]
+fn platform_sources_use_the_rust_policy_outside_core() {
+    let path = Path::new("platform/crates/rapp/src/types.rs");
+    assert!(
+        super::inspect_source(path, b"const SIZE: usize = 42;")
+            .expect("constant")
+            .is_empty()
+    );
+    assert!(
+        !super::inspect_source(path, b"fn f(){let value=42;}")
+            .expect("literal")
+            .is_empty()
+    );
+    assert!(
+        !super::inspect_source(path, b"public_identifier!(Identifier);")
+            .expect("macro")
+            .is_empty()
+    );
+    assert!(super::inspect_source(path, b"fn invalid").is_err());
+}
+
+#[test]
+fn platform_jni_adapters_still_check_arguments() {
+    let path = Path::new("platform/refineid-android-core/src/lib.rs");
+    assert!(
+        super::inspect_source(path, b"fn f(){let _ = vec![::jni::jni_sig!(method)];}")
+            .expect("nested")
+            .is_empty()
+    );
+    assert!(
+        super::inspect_source(path, b"::jni::jni_sig!(method);")
+            .expect("qualified")
+            .is_empty()
+    );
+    for source in [
+        "jni_sig!(method);",
+        "::jni::jni_sig!(42);",
+        "jni::jni_sig!(method);",
+        "extern crate other as jni;",
+        "vec![::jni::jni_sig!(42)];",
+        "jni::unknown!(method);",
+    ] {
+        assert!(
+            !super::inspect_source(path, source.as_bytes())
+                .expect("macro")
+                .is_empty()
+        );
+    }
+}
