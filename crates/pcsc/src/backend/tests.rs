@@ -30,12 +30,12 @@ fn no_answer_or_ambiguous_status_is_not_an_empty_reader() {
 fn unsupported_controls_fall_through_to_the_pcsc_lite_vendor_exchange() {
     let reply = super::try_escape_codes(|code| {
         if code == super::VENDOR_IFD_EXCHANGE_CONTROL_CODE {
-            Ok(Vec::new())
+            Ok(())
         } else {
             Err(pcsc::Error::UnsupportedFeature)
         }
     });
-    assert_eq!(reply, Ok(Some(Vec::new())));
+    assert_eq!(reply, Ok(Some(())));
 }
 
 #[test]
@@ -45,10 +45,10 @@ fn only_control_rejection_allows_another_route() {
         pcsc::Error::InvalidParameter,
         pcsc::Error::UnsupportedFeature,
     ] {
-        assert_eq!(super::try_escape_codes(|_| Err(rejection)), Ok(None));
+        assert_eq!(super::try_escape_codes::<()>(|_| Err(rejection)), Ok(None));
     }
 
-    let result = super::try_escape_codes(|code| {
+    let result = super::try_escape_codes::<()>(|code| {
         assert_eq!(code, super::CCID_ESCAPE_CONTROL_CODE_PCSC_LITE);
         Err(pcsc::Error::NotTransacted)
     });

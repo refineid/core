@@ -49,6 +49,7 @@
 
 extern crate alloc;
 
+pub mod acr1581;
 mod adapter;
 mod backend;
 mod card;
