@@ -33,6 +33,8 @@ mod offer;
 mod operations;
 #[cfg(feature = "pcsc")]
 mod registry;
+#[cfg(feature = "pcsc")]
+pub mod travel;
 #[cfg(feature = "contactless")]
 pub use contactless::ContactlessEntry;
 #[cfg(feature = "pcsc")]

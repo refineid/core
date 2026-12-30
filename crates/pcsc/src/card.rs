@@ -283,6 +283,13 @@ pub struct PcscCard {
 }
 
 impl PcscCard {
+    /// Whether this connection negotiated T=1. A T=0 exchange must not
+    /// be sent the case 4E envelope used for large protected image reads.
+    #[must_use]
+    pub const fn uses_t1(&self) -> bool {
+        matches!(self.protocol, Protocol::T1)
+    }
+
     /// Run one PIN-bearing command sequence inside a single PC/SC
     /// transaction and reset the card when it ends.
     ///

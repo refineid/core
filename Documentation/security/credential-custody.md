@@ -173,6 +173,13 @@ against contactless radio-range attackers:
   over any network/report/export. UI entry fields hide it by default
   (with a reveal control while typing); CLI is echo-off.
 - `Can` is non-clonable, zeroizing, redacted, with no raw accessor.
+- A local travel view may reopen a verified result in memory while the
+  same chip stays inserted in the same slot. Bind the checked document,
+  images and zeroizing CAN to that insertion. Never replay a credential
+  on reopen. Monitor removal even with the view closed. Drop the cache
+  on replacement, reader loss, session lock, disconnect or exit. If the
+  desktop cannot monitor the session, keep the result view-scoped.
+  RAPP disclosures are never admitted. Image export requires a user action.
 - May be stored across sessions **only** in OS secure credential storage
   (Keychain, DPAPI, Android Keystore, desktop Secret Service) — never
   plain files, prefs, or env vars. Storage happens upstream of the

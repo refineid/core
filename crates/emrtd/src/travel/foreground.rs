@@ -4,7 +4,7 @@
 //! Local travel images on an extended-capable NFC connection.
 
 use refineid_apdu::iso7816::ExtendedReadBinary;
-use refineid_apdu::{CardTransport, TransportOutcome};
+use refineid_apdu::{CardTransport, StatusWord, TransportOutcome};
 use refineid_pace::{OpenedByCan, SmError, SmTransport};
 
 use super::{
@@ -72,6 +72,7 @@ pub fn read_foreground_document<T: CardTransport>(
     live: impl Fn() -> bool,
 ) -> Result<TravelDocument, EmrtdError<SmError<T::Error>>> {
     read(
+        IMAGE_CHUNK_BYTES,
         channel,
         expected,
         progress,
@@ -80,7 +81,35 @@ pub fn read_foreground_document<T: CardTransport>(
     )
 }
 
+/// Read both images of a local Finnish identity card over a PC/SC channel
+/// supporting extended responses. The caller has already checked the chip
+/// serial inside this CAN session. One header and one bounded body per image.
+/// Unlike a phone scan, the cache must never retain a partial document.
+///
+/// # Errors
+/// Rejects cancellation, missing required images or inconsistent data.
+pub fn read_local_identity<T: CardTransport>(
+    channel: &mut SmTransport<T, OpenedByCan>,
+    live: impl Fn() -> bool,
+) -> Result<TravelDocument, EmrtdError<SmError<T::Error>>> {
+    let document = read(
+        crate::reader::MAX_EMRTD_FILE_BYTES,
+        channel,
+        ForegroundDocument::IdentityCard,
+        |_| true,
+        SmTransport::read_binary_extended,
+        live,
+    )?;
+    if document.portrait().is_none()
+        || (document.signature_listed() && document.signature().is_none())
+    {
+        return Err(EmrtdError::MalformedData);
+    }
+    Ok(document)
+}
+
 fn read<T: CardTransport>(
+    chunk_limit: usize,
     transport: &mut T,
     expected: ForegroundDocument,
     progress: impl FnMut(TravelProgress) -> bool,
@@ -90,7 +119,7 @@ fn read<T: CardTransport>(
     if !live() {
         return Err(EmrtdError::Cancelled);
     }
-    let result = read_current(transport, expected, progress, extended, &live);
+    let result = read_current(chunk_limit, transport, expected, progress, extended, &live);
     // A guarded exchange can signal NoCard for either cancellation or field
     // loss. Check the scan owner on every exit, including partial results.
     if !live() {
@@ -100,6 +129,7 @@ fn read<T: CardTransport>(
 }
 
 fn read_current<T: CardTransport>(
+    chunk_limit: usize,
     transport: &mut T,
     expected: ForegroundDocument,
     mut progress: impl FnMut(TravelProgress) -> bool,
@@ -147,6 +177,7 @@ fn read_current<T: CardTransport>(
     if !live() || !progress(counts) {
         return Err(EmrtdError::Cancelled);
     }
+    let mut extended_available = true;
     for (index, (group, file)) in files.into_iter().rev().enumerate() {
         let result = finish_with(
             transport,
@@ -160,15 +191,24 @@ fn read_current<T: CardTransport>(
                 if !live() {
                     return Err(EmrtdError::Cancelled);
                 }
-                let (want, outcome) = if remaining <= SHORT_MAX {
+                let (want, outcome) = if remaining <= SHORT_MAX || !extended_available {
                     short_read(transport, address, remaining)?
                 } else {
-                    let want = remaining.min(IMAGE_CHUNK_BYTES);
+                    let want = remaining.min(chunk_limit);
                     let length = u16::try_from(want).map_err(|_| EmrtdError::MalformedData)?;
                     let command = ExtendedReadBinary::new(address, length)
                         .ok_or(EmrtdError::MalformedData)?;
                     let outcome = extended(transport, command).map_err(EmrtdError::Transport)?;
-                    (want, outcome)
+                    // Only a protected length rejection leaves a usable channel.
+                    // Never replay PACE, retry a transport error or ignore a bad MAC.
+                    if chunk_limit == crate::reader::MAX_EMRTD_FILE_BYTES
+                        && matches!(&outcome, TransportOutcome::Response(reply) if reply.status_word()==StatusWord::WrongLength)
+                    {
+                        extended_available = false;
+                        short_read(transport, address, remaining)?
+                    } else {
+                        (want, outcome)
+                    }
                 };
                 if let TransportOutcome::Response(reply) = &outcome {
                     if !reply.is_ok() {

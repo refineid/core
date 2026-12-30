@@ -18,6 +18,7 @@ pub mod mrz;
 pub mod ops;
 pub mod personal;
 pub mod portrait;
+pub mod preview;
 pub mod reader;
 pub mod sfi;
 pub mod sod;
@@ -62,5 +63,5 @@ mod proofs;
 mod travel;
 pub use travel::{
     ForegroundDocument, TravelDocument, TravelProgress, TravelSelection, read_foreground_document,
-    read_travel_document,
+    read_local_identity, read_travel_document,
 };

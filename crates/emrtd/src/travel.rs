@@ -8,7 +8,7 @@ mod details;
 mod foreground;
 mod image;
 
-pub use foreground::{ForegroundDocument, read_foreground_document};
+pub use foreground::{ForegroundDocument, read_foreground_document, read_local_identity};
 
 use refineid_apdu::CardTransport;
 
