@@ -117,11 +117,33 @@ breakdown](https://github.com/refineid/apple/blob/main/Documentation/design/nfc-
 for the remaining work. Repeat the comparison on each target before
 choosing its transfer size.
 
+### Separate first setup from a known certificate match
+
+A repeat of the 21-command iPhone setup took 2.63 s from request to
+registration. Transport waits accounted for 2.15 s. Of that, PACE
+mapping and key agreement took 1.23 s for two 103-byte responses.
+A larger file read cannot combine these dependent exchanges. Checking
+both PINs took 233 ms without presenting a PIN. Selecting TokenInfo
+and reading the complete serial in a 32-byte window took 99 ms.
+See the [command table](https://github.com/refineid/apple/blob/main/Documentation/design/nfc-reads.md#one-personal-card-setup-command-by-command).
+
+On the same card the first setup learned the DER size during the
+first short read. A later iPhone travel preview could use the exact
+length of the registered authentication certificate. In three pairs
+of trials, all six live certificates matched the saved 1,066 bytes.
+Median transport wait for EF.4331 data alone fell from 625.3 ms
+(five protected reads) to 236.5 ms (one). These figures exclude PACE
+and file selection. The complete preview then used 36 replies,
+including just one root selection. The final reply arrived at 7.95 s
+in one run. Fewer replies do not guarantee a faster tap.
+
 ### Choose the read size per application and transport
 
-- The FINEID authentication file on this card used five protected
-  reads of at most 223 bytes. A successful large eMRTD image response
-  gives no evidence about the eID application.
+- Test the FINEID certificate separately from eMRTD images. In the
+  Swift comparison an exact match required the complete live bytes.
+  Only an authenticated length refusal with no payload allowed
+  retrying the same offset with short reads. Other cards and readers
+  need their own measurements.
 - In [Core's travel reader](../../crates/emrtd/src/travel/foreground.rs),
   `read_foreground_document` requests up to 4,096 image bytes at a time.
   On a capable PC/SC path, `read_local_identity` can request the
