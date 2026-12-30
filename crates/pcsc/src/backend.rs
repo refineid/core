@@ -242,13 +242,24 @@ const HELLO_ATR: &[u8] = &[
     0xcf,
 ];
 
+fn numbered_interface(reader: &str, prefix: &str) -> bool {
+    reader
+        .strip_prefix(prefix)
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+// ACS ACR1581U reference manual, reader block diagram: the security access module
+// is internal. Its empty socket can report PRESENT | MUTE. Do not
+// probe or power-cycle it as a user document, even with an ATR.
+fn internal_sam(reader: &str) -> bool {
+    numbered_interface(reader, "ACS ACR1581 1S Dual Reader SAM ")
+}
+
 fn hello_credential(reader: &str, status: &ReaderStatus, atr: &[u8]) -> bool {
     status.card_present
         && !status.card_mute
         && atr == HELLO_ATR
-        && reader
-            .strip_prefix("Windows Hello for Business ")
-            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+        && numbered_interface(reader, "Windows Hello for Business ")
 }
 
 /// Query the named reader's state once, without waiting for a change.
@@ -302,17 +313,26 @@ impl ReaderStatus {
         self.same_insertion(observed) && self.card_mute && !self.busy
     }
 
+    /// Exclude known internal modules before building a status query or
+    /// wait set. Unknown names still require a live status observation.
+    #[must_use]
+    pub fn is_internal_slot(reader: &str) -> bool {
+        cfg!(windows) && internal_sam(reader)
+    }
+
     /// Interpret a single slot from a PC/SC inventory without another query.
     /// Pass whether the status call answered rather than timing out. An
     /// individual changed state is also evidence of an answer.
     ///
-    /// The Windows Hello software credential has no physical slot and
-    /// returns `None`. All other readers, including empty and mute ones,
-    /// remain in the physical inventory.
+    /// On Windows, exclude software credentials and internal security
+    /// modules. Empty and mute document slots stay in the inventory.
     ///
     /// # Errors
     /// Returns an error for an unanswered, ignored or ambiguous state.
     pub fn from_pcsc(state: &ReaderState, answered: bool) -> Result<Option<Self>, PcscError> {
+        if state.name().to_str().is_ok_and(Self::is_internal_slot) {
+            return Ok(None);
+        }
         let status = decode_status(answered, state.event_state(), state.event_count())?;
         if cfg!(windows)
             && let Ok(reader) = state.name().to_str()

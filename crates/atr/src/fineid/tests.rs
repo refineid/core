@@ -247,3 +247,33 @@ fn dvv_contact_atrs_and_contactless_atss_are_in_spec_bounds() {
         assert_eq!(m.contactless_atss().len(), expected_atss.len());
     }
 }
+
+#[test]
+fn citizen_pad_profiles_round_trip_without_claiming_other_interfaces() {
+    use super::CitizenNfc;
+    for &profile in CitizenNfc::ALL {
+        let wire = profile.pcsc_atr();
+        let atr = Atr::new(wire).expect("well-formed PC/SC answer including TCK");
+        assert!(atr.has_contactless_envelope());
+        assert_eq!(CitizenNfc::from_atr(&atr), Some(profile));
+        assert_eq!(FineidCardModel::from_atr(&atr).ok(), Some(profile.model()));
+        assert!(profile.model().contactless_atrs().contains(&atr));
+        let mut damaged = wire;
+        *damaged.last_mut().expect("check byte") ^= 1;
+        assert!(Atr::new(damaged).is_err());
+    }
+    for model in [
+        FineidCardModel::GemaltoMultiAppV4_2,
+        FineidCardModel::ThalesMultiAppV5_0,
+        FineidCardModel::IdemiaCosmoX,
+    ] {
+        for contact in model.contact_atrs() {
+            assert!(!contact.has_contactless_envelope());
+            assert!(CitizenNfc::from_atr(&contact).is_none());
+        }
+    }
+    for passport in FineidCardModel::FinnishPassport.contactless_atrs() {
+        assert!(passport.has_contactless_envelope());
+        assert!(CitizenNfc::from_atr(&passport).is_none());
+    }
+}

@@ -151,6 +151,23 @@ impl Atr {
         })
     }
 
+    /// Windows PC/SC ISO 14443-4 envelope. The same framing can also
+    /// contain storage-card data. It does not identify a document.
+    /// <https://learn.microsoft.com/windows-hardware/drivers/nfc/pc-sc-interface>
+    #[must_use]
+    pub fn has_contactless_envelope(&self) -> bool {
+        let [first, second] = self.interface_groups() else {
+            return false;
+        };
+        self.convention == Convention::Direct
+            && self
+                .interface_groups
+                .iter()
+                .all(|g| g.ta.is_none() && g.tb.is_none() && g.tc.is_none())
+            && first.td.map(TdByte::protocol_indicator) == Some(PROTOCOL_T0)
+            && second.td.map(TdByte::protocol_indicator) == Some(1)
+    }
+
     /// Transmission convention from the TS byte.
     #[must_use]
     pub const fn convention(&self) -> Convention {
