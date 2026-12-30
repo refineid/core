@@ -49,7 +49,7 @@ impl FineidCardObservation {
 fn probe_fineid_card(
     reader: &ReaderId,
     profile: Option<AuthenticationProfile>,
-    chip: Option<&refineid_pkcs15::ChipSerial>,
+    chip: Option<&refineid_pkcs15::TokenSerial>,
 ) -> FineidCardObservation {
     let backend = PcscBackend;
     use refineid_pcsc::DocumentSession as _;
@@ -173,7 +173,7 @@ pub(super) trait SlotProber {
         &self,
         reader: &ReaderId,
         profile: Option<AuthenticationProfile>,
-        chip: Option<&refineid_pkcs15::ChipSerial>,
+        chip: Option<&refineid_pkcs15::TokenSerial>,
     ) -> FineidCardObservation;
     /// Strong FINEID proof: read and parse the token objects
     /// (EF.TokenInfo + authentication certificate).
@@ -199,7 +199,7 @@ impl SlotProber for PcscProber {
         &self,
         reader: &ReaderId,
         profile: Option<AuthenticationProfile>,
-        chip: Option<&refineid_pkcs15::ChipSerial>,
+        chip: Option<&refineid_pkcs15::TokenSerial>,
     ) -> FineidCardObservation {
         probe_fineid_card(reader, profile, chip)
     }

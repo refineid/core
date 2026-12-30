@@ -150,6 +150,11 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
     assert!(!loaded);
     assert_eq!(card.ca_slot_reads, 0);
     card.changed = true;
+    // The ASCII and packed encodings display identically but must not
+    // authorize each other's delayed issuer reads.
+    const ASCII_SERIAL: &str = "12";
+    const PACKED_SERIAL: &str = "\x12";
+    card.info = super::helpers::token_info_for_serial(ASCII_SERIAL);
     let mut objects = super::super::build_token_objects_from_card(
         None,
         &mut card,
@@ -167,8 +172,15 @@ fn reissued_ca_with_same_dn_and_new_key_prefers_on_card_ca_over_cached_and_keeps
     assert!(objects.object_exists(ObjectKind::Profile));
     let original = core::mem::replace(
         &mut card.info,
-        super::helpers::token_info_for_serial("replacement"),
+        super::helpers::token_info_for_serial(PACKED_SERIAL),
     );
+    let replacement = refineid_pkcs15::TokenInfo::parse(&card.info)
+        .expect("packed serial")
+        .into_serial()
+        .expect("serial");
+    let initial = objects.chip().expect("ASCII serial");
+    assert_eq!(initial.rendered(), replacement.rendered());
+    assert_ne!(initial, &replacement);
     assert_eq!(
         objects.resume_issuers(&mut card, profile, Vec::new),
         Err(crate::ck::CKR_DEVICE_REMOVED)

@@ -106,7 +106,7 @@ pub enum KeyGate {
 pub(super) enum TokenLeaf {
     Local {
         offer: refineid_card_ops::document::AuthenticationCertificate,
-        chip: refineid_pkcs15::ChipSerial,
+        chip: refineid_pkcs15::TokenSerial,
         issuers: IssuerState,
     },
     Eager(refineid_card_ops::document::AuthenticationCertificate),

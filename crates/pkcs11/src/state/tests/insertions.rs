@@ -119,7 +119,7 @@ impl SlotProber for TwoReaders {
         &self,
         _: &ReaderId,
         _: Option<refineid_card_ops::document::AuthenticationProfile>,
-        _chip: Option<&refineid_pkcs15::ChipSerial>,
+        _chip: Option<&refineid_pkcs15::TokenSerial>,
     ) -> FineidCardObservation {
         FineidCardObservation::Present
     }
