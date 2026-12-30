@@ -36,11 +36,11 @@ const ALG_SHA512_RSA_PSS: u8 = 0x65;
 const ALG_DECIPHER_PKCS1: u8 = 0x1A;
 /// Commands a modulus-wide cryptogram chains into.
 const TWO_DECIPHER_COMMANDS: usize = 2;
-/// Wire index of the instruction byte.
+/// Wire index of the instruction byte. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const INS_INDEX: usize = 1;
-/// Wire index of the P1 byte.
+/// Wire index of the P1 byte. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P1_INDEX: usize = 2;
-/// Wire index of the P2 byte.
+/// Wire index of the P2 byte. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P2_INDEX: usize = 3;
 /// Wire index of the short-form Lc byte.
 const LC_INDEX: usize = 4;

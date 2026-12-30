@@ -8,11 +8,14 @@ use super::{
 };
 
 const TWO_RETRIES_LEFT: u8 = 2;
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const SW_REFERENCED_DATA_NOT_FOUND: u16 = 0x6A88;
 const EXPECTED_SW_OTHER_STR: &str = "0x6A88";
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const SW_WRONG_DATA: u16 = 0x6A80;
 const EXPECTED_PSO_HASH_SW_STR: &str = "PSO:HASH: SW=0x6A80";
 const SHORT_SIG_LEN: usize = 256;
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const SW_SECURITY_STATUS_NOT_SATISFIED: u16 = 0x6982;
 const TRUNCATED_SIG_LEN: usize = 48;
 const EXPECTED_RSA_SIG_LEN: usize = 384;

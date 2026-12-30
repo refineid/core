@@ -18,9 +18,6 @@ use super::types::{DF_ESIGN_FID, ESIGN_AID, PKCS15_AID, Pkcs15Error, exchange};
 /// P1: select a child DF under the current DF, a FINEID S1 v4.2
 /// section 3.2.2 mode the typed SELECT builder does not model.
 const P1_SELECT_CHILD_DF: u8 = 0x01;
-/// P1: select a DF or MF by name; some FINEID variants accept the MF
-/// identifier through this mode.
-const P1_SELECT_BY_NAME: u8 = 0x04;
 /// P1: select by relative path from the current DF (ISO/IEC 7816-4
 /// table 39).
 const P1_SELECT_PATH_FROM_CURRENT_DF: u8 = 0x09;
@@ -183,7 +180,7 @@ pub fn master_file_selects() -> Result<[CommandApdu; MF_SELECT_COUNT], CommandDa
         CommandHeader {
             class: ApduClass::Plain,
             instruction: SelectFile::INS,
-            p1: P1_SELECT_BY_NAME,
+            p1: SelectByAidNoFci::P1,
             p2: P2_NO_RESPONSE_DATA,
         },
         FileId::MF.as_bytes(),

@@ -13,8 +13,11 @@ use refineid_cms::x509::OwnedCert;
 use refineid_pkcs15::{CertSlot, EF_ODF_FID, PKCS15_AID, Pkcs15Error};
 use std::collections::BTreeMap;
 
+/// ISO/IEC 7816-4 SELECT FILE.
 const INS_SELECT: u8 = 0xA4;
+/// ISO/IEC 7816-4 READ BINARY.
 const INS_READ_BINARY: u8 = 0xB0;
+/// ISO/IEC 7816-4 SELECT FILE.
 const SELECT_BY_AID: u8 = 0x04;
 const SELECT_BY_FID: u8 = 0x00;
 const SELECT_CHILD_EF: u8 = 0x02;
@@ -33,15 +36,22 @@ const ENTRY_ID_ISSUER: u8 = 1;
 const ENTRY_ID_LEAF_LOOP: u8 = 2;
 const SHORT_READ_MAX_LEN: usize = 256;
 const APDU_HEADER_LEN: usize = 4;
+/// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const APDU_INS_INDEX: usize = 1;
+/// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const APDU_P1_INDEX: usize = 2;
+/// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const APDU_P2_INDEX: usize = 3;
 const APDU_LC_OR_LE_INDEX: usize = 4;
 const APDU_DATA_START_INDEX: usize = 5;
 const FID_LEN: usize = 2;
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const SW1_CONDITIONS_NOT_SATISFIED: u8 = 0x69;
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const SW2_CONDITIONS_NOT_SATISFIED: u8 = 0x85;
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const SW1_INS_NOT_SUPPORTED: u8 = 0x6D;
+/// ISO/IEC 7816-4 response trailer, synthetic SW2 for this fixture.
 const SW2_ZERO: u8 = 0x00;
 
 fn response(body: Vec<u8>, status: StatusWord) -> TransportOutcome {

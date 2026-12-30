@@ -24,7 +24,7 @@ use crate::{OpenedByPin1, OpenedByPuk, PoisonedTransport, SmTransport, run_pace}
 /// section 4.3.2).
 const PUK_INITIAL_TRIES: u8 = 5;
 /// A status word outside the modeled set, an answer whose effect on the
-/// counter is unknown.
+/// counter is unknown. ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const UNMODELED_SW: u16 = 0x6F00;
 
 fn verify_puk_wire() -> Vec<u8> {

@@ -252,6 +252,7 @@ fn directory_change_pin1_honors_live_aod_parameters_and_fails_closed_on_drift() 
     const CURRENT_PIN1_DIGITS: &[u8] = b"54321";
     const REPLACEMENT_PIN1_DIGITS: &[u8] = b"67890";
     const TWO_PIN_BLOCKS: u8 = 2;
+    /// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
     const APDU_P2_INDEX: usize = 3;
     const APDU_LC_INDEX: usize = 4;
     const APDU_DATA_START: usize = 5;

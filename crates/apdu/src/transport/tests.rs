@@ -8,15 +8,15 @@ use crate::command::{
 };
 use crate::status_word::StatusWord;
 
-/// Synthetic instruction byte for transport tests.
+/// Synthetic instruction byte for transport tests. ISO/IEC 7816-4 command header, synthetic fixture field.
 const TEST_INS: u8 = 0xEE;
-/// Synthetic parameter byte for transport tests.
+/// Synthetic parameter byte for transport tests. ISO/IEC 7816-4 command header, synthetic fixture field.
 const TEST_P1: u8 = 0x01;
-/// Synthetic parameter byte for transport tests.
+/// Synthetic parameter byte for transport tests. ISO/IEC 7816-4 command header, synthetic fixture field.
 const TEST_P2: u8 = 0x02;
 /// Le used by scripted case-2 exchanges.
 const TEST_LE: u8 = 0x08;
-/// Wire length of a status-word pair.
+/// Wire length of a status-word pair. ISO/IEC 7816-4 response trailer (SW1 and SW2).
 const SW_LEN: usize = 2;
 
 fn success_bytes() -> [u8; SW_LEN] {

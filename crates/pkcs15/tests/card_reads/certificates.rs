@@ -19,7 +19,7 @@ const TWO_CHUNK_CONTENT_LEN: usize = 300;
 /// Surplus bytes past the requested chunk a T=0 61xx chain may
 /// deliver when the pending count exceeds the requested length.
 const OVERLONG_EXTRA_BYTES: usize = 18;
-/// P1 selecting by name, mirroring the implementation's MF fallback.
+/// P1 selecting by name, mirroring the implementation's MF fallback. ISO/IEC 7816-4 SELECT FILE.
 const P1_SELECT_BY_NAME: u8 = 0x04;
 /// BER long-form marker declaring two length octets.
 const TWO_OCTET_LONG_FORM: u8 = 0x82;

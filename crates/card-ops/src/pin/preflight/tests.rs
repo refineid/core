@@ -21,11 +21,17 @@ use super::{PinPrepareFailure, prepare_pin_change, prepare_pin_unblock, prepare_
 const FIVE_RETRIES: u8 = 5;
 const FOUR_RETRIES: u8 = 4;
 const THREE_RETRIES: u8 = 3;
+/// ISO/IEC 7816-4 GET DATA.
 const INS_GET_DATA: u8 = 0xCB;
+/// ISO/IEC 7816-4 SELECT FILE.
 const P1_SELECT_BY_FID: u8 = 0x00;
+/// ISO/IEC 7816-4 SELECT FILE.
 const P1_SELECT_BY_AID: u8 = 0x04;
+/// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const INS_INDEX: usize = 1;
+/// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P1_INDEX: usize = 2;
+/// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const P2_INDEX: usize = 3;
 const HEADER_LEN: usize = 4;
 const DATA_OFFSET: usize = 5;

@@ -46,7 +46,7 @@ const PUK_MIN: usize = 8;
 const TEST_CAN_STR: &str = "123456";
 /// Synthetic wrong CAN digits for PACE failure test.
 const WRONG_CAN_STR: &str = "654321";
-/// Offset of INS byte in an APDU.
+/// Offset of INS byte in an APDU. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const INS_OFFSET: usize = 1;
 /// TokenInfo version.
 const TOKEN_VERSION: u8 = 0;

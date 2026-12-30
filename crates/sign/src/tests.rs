@@ -212,7 +212,7 @@ const SINGLE_BYTE_DO_LEN: u8 = 1;
 const ALG_REF_SHA384_ECDSA: u8 = 0x54;
 /// Citizen / EstEID authentication key reference (FINEID S4-1 v4.2 section 4.2).
 const AUTH_KEY_REF: u8 = 0x01;
-/// PSO INS byte (ISO/IEC 7816-8 section 11.5).
+/// PSO INS byte (ISO/IEC 7816-8 section 11.5). FINEID S1 v4.2 sections 3.6 through 3.8, PERFORM SECURITY OPERATION.
 const PSO_INS: u8 = 0x2A;
 /// PSO:HASH P1 for external hash loading (FINEID S1 v4.2 section 3.7.2.3).
 const PSO_HASH_P1: u8 = 0x90;
@@ -225,9 +225,9 @@ const DO_TAG_EXTERNAL_HASH: u8 = 0x90;
 const PSO_HASH_48_LC: u8 = 0x32;
 /// Length octet for a 48-byte P-384 prehash (FINEID S1 v4.2 section 3.7.2.3).
 const P384_HASH_LEN_BYTE: u8 = 0x30;
-/// PSO:COMPUTE DIGITAL SIGNATURE P1 (ISO/IEC 7816-8 section 11.5.5).
+/// PSO:COMPUTE DIGITAL SIGNATURE P1 (ISO/IEC 7816-8 section 11.5.5). FINEID S1 v4.2 sections 3.6 through 3.8, PERFORM SECURITY OPERATION.
 const PSO_CDS_P1: u8 = 0x9E;
-/// PSO:COMPUTE DIGITAL SIGNATURE P2 (ISO/IEC 7816-8 section 11.5.5).
+/// PSO:COMPUTE DIGITAL SIGNATURE P2 (ISO/IEC 7816-8 section 11.5.5). FINEID S1 v4.2 sections 3.6 through 3.8, PERFORM SECURITY OPERATION.
 const PSO_CDS_P2: u8 = 0x9A;
 /// Expected Le byte for a 96-byte P-384 raw `r || s` signature (ISO/IEC 7816-4).
 const EXPECTED_P384_LE_BYTE: u8 = 0x60;

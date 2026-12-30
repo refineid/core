@@ -30,6 +30,7 @@ fn literals(source: &str) -> Vec<String> {
         .into_iter()
         .filter_map(|violation| match violation.kind {
             ViolationKind::AnonymousLiteral(literal) => Some(literal),
+            ViolationKind::MissingWireSource(_) => None,
             ViolationKind::SourceIndirection(_) | ViolationKind::TextNumericSpelling(_) => None,
         })
         .collect()
@@ -43,7 +44,7 @@ fn source_indirections(source: &str) -> Vec<&'static str> {
         .violations
         .into_iter()
         .filter_map(|violation| match violation.kind {
-            ViolationKind::AnonymousLiteral(_) => None,
+            ViolationKind::AnonymousLiteral(_) | ViolationKind::MissingWireSource(_) => None,
             ViolationKind::SourceIndirection(form) => Some(form),
             ViolationKind::TextNumericSpelling(_) => None,
         })
@@ -55,6 +56,7 @@ fn text_issues(violations: Vec<Violation>) -> Vec<&'static str> {
         .into_iter()
         .filter_map(|violation| match violation.kind {
             ViolationKind::TextNumericSpelling(form) => Some(form),
+            ViolationKind::MissingWireSource(_) => None,
             ViolationKind::AnonymousLiteral(_) | ViolationKind::SourceIndirection(_) => None,
         })
         .collect()
@@ -645,6 +647,57 @@ fn platform_jni_adapters_still_check_arguments() {
         assert!(
             !super::inspect_source(path, source.as_bytes())
                 .expect("macro")
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn placeholder_names_do_not_authorize_numeric_literals() {
+    const EXPECTED: &str = "128";
+    for name in [
+        "FOO",
+        "VALUE_128",
+        "MAGIC_NUMBER",
+        "NUMBER42",
+        "_VALUE_128",
+        "MAGIC_NUMBER_0X80",
+        "Value128",
+    ] {
+        assert_eq!(literals(&format!("const {name}: u8 = 128;")), [EXPECTED]);
+    }
+}
+
+#[test]
+fn apdu_fields_require_an_item_source_even_in_associated_constants() {
+    let path = Path::new("crates/example/src/lib.rs");
+    for source in [
+        "const INS_SELECT: u8 = 164;",
+        "const GET_DATA_INS: u8 = 203;",
+        "/// ISO/IEC 7816-\nconst CLA: u8 = 0;",
+        "const INS_SELECT: u8 = identity!(164);",
+        "/// This is the command.\nstatic CLA: u8 = 0;",
+        "impl Command { const SW_OK: Status = Status(36864); }",
+        "trait Test { const P1: u8 = 4; }",
+        "enum Status { SW_OK = 36864 }",
+        "/// ISO/IEC 7816-4\nconst INS: u8 = 164;\nconst P2_NO_FCI: u8 = 12;",
+    ] {
+        let findings = super::inspect_source(path, source.as_bytes()).expect("valid fixture");
+        assert!(
+            findings
+                .iter()
+                .any(|v| matches!(v.kind, ViolationKind::MissingWireSource(_)))
+        );
+    }
+    for source in [
+        "/// ISO/IEC 7816-4 SELECT FILE\nconst INS_SELECT: u8 = 164;",
+        "const INS_SELECT: u8 = SelectFile::INS;",
+        "const SW1: u8 = SW_OK.to_be_bytes()[0];",
+        "/// BSI TR-03110-3 Annex F.3\nconst DO97: u8 = 151;",
+    ] {
+        assert!(
+            super::inspect_source(path, source.as_bytes())
+                .expect("valid fixture")
                 .is_empty()
         );
     }

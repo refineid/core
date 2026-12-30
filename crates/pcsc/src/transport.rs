@@ -8,6 +8,7 @@ use pcsc::{Card, Protocol, Transaction};
 
 pub(super) use refineid_apdu::continuation::EXTENDED_RESPONSE_DATA_MAX_BYTES;
 use refineid_apdu::continuation::ResponseChain;
+pub(super) use refineid_apdu::continuation::SW1_WRONG_LE;
 #[cfg(test)]
 pub(super) use refineid_apdu::continuation::{MAX_GET_RESPONSE_CHUNKS, SW1_BYTES_AVAILABLE};
 use refineid_apdu::{
@@ -20,8 +21,6 @@ use crate::card::{PcscCard, PcscError};
 const STATUS_WORD_BYTES: usize = 2;
 /// Full PC/SC receive buffer size: max extended response data plus SW1/SW2.
 const EXTENDED_RESPONSE_BUFFER_BYTES: usize = EXTENDED_RESPONSE_DATA_MAX_BYTES + STATUS_WORD_BYTES;
-/// Wrong Le on a replay-safe read.
-pub(super) const SW1_WRONG_LE: u8 = 0x6C;
 
 /// The single low-level "send one C-APDU, receive its raw R-APDU"
 /// primitive the T=0 transport loop drives.

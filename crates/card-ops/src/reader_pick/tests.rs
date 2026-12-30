@@ -30,7 +30,7 @@ const TOKEN_INFO_VERSION: u8 = 0;
 const TEST_TOKEN_SERIAL_BYTES: &[u8] = b"1234567890";
 /// Initial card-event counter in synthetic `ReaderInfo` entries.
 const INITIAL_CARD_EVENTS: u32 = 0;
-/// Offset of the INS byte in a command APDU.
+/// Offset of the INS byte in a command APDU. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const INS_INDEX: usize = 1;
 /// Expected number of matched readers in the ambiguity test.
 const TWO_READERS: usize = 2;

@@ -14,8 +14,11 @@ const DG2_VALUE: u8 = 0x02;
 
 /// Expected `READ BINARY` P1 short-form bytes (ISO/IEC 7816-4 section 7.2.2).
 const EXPECTED_P1_DG1: u8 = 0x81;
+/// ISO/IEC 7816-4 READ BINARY.
 const EXPECTED_P1_DG2: u8 = 0x82;
+/// ISO/IEC 7816-4 READ BINARY.
 const EXPECTED_P1_DG7: u8 = 0x87;
+/// ISO/IEC 7816-4 READ BINARY.
 const EXPECTED_P1_COM: u8 = 0x9E;
 
 #[test]

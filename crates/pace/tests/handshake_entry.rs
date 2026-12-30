@@ -23,13 +23,13 @@ use refineid_pace::{
 
 /// A valid six-digit Card Access Number fixture.
 const CAN_TEXT: &str = "123456";
-/// Instruction byte the opening command carries.
+/// Instruction byte the opening command carries. ISO/IEC 7816-4 MANAGE SECURITY ENVIRONMENT.
 const MSE_INS: u8 = 0x22;
 /// Instruction byte of SELECT (ISO/IEC 7816-4 section 11.1.1).
 const SELECT_INS: u8 = 0xA4;
 /// Instruction byte of READ BINARY (ISO/IEC 7816-4 section 11.2.3).
 const READ_BINARY_INS: u8 = 0xB0;
-/// Offset of the instruction byte in a command.
+/// Offset of the instruction byte in a command. ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const INS_OFFSET: usize = 1;
 /// The `PACEInfo` version the cards publish (BSI TR-03110-3 section
 /// A.1.1.1).

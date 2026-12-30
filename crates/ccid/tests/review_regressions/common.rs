@@ -24,7 +24,9 @@ pub const OP_B: OperationId = OP_A.next();
 pub const STEP_TICK: DurationMs = DurationMs::from_millis(1);
 pub const NOW: MonotonicTime = MonotonicTime::ZERO;
 pub const LATER: MonotonicTime = NOW.saturating_add(STEP_TICK);
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 pub const SW_OK: u8 = 0x90;
+/// ISO/IEC 7816-4 command header, synthetic fixture field.
 pub const SYNTHETIC_INS: u8 = 0xEE;
 pub const TEST_LE: u8 = 8;
 pub const CHANGED_PRESENT: u8 = 3;
@@ -36,7 +38,9 @@ pub const TS_DIRECT: u8 = 0x3B;
 pub const TD_FOLLOWS: u8 = 0x80;
 pub const UNKNOWN_PROTOCOL: u8 = 0x7F;
 pub const BYTE_STEP: usize = 1;
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 pub const SW_MORE: u8 = 0x61;
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 pub const SW_WRONG_LE: u8 = 0x6C;
 pub const EXTENDED_PAYLOAD_LEN: usize = 300;
 pub const SYNTHETIC_ERROR_CODE: u8 = 0x42;
@@ -48,6 +52,7 @@ pub const CONTINUATION_EXPECTED: u8 = 0x10;
 pub const W_LEVEL_OFFSET_START: usize = 8;
 pub const W_LEVEL_OFFSET_END: usize = 10;
 pub const W_LEVEL_SIZE: usize = 2;
+/// ISO/IEC 7816-4 VERIFY.
 pub const PIN_VERIFY_INS: u8 = 0x20;
 pub const TEST_POLL_TIMEOUT_MS: u32 = 100;
 pub const CONTROL_SEQ_SHIFT: u32 = 8;

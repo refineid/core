@@ -3,13 +3,10 @@
 
 //! eMRTD application selection.
 
+use refineid_apdu::iso7816::SelectByAidNoFci;
 use refineid_apdu::{ApduClass, CardTransport, CommandApdu, CommandHeader, TransportOutcome};
 
 use crate::error::EmrtdError;
-
-const INS_SELECT: u8 = 0xA4;
-const P1_SELECT_BY_NAME: u8 = 0x04;
-const P2_NO_FCI: u8 = 0x0C;
 
 /// Length of the eMRTD AID in bytes.
 pub const EMRTD_AID_LEN: usize = 7;
@@ -27,9 +24,9 @@ pub fn select_emrtd_application<T: CardTransport + ?Sized>(
 ) -> Result<(), EmrtdError<T::Error>> {
     let header = CommandHeader {
         class: ApduClass::Plain,
-        instruction: INS_SELECT,
-        p1: P1_SELECT_BY_NAME,
-        p2: P2_NO_FCI,
+        instruction: SelectByAidNoFci::INS,
+        p1: SelectByAidNoFci::P1,
+        p2: SelectByAidNoFci::P2,
     };
     let command = CommandApdu::case_3(header, &EMRTD_APPLET_AID).map_err(EmrtdError::Command)?;
     let outcome = transport

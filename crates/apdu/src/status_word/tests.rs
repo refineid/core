@@ -3,9 +3,9 @@
 
 use super::{PinRetries, StatusWord};
 
-/// A status word outside the modeled set, for fall-through tests.
+/// A status word outside the modeled set, for fall-through tests. ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const UNMODELED_SW: u16 = 0x6F00;
-/// Counter-family value with three retries remaining.
+/// Counter-family value with three retries remaining. ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const THREE_RETRIES_SW: u16 = 0x63C3;
 /// Retries carried by [`THREE_RETRIES_SW`].
 const THREE: u8 = 3;

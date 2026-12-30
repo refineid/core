@@ -14,6 +14,8 @@ pub const EXTENDED_RESPONSE_DATA_MAX_BYTES: usize = 1 << 16;
 pub const MAX_GET_RESPONSE_CHUNKS: usize = 256;
 /// ISO 7816-4 SW1 indicating additional response data.
 pub const SW1_BYTES_AVAILABLE: u8 = 0x61;
+/// ISO/IEC 7816-4 response status indicating wrong Le, corrected by SW2.
+pub const SW1_WRONG_LE: u8 = 0x6C;
 
 /// Failure to assemble one logical response.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

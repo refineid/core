@@ -21,16 +21,16 @@ pub use refineid_digest::{
 use crate::container::RsaCryptogram;
 pub use crate::prehash::{P384_ORDER_BYTES, P384PrehashInt};
 
-/// MANAGE SECURITY ENVIRONMENT instruction.
+/// MANAGE SECURITY ENVIRONMENT instruction. ISO/IEC 7816-4 MANAGE SECURITY ENVIRONMENT.
 pub const MSE_INS: u8 = 0x22;
-/// MSE P1 selecting SET for computation and decipherment.
+/// MSE P1 selecting SET for computation and decipherment. ISO/IEC 7816-4 MANAGE SECURITY ENVIRONMENT.
 const MSE_P1_SET: u8 = 0x41;
 /// MSE P2 for the digital-signature template (DST). It is the only
 /// template FINEID sets ahead of PERFORM SECURITY OPERATION: COMPUTE
 /// DIGITAL SIGNATURE, for the authentication key and the
 /// qualified-signature key alike: S1 v4.2 section 3.6.2 defines a
 /// hash (AAh), a digital-signature (B6h), and a confidentiality (B8h)
-/// template, and PSO:CDS runs under the digital-signature one.
+/// template, and PSO:CDS runs under the digital-signature one. ISO/IEC 7816-4 MANAGE SECURITY ENVIRONMENT.
 const MSE_P2_DST: u8 = 0xB6;
 
 /// Control-reference-object tag for the algorithm reference.
@@ -41,11 +41,11 @@ const CRDO_KEY_REF: u8 = 0x84;
 const CRDO_VALUE_LEN: u8 = 0x01;
 
 /// PERFORM SECURITY OPERATION instruction, shared by HASH and COMPUTE
-/// DIGITAL SIGNATURE.
+/// DIGITAL SIGNATURE. FINEID S1 v4.2 sections 3.6 through 3.8, PERFORM SECURITY OPERATION.
 pub const PSO_INS: u8 = 0x2A;
-/// PSO:HASH P1.
+/// PSO:HASH P1. FINEID S1 v4.2 sections 3.6 through 3.8, PERFORM SECURITY OPERATION.
 const PSO_HASH_P1: u8 = 0x90;
-/// PSO:HASH P2 for the external / final hash form.
+/// PSO:HASH P2 for the external / final hash form. FINEID S1 v4.2 sections 3.6 through 3.8, PERFORM SECURITY OPERATION.
 const PSO_HASH_P2_EXTERNAL: u8 = 0xA0;
 /// The hash-value object tag inside PSO:HASH.
 const PSO_HASH_TAG_VALUE: u8 = 0x90;
@@ -53,9 +53,9 @@ const PSO_HASH_TAG_VALUE: u8 = 0x90;
 /// length byte.
 const HASH_VALUE_HEADER_LEN: usize = 2;
 
-/// PSO:COMPUTE DIGITAL SIGNATURE P1.
+/// PSO:COMPUTE DIGITAL SIGNATURE P1. FINEID S1 v4.2 sections 3.6 through 3.8, PERFORM SECURITY OPERATION.
 pub const PSO_CDS_P1: u8 = 0x9E;
-/// PSO:COMPUTE DIGITAL SIGNATURE P2.
+/// PSO:COMPUTE DIGITAL SIGNATURE P2. FINEID S1 v4.2 sections 3.6 through 3.8, PERFORM SECURITY OPERATION.
 const PSO_CDS_P2: u8 = 0x9A;
 /// Expected-length byte requesting every available byte of the
 /// signature; the adapter chains any 61xx response.
@@ -67,7 +67,7 @@ const MSE_P2_CT: u8 = 0xB8;
 /// PSO:DECIPHER P1: the decrypted value is returned in the response
 /// (FINEID S1 v4.2 section 3.9).
 const PSO_DECIPHER_P1: u8 = 0x80;
-/// PSO:DECIPHER P2: the cryptogram is in the data field.
+/// PSO:DECIPHER P2: the cryptogram is in the data field. ISO/IEC 7816-4 PERFORM SECURITY OPERATION, DECIPHER.
 const PSO_DECIPHER_P2: u8 = 0x86;
 /// Padding-content indicator prefixing the cryptogram (FINEID S1 v4.2
 /// section 3.9): the data field is this byte followed by the encrypted

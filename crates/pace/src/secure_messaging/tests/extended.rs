@@ -21,6 +21,7 @@ fn request() -> ExtendedReadBinary {
 fn authenticates_two_octet_length_in_one_case_4e_exchange() {
     // ISO 7816-4 case 4E with DO97 and DO8E, BSI TR-03110-3 F.3.
     const PROTECTED_CLASS: u8 = 0x0C;
+    /// ISO/IEC 7816-4 section 5.1, extended APDU length encoding.
     const EXTENDED_LC: u8 = 0;
     const OBJECT_LENGTH: u16 = 14;
     const LE_OBJECT: u8 = 0x97;

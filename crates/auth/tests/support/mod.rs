@@ -6,7 +6,9 @@
 use refineid_apdu::{CommandApdu, ResponseApdu, StatusWord, TransportOutcome};
 use refineid_auth::{PIN1_REFERENCE, PIN2_REFERENCE};
 
+/// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const INS_INDEX: usize = 1;
+/// ISO/IEC 7816-4 GET DATA.
 const GET_DATA_INS: u8 = 0xCB;
 const CONTAINER_REFERENCE: usize = 9;
 const PIN_CHANGED_TAG: u16 = 0xDF2F;

@@ -17,11 +17,11 @@ fn credential_block(octets: &[u8]) -> UnvalidatedCredentialBlock {
 }
 
 /// Synthetic instruction byte for shape tests. The value has no
-/// protocol meaning; command semantics are out of scope here.
+/// protocol meaning; command semantics are out of scope here. ISO/IEC 7816-4 command header, synthetic fixture field.
 const TEST_INS: u8 = 0xEE;
-/// Synthetic P1 byte for shape tests.
+/// Synthetic P1 byte for shape tests. ISO/IEC 7816-4 command header, synthetic fixture field.
 const TEST_P1: u8 = 0x01;
-/// Synthetic P2 byte for shape tests.
+/// Synthetic P2 byte for shape tests. ISO/IEC 7816-4 command header, synthetic fixture field.
 const TEST_P2: u8 = 0x02;
 /// Synthetic Le byte for case-2 and case-4 shape tests.
 const TEST_LE: u8 = 0x10;

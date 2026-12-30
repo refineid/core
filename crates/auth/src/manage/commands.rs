@@ -23,7 +23,7 @@ pub const CHANGE_REFERENCE_DATA_INS: u8 = 0x24;
 /// CHANGE REFERENCE DATA P1: the data field carries the current
 /// reference data followed by the new. The organizational card accepts
 /// no other P1 and splits the field at its stored length (IAS ECC v1.0.1
-/// section 9.4.2).
+/// section 9.4.2). ISO/IEC 7816-4 CHANGE REFERENCE DATA.
 pub const CHANGE_P1_CURRENT_THEN_NEW: u8 = 0x00;
 
 /// RESET RETRY COUNTER instruction (ISO 7816-8; FINEID S1 v4.2
@@ -31,13 +31,13 @@ pub const CHANGE_P1_CURRENT_THEN_NEW: u8 = 0x00;
 pub const RESET_RETRY_COUNTER_INS: u8 = 0x2C;
 /// RESET RETRY COUNTER P1: the data field carries the unblocking code
 /// followed by the new reference data. This is the citizen card's
-/// single-command form.
+/// single-command form. ISO/IEC 7816-4 RESET RETRY COUNTER.
 pub const RESET_P1_CODE_THEN_NEW: u8 = 0x00;
 /// RESET RETRY COUNTER P1: the data field carries only the new reference
 /// data. The organizational card's reset after the PUK is verified as its
 /// own object (FINEID S4-2 v4.0 section 4.3.2), and the reset BSI
 /// TR-03110-3 section B.7.1 sends on a channel PACE opened with the PUK
-/// or the PIN (section B.14.11).
+/// or the PIN (section B.14.11). ISO/IEC 7816-4 RESET RETRY COUNTER.
 pub const RESET_P1_NEW_ONLY: u8 = 0x02;
 
 /// Outcome of a credential-update round trip.

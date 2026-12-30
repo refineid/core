@@ -19,7 +19,9 @@ fn pin1_verify_guard_refuses_the_last_try_and_an_unreadable_counter() {
     const RETRIES_FOUR: u8 = 4;
     const RETRIES_THREE: u8 = 3;
     const RETRIES_TWO: u8 = 2;
+    /// ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_UNSPECIFIED_SW1: u8 = 0x6F;
+    /// ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_UNSPECIFIED_SW2: u8 = 0x00;
 
     let retries = |count| {

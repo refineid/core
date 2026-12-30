@@ -43,8 +43,9 @@ pub(crate) const EXPECTED_P256_LE: u8 = 0x40;
 
 /// GET DATA instruction byte (ISO 7816-4 / GED24035_015 section 8.3.4).
 const GET_DATA_INS: u8 = 0xCB;
-/// GET DATA P1/P2/Le bytes for the PIN-container query.
+/// GET DATA P1/P2/Le bytes for the PIN-container query. FINEID S1 v4.2 section 3.15.2, GET DATA for PIN information.
 const GET_DATA_P1: u8 = 0x00;
+/// FINEID S1 v4.2 section 3.15.2, GET DATA for PIN information.
 const GET_DATA_P2: u8 = 0xFF;
 const GET_DATA_LE: u8 = 0x00;
 const PIN_CONTAINER_TEMPLATE_TAG: u8 = 0xA0;

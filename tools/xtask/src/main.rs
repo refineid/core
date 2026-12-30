@@ -23,6 +23,8 @@ use syn::{
 };
 use walkdir::{DirEntry, WalkDir};
 
+mod wire;
+
 const USAGE_EXIT_CODE: i32 = 2;
 const POLICY_EXIT_CODE: i32 = 1;
 
@@ -223,6 +225,9 @@ fn report_violations(mut all_violations: Vec<Violation>) -> Result<(), String> {
             violation.column
         );
         match &violation.kind {
+            ViolationKind::MissingWireSource(name) => {
+                eprintln!("{location}: cite the primary APDU source on {name}");
+            }
             ViolationKind::AnonymousLiteral(_) => {
                 eprintln!("{location}: anonymous numeric spelling");
             }
@@ -401,6 +406,7 @@ struct Violation {
 #[derive(Debug, PartialEq, Eq)]
 enum ViolationKind {
     AnonymousLiteral(String),
+    MissingWireSource(String),
     SourceIndirection(&'static str),
     TextNumericSpelling(&'static str),
 }
@@ -607,8 +613,12 @@ impl<'path> MagicNumberVisitor<'path> {
         self.named_value_depth -= 1;
     }
 
-    fn visit_constant_value(&mut self, name: &str, expression: &Expr) {
-        if name == "_" {
+    fn visit_constant_value(&mut self, ident: &syn::Ident, attrs: &[Attribute], expression: &Expr) {
+        let name = ident.unraw().to_string();
+        if wire::requires_source(&name, attrs, expression) {
+            self.record(ident.span(), ViolationKind::MissingWireSource(name.clone()));
+        }
+        if wire::placeholder(&name) {
             self.visit_expr(expression);
         } else {
             self.visit_named_value(expression);
@@ -924,7 +934,7 @@ impl<'ast> Visit<'ast> for MagicNumberVisitor<'_> {
         self.visit_ident(&node.ident);
         self.visit_generics(&node.generics);
         self.visit_type(&node.ty);
-        self.visit_constant_value(&node.ident.to_string(), &node.expr);
+        self.visit_constant_value(&node.ident, &node.attrs, &node.expr);
     }
 
     fn visit_item_static(&mut self, node: &'ast ItemStatic) {
@@ -935,7 +945,7 @@ impl<'ast> Visit<'ast> for MagicNumberVisitor<'_> {
         self.visit_static_mutability(&node.mutability);
         self.visit_ident(&node.ident);
         self.visit_type(&node.ty);
-        self.visit_constant_value(&node.ident.to_string(), &node.expr);
+        self.visit_constant_value(&node.ident, &node.attrs, &node.expr);
     }
 
     fn visit_impl_item_const(&mut self, node: &'ast ImplItemConst) {
@@ -946,7 +956,7 @@ impl<'ast> Visit<'ast> for MagicNumberVisitor<'_> {
         self.visit_ident(&node.ident);
         self.visit_generics(&node.generics);
         self.visit_type(&node.ty);
-        self.visit_constant_value(&node.ident.to_string(), &node.expr);
+        self.visit_constant_value(&node.ident, &node.attrs, &node.expr);
     }
 
     fn visit_trait_item_const(&mut self, node: &'ast TraitItemConst) {
@@ -957,7 +967,7 @@ impl<'ast> Visit<'ast> for MagicNumberVisitor<'_> {
         self.visit_generics(&node.generics);
         self.visit_type(&node.ty);
         if let Some((_, expression)) = &node.default {
-            self.visit_constant_value(&node.ident.to_string(), expression);
+            self.visit_constant_value(&node.ident, &node.attrs, expression);
         }
     }
 
@@ -968,7 +978,7 @@ impl<'ast> Visit<'ast> for MagicNumberVisitor<'_> {
         self.visit_ident(&node.ident);
         self.visit_fields(&node.fields);
         if let Some((_, expression)) = &node.discriminant {
-            self.visit_named_value(expression);
+            self.visit_constant_value(&node.ident, &node.attrs, expression);
         }
     }
 

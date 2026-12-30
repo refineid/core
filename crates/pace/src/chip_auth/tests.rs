@@ -25,10 +25,14 @@ const PROTOCOL_LABEL: &str = "id-CA-ECDH-AES-CBC-CMAC-256";
 const TEST_CAN: &str = "654321";
 const TEST_PICC_SCALAR_BYTE: u8 = 0x37;
 const DG1_PROBE_SFI: u8 = 0x01;
+/// ISO/IEC 7816-4 GENERAL AUTHENTICATE.
 const GA_INS: u8 = 0x86;
+/// ISO/IEC 7816-4 READ BINARY.
 const READ_BINARY_INS: u8 = 0xB0;
 const PROBE_BODY: &[u8] = &[0x61, 0x5B, 0x5F, 0x1F];
+/// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const HEADER_INS_INDEX: usize = 1;
+/// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
 const HEADER_P1_INDEX: usize = 2;
 const HEADER_LC_INDEX: usize = 4;
 const HEADER_DATA_START: usize = 5;
@@ -180,7 +184,9 @@ fn chip_authentication_reports_verification_failure_on_wrong_chip_key() {
 
 #[test]
 fn chip_authentication_poisons_channel_when_probe_returns_error_status() {
+    /// ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_FILE_NOT_FOUND_SW1: u8 = 0x6A;
+    /// ISO/IEC 7816-4 response status bytes SW1 and SW2.
     const SW_FILE_NOT_FOUND_SW2: u8 = 0x82;
 
     let (mut card, q_picc) = CaMockCard::new(false);

@@ -11,18 +11,18 @@
 
 use refineid_apdu::{ApduClass, CommandApdu, CommandDataError, CommandHeader};
 
-/// `MANAGE SECURITY ENVIRONMENT` instruction.
+/// `MANAGE SECURITY ENVIRONMENT` instruction. ISO/IEC 7816-4 MANAGE SECURITY ENVIRONMENT.
 pub(crate) const MSE_INS: u8 = 0x22;
-/// P1 for `MSE:Set` used to configure verification.
+/// P1 for `MSE:Set` used to configure verification. ISO/IEC 7816-4 MANAGE SECURITY ENVIRONMENT.
 pub(crate) const MSE_P1_SET_AT: u8 = 0xC1;
-/// P2 selecting the authentication template.
+/// P2 selecting the authentication template. ISO/IEC 7816-4 MANAGE SECURITY ENVIRONMENT.
 pub(crate) const MSE_P2_AUTH_TEMPLATE: u8 = 0xA4;
 
-/// `GENERAL AUTHENTICATE` instruction.
+/// `GENERAL AUTHENTICATE` instruction. ISO/IEC 7816-4 GENERAL AUTHENTICATE.
 const GA_INS: u8 = 0x86;
-/// P1 for `GENERAL AUTHENTICATE`.
+/// P1 for `GENERAL AUTHENTICATE`. ISO/IEC 7816-4 GENERAL AUTHENTICATE.
 const GA_P1: u8 = 0x00;
-/// P2 for `GENERAL AUTHENTICATE`.
+/// P2 for `GENERAL AUTHENTICATE`. ISO/IEC 7816-4 GENERAL AUTHENTICATE.
 const GA_P2: u8 = 0x00;
 /// Le requesting every available response byte.
 const GA_LE_ANY: u8 = 0x00;

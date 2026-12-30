@@ -99,8 +99,9 @@ fn estonian_change_and_unblock_pin2_work_while_activate_card_fails_closed() {
             .all(|&byte| byte == crate::verify::ESTONIAN_EID_PAD_OCTET)
     );
 
-    // PUK probe on EstEID 2025 falls back to GET DATA container when VERIFY returns no counter.
+    /// PUK probe on EstEID 2025 falls back to GET DATA container when VERIFY returns no counter. FINEID S1 v4.2 section 3.15.2, GET DATA for PIN information.
     const GET_DATA_P1: u8 = 0x00;
+    /// FINEID S1 v4.2 section 3.15.2, GET DATA for PIN information.
     const GET_DATA_P2: u8 = 0xFF;
     const GET_DATA_LC: u8 = 5;
     const GET_DATA_LE: u8 = 0x00;

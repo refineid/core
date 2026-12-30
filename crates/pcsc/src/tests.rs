@@ -16,6 +16,7 @@ use refineid_apdu::{
 const SINGLE_RESPONSE_PAYLOAD: &[u8] = &[0x01, 0x02];
 /// ISO 7816-4 success status word bytes (`90 00`).
 const SW_SUCCESS_HI: u8 = 0x90;
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const SW_SUCCESS_LO: u8 = 0x00;
 /// ISO 7816-4 `SELECT` case-1 command APDU (`00 A4 00 00`).
 const SELECT_CASE1_APDU: &[u8] = &[0x00, 0xA4, 0x00, 0x00];
@@ -39,7 +40,7 @@ const SHORT_CASE3_APDU: &[u8] = &[0x00, 0x2A, 0x90, 0xA0, 0x02, 0xAA, 0xBB];
 const CORRECTED_LE: u8 = 0x05;
 /// Le the scripted `GET RESPONSE` starts with.
 const INITIAL_LE: u8 = 0x10;
-/// Synthetic instruction byte of the scripted credential command.
+/// Synthetic instruction byte of the scripted credential command. ISO/IEC 7816-4 command header, synthetic fixture field.
 const TEST_CREDENTIAL_INS: u8 = 0xEE;
 /// Synthetic credential octet; never a real credential value.
 const TEST_CREDENTIAL_OCTET: u8 = 0x2A;
@@ -259,6 +260,7 @@ fn protocols_mask_and_fallback_mapping() {
 #[test]
 fn extended_response_buffer_holds_full_64kib_plus_status_word() {
     const FULL_DATA_FILL: u8 = 0xA5;
+    /// ISO/IEC 7816-4 READ BINARY.
     const READ_BINARY_INS: u8 = 0xB0;
 
     let mut full = vec![FULL_DATA_FILL; super::EXTENDED_RESPONSE_DATA_MAX_BYTES];
@@ -281,6 +283,7 @@ fn extended_response_buffer_holds_full_64kib_plus_status_word() {
 fn get_response_chain_stops_at_iteration_ceiling() {
     const ONE_BYTE_BODY: u8 = 0x01;
     const NEXT_CHUNK_LE: u8 = 0x01;
+    /// ISO/IEC 7816-4 READ BINARY.
     const READ_BINARY_INS: u8 = 0xB0;
 
     let steps = (0..=super::MAX_GET_RESPONSE_CHUNKS + 1)
