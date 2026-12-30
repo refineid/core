@@ -110,6 +110,14 @@ pub struct RsaPkcs1Sha512;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RsaPssSha256;
 
+/// Marker: RSA-PSS with SHA-384, MGF1-SHA-384 and a 48-byte salt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RsaPssSha384;
+
+/// Marker: RSA-PSS with SHA-512, MGF1-SHA-512 and a 64-byte salt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RsaPssSha512;
+
 /// Marker: Brainpool P-384r1 elliptic curve (the curve tag for
 /// PACE-CAM / FINEID G3-ECC public-key and signature containers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -7,7 +7,7 @@ use super::{
     ISO9796_DS1_EXPLICIT_TRAILER_LEN, ISO9796_DS1_IMPLICIT_TRAILER_LEN, ISO9796_DS1_LEADING_BYTE,
     ISO9796_DS1_LEADING_LEN, ISO9796_DS1_TRAILER_EXPLICIT_END, ISO9796_DS1_TRAILER_IMPLICIT_SHA1,
     ISO10118_HFI_SHA256, ISO10118_HFI_SHA384, ISO10118_HFI_SHA512, RsaModulus, RsaPublicExponent,
-    SHA256_DIGEST_INFO, SHA384_DIGEST_INFO, SHA512_DIGEST_INFO, emsa_pss_sha256_encode,
+    SHA256_DIGEST_INFO, SHA384_DIGEST_INFO, SHA512_DIGEST_INFO, emsa_pss_encode,
 };
 use crate::signed_data::HashAlgorithm;
 use crypto_bigint::{
@@ -131,7 +131,7 @@ impl RsaSigningKey {
     /// 8017 sec.8.1.1, EMSA-PSS sec.9.1.1).
     pub(crate) fn sign_pss_sha256(&self, message: &[u8], salt: &[u8]) -> Vec<u8> {
         let encoded_bits = self.modulus.bit_length().saturating_sub(1);
-        let encoded = emsa_pss_sha256_encode(message, salt, encoded_bits);
+        let encoded = emsa_pss_encode::<sha2::Sha256>(message, salt, encoded_bits);
         self.private_operation(&encoded)
     }
 

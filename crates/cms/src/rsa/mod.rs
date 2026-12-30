@@ -1,22 +1,11 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! RSA-PKCS1v15-SHA256 signature verification.
+//! RSA signature verification for certificates, documents and card responses.
 //!
-//! Just enough RSA to verify a CRL or OCSP response signed by
-//! the DVV CA chain. No key generation, no signing, no
-//! private-key handling -- this module never holds a secret. The
-//! one exception is the test signer in `signing`, compiled only
-//! for tests and the `testkit` feature, which signs with a
-//! published test key.
-//!
-//! Builds on `crypto-bigint`'s `BoxedUint` + `BoxedMontyForm`
-//! for arbitrary-precision modular exponentiation. Padding +
-//! `DigestInfo` matching follow RFC 8017 §8.2.
-//!
-//! Constant-time hardening is *not* a goal here -- this verifier
-//! only sees CA-published signatures, so timing leaks on the
-//! padding/DigestInfo compare don't reveal anything secret.
+//! Public key operations use crypto-bigint. PKCS#1 v1.5 and RSA-PSS
+//! verification follow RFC 8017 sections 8.2 and 8.1. Only the test
+//! signer, compiled for tests and the testkit feature, uses a private key.
 
 mod iso9796;
 mod key;
@@ -45,14 +34,14 @@ use pkcs1::{
     SHA512_DIGEST_INFO,
 };
 #[cfg(any(test, feature = "testkit"))]
-use pss::emsa_pss_sha256_encode;
+use pss::emsa_pss_encode;
 #[cfg(any(test, feature = "testkit"))]
 use refineid_digest::HashAlg;
 
 #[cfg(test)]
 use key::{BITS_PER_BYTE_USIZE, LEADING_ZERO_BYTE};
 #[cfg(test)]
-use pss::{SHA256_OUTPUT_BYTES, verify_pss_encoded_sha256};
+use pss::verify_pss_encoded;
 
 /// RSA signing with a published test key, for fixtures only.
 ///

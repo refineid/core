@@ -5,13 +5,16 @@ use super::{
     BITS_PER_BYTE_USIZE, HashAlg, ISO9796_DS1_EXPLICIT_TRAILER_LEN,
     ISO9796_DS1_IMPLICIT_TRAILER_LEN, ISO9796_DS1_LEADING_BYTE, ISO9796_DS1_LEADING_LEN,
     ISO9796_DS1_TRAILER_EXPLICIT_END, LEADING_ZERO_BYTE, RsaModulus, RsaModulusError,
-    RsaPublicExponent, RsaPublicExponentError, RsaPublicKey, RsaVerifyError, SHA256_OUTPUT_BYTES,
-    emsa_pss_sha256_encode, verify_pss_encoded_sha256,
+    RsaPublicExponent, RsaPublicExponentError, RsaPublicKey, RsaVerifyError, emsa_pss_encode,
+    verify_pss_encoded,
 };
 use crate::container::{RsaPkcs1Sha256, RsaPkcs1Sha384, RsaPkcs1Sha512, RsaPssSha256, Signature};
 use crate::signed_data::HashAlgorithm;
 use crate::testkit::TestKey;
 use crate::x509::extract_rsa_public_key;
+
+/// FIPS 180-4 SHA-256 output width in octets.
+const SHA256_OUTPUT_BYTES: usize = 32;
 
 /// Bytes-per-modulus for RSA-2048 (modulus byte length k =
 /// `modulus_bits` / 8). Reused across fixture builders below.
@@ -202,9 +205,9 @@ fn fixed_sha256_pss_encoding_verifies_and_detects_tampering() {
     getrandom::fill(&mut salt).expect("random salt for PSS test");
     let message = b"trusted-list signed info";
     let digest = refineid_digest::Sha256::of(message);
-    let encoded = emsa_pss_sha256_encode(message, &salt, ENCODED_BITS);
+    let encoded = emsa_pss_encode::<sha2::Sha256>(message, &salt, ENCODED_BITS);
     assert_eq!(
-        verify_pss_encoded_sha256(&encoded, ENCODED_BITS, digest),
+        verify_pss_encoded::<sha2::Sha256>(&encoded, ENCODED_BITS, digest.as_bytes().into()),
         Ok(())
     );
 
@@ -213,7 +216,7 @@ fn fixed_sha256_pss_encoding_verifies_and_detects_tampering() {
         *trailer ^= 1;
     }
     assert_eq!(
-        verify_pss_encoded_sha256(&tampered, ENCODED_BITS, digest),
+        verify_pss_encoded::<sha2::Sha256>(&tampered, ENCODED_BITS, digest.as_bytes().into()),
         Err(RsaVerifyError::BadPadding)
     );
 }
@@ -227,12 +230,45 @@ fn fixed_sha256_pss_rejects_other_salt_widths() {
     const WRONG_SALT_FILL_BYTE: u8 = 7;
     let message = b"trusted-list signed info";
     let digest = refineid_digest::Sha256::of(message);
-    let encoded = emsa_pss_sha256_encode(
+    let encoded = emsa_pss_encode::<sha2::Sha256>(
         message,
         &[WRONG_SALT_FILL_BYTE; WRONG_SALT_BYTES],
         ENCODED_BITS,
     );
-    assert!(verify_pss_encoded_sha256(&encoded, ENCODED_BITS, digest).is_err());
+    assert!(
+        verify_pss_encoded::<sha2::Sha256>(&encoded, ENCODED_BITS, digest.as_bytes().into())
+            .is_err()
+    );
+}
+
+#[test]
+fn card_pss_prehashes_require_digest_sized_salt() {
+    use crate::container::{RsaPssSha384, RsaPssSha512};
+
+    let key = TestKey::rsa_2048();
+    let public = extract_rsa_public_key(&key.spki()).expect("test key");
+    let signer = key.rsa_signing_key().expect("RSA");
+    let bits = public.modulus.bit_length() - 1;
+    let message = b"card authentication";
+    let sha384 = refineid_digest::Sha384::of(message);
+    let sha512 = refineid_digest::Sha512::of(message);
+    let mut salt = vec![0_u8; sha512.as_bytes().len()];
+    getrandom::fill(&mut salt).expect("salt");
+    for length in [sha384.as_bytes().len(), sha512.as_bytes().len()] {
+        let salt = &salt[..length];
+        let encoded = emsa_pss_encode::<sha2::Sha384>(message, salt, bits);
+        let signature = Signature::<RsaPssSha384>::new(signer.sign_raw_encoded(&encoded));
+        assert_eq!(
+            public.verify_pss_sha384_digest(sha384, &signature).is_ok(),
+            length == sha384.as_bytes().len()
+        );
+        let encoded = emsa_pss_encode::<sha2::Sha512>(message, salt, bits);
+        let signature = Signature::<RsaPssSha512>::new(signer.sign_raw_encoded(&encoded));
+        assert_eq!(
+            public.verify_pss_sha512_digest(sha512, &signature).is_ok(),
+            length == sha512.as_bytes().len()
+        );
+    }
 }
 
 #[test]
