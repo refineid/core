@@ -9,6 +9,7 @@ use crate::ck::{
     CKR_CRYPTOKI_NOT_INITIALIZED, CKR_DEVICE_REMOVED, CKR_SESSION_CLOSED, CkObjectHandle, CkRv,
     CkSessionHandle,
 };
+use crate::platform::{PlatformKey, PlatformReader};
 use crate::remote::{Patience, read_installed};
 use crate::sign::{AuthenticationSignature, CardSignInput, UnvalidatedPkcs11Input};
 use crate::state::{ModuleState, SessionOrigin};
@@ -54,6 +55,7 @@ impl DocumentReader for RemoteDocumentReader {
 }
 
 enum AuthenticationOperation {
+    Platform(ReaderOperation<PlatformReader>),
     Local(ReaderOperation<LocalAuthenticationReader>),
     Remote(ReaderOperation<RemoteDocumentReader>),
 }
@@ -88,7 +90,18 @@ impl Authentication {
         let reader = action.bind(
             |insertion| {
                 let request = CardSignInput::parse(input)?;
-                let profile = module.token_ref(slot)?.session_profile().clone();
+                let token = module.token_ref(slot)?;
+                if let crate::token::KeyGate::Platform(card) = token.key_gate() {
+                    let key = PlatformKey {
+                        insertion,
+                        card,
+                        certificate: token.auth_cert().clone(),
+                    };
+                    return Ok(AuthenticationOperation::Platform(
+                        PlatformReader(key).bind(request),
+                    ));
+                }
+                let profile = token.session_profile().clone();
                 let local = LocalAuthenticationReader {
                     insertion,
                     profile,
@@ -115,6 +128,8 @@ impl Authentication {
 
     pub(super) fn authenticate(self) -> Result<(AuthenticationSignature, ModuleGuard), CkRv> {
         match self.reader {
+            AuthenticationOperation::Platform(operation) => operation
+                .run_checked(|reader| self.selection.current(Source::Local(reader.0.insertion()))),
             AuthenticationOperation::Local(operation) => operation
                 .run_checked(|local| self.selection.current(Source::Local(&local.insertion))),
             AuthenticationOperation::Remote(operation) => {

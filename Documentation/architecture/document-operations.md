@@ -203,3 +203,25 @@ inputs. These are review cases, not a hardware test report.
 | Reply lost after a write | No second write. Surface the uncertain outcome. |
 | Authentication requested before signing metadata | No signing certificate read solely for authentication. |
 | Rust requester and Swift custodian, then roles reversed where supported | Same protocol decisions and vector results. Credentials stay with the custodian. |
+
+## Local authentication through a platform provider
+
+A PKCS#11 host may register one local key provider before handing out
+the function table. Discovery chooses the authentication path once per
+admitted token. The same choice controls login, visibility of the private
+key object and dispatch. A platform token uses the protected authentication
+path. An explicit login carries no PIN and grants no signing capability.
+PIN maintenance remains a separate operation on supported contact cards.
+
+The registry binds the selected insertion and authentication certificate
+to a reader operation. Core validates the mechanism and prehash before
+dispatch. The provider must match the reader and leaf before prompting.
+Sign once outside the module lock. Recheck the session, insertion and key
+generation before delivering the result. A cancellation, stale selection
+or provider failure ends the operation. Never retry with a different
+reader, a host password or a phone.
+
+Citizen NFC uses local enrollment only. Core opens PACE in each public
+read transaction, checks the protected chip and current readiness and
+resolves issuers separately. A phone and a platform key remain different
+sources. A host without a provider retains direct local login.

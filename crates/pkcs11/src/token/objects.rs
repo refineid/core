@@ -91,6 +91,8 @@ pub enum KeyGate {
     /// login carried, and each signature presents it again. The key
     /// is a private object.
     Login,
+    /// A native key provider prompts on the computer at signing time.
+    Platform(crate::platform::PlatformCard),
     /// The paired phone holding the card: it verifies PIN 1 itself
     /// and asks the holder on its own screen for each signature, so
     /// no login on this computer gates the key. The key is a public
@@ -104,7 +106,7 @@ pub enum KeyGate {
 pub(super) enum TokenLeaf {
     Local {
         offer: refineid_card_ops::document::AuthenticationCertificate,
-        chip: refineid_pkcs15::ChipSerial,
+        chip: refineid_pkcs15::TokenSerial,
         issuers: IssuerState,
     },
     Eager(refineid_card_ops::document::AuthenticationCertificate),
@@ -278,8 +280,16 @@ impl TokenObjects {
 
     /// A change needs the same full cache binding used for login.
     pub(crate) fn permits_pin_change(&self) -> bool {
-        (self.chip().is_some() || matches!(self.session_profile, CardSessionProfile::Directory(_)))
+        !matches!(
+            self.key_gate,
+            KeyGate::Platform(crate::platform::PlatformCard::CitizenNfc)
+        ) && (self.chip().is_some()
+            || matches!(self.session_profile, CardSessionProfile::Directory(_)))
             && super::supports_pin_change(&self.session_profile)
+    }
+
+    pub(crate) fn use_platform(&mut self, card: crate::platform::PlatformCard) {
+        self.key_gate = KeyGate::Platform(card);
     }
 
     /// Only locally discovered FINEID offers carry evidence for this policy.

@@ -56,6 +56,38 @@ fn explicit_arrival_or_no_card_ends_a_counterless_insertion() {
     );
 }
 
+#[test]
+fn a_new_pad_presentation_ends_the_old_login_but_can_reuse_the_slot() {
+    for arrival in [
+        FineidCardObservation::NeedsCitizenAdmission,
+        FineidCardObservation::CitizenPresent,
+    ] {
+        let mut prober = CountingProber {
+            reader: "Reader",
+            card_events: 1,
+            observation: FineidCardObservation::Present,
+            certificate: Some(offered_cert().certificate().clone()),
+        };
+        let mut state = state_with_slots(&[]);
+        state.refresh_slots_with(&prober).expect("contact");
+        let session = state.open_session(1, CKF_SERIAL_SESSION);
+        prober.observation = arrival;
+        state
+            .refresh_slots_with(&prober)
+            .expect("changed interface");
+        assert!(state.session(session).is_none());
+        assert!(state.ensure_token(1).is_err());
+        let replacement = replacement_cert().certificate().clone();
+        prober.certificate = Some(replacement.clone());
+        prober.observation = FineidCardObservation::NeedsCitizenAdmission;
+        state.refresh_slots_with(&prober).expect("fresh admission");
+        assert_eq!(
+            state.ensure_token(1).expect("new token").auth_cert(),
+            &replacement
+        );
+    }
+}
+
 /// The first reader takes long enough to read that the second card
 /// changes while the initial inventory is still in use.
 struct TwoReaders {
@@ -87,7 +119,7 @@ impl SlotProber for TwoReaders {
         &self,
         _: &ReaderId,
         _: Option<refineid_card_ops::document::AuthenticationProfile>,
-        _chip: Option<&refineid_pkcs15::ChipSerial>,
+        _chip: Option<&refineid_pkcs15::TokenSerial>,
     ) -> FineidCardObservation {
         FineidCardObservation::Present
     }

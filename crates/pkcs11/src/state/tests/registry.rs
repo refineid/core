@@ -39,7 +39,7 @@ fn any_local_insertion_withdraws_the_phone_before_probing() {
             .expect("raised")
             .handle(ObjectKind::PrivateKey);
         let session = state.open_session(1, CKF_SERIAL_SESSION);
-        state.set_remote_logged_in(1, true);
+        state.set_protected_logged_in(1, true);
         let scan = state.begin_remote().expect("scan");
         let probe = CountingProber {
             reader: "Local",
@@ -50,7 +50,7 @@ fn any_local_insertion_withdraws_the_phone_before_probing() {
         state.refresh_slots_with(&probe).expect("local inventory");
         assert!(state.ensure_token(1).is_err());
         assert!(state.registry.resolve_remote(&selection).is_none());
-        assert!(!state.remote_logged_in.contains(&1));
+        assert!(!state.protected_logged_in.contains(&1));
         assert!(state.session(session).is_some());
         if observation == FineidCardObservation::Present {
             assert_eq!(state.registry.documents().len(), 1);

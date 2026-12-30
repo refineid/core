@@ -73,6 +73,7 @@ pub mod ck;
 mod diag;
 pub mod pin;
 pub mod pin_cache;
+pub mod platform;
 #[cfg(unix)]
 mod privilege;
 pub mod remote;

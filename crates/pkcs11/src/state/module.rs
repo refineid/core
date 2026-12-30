@@ -50,8 +50,8 @@ pub struct ModuleState {
     /// slot's first sighting counts as an event (the caller has
     /// not seen it yet).
     pub(super) event_reported: BTreeMap<CkSlotId, bool>,
-    /// Active login state for remote RAPP readers (authenticated via on-device protected path).
-    pub(super) remote_logged_in: BTreeSet<CkSlotId>,
+    /// Session state for device and platform authorization.
+    pub(super) protected_logged_in: BTreeSet<CkSlotId>,
     /// Physical insertion lifetimes are independent of stable PKCS#11 slot IDs.
     pub(super) registry: DocumentRegistry,
     /// Presence-only check for the interval around an unlocked host call.
@@ -92,7 +92,7 @@ impl ModuleState {
             grants: Arc::default(),
             token_cache: BTreeMap::new(),
             event_reported: BTreeMap::new(),
-            remote_logged_in: BTreeSet::new(),
+            protected_logged_in: BTreeSet::new(),
             registry: DocumentRegistry::default(),
             presence: || super::probe::SlotProber::enumerate(&super::probe::PcscProber),
             local_profiles: Vec::new(),
@@ -267,7 +267,7 @@ impl ModuleState {
 
     /// Drop a slot's PIN1 login state (`C_Logout`).
     pub(crate) fn logout(&mut self, slot_id: CkSlotId) {
-        self.remote_logged_in.remove(&slot_id);
+        self.protected_logged_in.remove(&slot_id);
         if let Some(cache) = self.pin_caches.get(&slot_id) {
             cache
                 .lock()
@@ -276,26 +276,32 @@ impl ModuleState {
         }
     }
 
-    /// Mark a remote RAPP reader slot as logged in (authenticated on-device).
-    pub(crate) fn set_remote_logged_in(&mut self, slot_id: CkSlotId, logged_in: bool) {
+    pub(crate) fn platform_slot(&self, slot_id: CkSlotId) -> bool {
+        self.token_cache
+            .get(&slot_id)
+            .is_some_and(|t| matches!(t.key_gate(), crate::token::KeyGate::Platform(_)))
+    }
+
+    /// Mark a protected reader slot as logged in.
+    pub(crate) fn set_protected_logged_in(&mut self, slot_id: CkSlotId, logged_in: bool) {
         if logged_in {
-            self.remote_logged_in.insert(slot_id);
+            self.protected_logged_in.insert(slot_id);
         } else {
-            self.remote_logged_in.remove(&slot_id);
+            self.protected_logged_in.remove(&slot_id);
         }
     }
 
     /// Whether a user is logged in on `slot_id`.
     #[must_use]
     pub(crate) fn is_logged_in(&self, slot_id: CkSlotId) -> bool {
-        // A remote slot's PIN1 is verified on the device, so this
+        // A protected slot delegates PIN1 verification, so this
         // computer holds no secret to check: the slot is logged in
         // from `C_Login` until `C_Logout`, the last session's close,
         // or the token's withdrawal.
         if let Some(slot) = self.slot(slot_id)
-            && slot.kind().is_remote()
+            && (slot.kind().is_remote() || self.platform_slot(slot_id))
         {
-            return slot.card_present() && self.remote_logged_in.contains(&slot_id);
+            return slot.card_present() && self.protected_logged_in.contains(&slot_id);
         }
         self.pin_caches
             .get(&slot_id)
@@ -395,7 +401,7 @@ impl ModuleState {
             grants: Arc::default(),
             token_cache: BTreeMap::new(),
             event_reported: BTreeMap::new(),
-            remote_logged_in: BTreeSet::new(),
+            protected_logged_in: BTreeSet::new(),
             registry: {
                 let mut registry = DocumentRegistry::default();
                 registry.observe(&[]);

@@ -155,6 +155,11 @@ fn the_token_flags_follow_the_key_gate() {
     );
     assert_eq!(phone.label, padded_field(super::super::TOKEN_LABEL_PHONE));
     let local = |profile| token_info_value("TEST123", pristine, KeyGate::Login, &profile);
+    let gate = KeyGate::Platform(crate::platform::PlatformCard::Fineid);
+    let platform = token_info_value("TEST123", pristine, gate, &CardSessionProfile::Fineid);
+    assert_eq!(platform.flags & CKF_LOGIN_REQUIRED, 0);
+    assert_ne!(platform.flags & CKF_PROTECTED_AUTHENTICATION_PATH, 0);
+    assert_eq!(platform.label, padded_field("PIN1"));
     let card = local(CardSessionProfile::Fineid);
     assert!(card.flags & CKF_LOGIN_REQUIRED != 0);
     assert_eq!(card.flags & CKF_PROTECTED_AUTHENTICATION_PATH, 0);

@@ -34,7 +34,7 @@ pub(crate) struct ChangeReader {
     pub(crate) cache: std::sync::Arc<std::sync::Mutex<crate::pin_cache::PinSafetyCache>>,
     pub(crate) insertion: CardInsertion,
     pub(crate) profile: CardSessionProfile,
-    pub(crate) chip: Option<refineid_pkcs15::ChipSerial>,
+    pub(crate) chip: Option<refineid_pkcs15::TokenSerial>,
     pub(crate) leaf: refineid_cms::x509::OwnedCert,
 }
 
@@ -61,7 +61,7 @@ pub(super) fn change_identity<T: CardTransport>(
     if scheme != PinReferenceScheme::Estonian
         && let Some(chip) = chip
     {
-        return Ok((scheme, refineid_pkcs15::render_chip_serial(chip.clone())));
+        return Ok((scheme, chip.clone()));
     }
     let directory = match profile {
         CardSessionProfile::Directory(directory) => Some(directory),
@@ -127,7 +127,14 @@ impl DocumentReader for ChangeReader {
                 )?;
                 confirm_rediscovery(&self.profile, &self.leaf, &live)?;
             }
-            let (scheme, serial) = change_identity(&mut card, &self.profile, self.chip.as_ref())?;
+            let (scheme, serial) = change_identity(
+                &mut card,
+                &self.profile,
+                self.chip
+                    .as_ref()
+                    .map(refineid_pkcs15::TokenSerial::rendered)
+                    .as_ref(),
+            )?;
             let pending = self.prepare_replacement(&serial, &change)?;
             let outcome = dispatch_change(
                 &mut card,

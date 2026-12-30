@@ -23,6 +23,8 @@ use crate::token::{TokenObjects, build_token_objects};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FineidCardObservation {
     Present,
+    NeedsCitizenAdmission,
+    CitizenPresent,
     Absent,
     TemporarilyUnavailable,
     Ineligible,
@@ -47,13 +49,37 @@ impl FineidCardObservation {
 fn probe_fineid_card(
     reader: &ReaderId,
     profile: Option<AuthenticationProfile>,
-    chip: Option<&refineid_pkcs15::ChipSerial>,
+    chip: Option<&refineid_pkcs15::TokenSerial>,
 ) -> FineidCardObservation {
     let backend = PcscBackend;
     use refineid_pcsc::DocumentSession as _;
     let result = backend
         .open_session(reader, ReaderAccessCap::Read)
         .and_then(|card| {
+            let Ok(atr) = card.atr() else {
+                return Ok(FineidCardObservation::Absent);
+            };
+            if crate::platform::citizen_pad(&atr) {
+                // Initial admission still requires a protected leaf read below.
+                let Some(check) = profile else {
+                    return Ok(FineidCardObservation::NeedsCitizenAdmission);
+                };
+                return Ok(refineid_card_ops::document::DocumentRegistry::read_citizen(
+                    card,
+                    crate::platform::access_number,
+                    |mut protected, serial| {
+                        if chip != Some(&serial) {
+                            return FineidCardObservation::Absent;
+                        }
+                        if check.recheck(&mut protected) == Some(AuthenticationReadiness::Ready) {
+                            FineidCardObservation::CitizenPresent
+                        } else {
+                            FineidCardObservation::Ineligible
+                        }
+                    },
+                )
+                .unwrap_or(FineidCardObservation::Absent));
+            }
             card.read_document(|mut card| {
                 let Some(check) = profile else {
                     return probe_card_transport(&mut card);
@@ -147,7 +173,7 @@ pub(super) trait SlotProber {
         &self,
         reader: &ReaderId,
         profile: Option<AuthenticationProfile>,
-        chip: Option<&refineid_pkcs15::ChipSerial>,
+        chip: Option<&refineid_pkcs15::TokenSerial>,
     ) -> FineidCardObservation;
     /// Strong FINEID proof: read and parse the token objects
     /// (EF.TokenInfo + authentication certificate).
@@ -173,7 +199,7 @@ impl SlotProber for PcscProber {
         &self,
         reader: &ReaderId,
         profile: Option<AuthenticationProfile>,
-        chip: Option<&refineid_pkcs15::ChipSerial>,
+        chip: Option<&refineid_pkcs15::TokenSerial>,
     ) -> FineidCardObservation {
         probe_fineid_card(reader, profile, chip)
     }

@@ -12,7 +12,7 @@ use refineid_auth::{PinOps as _, PinReferenceScheme, PinStatus};
 use refineid_pace::{
     Can, OpenedByCan, SmTransport, classify_contactless_card, read_card_access, run_pace,
 };
-use refineid_pkcs15::{ChipSerial, Pkcs15Ops as _};
+use refineid_pkcs15::{ChipSerial, Pkcs15Ops as _, TokenSerial};
 
 /// A platform-owned transaction, for example a handle supplied by the
 /// Windows Base CSP. The platform confirms that the handle still belongs
@@ -25,14 +25,14 @@ pub trait NativeDocumentTransaction: CardTransport {
 /// A CAN-protected channel and the chip verified inside that channel.
 pub struct CitizenChannel<T: CardTransport> {
     channel: SmTransport<T, OpenedByCan>,
-    serial: ChipSerial,
+    serial: TokenSerial,
 }
 
 impl<T: CardTransport> CitizenChannel<T> {
     /// Transfer the channel and its identity together to a platform session.
     #[must_use]
     pub fn into_parts(self) -> (SmTransport<T, OpenedByCan>, ChipSerial) {
-        (self.channel, self.serial)
+        (self.channel, self.serial.rendered())
     }
 }
 
@@ -57,6 +57,28 @@ fn revoked() -> CardPinError {
 }
 
 impl DocumentRegistry {
+    /// Run one public read through the selected citizen card's PACE channel.
+    /// The ATR comes from this handle and the channel cannot outlive its transaction.
+    ///
+    /// # Errors
+    /// Fails closed on missing enrollment, a different profile or a lost transaction.
+    pub fn read_citizen<R>(
+        card: refineid_pcsc::PcscCard,
+        lookup: impl FnOnce(CitizenNfc) -> Option<Can>,
+        read: impl FnOnce(SmTransport<refineid_pcsc::PcscReadCard<'_>, OpenedByCan>, TokenSerial) -> R,
+    ) -> Result<R, CardPinError> {
+        use refineid_pcsc::DocumentSession as _;
+        let atr = card.atr().map_err(|_| revoked())?;
+        let can = CitizenNfc::from_atr(&atr)
+            .and_then(lookup)
+            .ok_or_else(revoked)?;
+        card.read_document(|raw| {
+            let opened = Self::citizen_on_transaction(raw, &atr, &can)?;
+            Ok(read(opened.channel, opened.serial))
+        })
+        .map_err(|error| CardPinError::Transport(error.to_string()))?
+    }
+
     /// Open the personal card in the caller's current transaction. The ATR
     /// must come from that handle. Caller owns transaction cleanup. Neither
     /// a failed read nor a different credential profile permits fallback.
@@ -71,7 +93,7 @@ impl DocumentRegistry {
     ) -> Result<CitizenChannel<T>, CardPinError> {
         let atr = card.current_atr().ok_or_else(revoked)?.clone();
         let opened = Self::citizen_on_transaction(card, &atr, can)?;
-        if previous.is_some_and(|expected| expected != &opened.serial) {
+        if previous.is_some_and(|expected| expected != &opened.serial.rendered()) {
             return Err(revoked());
         }
         Ok(opened)
@@ -100,8 +122,7 @@ impl DocumentRegistry {
         channel.select_pkcs15_application().map_err(|_| revoked())?;
         let serial = channel
             .read_selected_token_serial()
-            .map_err(|_| revoked())?
-            .rendered();
+            .map_err(|_| revoked())?;
         if channel
             .resolve_pin_reference_scheme()
             .map_err(|_| revoked())?

@@ -358,10 +358,8 @@ fn parse_digest_info_with_policy(
     Ok(RsaDigestInfo(kind))
 }
 
-/// Inner representation of a validated local card signing input; kept
-/// private to this module so sibling modules cannot bypass
-/// [`CardSignInput::parse`].
-enum CardSignInputKind {
+/// Checked prehash passed to the native provider after mechanism selection.
+pub enum PlatformDigest {
     /// The non-degenerate SHA-256 digest a `CKM_RSA_PKCS` `DigestInfo` carries.
     RsaSha256(Sha256),
     /// A non-degenerate SHA-256 prehash for the fixed PSS profile.
@@ -379,9 +377,12 @@ enum CardSignInputKind {
     clippy::redundant_pub_crate,
     reason = "private root module helper is used by sibling token module; plain pub would violate the public-surface typing grep"
 )]
-pub(super) struct CardSignInput(CardSignInputKind);
+pub(super) struct CardSignInput(PlatformDigest);
 
 impl CardSignInput {
+    pub(crate) const fn digest(&self) -> &PlatformDigest {
+        &self.0
+    }
     /// Check `input` against its mechanism: DER for PKCS#1 v1.5, SHA-256 for PSS, or a
     /// bare precomputed digest reduced once to [`P384PrehashInt`] for ECDSA.
     ///
@@ -391,10 +392,10 @@ impl CardSignInput {
         match input {
             UnvalidatedPkcs11Input::RsaPssSha256(input) => {
                 let digest = signing_digest(pss_digest(input)?)?;
-                Ok(Self(CardSignInputKind::RsaPssSha256(digest)))
+                Ok(Self(PlatformDigest::RsaPssSha256(digest)))
             }
             UnvalidatedPkcs11Input::RsaPkcs(digest_info) => parse_sha256_digest_info(digest_info)
-                .map(|digest| Self(CardSignInputKind::RsaSha256(digest))),
+                .map(|digest| Self(PlatformDigest::RsaSha256(digest))),
             UnvalidatedPkcs11Input::Ecdsa(digest) => {
                 let prehash = EcdsaPrehash::from_unvalidated(digest).map_err(|err| match err {
                     EcdsaPrehashError::Empty => CKR_DATA_LEN_RANGE,
@@ -402,7 +403,7 @@ impl CardSignInput {
                 })?;
                 let fitted =
                     P384PrehashInt::from_ecdsa_prehash(prehash).map_err(|_| CKR_DATA_INVALID)?;
-                Ok(Self(CardSignInputKind::EcdsaP384(fitted)))
+                Ok(Self(PlatformDigest::EcdsaP384(fitted)))
             }
         }
     }
@@ -436,14 +437,14 @@ pub(super) fn sign_with_card<T: CardTransport>(
         None => transport.authentication_key(scheme),
     };
     match input.0 {
-        CardSignInputKind::RsaPssSha256(digest) => key
+        PlatformDigest::RsaPssSha256(digest) => key
             .sign_prehashed_sha256_rsa_pss(digest)
             .map(AuthenticationSignature::RsaPssSha256),
-        CardSignInputKind::RsaSha256(digest) => key
+        PlatformDigest::RsaSha256(digest) => key
             .sign_prehashed_sha256_rsa(digest)
             .map(AuthenticationSignature::RsaSha256),
         // Raw r || s -- already the CKM_ECDSA output format.
-        CardSignInputKind::EcdsaP384(prehash) => key
+        PlatformDigest::EcdsaP384(prehash) => key
             .sign_prehashed_ecdsa_p384(prehash)
             .map(AuthenticationSignature::EcdsaP384),
     }

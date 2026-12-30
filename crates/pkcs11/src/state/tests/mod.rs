@@ -172,7 +172,7 @@ impl super::SlotProber for CountingProber {
         &self,
         _reader: &refineid_pcsc::ReaderId,
         _profile: Option<refineid_card_ops::document::AuthenticationProfile>,
-        _chip: Option<&refineid_pkcs15::ChipSerial>,
+        _chip: Option<&refineid_pkcs15::TokenSerial>,
     ) -> FineidCardObservation {
         self.observation
     }
@@ -203,7 +203,7 @@ impl super::SlotProber for EmptyProber {
         &self,
         _reader: &refineid_pcsc::ReaderId,
         _profile: Option<refineid_card_ops::document::AuthenticationProfile>,
-        _chip: Option<&refineid_pkcs15::ChipSerial>,
+        _chip: Option<&refineid_pkcs15::TokenSerial>,
     ) -> FineidCardObservation {
         FineidCardObservation::Absent
     }
@@ -232,7 +232,7 @@ impl super::SlotProber for ScriptedProber {
         &self,
         _reader: &refineid_pcsc::ReaderId,
         _profile: Option<refineid_card_ops::document::AuthenticationProfile>,
-        _chip: Option<&refineid_pkcs15::ChipSerial>,
+        _chip: Option<&refineid_pkcs15::TokenSerial>,
     ) -> FineidCardObservation {
         self.observation
     }

@@ -166,6 +166,21 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
                     return error;
                 }
             };
+            if matches!(key_gate, KeyGate::Platform(_)) {
+                let info_value = live_token_info(
+                    &serial,
+                    PinStatus::NoInfo,
+                    key_gate,
+                    &profile,
+                    profile.pin_scheme(),
+                    writable,
+                );
+                // SAFETY: the caller supplies a writable token-info record.
+                unsafe {
+                    info.write(info_value);
+                }
+                return CKR_OK;
+            }
             let cache = if kind.is_remote() {
                 None
             } else {
@@ -285,6 +300,10 @@ fn live_token_info(
     let (flags, label) = match key_gate {
         KeyGate::Login => (
             base_flags | user_pin_status_flags(pin1_status, pin_scheme),
+            padded_field(TOKEN_LABEL_IDENTIFY),
+        ),
+        KeyGate::Platform(_) => (
+            (base_flags & !CKF_LOGIN_REQUIRED) | CKF_PROTECTED_AUTHENTICATION_PATH,
             padded_field(TOKEN_LABEL_IDENTIFY),
         ),
         // The phone verifies PIN 1 and asks the holder for each
