@@ -227,6 +227,8 @@ pub struct ReaderStatus {
     card_present: bool,
     /// A card is physically in the reader but did not answer reset (`SCARD_STATE_MUTE`).
     card_mute: bool,
+    /// Another client has a shared or exclusive connection.
+    busy: bool,
     /// The reader's card insertion and removal count
     /// ([`ReaderInfo::card_events`]).
     card_events: u32,
@@ -282,11 +284,24 @@ fn decode_status(
     Ok(ReaderStatus {
         card_present,
         card_mute: card_present && event.contains(State::MUTE),
+        busy: event.intersects(State::INUSE | State::EXCLUSIVE),
         card_events,
     })
 }
 
 impl ReaderStatus {
+    fn same_insertion(&self, observed: &ReaderInfo) -> bool {
+        observed.card_present
+            && observed.card_mute
+            && observed.card_events != 0
+            && self.card_present
+            && self.card_events == observed.card_events
+    }
+
+    fn eligible_for_wake(&self, observed: &ReaderInfo) -> bool {
+        self.same_insertion(observed) && self.card_mute && !self.busy
+    }
+
     /// Interpret a single slot from a PC/SC inventory without another query.
     /// Pass whether the status call answered rather than timing out. An
     /// individual changed state is also evidence of an answer.
@@ -331,6 +346,52 @@ impl ReaderStatus {
 /// Default desktop PC/SC reader backend implementation.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PcscBackend;
+
+/// No other occupied reader may be involved, even when the caller
+/// selected one by name. This is a power-up, not a card selection.
+fn sole_mute_insertion(slots: &[ReaderInfo], observed: &ReaderInfo) -> bool {
+    let mut occupied = slots.iter().filter(|slot| slot.card_present);
+    occupied.next().is_some_and(|slot| {
+        slot.id == observed.id && slot.card_mute && slot.card_events == observed.card_events
+    }) && occupied.next().is_none()
+}
+
+impl PcscBackend {
+    /// Ask PC/SC to power a single, idle, mute insertion for public inspection.
+    /// PC/SC Lite can leave an insertion unpowered until SCardConnect.
+    /// This performs one shared connect without a transaction, APDU or
+    /// protocol retry. Release uses LEAVE_CARD. If both release attempts
+    /// fail, the PC/SC binding can reset on drop and we return an error.
+    /// A missing event
+    /// counter cannot establish continuity. Success never authenticates the
+    /// card: discover its identity afresh before doing anything with it.
+    ///
+    /// # Errors
+    /// Returns the PC/SC error on a failed status query, connection or release.
+    pub fn wake_mute_for_inspection(&self, observed: &ReaderInfo) -> Result<bool, PcscError> {
+        if !observed.card_present
+            || !observed.card_mute
+            || observed.card_events == 0
+            || !sole_mute_insertion(&self.enumerate()?, observed)
+        {
+            return Ok(false);
+        }
+        let ctx = establish_context()?;
+        let name = observed.id.as_str();
+        let Some(before) = reader_status(&ctx, name)? else {
+            return Ok(false);
+        };
+        if !before.eligible_for_wake(observed) {
+            return Ok(false);
+        }
+        let reader = CString::new(name)
+            .map_err(|_| PcscError::Transport("reader name has interior NUL".to_owned()))?;
+        let card = ctx.connect(&reader, ShareMode::Shared, Protocols::ANY)?;
+        crate::card::release_public(card)?;
+        Ok(reader_status(&ctx, name)?
+            .is_some_and(|after| after.same_insertion(observed) && !after.card_mute))
+    }
+}
 
 impl ReaderBackend for PcscBackend {
     type Transport = PcscCard;

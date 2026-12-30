@@ -118,3 +118,73 @@ fn reader_attributes_are_validated_independently() {
         );
     }
 }
+
+#[test]
+fn shared_power_up_needs_the_same_idle_mute_insertion() {
+    let mut observation = super::ReaderInfo {
+        id: super::ReaderId::new("Synthetic Card Reader".into()),
+        card_present: true,
+        card_mute: true,
+        card_events: 1,
+    };
+    let mute = State::PRESENT | State::MUTE;
+    let current = decode_status(true, mute, observation.card_events).expect("mute");
+    assert!(current.eligible_for_wake(&observation));
+    for status in [
+        State::EMPTY,
+        State::PRESENT,
+        mute | State::INUSE,
+        mute | State::EXCLUSIVE,
+    ] {
+        assert!(
+            !decode_status(true, status, observation.card_events)
+                .expect("status")
+                .eligible_for_wake(&observation)
+        );
+    }
+    let replacement = decode_status(true, mute, observation.card_events + 1).expect("replacement");
+    assert!(!replacement.eligible_for_wake(&observation));
+    assert!(!replacement.same_insertion(&observation));
+    let awake = decode_status(true, State::PRESENT, observation.card_events).expect("ready");
+    assert!(awake.same_insertion(&observation));
+    observation.card_mute = false;
+    assert!(!current.eligible_for_wake(&observation));
+    observation.card_mute = true;
+    observation.card_events = 0;
+    assert!(
+        !decode_status(true, mute, 0)
+            .expect("no counter")
+            .eligible_for_wake(&observation)
+    );
+}
+
+#[test]
+fn shared_power_up_never_chooses_between_occupied_slots() {
+    let first = super::ReaderInfo {
+        id: super::ReaderId::new("Synthetic Card Reader A".into()),
+        card_present: true,
+        card_mute: true,
+        card_events: 1,
+    };
+    let mut other = super::ReaderInfo {
+        id: super::ReaderId::new("Synthetic Card Reader B".into()),
+        ..first.clone()
+    };
+    assert!(!super::sole_mute_insertion(&[], &first));
+    assert!(!super::sole_mute_insertion(
+        std::slice::from_ref(&other),
+        &first
+    ));
+    for mute in [true, false] {
+        other.card_mute = mute;
+        assert!(!super::sole_mute_insertion(
+            &[first.clone(), other.clone()],
+            &first
+        ));
+    }
+    other.card_present = false;
+    assert!(super::sole_mute_insertion(&[other, first.clone()], &first));
+    let mut replaced = first.clone();
+    replaced.card_events += 1;
+    assert!(!super::sole_mute_insertion(&[replaced], &first));
+}

@@ -173,7 +173,7 @@ pub(crate) fn connect(
 /// A failed disconnect hands ownership back. Request LeaveCard again for
 /// cleanup rather than immediately invoking the reset-on-drop fallback.
 /// Never replay an APDU or report the failed read as successful.
-fn release_public(card: Card) -> Result<(), PcscError> {
+pub(super) fn release_public(card: Card) -> Result<(), PcscError> {
     card.disconnect(Disposition::LeaveCard)
         .map_err(|(pending, error)| {
             let _ = pending.disconnect(Disposition::LeaveCard);
