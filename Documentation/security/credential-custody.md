@@ -25,42 +25,42 @@ CryptoTokenKit extension memory is process memory, not storage.)
 
 ## Removing RefineID
 
-Every platform must treat a full uninstall as the end of local custody.
-Reinstallation starts empty, including when a reader still holds the same
-card. An update or an OS offload that retains app data is a different
-operation. Card removal, lock and expiry still end the sessions defined
-below. No cache may extend a credential's permitted lifetime.
+A full uninstall ends custody for that installation. Reinstallation starts
+empty even if the same card stays in the reader. Updates and OS offloads
+that preserve app data retain the installation. The session-specific rules
+below still govern lock, removal and expiry.
 
-- Delete all RefineID-owned data wherever the platform permits deletion.
-  Include credentials, stored identities, portraits, handwritten signature
-  images, certificate copies, RAPP keys and pairings, pending requests,
-  settings, diagnostics, temporary document copies and trust caches.
-  Remove the app's own token, browser, service and registry registrations.
-  Cover every component, including extensions and per-user stores.
-- Save user documents, drafts the holder elects to keep, signed output and
-  explicit exports to user-controlled storage outside the app container
-  when created. Preserve these files and original inputs. Unsaved working
-  copies and temporary drafts belong to the app. Never delete a shared
-  keychain, system trust store, unrelated registry entries or a directory
-  selected by the user for output.
-- Only when the OS prevents physical removal, require cryptographic erasure
-  on uninstall even if the app never runs again. Protect the record with
-  a random installation secret whose storage the OS deletes with the app.
-  Exclude both from backup, transfer and sync. Surviving metadata must
-  be anonymous. No residue may reveal cached data, restore a pairing or
-  unlock the cache. Remove inaccessible records at the first opportunity
-  before the app or an extension uses the store. A locked store or a
-  transient read failure must never be treated as a fresh installation.
+- Remove RefineID credentials, identities, portraits, handwritten signatures,
+  certificate copies, RAPP keys and pairings, pending requests, settings,
+  diagnostics, temporary documents and private trust caches. Remove the
+  installation's token, browser, service and registry registrations.
+  Invalidate sessions and in-flight work in surviving extensions and
+  services. A late reply cannot restore a credential or authorize a new
+  installation.
+- Keep signed files, original inputs, saved drafts and explicit exports in
+  user-controlled storage outside the app container. Never delete these,
+  an output directory, shared keychains, system trust stores or unrelated
+  credentials. Delete only the app's own entries in shared stores.
+- Exclude custody state from backup, migration and sync. Use storage the OS
+  removes with the app or a guaranteed uninstall handler. If a record can
+  survive removal, including when no handler runs, protect it with a random
+  installation secret that is itself excluded from restoration and destroyed
+  on uninstall. Surviving metadata must be anonymous. If the platform cannot
+  guarantee this, keep the data in memory only. Purge inaccessible records
+  before first use by any component. A locked store or transient read failure
+  is never proof of a new installation.
   See [Apple's Keychain deletion guidance](https://developer.apple.com/forums/thread/36442).
-- An uninstall ends local trust-list sequence history. A fresh install
-  must bootstrap trust under [certificate custody](certificate-custody.md)
-  before use. Verify signatures and freshness again. An update preserves
-  rollback protection and must never take this removal path.
-- Test with synthetic data. Populate every store, update in place, uninstall,
-  inspect for residues, then reinstall and exercise the app and extensions
-  before setup. Check that old sessions cannot resume and that a signed file
-  and an unrelated credential survive byte for byte. Record any OS-owned
-  residue and distinguish loss of access from physical record removal.
+- Preserve trust-list rollback protection for every remaining installation.
+  Remove shared per-user history only with its last owner. Without that
+  history, bootstrap trust under [certificate custody](certificate-custody.md)
+  and verify signatures and freshness before use.
+
+Test with synthetic data. After an update, verify that registrations, pairings
+and rollback protection still work. Uninstall with a card present and a request
+pending. Inspect every store, then reinstall and test extensions before setup.
+Check that old sessions, late replies, backups and device transfers cannot
+restore access. Verify that a signed file and an unrelated credential survive
+byte for byte. Distinguish physical deletion from inaccessible OS residue.
 
 ## FINEID activation before PIN use
 
