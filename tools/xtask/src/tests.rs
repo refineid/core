@@ -655,7 +655,15 @@ fn platform_jni_adapters_still_check_arguments() {
 #[test]
 fn placeholder_names_do_not_authorize_numeric_literals() {
     const EXPECTED: &str = "128";
-    for name in ["FOO", "VALUE_128", "MAGIC_NUMBER", "NUMBER42"] {
+    for name in [
+        "FOO",
+        "VALUE_128",
+        "MAGIC_NUMBER",
+        "NUMBER42",
+        "_VALUE_128",
+        "MAGIC_NUMBER_0X80",
+        "Value128",
+    ] {
         assert_eq!(literals(&format!("const {name}: u8 = 128;")), [EXPECTED]);
     }
 }
@@ -665,6 +673,9 @@ fn apdu_fields_require_an_item_source_even_in_associated_constants() {
     let path = Path::new("crates/example/src/lib.rs");
     for source in [
         "const INS_SELECT: u8 = 164;",
+        "const GET_DATA_INS: u8 = 203;",
+        "/// ISO/IEC 7816-\nconst CLA: u8 = 0;",
+        "const INS_SELECT: u8 = identity!(164);",
         "/// This is the command.\nstatic CLA: u8 = 0;",
         "impl Command { const SW_OK: Status = Status(36864); }",
         "trait Test { const P1: u8 = 4; }",
@@ -681,6 +692,7 @@ fn apdu_fields_require_an_item_source_even_in_associated_constants() {
     for source in [
         "/// ISO/IEC 7816-4 SELECT FILE\nconst INS_SELECT: u8 = 164;",
         "const INS_SELECT: u8 = SelectFile::INS;",
+        "const SW1: u8 = SW_OK.to_be_bytes()[0];",
         "/// BSI TR-03110-3 Annex F.3\nconst DO97: u8 = 151;",
     ] {
         assert!(

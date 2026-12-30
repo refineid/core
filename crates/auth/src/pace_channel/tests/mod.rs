@@ -36,7 +36,7 @@ const AT_FLOOR: u8 = 3;
 /// Just below the floor.
 const BELOW_FLOOR: u8 = 2;
 
-/// A status word outside the modeled set.
+/// A status word outside the modeled set. ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const UNMODELED_SW: u16 = 0x6F00;
 
 /// The PUK length a synthetic card lists, eight digits.

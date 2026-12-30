@@ -298,7 +298,7 @@ fn fragment_leaving_its_offset_form_is_rejected() {
     assert!(matches!(error, SmError::Malformed(_)));
 
     // ISO/IEC 7816-4 section 11.2.3: SFI form has an 8-bit offset in P2; crossing
-    // 255 must be rejected rather than carrying into P1's SFI bits.
+    /// 255 must be rejected rather than carrying into P1's SFI bits. ISO/IEC 7816-4 READ BINARY.
     const SFI_1_P1: u8 = 0x81;
     const SFI_OFFSET_CROSSING_256: u8 = 0x21;
     let sfi_cross = read_command(SFI_1_P1, SFI_OFFSET_CROSSING_256, SPLIT_TOTAL_LE);

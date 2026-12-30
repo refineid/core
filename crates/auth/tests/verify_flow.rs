@@ -289,6 +289,7 @@ impl CardTransport for SchemeAware {
 fn estonian_verify_pin2_primitive_enforces_retry_floor_and_df2f_before_sending_verify() {
     use refineid_ber::BerEncoder;
 
+    /// ISO/IEC 7816-4 GET DATA.
     const GET_DATA_INS: u8 = 0xCB;
     /// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
     const INS_INDEX: usize = 1;

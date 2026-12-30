@@ -73,6 +73,7 @@ fn exercise_directory(fixture: DirectoryFixture) -> super::super::TokenObjects {
     }
     const KEY_USAGE_SIGN_TLV: &[u8] = &[0x03, 0x02, 0x05, 0x20];
     const ONE_OCTET_LEN: u8 = 0x01;
+    /// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
     const APDU_P2_INDEX: usize = 3;
     const APDU_LC_INDEX: usize = 4;
     const APDU_DATA_START: usize = 5;

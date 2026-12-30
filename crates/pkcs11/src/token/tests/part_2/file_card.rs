@@ -49,7 +49,9 @@ impl refineid_apdu::CardTransport for FileCard {
         const CHUNK_LIMIT: usize = 256;
         /// ISO/IEC 7816-4 response status bytes SW1 and SW2.
         const SW_INS_NOT_SUPPORTED: u16 = 0x6D00;
+        /// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
         const APDU_P1_INDEX: usize = 2;
+        /// ISO/IEC 7816-4 command header (CLA, INS, P1, P2).
         const APDU_P2_INDEX: usize = 3;
         const APDU_LC_OR_LE_INDEX: usize = 4;
         const APDU_DATA_START: usize = 5;
@@ -62,6 +64,7 @@ impl refineid_apdu::CardTransport for FileCard {
 
         /// ISO/IEC 7816-4 VERIFY.
         const INS_VERIFY: u8 = 0x20;
+        /// ISO/IEC 7816-4 GET DATA.
         const GET_DATA: u8 = 0xCB;
         const CHANGED_FLAG: &[u8] = &[0xDF, 0x2F, 0x01];
         if ins == GET_DATA {

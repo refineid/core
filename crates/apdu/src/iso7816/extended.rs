@@ -10,6 +10,7 @@ use crate::{ApduClass, CommandApdu, CommandHeader};
 const SHORT_MAX: u16 = 256;
 /// Extended Lc marker and outer Le requesting all bytes, ISO/IEC 7816-4 section 5.1.
 const EXTENDED_LC: u8 = 0;
+/// ISO/IEC 7816-4 section 5.1, extended APDU length encoding.
 const EXTENDED_LE_ALL: u16 = 0;
 /// DO97 with two expected-length octets and DO8E with eight MAC octets,
 /// BSI TR-03110-3 Annex F.3.

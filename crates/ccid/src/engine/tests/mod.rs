@@ -38,6 +38,7 @@ pub(super) const CLOCK_RUNNING_BYTE: u8 = 0x00;
 pub(super) const SAMPLE_ATR: &[u8] = &[0x3B, 0x80, 0x00];
 pub(super) const SAMPLE_SELECT_APDU: &[u8] = &[0x00, 0xA4, 0x04, 0x00, 0x00];
 pub(super) const SAMPLE_GET_CHALLENGE_APDU: &[u8] = &[0x00, 0x84, 0x00, 0x00, 0x08];
+/// ISO/IEC 7816-4 response status bytes SW1 and SW2.
 pub(super) const SAMPLE_SW_OK: &[u8] = &[0x90, 0x00];
 pub(super) const SAMPLE_T0_PARAMS: &[u8] = &[0x11, 0x00, 0x00, 0x0A, 0x00];
 

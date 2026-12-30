@@ -23,8 +23,11 @@ mod protocol;
 
 const TEST_MAX_MSG_LEN: usize = 271;
 const TEST_PROTOCOLS_T0_AND_T1: u32 = 3;
+/// ISO/IEC 7816-4 command header, synthetic fixture field.
 const TEST_HEADER_INS: u8 = 0xEE;
+/// ISO/IEC 7816-4 command header, synthetic fixture field.
 const TEST_HEADER_P1: u8 = 0x01;
+/// ISO/IEC 7816-4 command header, synthetic fixture field.
 const TEST_HEADER_P2: u8 = 0x02;
 
 pub(super) struct MockUsbHost {

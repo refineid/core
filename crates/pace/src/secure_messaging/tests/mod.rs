@@ -32,7 +32,7 @@ const K_MAC_FILL: u8 = 0x77;
 /// Test key length in bytes.
 const KEY_LEN: usize = 32;
 
-/// A warning status word the card can return with a protected body.
+/// A warning status word the card can return with a protected body. ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const WARNING_SW: u16 = 0x6282;
 
 /// Counter steps a full command-and-response exchange takes.
@@ -41,16 +41,16 @@ const EXCHANGE_STEPS: u32 = 2;
 /// A parameter byte of zero.
 const P_ZERO: u8 = 0x00;
 
-/// READ BINARY instruction.
+/// READ BINARY instruction. ISO/IEC 7816-4 READ BINARY.
 const READ_BINARY_INS: u8 = 0xB0;
 
-/// SELECT instruction.
+/// SELECT instruction. ISO/IEC 7816-4 SELECT FILE.
 const SELECT_INS: u8 = 0xA4;
 
-/// SELECT P1 for an EF under the current directory.
+/// SELECT P1 for an EF under the current directory. ISO/IEC 7816-4 SELECT FILE.
 const SELECT_EF_P1: u8 = 0x02;
 
-/// SELECT P2 requesting no response data.
+/// SELECT P2 requesting no response data. ISO/IEC 7816-4 SELECT FILE.
 const NO_RESPONSE_P2: u8 = 0x0C;
 
 /// A two-byte read length.
@@ -77,7 +77,7 @@ const COMMAND_DATA: &[u8] = b"go";
 /// A case-2 expected-length fixture.
 const CASE2_LE: u8 = 0x10;
 
-/// A synthetic data-carrying instruction.
+/// A synthetic data-carrying instruction. ISO/IEC 7816-4 command header, synthetic fixture field.
 const DATA_INS: u8 = 0x20;
 
 /// The length octet for the case fixtures: [`CASE_DATA`]'s length.
@@ -230,7 +230,7 @@ const SECOND_FRAGMENT_LEN: usize = SPLIT_TOTAL_LE as usize - SM_READ_BINARY_MAX_
 /// Nonzero direct offset high byte for the split tests.
 const SPLIT_OFFSET_HIGH: u8 = 0x01;
 
-/// P1 selecting short file identifier 2 at offset high 0.
+/// P1 selecting short file identifier 2 at offset high 0. ISO/IEC 7816-4 READ BINARY.
 const SFI_PROBE_P1: u8 = 0x90;
 
 /// Direct offset high byte whose fragment would leave the
@@ -239,7 +239,7 @@ const OVERFLOW_OFFSET_HIGH: u8 = 0x7F;
 
 /// P1 whose SFI fragment would leave the eleven-bit form: short
 /// file identifier 2 at offset high 7 with the low byte at the
-/// fragment ceiling.
+/// fragment ceiling. ISO/IEC 7816-4 READ BINARY.
 const SFI_OVERFLOW_P1: u8 = 0x97;
 
 /// Transmit count for one unfragmented exchange.
@@ -323,7 +323,7 @@ fn scripted_response(payload: &[u8], steps: u32) -> TransportOutcome {
     })
 }
 
-/// Odd instruction GET DATA for test verification.
+/// Odd instruction GET DATA for test verification. ISO/IEC 7816-4 GET DATA.
 const GET_DATA_ODD_INS: u8 = 0xCB;
 
 fn card_odd_response(counter_steps: u32, payload: &[u8], sw: StatusWord) -> Vec<u8> {

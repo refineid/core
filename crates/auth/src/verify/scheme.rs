@@ -45,7 +45,7 @@ const ESTONIAN_PIN_RETRY_LIMIT: u8 = 3;
 
 /// VERIFY instruction byte (ISO 7816-4 section 7.5.6).
 pub const VERIFY_INS: u8 = 0x20;
-/// VERIFY P1 selecting the verify operation.
+/// VERIFY P1 selecting the verify operation. ISO/IEC 7816-4 VERIFY.
 pub const VERIFY_P1: u8 = 0x00;
 
 /// FINEID stored length for both PIN slots: the padded block length in

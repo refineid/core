@@ -23,7 +23,7 @@ use refineid_pace::{
 
 /// A valid six-digit Card Access Number fixture.
 const CAN_TEXT: &str = "123456";
-/// Instruction byte the opening command carries.
+/// Instruction byte the opening command carries. ISO/IEC 7816-4 MANAGE SECURITY ENVIRONMENT.
 const MSE_INS: u8 = 0x22;
 /// Instruction byte of SELECT (ISO/IEC 7816-4 section 11.1.1).
 const SELECT_INS: u8 = 0xA4;

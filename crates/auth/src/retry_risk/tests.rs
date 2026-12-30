@@ -11,7 +11,7 @@ use refineid_apdu::{PinRetries, StatusWord};
 
 /// One above the five-attempt limit, for the rejection test.
 const ABOVE_LIMIT: u8 = 6;
-/// A status word outside the modeled set.
+/// A status word outside the modeled set. ISO/IEC 7816-4 response status bytes SW1 and SW2.
 const UNMODELED_SW: u16 = 0x6F00;
 /// Every credential the floor guards.
 const CREDENTIALS: &[FlooredCredential] = &[

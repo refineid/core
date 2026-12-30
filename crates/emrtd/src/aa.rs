@@ -20,9 +20,9 @@ use refineid_digest::HashAlg;
 const AA_CHALLENGE_LEN: usize = 8;
 /// ISO 7816-4 `INTERNAL AUTHENTICATE` instruction byte.
 const INS_INTERNAL_AUTHENTICATE: u8 = 0x88;
-/// `INTERNAL AUTHENTICATE` P1 (no algorithm reference).
+/// `INTERNAL AUTHENTICATE` P1 (no algorithm reference). ISO/IEC 7816-4 INTERNAL AUTHENTICATE.
 const AA_P1: u8 = 0x00;
-/// `INTERNAL AUTHENTICATE` P2 (no key reference).
+/// `INTERNAL AUTHENTICATE` P2 (no key reference). ISO/IEC 7816-4 INTERNAL AUTHENTICATE.
 const AA_P2: u8 = 0x00;
 /// Request all available signature bytes (`Le` wildcard zero).
 const AA_LE_ANY: u8 = 0x00;
