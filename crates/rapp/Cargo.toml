@@ -28,6 +28,7 @@ chacha20poly1305.workspace = true
 curve25519-dalek.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+refineid-web-eid.workspace = true
 sha2.workspace = true
 snow.workspace = true
 subtle.workspace = true

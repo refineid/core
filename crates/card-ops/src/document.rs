@@ -40,6 +40,8 @@ mod offer;
 #[cfg(feature = "pcsc")]
 mod operations;
 #[cfg(feature = "pcsc")]
+mod picker;
+#[cfg(feature = "pcsc")]
 mod registry;
 #[cfg(feature = "pcsc")]
 pub mod travel;
@@ -341,7 +343,7 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
                 let channel = backend
                     .open_session(source.reader(), ReaderAccessCap::Read)
                     .ok()?;
-                Discovery::read(channel)
+                Discovery::read(channel, |_| None)
             },
             |backend, source, profile| {
                 let channel = backend

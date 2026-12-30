@@ -51,6 +51,23 @@ struct Origin {
     context: DisplayText,
 }
 
+impl<B: refineid_pcsc::ReaderBackend> super::LocalDocumentReader<B> {
+    /// Confirm only the original phone after platform I/O. A new local
+    /// insertion or a changed phone cannot replace the selected source.
+    ///
+    /// # Errors
+    /// A failed inventory retires all pending publications.
+    pub fn confirm_remote(
+        &mut self,
+        scan: RemoteScan,
+        source: &RemoteSource,
+        live: Option<&RemoteOffer>,
+    ) -> Result<bool, B::Error> {
+        self.inventory()?;
+        Ok(self.registry.confirm_remote(scan, source, live))
+    }
+}
+
 impl RemoteSource {
     /// Scheme admitted when the registry accepted this offer.
     #[must_use]

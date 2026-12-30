@@ -21,6 +21,8 @@ members = [
     "crates/scs",
     "crates/scs-local",
     "crates/sign",
+    "crates/web-eid",
+    "crates/web-eid-host",
     "crates/x509",
     "crates/doc-sign",
     "tools/xtask",
@@ -54,6 +56,7 @@ refineid-rapp = { path = "crates/rapp" }
 refineid-remote = { path = "crates/remote" }
 refineid-scs = { path = "crates/scs" }
 refineid-sign = { path = "crates/sign" }
+refineid-web-eid = { path = "crates/web-eid" }
 refineid-x509 = { path = "crates/x509" }
 pcsc = "2.9"
 aes = "0.9"

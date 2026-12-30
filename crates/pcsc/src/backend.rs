@@ -264,6 +264,11 @@ fn hello_credential(reader: &str, status: &ReaderStatus, atr: &[u8]) -> bool {
 
 /// Query the named reader's state once, without waiting for a change.
 fn reader_status(ctx: &Context, reader: &str) -> Result<Option<ReaderStatus>, PcscError> {
+    let (state, answered) = query_reader(ctx, reader)?;
+    ReaderStatus::from_pcsc(&state, answered)
+}
+
+fn query_reader(ctx: &Context, reader: &str) -> Result<(ReaderState, bool), PcscError> {
     let cstr = CString::new(reader)
         .map_err(|e| PcscError::Transport(format!("reader name has interior NUL: {e}")))?;
     let mut states = [ReaderState::new(cstr, State::UNAWARE)];
@@ -272,8 +277,8 @@ fn reader_status(ctx: &Context, reader: &str) -> Result<Option<ReaderStatus>, Pc
         Err(pcsc::Error::Timeout) => false,
         Err(e) => return Err(e.into()),
     };
-    let [state] = &states;
-    ReaderStatus::from_pcsc(state, answered)
+    let [state] = states;
+    Ok((state, answered))
 }
 
 fn decode_status(
@@ -377,6 +382,48 @@ fn sole_mute_insertion(slots: &[ReaderInfo], observed: &ReaderInfo) -> bool {
 }
 
 impl PcscBackend {
+    /// Observe slots with their public reset profiles in one status query per
+    /// slot. No card connection or application selection is made.
+    ///
+    /// # Errors
+    /// Returns the same inventory failures as [ReaderBackend::enumerate].
+    pub fn enumerate_with_atr(
+        &self,
+    ) -> Result<Vec<(ReaderInfo, Option<refineid_atr::Atr>)>, PcscError> {
+        Self::observe_slots(|slot, bytes| {
+            let atr = if slot.card_present && !slot.card_mute {
+                refineid_atr::Atr::new(bytes).ok()
+            } else {
+                None
+            };
+            (slot, atr)
+        })
+    }
+
+    fn observe_slots<T>(
+        mut project: impl FnMut(ReaderInfo, &[u8]) -> T,
+    ) -> Result<Vec<T>, PcscError> {
+        let ctx = establish_context()?;
+        let names = list_readers(&ctx)?;
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            let (state, answered) = query_reader(&ctx, &name)?;
+            let Some(status) = ReaderStatus::from_pcsc(&state, answered)? else {
+                continue;
+            };
+            out.push(project(
+                ReaderInfo {
+                    id: ReaderId::new(name),
+                    card_present: status.card_present,
+                    card_mute: status.card_mute,
+                    card_events: status.card_events,
+                },
+                state.atr(),
+            ));
+        }
+        Ok(out)
+    }
+
     /// Ask PC/SC to power a single, idle, mute insertion for public inspection.
     /// PC/SC Lite can leave an insertion unpowered until SCardConnect.
     /// This performs one shared connect without a transaction, APDU or
@@ -418,21 +465,7 @@ impl ReaderBackend for PcscBackend {
     type Error = PcscError;
 
     fn enumerate(&self) -> Result<Vec<ReaderInfo>, Self::Error> {
-        let ctx = establish_context()?;
-        let names = list_readers(&ctx)?;
-        let mut out = Vec::with_capacity(names.len());
-        for name in names {
-            let Some(status) = reader_status(&ctx, name.as_str())? else {
-                continue;
-            };
-            out.push(ReaderInfo {
-                id: ReaderId::new(name),
-                card_present: status.card_present,
-                card_mute: status.card_mute,
-                card_events: status.card_events,
-            });
-        }
-        Ok(out)
+        Self::observe_slots(|slot, _| slot)
     }
 
     fn card_events(&self, reader: &ReaderId) -> Result<u32, Self::Error> {
