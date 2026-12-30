@@ -23,6 +23,45 @@ any store that survives the process, a device restart, card removal, or
 RAPP identity removal.** (An OS-reaped process component such as macOS
 CryptoTokenKit extension memory is process memory, not storage.)
 
+## Removing RefineID
+
+A full uninstall ends custody for that installation. Reinstallation starts
+empty even if the same card stays in the reader. Updates and OS offloads
+that preserve app data retain the installation. The session-specific rules
+below still govern lock, removal and expiry.
+
+- Remove RefineID credentials, identities, portraits, handwritten signatures,
+  certificate copies, RAPP keys and pairings, pending requests, settings,
+  diagnostics, temporary documents and private trust caches. Remove the
+  installation's token, browser, service and registry registrations.
+  Invalidate sessions and in-flight work in surviving extensions and
+  services. A late reply cannot restore a credential or authorize a new
+  installation.
+- Keep signed files, original inputs, saved drafts and explicit exports in
+  user-controlled storage outside the app container. Never delete these,
+  an output directory, shared keychains, system trust stores or unrelated
+  credentials. Delete only the app's own entries in shared stores.
+- Exclude custody state from backup, migration and sync. Use storage the OS
+  removes with the app or a guaranteed uninstall handler. If a record can
+  survive removal, including when no handler runs, protect it with a random
+  installation secret that is itself excluded from restoration and destroyed
+  on uninstall. Surviving metadata must be anonymous. If the platform cannot
+  guarantee this, keep the data in memory only. Purge inaccessible records
+  before first use by any component. A locked store or transient read failure
+  is never proof of a new installation.
+  See [Apple's Keychain deletion guidance](https://developer.apple.com/forums/thread/36442).
+- Preserve trust-list rollback protection for every remaining installation.
+  Remove shared per-user history only with its last owner. Without that
+  history, bootstrap trust under [certificate custody](certificate-custody.md)
+  and verify signatures and freshness before use.
+
+Test with synthetic data. After an update, verify that registrations, pairings
+and rollback protection still work. Uninstall with a card present and a request
+pending. Inspect every store, then reinstall and test extensions before setup.
+Check that old sessions, late replies, backups and device transfers cannot
+restore access. Verify that a signed file and an unrelated credential survive
+byte for byte. Distinguish physical deletion from inaccessible OS residue.
+
 ## FINEID activation before PIN use
 
 A previously spent retry is possible even on a factory card. Treating a
