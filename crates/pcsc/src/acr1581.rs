@@ -199,5 +199,8 @@ impl Observation {
     }
 }
 
+#[cfg(any(unix, test))]
+mod connection;
+
 #[cfg(test)]
 mod tests;

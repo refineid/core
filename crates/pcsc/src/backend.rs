@@ -65,9 +65,9 @@ pub fn reader_escape(reader: &ReaderId, command: &[u8]) -> Result<Vec<u8>, PcscE
 // pcsc-lite returns SCARD_E_UNSUPPORTED_FEATURE for an unknown control
 // code. Only a rejected control route is safe to retry. A transport
 // failure may follow a write that already reached the reader.
-fn try_escape_codes(
-    mut send: impl FnMut(pcsc::ffi::DWORD) -> Result<Vec<u8>, pcsc::Error>,
-) -> Result<Option<Vec<u8>>, pcsc::Error> {
+pub(super) fn try_escape_codes<T>(
+    mut send: impl FnMut(pcsc::ffi::DWORD) -> Result<T, pcsc::Error>,
+) -> Result<Option<T>, pcsc::Error> {
     for code in [
         CCID_ESCAPE_CONTROL_CODE_PCSC_LITE,
         CCID_ESCAPE_CONTROL_CODE_WINDOWS,
