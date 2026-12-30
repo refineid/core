@@ -46,7 +46,9 @@ mod state;
 mod stream;
 mod transport;
 mod travel;
-pub use travel::{RappTravelDocument, TravelChunk, TravelDocument, TravelProgress, TravelRequest};
+pub use travel::{
+    RappTravelDocument, RappTravelField, TravelChunk, TravelDocument, TravelProgress, TravelRequest,
+};
 mod txt;
 mod types;
 mod wire;

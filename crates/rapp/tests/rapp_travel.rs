@@ -205,3 +205,36 @@ fn travel_selection_defines_twelve_independent_bits() {
         assert!(Field::reconstruct(invalid, None).is_err());
     }
 }
+
+#[test]
+fn travel_selection_accepts_exactly_the_nonempty_subsets_of_section_9_4() {
+    use refineid_rapp::{RappTravelField as Field, TravelRequest};
+    // Wire order from RAPP §9.4, independent of the enum discriminants.
+    let fields = [
+        Field::Portrait,
+        Field::Signature,
+        Field::Surname,
+        Field::GivenNames,
+        Field::DateOfBirth,
+        Field::Sex,
+        Field::PersonalNumber,
+        Field::Nationality,
+        Field::IssuingCountry,
+        Field::DocumentType,
+        Field::DocumentNumber,
+        Field::DateOfExpiry,
+    ];
+    let first_unknown = 1_u16 << fields.len();
+    for bits in 0..=u16::MAX {
+        let request = TravelRequest::reconstruct(bits, None);
+        if !(1..first_unknown).contains(&bits) {
+            assert!(request.is_err());
+            continue;
+        }
+        let request = request.expect("valid field subset");
+        assert_eq!(request.fields(), bits);
+        for (index, field) in fields.iter().enumerate() {
+            assert_eq!(request.wants(*field), bits & (1 << index) != 0);
+        }
+    }
+}
