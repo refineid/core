@@ -50,7 +50,10 @@ interaction or I/O. It has no reason to receive a PIN.
 For example, a public read uses
 [DocumentSession](../../crates/pcsc/src/transport.rs) to hold file
 selection and reading in one transaction. Its channel rejects credential
-commands. The application interprets the card's status and refines the
+commands. With an explicitly enrolled personal CAN, the reader can open
+a protected NFC channel for these reads. The local adapter owns CAN
+custody and the registry retains only the resulting public evidence.
+The application interprets the card's status and refines the
 response before returning it to the caller. A
 [ReaderOperation](../../crates/remote/src/reader.rs) binds a request to
 one reader and consumes it on dispatch.

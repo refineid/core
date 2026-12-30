@@ -21,6 +21,10 @@ mod authentication;
 mod bundle;
 #[cfg(feature = "pcsc")]
 mod capabilities;
+#[cfg(feature = "pcsc")]
+mod citizen;
+#[cfg(feature = "pcsc")]
+pub use citizen::{CitizenChannel, NativeDocumentTransaction};
 #[cfg(feature = "contactless")]
 mod contactless;
 #[cfg(feature = "pcsc")]
@@ -348,8 +352,25 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
     /// On inventory failure the caller must defer store reconciliation.
     pub fn refresh_bundles(
         &mut self,
+        registered: impl FnMut(&ReaderId) -> bool,
+        accepts: impl FnMut(&ReaderId, &B::Transport) -> bool,
+    ) -> Result<&DocumentRegistry, B::Error>
+    where
+        B::Transport: refineid_pcsc::DocumentSession + CardSessionTransport,
+    {
+        self.refresh_bundles_with_can(registered, accepts, |_| None)
+    }
+
+    /// As [Self::refresh_bundles], with an opt-in personal CAN lookup only
+    /// for known citizen NFC profiles. A missing CAN never tries plain eID.
+    ///
+    /// # Errors
+    /// Defer reconciliation when the inventory cannot be confirmed.
+    pub fn refresh_bundles_with_can(
+        &mut self,
         mut registered: impl FnMut(&ReaderId) -> bool,
         mut accepts: impl FnMut(&ReaderId, &B::Transport) -> bool,
+        mut lookup: impl FnMut(refineid_atr::fineid::CitizenNfc) -> Option<refineid_pace::Can>,
     ) -> Result<&DocumentRegistry, B::Error>
     where
         B::Transport: refineid_pcsc::DocumentSession + CardSessionTransport,
@@ -366,7 +387,7 @@ impl<B: ReaderBackend> LocalDocumentReader<B> {
                 if !accepts(source.reader(), &channel) {
                     return None;
                 }
-                Discovery::publication(channel)
+                Discovery::publication(channel, &mut lookup)
             },
             |_, _, _| None,
         )

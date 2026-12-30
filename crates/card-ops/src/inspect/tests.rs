@@ -64,6 +64,7 @@ const CERT_DAY: u8 = 1;
 const FIVE_RETRIES: u8 = 5;
 /// Initial card events.
 const INITIAL_EVENTS: u32 = 0;
+const REMOVE_INSERT: u32 = 2;
 /// Synthetic chip serial for the contactless inspection test.
 fn test_chip_serial() -> ChipSerial {
     const CITIZEN_SERIAL_DIGITS: &str = "1122334455";
@@ -304,18 +305,7 @@ fn contactless_pace_inspection_reads_protected_fields_and_resets_card() {
     );
 }
 
-#[test]
-fn citizen_inspection_checks_readiness_after_a_short_serial_read() {
-    let atr = FineidCardModel::ThalesMultiAppV5_0
-        .contact_atrs()
-        .into_iter()
-        .next()
-        .expect("citizen profile");
-    let mut prefix = encode_token_info();
-    assert!(prefix.len() > CITIZEN_WINDOW);
-    prefix.truncate(CITIZEN_WINDOW);
-    check_inspection(atr, prefix);
-}
+mod citizen;
 
 fn check_inspection(atr: Atr, token_info: Vec<u8>) {
     let cert = test_auth_cert();
@@ -490,7 +480,7 @@ fn contactless_replacement_after_selection_stops_before_pace() {
         matches!(submit(selected), Err(CardPinError::Transport(reason)) if reason == "disconnected")
     );
     let selected = select_contactless(&backend, None).expect("select");
-    const REMOVE_INSERT: u32 = 2;
+
     backend.events.set(INITIAL_EVENTS + REMOVE_INSERT);
     let result = submit(selected);
     assert!(matches!(
