@@ -55,6 +55,18 @@ fn travel_requires_a_citizen_card_not_just_a_can_or_an_eid() {
 }
 
 #[test]
+fn lost_continuity_revokes_only_the_observed_generation() {
+    let cache = LocalTravelCache::default();
+    let first = cache.0.lock().expect("lock").generation.clone();
+    assert!(cache.check_current(&first, true));
+    assert!(!cache.check_current(&first, false));
+    assert!(!cache.check_current(&first, true));
+    let next = cache.0.lock().expect("lock").generation.clone();
+    assert!(!cache.check_current(&first, false));
+    assert!(cache.check_current(&next, true));
+}
+
+#[test]
 fn revocation_and_replacement_expire_in_flight_work() {
     let cache = LocalTravelCache::default();
     let first = cache.0.lock().expect("lock").generation.clone();

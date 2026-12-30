@@ -130,13 +130,23 @@ impl LocalTravelCache {
         }) else {
             return false;
         };
-        if !slot.current()
-            && let Ok(mut state) = self.0.lock()
-            && state.accepts(&generation)
-        {
+        self.check_current(&generation, slot.current());
+        self.0.lock().is_ok_and(|state| state.verified.is_some())
+    }
+
+    // A failed slot query loses continuity even if the next poll succeeds.
+    // A late query must never revoke a newer selection.
+    fn check_current(&self, generation: &Arc<()>, present: bool) -> bool {
+        let Ok(mut state) = self.0.lock() else {
+            return false;
+        };
+        if !state.accepts(generation) {
+            return false;
+        }
+        if !present {
             state.invalidate();
         }
-        self.0.lock().is_ok_and(|state| state.verified.is_some())
+        present
     }
 
     /// Reopen a checked result, or explicitly unlock the selected card.
@@ -161,7 +171,8 @@ impl LocalTravelCache {
             .lock()
             .map_err(|_| Failure::Changed)?
             .begin(&entry, can.is_some())?;
-        if !entry.slot.current() || !live() {
+        let current = || live() && self.check_current(&generation, entry.slot.current());
+        if !current() {
             return Err(Failure::Changed);
         }
         let Some(can) = can else {
@@ -171,11 +182,6 @@ impl LocalTravelCache {
             }
             let cached = state.verified.as_ref().ok_or(Failure::Required)?;
             return Ok(cached.document.clone());
-        };
-        let current = || {
-            live()
-                && self.0.lock().is_ok_and(|state| state.accepts(&generation))
-                && entry.slot.current()
         };
         let document = Arc::new(entry.read(&can, current, &live)?);
         if !current() {
