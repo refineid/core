@@ -1,0 +1,33 @@
+[package]
+name = "refineid-web-eid-host"
+description = "Web eID native messaging authentication through the document registry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+base64ct.workspace = true
+refineid-atr.workspace = true
+refineid-card-ops.workspace = true
+refineid-cms.workspace = true
+refineid-digest.workspace = true
+refineid-pace.workspace = true
+refineid-pcsc.workspace = true
+refineid-rapp.workspace = true
+refineid-web-eid.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
+
+[dev-dependencies]
+refineid-cms = { workspace = true, features = ["testkit"] }
+refineid-remote.workspace = true

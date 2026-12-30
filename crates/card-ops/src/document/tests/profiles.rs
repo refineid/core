@@ -182,7 +182,10 @@ fn passport_discovery_never_probes_eid_or_survives_replacement() {
     let mut reader =
         LocalDocumentReader::new(Inventory(RefCell::new(Some(vec![occupied("NFC", FIRST)]))));
     let registry = reader
-        .refresh_observations(|_, _| Discovery::read(Passport(&touched)), |_, _, _| None)
+        .refresh_observations(
+            |_, _| Discovery::read(Passport(&touched), |_| None),
+            |_, _, _| None,
+        )
         .expect("read");
     assert!(!touched.get());
     assert!(registry.documents().is_empty() && registry.unresolved().is_empty());
