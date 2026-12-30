@@ -56,6 +56,21 @@ fn only_control_rejection_allows_another_route() {
 }
 
 #[test]
+fn the_internal_sam_is_not_an_identity_document_slot() {
+    assert!(super::internal_sam("ACS ACR1581 1S Dual Reader SAM 0"));
+    assert!(super::internal_sam("ACS ACR1581 1S Dual Reader SAM 11"));
+    for slot in [
+        "ACS ACR1581 1S Dual Reader PICC 0",
+        "ACS ACR1581 1S Dual Reader ICC 0",
+        "ACS ACR1581 1S Dual Reader SAM ",
+        "ACS ACR1581 1S Dual Reader SAM 1 extra",
+        "Other reader SAM 0",
+    ] {
+        assert!(!super::internal_sam(slot));
+    }
+}
+
+#[test]
 fn only_the_known_windows_hello_credential_is_virtual() {
     use super::{HELLO_ATR, hello_credential};
     let reader = "Windows Hello for Business 1";

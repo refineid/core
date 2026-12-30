@@ -15,6 +15,9 @@ use crate::{Atr, HistoricalDataObject};
 /// S4-1 §3.3.1).
 pub const FINEID_PRE_ISSUING_LEN: usize = 5;
 
+mod citizen_nfc;
+pub use citizen_nfc::CitizenNfc;
+
 mod ats;
 pub use ats::{ATS_MAX_LEN, Ats, AtsError};
 
@@ -359,16 +362,18 @@ impl FineidCardModel {
             .collect()
     }
 
-    /// Known valid PC/SC contactless ATRs for contactless-only models
-    /// (such as [`Self::FinnishPassport`]).
+    /// Known PC/SC responses on the contactless interface.
     #[must_use]
     pub fn contactless_atrs(self) -> Vec<Atr> {
-        let raw: &[&[u8]] = match self {
-            Self::FinnishPassport => &[FINNISH_PASSPORT_CONTACTLESS_ATR],
-            Self::ThalesMultiAppV5_0 | Self::GemaltoMultiAppV4_2 | Self::IdemiaCosmoX => &[],
-        };
-        raw.iter()
-            .filter_map(|bytes| Atr::new(*bytes).ok())
+        if self == Self::FinnishPassport {
+            return Atr::new(FINNISH_PASSPORT_CONTACTLESS_ATR)
+                .into_iter()
+                .collect();
+        }
+        CitizenNfc::ALL
+            .iter()
+            .filter(|profile| profile.model() == self)
+            .filter_map(|profile| Atr::new(profile.pcsc_atr()).ok())
             .collect()
     }
 
