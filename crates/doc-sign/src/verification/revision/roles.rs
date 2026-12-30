@@ -94,7 +94,7 @@ impl Roles {
             let Some(entry) = view.resolve(entry).and_then(Value::dictionary) else {
                 continue;
             };
-            for key in VRI_ARRAY_KEYS {
+            for &key in VRI_ARRAY_KEYS {
                 if let Some(list) = entry.get(key) {
                     if let Value::Reference(reference) = list {
                         self.store_entries.insert(*reference);

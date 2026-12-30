@@ -46,6 +46,11 @@ mod error;
 mod field_names;
 mod form;
 pub(crate) mod index;
+
+/// ISO 32000-1 sec.12.8.1. The two signed spans surround the Contents hole.
+pub(crate) const BYTE_RANGE_SPANS: usize = 2;
+/// Each span contributes an offset and a length.
+pub(crate) const BYTE_RANGE_ENTRIES: usize = BYTE_RANGE_SPANS + BYTE_RANGE_SPANS;
 mod page;
 mod placeholder;
 mod prepare;

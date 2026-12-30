@@ -21,7 +21,6 @@ use crate::ck::{
     CkMechanismInfo, CkMechanismInfoPtr, CkMechanismType, CkMechanismTypePtr, CkRv, CkSlotId,
     CkSlotIdPtr, CkSlotInfo, CkSlotInfoPtr, CkTokenInfo, CkTokenInfoPtr, CkUlongPtr, CkVersion,
 };
-use crate::diag::diag;
 use crate::remote::Patience;
 use crate::sign::{KeyProfile, Mechanism};
 use crate::state::{PIN1_MAX_DIGITS, PIN1_MIN_DIGITS, SlotRecord};
@@ -56,7 +55,7 @@ pub(super) unsafe extern "C" fn c_get_slot_list(
             .filter(|id| !only_present || module.slot(*id).is_some_and(SlotRecord::card_present))
             .collect();
         drop(guard);
-        diag!(
+        crate::diag::diag!(
             "C_GetSlotList token_present={only_present} slots={}",
             ids.len()
         );
@@ -134,7 +133,7 @@ pub(super) unsafe extern "C" fn c_get_slot_info(slot_id: CkSlotId, info: CkSlotI
 /// `C_GetTokenInfo`: describe the token in a slot (v2.40 s5.5.7).
 pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkTokenInfoPtr) -> CkRv {
     catch_ffi_panic(|| {
-        diag!("C_GetTokenInfo slot={slot_id}");
+        crate::diag::diag!("C_GetTokenInfo slot={slot_id}");
         if info.is_null() {
             return CKR_ARGUMENTS_BAD;
         }
@@ -161,7 +160,9 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
                     objects.permits_pin_change(),
                 ),
                 Err(error) => {
-                    diag!("C_GetTokenInfo slot={slot_id} ensure_token error={error:#06x}");
+                    crate::diag::diag!(
+                        "C_GetTokenInfo slot={slot_id} ensure_token error={error:#06x}"
+                    );
                     return error;
                 }
             };
@@ -179,7 +180,9 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
             let (numbering, pin1_status) = match probe {
                 Ok(status) => status,
                 Err(error) => {
-                    diag!("C_GetTokenInfo slot={slot_id} auth_status error={error:#06x}");
+                    crate::diag::diag!(
+                        "C_GetTokenInfo slot={slot_id} auth_status error={error:#06x}"
+                    );
                     return error;
                 }
             };
@@ -198,7 +201,7 @@ pub(super) unsafe extern "C" fn c_get_token_info(slot_id: CkSlotId, info: CkToke
         } else {
             CKR_TOKEN_NOT_PRESENT
         };
-        diag!("C_GetTokenInfo slot={slot_id} rv={rv:#06x}");
+        crate::diag::diag!("C_GetTokenInfo slot={slot_id} rv={rv:#06x}");
         rv
     })
 }

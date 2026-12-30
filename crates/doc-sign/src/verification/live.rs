@@ -175,16 +175,13 @@ pub(super) fn live_revocation_from(
     for certificate in path {
         pool.add_certificate(certificate.clone());
     }
-    let links: Vec<_> = core::iter::once(signer).chain(path.iter()).collect();
-    for pair in links.windows(2) {
-        if let [subject, issuer] = pair {
-            pool.add_material(&collect_usable_answers(
-                source,
-                &subject.view(),
-                &issuer.view(),
-                now,
-            ));
-        }
+    for (subject, issuer) in core::iter::once(signer).chain(path.iter()).zip(path.iter()) {
+        pool.add_material(&collect_usable_answers(
+            source,
+            &subject.view(),
+            &issuer.view(),
+            now,
+        ));
     }
     let verdict = trust::judge(
         signer,
@@ -223,16 +220,13 @@ pub(super) fn live_tsa_revocation_from(
     for certificate in path {
         pool.add_certificate(certificate.clone());
     }
-    let links: Vec<_> = core::iter::once(signer).chain(path.iter()).collect();
-    for pair in links.windows(2) {
-        if let [subject, issuer] = pair {
-            pool.add_material(&collect_usable_answers(
-                source,
-                &subject.view(),
-                &issuer.view(),
-                now,
-            ));
-        }
+    for (subject, issuer) in core::iter::once(signer).chain(path.iter()).zip(path.iter()) {
+        pool.add_material(&collect_usable_answers(
+            source,
+            &subject.view(),
+            &issuer.view(),
+            now,
+        ));
     }
     let verdict = trust::judge(
         signer,

@@ -6,14 +6,15 @@
 use std::collections::{HashMap, HashSet};
 
 use super::constants::{
-    BOX_CORNERS, FORBIDDEN_WIDGET_KEYS, KEY_APPEARANCE, KEY_BYTE_RANGE, KEY_KIDS, KEY_MK,
-    KEY_PARENT, KEY_SUBTYPE, KEY_TYPE, KEY_VALUE, MAX_FIELD_DEPTH, MAX_REACHED_OBJECTS,
+    FORBIDDEN_WIDGET_KEYS, KEY_APPEARANCE, KEY_BYTE_RANGE, KEY_KIDS, KEY_MK, KEY_PARENT,
+    KEY_SUBTYPE, KEY_TYPE, KEY_VALUE, MAX_FIELD_DEPTH, MAX_REACHED_OBJECTS,
     MAX_WIDGET_PAGE_FRACTION, SUBTYPE_WIDGET, TYPE_DOCUMENT_TIMESTAMP,
 };
-use super::geometry::{fits_in_page, is_invisible, normalized_box};
+use super::geometry::{fits_in_page, is_invisible};
 use super::snapshot::Snapshot;
 use super::value::{FieldType, Object, Value};
 use crate::pades::index::PdfObjectReference;
+use crate::pdf_geometry::Rectangle;
 
 /// The objects `value` references, and those they reference in turn,
 /// each once, up to [`MAX_REACHED_OBJECTS`].
@@ -197,7 +198,7 @@ fn bind_widgets(
     after: &Snapshot,
     signature: PdfObjectReference,
     widgets: &[PdfObjectReference],
-    pages: &HashMap<u32, (u32, [f64; BOX_CORNERS])>,
+    pages: &HashMap<u32, (u32, Rectangle)>,
     timestamp: bool,
 ) -> bool {
     for widget in widgets {
@@ -232,11 +233,9 @@ fn bind_widgets(
             if !fits_in_page(rect, *page) {
                 return false;
             }
-            let page_area = (page[1] - page[0]) * (page[3] - page[2]);
-            let widget_box = normalized_box(rect);
-            let widget_area = (widget_box[1] - widget_box[0]) * (widget_box[3] - widget_box[2]);
-            let cumulative = bound.cumulative_page_areas.entry(*page_id).or_insert(0.0);
-            *cumulative += widget_area;
+            let page_area = page.area();
+            let cumulative = bound.cumulative_page_areas.entry(*page_id).or_default();
+            *cumulative += rect.area();
             if *cumulative > page_area * MAX_WIDGET_PAGE_FRACTION {
                 return false;
             }
@@ -281,16 +280,12 @@ fn defines_itself(view: &Snapshot, signature: PdfObjectReference) -> bool {
     };
     view.object(signature)
         .and_then(byte_range_spans)
-        .is_some_and(|spans| {
-            spans
-                .iter()
-                .any(|(start, end)| offset >= *start && offset < *end)
-        })
+        .is_some_and(|spans| spans.iter().any(|span| span.contains(&offset)))
 }
 
-/// The spans a signature dictionary's `/ByteRange` names: a start and
-/// a length for each of two spans (ISO 32000-1 sec.12.8.1).
-fn byte_range_spans(object: &Object) -> Option<[(usize, usize); 2]> {
+use crate::pades::BYTE_RANGE_SPANS;
+
+fn byte_range_spans(object: &Object) -> Option<[core::ops::Range<usize>; BYTE_RANGE_SPANS]> {
     let Some(Value::Array(items)) = object.entry(KEY_BYTE_RANGE) else {
         return None;
     };
@@ -310,7 +305,7 @@ fn byte_range_spans(object: &Object) -> Option<[(usize, usize); 2]> {
     }
     let end = start.checked_add(length)?;
     let second_end = second_start.checked_add(second_length)?;
-    Some([(start, end), (second_start, second_end)])
+    Some([start..end, second_start..second_end])
 }
 
 /// Whether `object` carries an action, script or hiding key.

@@ -3,6 +3,9 @@
 
 //! Revision comparison, DocMDP permissions check, and object-fate rules.
 
+/// ISO 32000-1 section 12.8.2.2, DocMDP permission prohibiting all changes.
+const NO_CHANGES: f64 = 1.0;
+
 use std::collections::{BTreeMap, HashSet};
 
 use super::DocumentChange;
@@ -43,7 +46,7 @@ pub(super) fn refuses_changes(view: &Snapshot) -> bool {
     if doc_mdp
         .get(KEY_PERMISSION)
         .and_then(|value| view.number(value))
-        == Some(1.0)
+        == Some(NO_CHANGES)
     {
         return true;
     }
@@ -74,7 +77,7 @@ pub(super) fn refuses_changes(view: &Snapshot) -> bool {
             else {
                 continue;
             };
-            if params.get(KEY_PERMISSION).and_then(|v| view.number(v)) == Some(1.0) {
+            if params.get(KEY_PERMISSION).and_then(|v| view.number(v)) == Some(NO_CHANGES) {
                 return true;
             }
         }

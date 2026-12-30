@@ -10,7 +10,7 @@ use snow::{
     Builder,
     params::{CipherChoice, DHChoice, HashChoice, NoiseParams},
     resolvers::CryptoResolver,
-    types::{Cipher, Dh, Hash, Random},
+    types::{Cipher, Dh, Hash as NoiseHash, Random},
 };
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -45,7 +45,7 @@ impl CryptoResolver for RappCryptoResolver {
         }
     }
 
-    fn resolve_hash(&self, choice: &HashChoice) -> Option<Box<dyn Hash>> {
+    fn resolve_hash(&self, choice: &HashChoice) -> Option<Box<dyn NoiseHash>> {
         match *choice {
             HashChoice::SHA512 => Some(Box::<HashSha512>::default()),
             _ => None,
@@ -215,7 +215,7 @@ struct HashSha512 {
     hasher: Sha512,
 }
 
-impl Hash for HashSha512 {
+impl NoiseHash for HashSha512 {
     fn name(&self) -> &'static str {
         "SHA512"
     }

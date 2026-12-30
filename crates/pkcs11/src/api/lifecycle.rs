@@ -4,8 +4,6 @@
 //! PKCS#11 general-purpose lifecycle entry points (`C_Initialize`,
 //! `C_Finalize`, `C_GetInfo`, `C_GetFunctionList`, `C_WaitForSlotEvent`).
 
-use core::ptr;
-
 use super::FUNCTION_LIST;
 use super::abi::{CRYPTOKI_VERSION, LIBRARY_VERSION, catch_ffi_panic, lock_module, padded_field};
 use crate::ck::{
@@ -14,7 +12,6 @@ use crate::ck::{
     CKR_NEED_TO_CREATE_THREADS, CKR_NO_EVENT, CKR_OK, CkCInitializeArgs, CkFlags,
     CkFunctionListPtrPtr, CkInfo, CkInfoPtr, CkRv, CkSlotIdPtr, CkVoidPtr,
 };
-use crate::diag::diag;
 use crate::remote::Patience;
 use crate::state::ModuleState;
 
@@ -61,7 +58,7 @@ pub(super) unsafe extern "C" fn c_initialize(init_args: CkVoidPtr) -> CkRv {
             // caller sets CKF_OS_LOCKING_OK and whether or not it supplies
             // its own locking callbacks.
         }
-        diag!("C_Initialize");
+        crate::diag::diag!("C_Initialize");
         // A phone can be consulted only after a complete local inventory.
         // Leave both PC/SC and the phone idle until the first slot request.
         let mut guard = match lock_module() {
@@ -80,7 +77,7 @@ pub(super) unsafe extern "C" fn c_initialize(init_args: CkVoidPtr) -> CkRv {
 /// zeroizing any cached PIN1 (v2.40 s5.6.2).
 pub(super) unsafe extern "C" fn c_finalize(reserved: CkVoidPtr) -> CkRv {
     catch_ffi_panic(|| {
-        diag!("C_Finalize");
+        crate::diag::diag!("C_Finalize");
         if !reserved.is_null() {
             return CKR_ARGUMENTS_BAD;
         }
@@ -140,7 +137,7 @@ pub unsafe extern "C" fn c_get_function_list(list: CkFunctionListPtrPtr) -> CkRv
         // SAFETY: caller guarantees `list` is a writable location for one
         // CK_FUNCTION_LIST_PTR; the static outlives every caller.
         unsafe {
-            list.write(ptr::addr_of!(FUNCTION_LIST).cast_mut());
+            list.write((&raw const FUNCTION_LIST).cast_mut());
         }
         CKR_OK
     })
@@ -186,7 +183,7 @@ pub(super) unsafe extern "C" fn c_wait_for_slot_event(
         let Some(slot_id) = event else {
             return CKR_NO_EVENT;
         };
-        diag!("C_WaitForSlotEvent slot={slot_id}");
+        crate::diag::diag!("C_WaitForSlotEvent slot={slot_id}");
         // SAFETY: caller guarantees `slot` is a writable CK_SLOT_ID
         // location (checked non-NULL above).
         unsafe {

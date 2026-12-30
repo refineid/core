@@ -15,7 +15,6 @@ use crate::ck::{
     CKR_USER_TYPE_INVALID, CKU_USER, CkFlags, CkNotify, CkRv, CkSessionHandle, CkSessionHandlePtr,
     CkSessionInfo, CkSessionInfoPtr, CkSlotId, CkUlong, CkUserType, CkUtf8CharPtr, CkVoidPtr,
 };
-use crate::diag::diag;
 use crate::pin::PinBytes;
 use crate::state::{PIN1_MAX_DIGITS, PIN1_MIN_DIGITS, SlotRecord, session_state};
 
@@ -52,7 +51,7 @@ pub(super) unsafe extern "C" fn c_open_session(
         }
         let handle = module.open_session(slot_id, flags);
         drop(guard);
-        diag!("C_OpenSession slot={slot_id} flags={flags:#06x} session={handle}");
+        crate::diag::diag!("C_OpenSession slot={slot_id} flags={flags:#06x} session={handle}");
         // SAFETY: caller guarantees session is a writable handle slot.
         unsafe {
             session.write(handle);
@@ -64,7 +63,7 @@ pub(super) unsafe extern "C" fn c_open_session(
 /// `C_CloseSession`: close one session (v2.40 s5.6.2).
 pub(super) unsafe extern "C" fn c_close_session(session: CkSessionHandle) -> CkRv {
     catch_ffi_panic(|| {
-        diag!("C_CloseSession session={session}");
+        crate::diag::diag!("C_CloseSession session={session}");
         let mut guard = match lock_module() {
             Ok(guard) => guard,
             Err(err) => return err,
@@ -188,7 +187,9 @@ pub(super) unsafe extern "C" fn c_login(
                 return CKR_USER_ALREADY_LOGGED_IN;
             }
             module.set_remote_logged_in(slot_id, true);
-            diag!("C_Login remote reader session={session} logged in via protected auth path");
+            crate::diag::diag!(
+                "C_Login remote reader session={session} logged in via protected auth path"
+            );
             return CKR_OK;
         }
         if module.is_logged_in(slot_id) {
@@ -199,7 +200,7 @@ pub(super) unsafe extern "C" fn c_login(
             return CKR_ARGUMENTS_BAD;
         }
         // Hard rule: neither PIN bytes nor PIN lengths are ever logged.
-        diag!("C_Login session={session} user_type={user_type}");
+        crate::diag::diag!("C_Login session={session} user_type={user_type}");
         // SAFETY: pin_ptr is non-null (checked above) and the caller
         // guarantees it points to `pin_len` bytes.
         let caller_bytes = unsafe { caller_pin(pin_ptr, pin_len) };
@@ -229,7 +230,7 @@ pub(super) unsafe extern "C" fn c_login(
             Ok(()) => CKR_OK,
             Err(error) => error,
         };
-        diag!("C_Login rv={rv:#06x}");
+        crate::diag::diag!("C_Login rv={rv:#06x}");
         rv
     })
 }
@@ -237,7 +238,7 @@ pub(super) unsafe extern "C" fn c_login(
 /// `C_Logout`: destroy the token's held PIN1 (v2.40 s5.6.6).
 pub(super) unsafe extern "C" fn c_logout(session: CkSessionHandle) -> CkRv {
     catch_ffi_panic(|| {
-        diag!("C_Logout session={session}");
+        crate::diag::diag!("C_Logout session={session}");
         if let Err(err) = read_phone_for_session(session) {
             return err;
         }

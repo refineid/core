@@ -11,21 +11,8 @@ pub(super) const DER_TAG_INTEGER: u8 = 0x02;
 /// ASN.1 DER tag for `OCTET STRING` (X.690 s8.7; universal 4). Wraps
 /// the SEC1 point for [`crate::ck::CKA_EC_POINT`].
 pub(super) const DER_TAG_OCTET_STRING: u8 = 0x04;
-/// X.690 s8.1.3.5 long-form length marker: a length octet with bit 8
-/// set introduces long-form length. Values below it are short-form
-/// (the length is the octet itself).
-const DER_SHORT_FORM_LIMIT: usize = 0x80;
-/// X.690 s8.1.3.5 long-form prefix for a length encoded in one
-/// subsequent octet (high bit set plus length-octet count 1).
-pub(super) const DER_LONG_FORM_ONE_OCTET: u8 = 0x81;
-/// X.690 s8.1.3.5 long-form prefix for a length encoded in two
-/// subsequent octets (high bit set plus length-octet count 2).
-const DER_LONG_FORM_TWO_OCTETS: u8 = 0x82;
-
-/// Number of bits per byte used for length shifts.
-const BITS_PER_BYTE: u32 = 8;
-/// Mask to extract a single low byte from an integer.
-const BYTE_MASK: usize = 0xFF;
+/// X.690 section 8.1.3.5, long form bit in the first length octet.
+const DER_LONG_FORM: u8 = 0x80;
 
 /// `commonName` OID (X.520, 2.5.4.3).
 const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
@@ -82,25 +69,25 @@ pub(super) fn extract_common_name(name: &Name<'_>) -> Option<String> {
     extract_dn_attribute(name, OID_COMMON_NAME)
 }
 
-/// Append a DER length for `len` to `out` (X.690 s8.1.3). Handles the
-/// short form and one/two-octet long forms; every value this module
-/// encodes is far below 65536 bytes.
+/// Minimal definite length, X.690 sections 8.1.3 and 10.1.
 pub(super) fn push_der_len(out: &mut Vec<u8>, len: usize) {
-    if len < DER_SHORT_FORM_LIMIT {
-        if let Ok(short) = u8::try_from(len) {
-            out.push(short);
-        }
-    } else if let Ok(one) = u8::try_from(len) {
-        out.push(DER_LONG_FORM_ONE_OCTET);
-        out.push(one);
-    } else {
-        let high =
-            u8::try_from((len.checked_shr(BITS_PER_BYTE).unwrap_or(0)) & BYTE_MASK).unwrap_or(0);
-        let low = u8::try_from(len & BYTE_MASK).unwrap_or(0);
-        out.push(DER_LONG_FORM_TWO_OCTETS);
-        out.push(high);
-        out.push(low);
+    if let Ok(short) = u8::try_from(len)
+        && short < DER_LONG_FORM
+    {
+        out.push(short);
+        return;
     }
+    let bytes = len.to_be_bytes();
+    let octets = &bytes[len.leading_zeros() as usize / u8::BITS as usize..];
+    out.push(DER_LONG_FORM | octets.len() as u8);
+    out.extend_from_slice(octets);
+}
+
+fn encode(tag: u8, value: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    push_der_len(&mut out, value.len());
+    out.extend_from_slice(value);
+    out
 }
 
 /// Rebuild a DER `INTEGER` TLV from the certificate's serial value
@@ -108,19 +95,11 @@ pub(super) fn push_der_len(out: &mut Vec<u8>, len: usize) {
 /// no tag/length). NSS matches [`crate::ck::CKA_SERIAL_NUMBER`] against the full
 /// TLV.
 pub(super) fn der_integer(value: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(value.len().saturating_add(2));
-    out.push(DER_TAG_INTEGER);
-    push_der_len(&mut out, value.len());
-    out.extend_from_slice(value);
-    out
+    encode(DER_TAG_INTEGER, value)
 }
 
 /// Wrap a SEC1 EC point in a DER `OCTET STRING` TLV for [`crate::ck::CKA_EC_POINT`]
 /// per PKCS#11 v2.40 s2.3.4.
 pub(super) fn der_octet_string(value: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(value.len().saturating_add(2));
-    out.push(DER_TAG_OCTET_STRING);
-    push_der_len(&mut out, value.len());
-    out.extend_from_slice(value);
-    out
+    encode(DER_TAG_OCTET_STRING, value)
 }

@@ -100,31 +100,26 @@ const GLOBAL_UNICAST_V6: V6Prefix = V6Prefix {
 /// Extracts any IPv4 address embedded within recognized translation or
 /// transition IPv6 formats.
 fn embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
-    if let Some(v4) = v6.to_ipv4_mapped() {
+    if v6.is_unspecified() || v6.is_loopback() {
+        return None;
+    }
+    // IPv4-compatible and mapped addresses (RFC 4291 section 2.5.5).
+    if let Some(v4) = v6.to_ipv4() {
         return Some(v4);
     }
-    let octets = v6.octets();
-    // SIIT translated: ::ffff:0:0:0/96 (RFC 2765).
-    if octets[0..8] == [0; 8] && octets[8..10] == [0xff, 0xff] && octets[10..12] == [0, 0] {
-        return Some(Ipv4Addr::new(
-            octets[12], octets[13], octets[14], octets[15],
-        ));
+    // SIIT IPv4-translated prefix (RFC 2765 section 2.1).
+    const TRANSLATED: V6Prefix = V6Prefix {
+        network: Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, 0, 0),
+        bits: 96,
+    };
+    if TRANSLATED.contains(v6) || WELL_KNOWN_NAT64_V6.contains(v6) {
+        let [.., a, b, c, d] = v6.octets();
+        return Some(Ipv4Addr::new(a, b, c, d));
     }
-    // IPv4-compatible: ::/96 (RFC 4291; excluding ::0 and ::1).
-    if octets[0..12] == [0; 12] && !v6.is_unspecified() && !v6.is_loopback() {
-        return Some(Ipv4Addr::new(
-            octets[12], octets[13], octets[14], octets[15],
-        ));
-    }
-    // Well-known NAT64 prefix: 64:ff9b::/96 (RFC 6052).
-    if WELL_KNOWN_NAT64_V6.contains(v6) {
-        return Some(Ipv4Addr::new(
-            octets[12], octets[13], octets[14], octets[15],
-        ));
-    }
-    // 6to4: 2002::/16 (RFC 3056).
     if SIX_TO_FOUR_V6.contains(v6) {
-        return Some(Ipv4Addr::new(octets[2], octets[3], octets[4], octets[5]));
+        // RFC 3056 section 2 places V4ADDR immediately after the prefix.
+        let [_prefix_hi, _prefix_lo, a, b, c, d, ..] = v6.octets();
+        return Some(Ipv4Addr::new(a, b, c, d));
     }
     None
 }

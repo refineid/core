@@ -16,7 +16,7 @@ use crate::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NegotiatedParameters {
     /// Hash of the offer content with the pairing secret removed.
-    pub offer_hash: [u8; 32],
+    pub offer_hash: [u8; crate::OFFER_HASH_SIZE],
     /// Transport profile carrying the pairing channel.
     pub transport_profile: String,
     /// Selected transport candidate within the offer.
@@ -195,7 +195,7 @@ fn negotiated_parameters_from_map(
 ) -> Result<NegotiatedParameters, MessageError> {
     require_version(&mut map)?;
     require_pairing_suite(&mut map)?;
-    let offer_hash = take_fixed::<32>(&mut map, "offer_hash")?;
+    let offer_hash = take_fixed::<{ crate::OFFER_HASH_SIZE }>(&mut map, "offer_hash")?;
     let transport_profile = take_text(&mut map, "transport_profile")?;
     let candidate_id = take_text(&mut map, "candidate_id")?;
     require_empty(&map)?;
@@ -235,12 +235,7 @@ fn profiles_from_array(values: Vec<WireValue>) -> Result<Vec<ProfileName>, Messa
 }
 
 fn validate_profile_set(profiles: &[ProfileName]) -> Result<(), MessageError> {
-    let mut names = profiles
-        .iter()
-        .map(|profile| profile.as_str())
-        .collect::<Vec<_>>();
-    names.sort_unstable();
-    if profiles.is_empty() || names.windows(2).any(|pair| pair[0] == pair[1]) {
+    if !ProfileName::valid_set(profiles) {
         return Err(MessageError::InvalidField("profiles"));
     }
     Ok(())

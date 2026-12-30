@@ -102,20 +102,22 @@ pub fn encode_set_parameters_t0(
 ) -> [u8; CCID_HEADER_SIZE + T0_PARAMETER_LENGTH] {
     let mut buf = [0_u8; CCID_HEADER_SIZE + T0_PARAMETER_LENGTH];
     buf[MESSAGE_TYPE_OFFSET] = PC_TO_RDR_SET_PARAMETERS;
-    buf[LENGTH_OFFSET..LENGTH_OFFSET + 4]
-        .copy_from_slice(&(T0_PARAMETER_LENGTH as u32).to_le_bytes());
+    buf[LENGTH_OFFSET..SLOT_OFFSET].copy_from_slice(&(T0_PARAMETER_LENGTH as u32).to_le_bytes());
     buf[SLOT_OFFSET] = slot;
     buf[SEQUENCE_OFFSET] = seq;
-    buf[STATUS_OFFSET] = 0; // bProtocolNum = 0 (T=0)
-    buf[CCID_HEADER_SIZE] = fi_di;
-    buf[CCID_HEADER_SIZE + 1] = if inverse_convention {
+    buf[STATUS_OFFSET] = super::constants::T0_PROTOCOL_NUMBER;
+    let convention = if inverse_convention {
         T0_INVERSE_CONVENTION
     } else {
         0
     };
-    buf[CCID_HEADER_SIZE + 2] = guard_time;
-    buf[CCID_HEADER_SIZE + 3] = waiting_integer;
-    buf[CCID_HEADER_SIZE + 4] = clock_stop;
+    buf[CCID_HEADER_SIZE..].copy_from_slice(&[
+        fi_di,
+        convention,
+        guard_time,
+        waiting_integer,
+        clock_stop,
+    ]);
     buf
 }
 

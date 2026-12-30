@@ -5,8 +5,10 @@
 
 use crate::cades::DigestAlgorithm;
 
+use super::BYTE_RANGE_ENTRIES;
 use super::appearance::VisibleSignature;
 use super::error::PdfError;
+use super::index::{HEX_DIGIT_BITS, HEX_DIGITS_PER_BYTE};
 
 /// Default space reserved for the signature, in bytes.
 ///
@@ -36,7 +38,7 @@ pub const DEFAULT_SIGNATURE_CAPACITY: usize = 49_152;
 /// Width of each `/ByteRange` number, in decimal digits.
 ///
 /// Fixed so the array can be patched without moving anything after it.
-/// Ten digits addresses just under 10 GB, past any PDF that exists.
+/// Reject offsets that do not fit before issuing a placeholder.
 pub(super) const BYTE_RANGE_DIGITS: usize = 10;
 
 /// What to record about the signature in the document.
@@ -66,7 +68,7 @@ pub struct Placeholder {
     /// Whole document, placeholders patched, signature hole zeroed.
     pub(super) document: Vec<u8>,
     /// `[start1, len1, start2, len2]`, as written into `/ByteRange`.
-    pub(super) byte_range: [usize; 4],
+    pub(super) byte_range: [usize; BYTE_RANGE_ENTRIES],
     /// Offset of the `<` that opens `/Contents`.
     pub(super) contents_open: usize,
     /// Signature capacity in bytes (half the hex characters).
@@ -136,32 +138,29 @@ impl Placeholder {
             });
         }
         // The hex field starts one byte past the opening '<'.
-        let mut cursor = self.contents_open.saturating_add(1);
-        for byte in cms_der {
-            let (high, low) = hex_pair(*byte);
-            let high_slot = self.document.get_mut(cursor).ok_or(PdfError::Corrupt)?;
-            *high_slot = high;
-            let low_slot = self
-                .document
-                .get_mut(cursor.saturating_add(1))
-                .ok_or(PdfError::Corrupt)?;
-            *low_slot = low;
-            cursor = cursor.saturating_add(2);
+        let start = self.contents_open.checked_add(1).ok_or(PdfError::Corrupt)?;
+        let end = cms_der
+            .len()
+            .checked_mul(HEX_DIGITS_PER_BYTE)
+            .and_then(|digits| start.checked_add(digits))
+            .ok_or(PdfError::Corrupt)?;
+        let field = self.document.get_mut(start..end).ok_or(PdfError::Corrupt)?;
+        let (pairs, _) = field.as_chunks_mut::<HEX_DIGITS_PER_BYTE>();
+        for (pair, &byte) in pairs.iter_mut().zip(cms_der) {
+            *pair = hex_pair(byte);
         }
         Ok(self.document)
     }
 }
 
 /// Uppercase hex digits of one byte.
-fn hex_pair(byte: u8) -> (u8, u8) {
-    /// Digits used for the hex string.
-    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-    /// Bits in a hex digit.
-    const NIBBLE: usize = 4;
-    /// Mask for the low nibble.
-    const LOW_MASK: usize = 0x0F;
+fn hex_pair(byte: u8) -> [u8; HEX_DIGITS_PER_BYTE] {
+    const DIGITS: &[u8] = b"0123456789ABCDEF";
     let value = usize::from(byte);
-    (DIGITS[value >> NIBBLE], DIGITS[value & LOW_MASK])
+    [
+        DIGITS[value >> HEX_DIGIT_BITS],
+        DIGITS[value & (DIGITS.len() - 1)],
+    ]
 }
 
 /// Patch `/ByteRange` now that every offset is final, and hand back the
@@ -174,26 +173,24 @@ pub(super) fn finish_placeholder(
     byte_range_at: usize,
     contents_open: usize,
     capacity: usize,
-) -> Placeholder {
-    let contents_close = contents_open
-        .saturating_add(1)
-        .saturating_add(capacity.saturating_mul(2));
-    let start2 = contents_close.saturating_add(1);
-    let byte_range = [
-        0_usize,
-        contents_open,
-        start2,
-        out.len().saturating_sub(start2),
-    ];
-    write_byte_range(&mut out, byte_range_at, byte_range);
-    debug_assert_eq!(out[contents_open], b'<');
-    debug_assert_eq!(out[contents_close], b'>');
-    Placeholder {
+) -> Result<Placeholder, PdfError> {
+    let contents_close = capacity
+        .checked_mul(HEX_DIGITS_PER_BYTE)
+        .and_then(|n| contents_open.checked_add(n))
+        .and_then(|end| end.checked_add(1))
+        .ok_or(PdfError::Corrupt)?;
+    if out.get(contents_open) != Some(&b'<') || out.get(contents_close) != Some(&b'>') {
+        return Err(PdfError::Corrupt);
+    }
+    let start2 = contents_close + 1;
+    let byte_range = [0_usize, contents_open, start2, out.len() - start2];
+    write_byte_range(&mut out, byte_range_at, byte_range)?;
+    Ok(Placeholder {
         document: out,
         byte_range,
         contents_open,
         capacity,
-    }
+    })
 }
 
 /// Write the four `/ByteRange` values into their reserved fields.
@@ -201,17 +198,30 @@ pub(super) fn finish_placeholder(
 /// Each is right-aligned in [`BYTE_RANGE_DIGITS`] characters and
 /// preceded by the space written during reservation, so the array's
 /// length is identical before and after.
-fn write_byte_range(document: &mut [u8], at: usize, values: [usize; 4]) {
-    /// One space plus the digits, per field.
+fn write_byte_range(
+    document: &mut [u8],
+    at: usize,
+    values: [usize; BYTE_RANGE_ENTRIES],
+) -> Result<(), PdfError> {
     const FIELD_STRIDE: usize = BYTE_RANGE_DIGITS + 1;
-    for (index, value) in values.iter().enumerate() {
-        let text = format!("{value:>BYTE_RANGE_DIGITS$}");
-        let start = at
-            .saturating_add(index.saturating_mul(FIELD_STRIDE))
-            .saturating_add(1);
-        let end = start.saturating_add(BYTE_RANGE_DIGITS);
-        if let Some(slot) = document.get_mut(start..end) {
-            slot.copy_from_slice(text.as_bytes());
+    let fields = document
+        .get_mut(at..)
+        .and_then(|tail| tail.get_mut(..BYTE_RANGE_ENTRIES * FIELD_STRIDE))
+        .ok_or(PdfError::Corrupt)?;
+    for (slot, value) in fields
+        .as_chunks_mut::<FIELD_STRIDE>()
+        .0
+        .iter_mut()
+        .zip(values)
+    {
+        let text = format!(" {value:>BYTE_RANGE_DIGITS$}");
+        if text.len() != slot.len() {
+            return Err(PdfError::Corrupt);
         }
+        slot.copy_from_slice(text.as_bytes());
     }
+    Ok(())
 }
+
+#[cfg(test)]
+mod tests;

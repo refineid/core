@@ -129,12 +129,9 @@ impl MaterialPool {
         index: &ResponderIndex<'_>,
     ) -> JudgedPath<'a> {
         let steps = path
-            .windows(2)
-            .filter_map(|step| {
-                let [certificate, issuer] = step else {
-                    return None;
-                };
-                Some(self.revocation_of(certificate.view(), issuer.view(), when, budget, index))
+            .array_windows()
+            .map(|[certificate, issuer]| {
+                self.revocation_of(certificate.view(), issuer.view(), when, budget, index)
             })
             .collect();
         JudgedPath { path, steps }

@@ -1,7 +1,11 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use super::{
+    Arc, CandidateError, EndpointRole, Mutex, MutexGuard, NextCandidate, NextEndpoint,
+    PAIRING_BUSY_RETRY_AFTER_MAX_MS, PairingBridgeState, PairingCandidates,
+    PreAuthenticationRateLimit, RappBindingError, RappPairingBridge,
+};
 
 /// The §3.3 item 6 limit of one pre-authentication attempt per 500 ms for a
 /// custodian's connection accepts. The platform reads the routing preamble
@@ -212,7 +216,7 @@ impl RappPairingCandidates {
 
     /// The open connection's custodian answered `pairing-busy` at the
     /// platform's monotonic `now_monotonic_ms`, asking for a wait of
-    /// `retry_after_ms`: the value [`rapp_pairing_busy_retry_after_ms`]
+    /// `retry_after_ms`: the value [`rapp_pairing_busy_retry_after_ms`](super::rapp_pairing_busy_retry_after_ms)
     /// read from its bootstrap or from the frame in place of CPace step 2,
     /// or zero when, on BLE, the custodian refused step 1 and then served
     /// its offer (RAPP v26.12.29 §4.2, "Busy Refusal"). The endpoint is

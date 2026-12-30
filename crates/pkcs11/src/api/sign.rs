@@ -15,7 +15,6 @@ use crate::ck::{
     CkUlong, CkUlongPtr, CkUtf8CharPtr,
 };
 use crate::ck::{CKR_DEVICE_ERROR, CKR_FUNCTION_NOT_SUPPORTED, CKR_PIN_LEN_RANGE};
-use crate::diag::diag;
 use crate::sign::UnvalidatedPkcs11Input;
 use refineid_auth::{CredentialInputError, Pin1, UnvalidatedSecret};
 mod reader;
@@ -148,7 +147,7 @@ pub(super) unsafe extern "C" fn c_sign(
             // duration of this synchronous `C_Sign` call per PKCS#11.
             unsafe { core::slice::from_raw_parts(data, input_len) }
         };
-        diag!("C_Sign session={session} data_len={input_len}");
+        crate::diag::diag!("C_Sign session={session} data_len={input_len}");
         let pkcs11_input = UnvalidatedPkcs11Input::for_mechanism(mechanism, input);
         let selected = match Authentication::select(module, session, sign_state.key(), pkcs11_input)
         {
@@ -167,7 +166,7 @@ pub(super) unsafe extern "C" fn c_sign(
             }
             Err(err) => err,
         };
-        diag!("C_Sign rv={rv:#06x}");
+        crate::diag::diag!("C_Sign rv={rv:#06x}");
         rv
     })
 }

@@ -272,9 +272,9 @@ fn parse_path_length(value: &[u8]) -> Result<u32, PathExtensionError> {
             "Basic Constraints pathLen is too large",
         ));
     }
-    Ok(magnitude
-        .iter()
-        .fold(0_u32, |length, byte| (length << 8_u32) | u32::from(*byte)))
+    Ok(magnitude.iter().fold(0_u32, |length, byte| {
+        (length << u8::BITS) | u32::from(*byte)
+    }))
 }
 
 fn parse_path_key_usage(value: &[u8], critical: bool) -> Result<KeyUsageMeta, PathExtensionError> {
@@ -303,25 +303,18 @@ fn parse_path_key_usage(value: &[u8], critical: bool) -> Result<KeyUsageMeta, Pa
     let Some((&unused, bits)) = bit_string.value().split_first() else {
         return Err(PathExtensionError::Malformed("Key Usage is empty"));
     };
-    if unused > MAX_UNUSED_BITS || bits.is_empty() || bits.len() > 2 {
-        return Err(PathExtensionError::Malformed("Key Usage width"));
-    }
-    let last = bits
-        .last()
-        .copied()
-        .ok_or(PathExtensionError::Malformed("Key Usage bits are empty"))?;
-    let unused_mask = if unused == 0 {
-        0
-    } else {
-        u8::MAX >> u32::from(8_u8.saturating_sub(unused))
+    // RFC 5280 section 4.2.1.3 defines nine flags, with only
+    // decipherOnly in the optional second octet.
+    let (first, second, last) = match *bits {
+        [first] => (first, 0, first),
+        [first, second] => (first, second, second),
+        _ => return Err(PathExtensionError::Malformed("Key Usage width")),
     };
-    if last & unused_mask != 0 || last == 0 || last.trailing_zeros() != u32::from(unused) {
+    if unused > MAX_UNUSED_BITS || last.trailing_zeros() != u32::from(unused) {
         return Err(PathExtensionError::Malformed(
             "Key Usage is not a DER named bit list",
         ));
     }
-    let first = bits.first().copied().unwrap_or(0);
-    let second = bits.get(1).copied().unwrap_or(0);
     if second & !DECIPHER_ONLY != 0 {
         return Err(PathExtensionError::Malformed("Key Usage has unknown bits"));
     }

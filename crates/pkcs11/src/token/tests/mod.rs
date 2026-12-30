@@ -6,9 +6,8 @@ pub(super) use refineid_apdu::{PinRetries, StatusWord};
 pub(super) use refineid_auth::PinStatus;
 
 pub(super) use super::{
-    DER_LONG_FORM_ONE_OCTET, DER_TAG_INTEGER, DER_TAG_OCTET_STRING, OBJ_CERTIFICATE,
-    OBJ_PRIVATE_KEY, OBJ_PROFILE, OBJ_PUBLIC_KEY, ObjectKind, OwnedCert, der_integer,
-    der_octet_string, pin1_verify_guard,
+    DER_TAG_INTEGER, DER_TAG_OCTET_STRING, OBJ_CERTIFICATE, OBJ_PRIVATE_KEY, OBJ_PROFILE,
+    OBJ_PUBLIC_KEY, ObjectKind, OwnedCert, der_integer, der_octet_string, pin1_verify_guard,
 };
 
 pub(super) use crate::ck::{CKR_DEVICE_ERROR, CKR_PIN_LOCKED};

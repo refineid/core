@@ -22,10 +22,12 @@ const NUL: u8 = 0x00;
 pub(crate) const COMMENT_MARK: u8 = b'%';
 
 /// The FORM FEED white-space character (ISO 32000-1 sec.7.2.2, Table 1).
-const FORM_FEED: u8 = 0x0C;
+pub(crate) const FORM_FEED: u8 = 0x0C;
 
-/// Radix of a hexadecimal digit pair in a name escape or hex string.
-pub(crate) const HEX_RADIX: u8 = 16;
+/// Bits carried by one hexadecimal digit (ISO 32000-1 sec.7.3.4.3).
+pub(crate) const HEX_DIGIT_BITS: u32 = 4;
+/// Hex digits per decoded byte.
+pub(crate) const HEX_DIGITS_PER_BYTE: usize = (u8::BITS / HEX_DIGIT_BITS) as usize;
 
 /// Value of the first hexadecimal letter digit, `A`.
 const HEX_LETTER_VALUE: u8 = 10;
@@ -34,7 +36,7 @@ const HEX_LETTER_VALUE: u8 = 10;
 const DECIMAL_RADIX: usize = 10;
 
 /// Bytes of a `#xx` name escape (ISO 32000-1 sec.7.3.5).
-pub(crate) const NAME_ESCAPE_LEN: usize = 3;
+pub(crate) const NAME_ESCAPE_LEN: usize = 1 + HEX_DIGITS_PER_BYTE;
 
 /// Introduces a `#xx` escape inside a name.
 pub(crate) const NAME_ESCAPE: u8 = b'#';
@@ -187,18 +189,12 @@ impl<'a> PdfValueParser<'a> {
                 break;
             }
             if byte == NAME_ESCAPE {
-                let high = self
+                let escaped = self
                     .bytes
-                    .get(self.offset.saturating_add(1))
-                    .and_then(|byte| Self::hex_digit(*byte));
-                let low = self
-                    .bytes
-                    .get(self.offset.saturating_add(NAME_ESCAPE_LEN - 1))
-                    .and_then(|byte| Self::hex_digit(*byte));
-                let (Some(high), Some(low)) = (high, low) else {
-                    return Err(PdfError::MalformedValue);
-                };
-                decoded.push(high.saturating_mul(HEX_RADIX).saturating_add(low));
+                    .get(self.offset..)
+                    .and_then(Self::name_escape)
+                    .ok_or(PdfError::MalformedValue)?;
+                decoded.push(escaped);
                 self.offset = self.offset.saturating_add(NAME_ESCAPE_LEN);
             } else {
                 decoded.push(byte);
@@ -363,6 +359,14 @@ impl<'a> PdfValueParser<'a> {
             byte,
             b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
         )
+    }
+
+    /// One complete #xx name escape, including its introducer.
+    pub(crate) fn name_escape(bytes: &[u8]) -> Option<u8> {
+        let [NAME_ESCAPE, high, low, ..] = bytes else {
+            return None;
+        };
+        Some((Self::hex_digit(*high)? << HEX_DIGIT_BITS) | Self::hex_digit(*low)?)
     }
 
     /// The value of one hexadecimal digit.

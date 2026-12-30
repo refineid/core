@@ -334,7 +334,8 @@ impl TravelDocument {
 
     fn text_fields(&self) -> impl Iterator<Item = (&'static str, u16, Option<&str>)> {
         TEXT_FIELDS
-            .into_iter()
+            .iter()
+            .copied()
             .map(|(field, bit, get)| (field, bit, get(&self.0)))
     }
 
@@ -380,7 +381,7 @@ impl Drop for TravelDocument {
 }
 
 type TextField = (&'static str, u16, fn(&RappTravelDocument) -> Option<&str>);
-const TEXT_FIELDS: [TextField; 10] = [
+const TEXT_FIELDS: &[TextField] = &[
     ("surname", TravelRequest::SURNAME, |d| d.surname.as_deref()),
     ("given_names", TravelRequest::GIVEN_NAMES, |d| {
         d.given_names.as_deref()
@@ -445,7 +446,7 @@ pub(crate) fn validate_manifest(
         check_image(request, bit, size)?;
         count += usize::from(size.is_some());
     }
-    for (field, bit, _) in TEXT_FIELDS {
+    for &(field, bit, _) in TEXT_FIELDS {
         let value = match body.get(field) {
             Some(WireValue::Text(value)) => Some(value.as_str()),
             None => None,

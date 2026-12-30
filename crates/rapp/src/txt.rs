@@ -28,7 +28,7 @@ const HEX_DIGITS_PER_BYTE: usize = 2;
 const ENTRY_HEX_DIGITS: usize = HINT_SIZE * HEX_DIGITS_PER_BYTE;
 
 /// Lowercase hexadecimal alphabet of the encoded entries.
-const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+const HEX_DIGITS: &[u8; 1 << NIBBLE_BITS] = b"0123456789abcdef";
 
 /// Bits per hexadecimal digit.
 const NIBBLE_BITS: u32 = 4;
@@ -122,7 +122,7 @@ pub fn decode_entry(text: &str) -> Option<[u8; HINT_SIZE]> {
         return None;
     }
     let mut entry = [0_u8; HINT_SIZE];
-    let (pairs, _) = bytes.as_chunks::<2>();
+    let (pairs, _) = bytes.as_chunks::<HEX_DIGITS_PER_BYTE>();
     for (slot, [high, low]) in entry.iter_mut().zip(pairs) {
         let high = nibble(*high)?;
         let low = nibble(*low)?;

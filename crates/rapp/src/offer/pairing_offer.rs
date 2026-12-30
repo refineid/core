@@ -23,7 +23,7 @@ use super::wire::{
 pub const MAX_OFFER_SIZE: usize = 509;
 
 /// Fields of the `pairing-offer` schema.
-const OFFER_FIELDS: [&str; 7] = [
+const OFFER_FIELDS: &[&str] = &[
     "scheme",
     "version",
     "offer_id",
@@ -177,7 +177,7 @@ impl PairingOffer {
     pub(super) fn from_map(
         mut map: BTreeMap<String, WireValue>,
     ) -> Result<Self, PairingOfferError> {
-        take_header(&mut map, &OFFER_FIELDS)?;
+        take_header(&mut map, OFFER_FIELDS)?;
         let offer_id = take_bytes(&mut map, "offer_id")?;
         let offer_id =
             OfferId::reconstruct(&offer_id).map_err(|_| PairingOfferError::WrongLength {
@@ -211,7 +211,7 @@ impl PairingOffer {
     ///
     /// # Errors
     /// [`PairingOfferError`] when deterministic encoding fails.
-    pub fn offer_hash(&self) -> Result<[u8; 32], PairingOfferError> {
+    pub fn offer_hash(&self) -> Result<[u8; crate::OFFER_HASH_SIZE], PairingOfferError> {
         let encoded = self.to_cbor()?;
         Ok(Sha256::digest(&encoded).into())
     }
@@ -220,10 +220,8 @@ impl PairingOffer {
         if self.suites.is_empty() || self.profiles.is_empty() || self.transports.is_empty() {
             return Err(PairingOfferError::EmptyRequiredArray);
         }
-        for (index, profile) in self.profiles.iter().enumerate() {
-            if self.profiles[..index].contains(profile) {
-                return Err(PairingOfferError::InvalidProfile);
-            }
+        if !ProfileName::valid_set(&self.profiles) {
+            return Err(PairingOfferError::InvalidProfile);
         }
         if !self.suites.iter().any(|suite| suite == CPACE_KC2_SUITE) {
             return Err(PairingOfferError::MandatorySuiteMissing);

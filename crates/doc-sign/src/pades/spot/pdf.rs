@@ -8,6 +8,7 @@ use super::super::index::{
     complete_reference_array, parse_usize, sole_name, validation_references,
 };
 use super::super::xref_stream::FILTER_FLATE;
+use crate::pdf_geometry::Rectangle;
 
 /// Decoded content larger than this is not a page, and inflating it
 /// unchecked would hand the input control of memory.
@@ -25,7 +26,7 @@ pub(super) fn annotation_boxes(
     index: &PdfIndex<'_>,
     dictionary: &PdfDictionary,
     page: &[u8],
-) -> Option<Vec<[f64; 4]>> {
+) -> Option<Vec<Rectangle>> {
     let Some(entry) = dictionary.entry(b"Annots").ok()? else {
         return Some(Vec::new());
     };
@@ -39,7 +40,7 @@ pub(super) fn annotation_boxes(
         let &[x0, y0, x1, y1] = numbers.as_slice() else {
             return None;
         };
-        boxes.push([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]);
+        boxes.push(Rectangle::from_corners([x0, y0, x1, y1])?);
     }
     Some(boxes)
 }

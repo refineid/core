@@ -77,7 +77,7 @@ impl ServiceStatus {
     /// The status `uri` names.
     pub(super) fn from_uri(uri: &str) -> Option<Self> {
         /// The identifiers under [`STATUS_PREFIX`], annex D.5.6.
-        const NAMES: [(&str, ServiceStatus); 13] = [
+        const NAMES: &[(&str, ServiceStatus)] = &[
             ("granted", ServiceStatus::Granted),
             ("withdrawn", ServiceStatus::Withdrawn),
             ("undersupervision", ServiceStatus::UnderSupervision),

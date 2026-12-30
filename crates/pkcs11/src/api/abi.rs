@@ -60,19 +60,12 @@ pub(super) const TOKEN_FIRMWARE_VERSION: CkVersion = CkVersion {
 /// module / token versions can never drift from the workspace
 /// `version` in `Cargo.toml`.
 const fn version_component(text: &str) -> u8 {
-    let mut bytes = text.as_bytes();
-    assert!(!bytes.is_empty(), "empty Cargo version component");
-    let mut value: u16 = 0;
-    while let [digit, rest @ ..] = bytes {
-        assert!(digit.is_ascii_digit(), "non-digit Cargo version byte");
-        value = value * 10 + (*digit - b'0') as u16;
-        assert!(
-            value <= u8::MAX as u16,
-            "Cargo version component exceeds 255"
-        );
-        bytes = rest;
+    // Cargo supplies only decimal digits for these components.
+    const DECIMAL_RADIX: u32 = 10;
+    match u8::from_str_radix(text, DECIMAL_RADIX) {
+        Ok(value) => value,
+        Err(_) => panic!("Cargo version component outside the Cryptoki byte range"),
     }
-    value as u8
 }
 
 /// RSA-3072 modulus size in bits, reported as the min/max key size
@@ -115,14 +108,12 @@ pub(super) unsafe fn caller_pin(pin_ptr: CkUtf8CharPtr, pin_len: CkUlong) -> Vec
     unsafe { core::slice::from_raw_parts(pin_ptr, length) }.to_vec()
 }
 
-/// Space-pad `text` into a fixed-width PKCS#11 field. Fields are
-/// blank-padded (0x20), never NUL-terminated; over-long text is
-/// truncated to `N` bytes.
+/// PKCS#11 v2.40 blank padding. A truncated CK_UTF8CHAR field must end
+/// at a character boundary even if the remaining space is one byte.
 pub(super) fn padded_field<const N: usize>(text: &str) -> [CkUtf8Char; N] {
     let mut out = [b' '; N];
-    for (slot, byte) in out.iter_mut().zip(text.bytes()) {
-        *slot = byte;
-    }
+    let prefix = &text.as_bytes()[..text.floor_char_boundary(N)];
+    out[..prefix.len()].copy_from_slice(prefix);
     out
 }
 
@@ -137,12 +128,8 @@ pub(super) fn padded_field<const N: usize>(text: &str) -> [CkUtf8Char; N] {
 /// citizen can check against the card body; `OpenSC` truncates the
 /// same way.
 pub(super) fn tail_padded_field<const N: usize>(text: &str) -> [CkUtf8Char; N] {
-    let mut out = [b' '; N];
-    let skip = text.len().saturating_sub(N);
-    for (slot, byte) in out.iter_mut().zip(text.bytes().skip(skip)) {
-        *slot = byte;
-    }
-    out
+    let start = text.ceil_char_boundary(text.len().saturating_sub(N));
+    padded_field(&text[start..])
 }
 
 /// Copy `src` into a caller output buffer following the PKCS#11

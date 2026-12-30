@@ -113,7 +113,25 @@ impl HttpError {
                     | io::ErrorKind::BrokenPipe
             ),
             Self::HttpStatus { code, .. } => {
-                matches!(*code, 408 | 425 | 429 | 500 | 502 | 503 | 504)
+                // RFC 9110 sections 15.5 and 15.6, RFC 8470 section 5.2
+                // and RFC 6585 section 4. Other failures need a changed request.
+                const REQUEST_TIMEOUT: u16 = 408;
+                const TOO_EARLY: u16 = 425;
+                const TOO_MANY_REQUESTS: u16 = 429;
+                const INTERNAL_SERVER_ERROR: u16 = 500;
+                const BAD_GATEWAY: u16 = 502;
+                const SERVICE_UNAVAILABLE: u16 = 503;
+                const GATEWAY_TIMEOUT: u16 = 504;
+                matches!(
+                    *code,
+                    REQUEST_TIMEOUT
+                        | TOO_EARLY
+                        | TOO_MANY_REQUESTS
+                        | INTERNAL_SERVER_ERROR
+                        | BAD_GATEWAY
+                        | SERVICE_UNAVAILABLE
+                        | GATEWAY_TIMEOUT
+                )
             }
             Self::Https { retryable, .. } => *retryable,
             Self::BadUrl(_)

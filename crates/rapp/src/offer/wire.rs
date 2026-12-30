@@ -7,7 +7,7 @@
 use core::fmt;
 use std::collections::BTreeMap;
 
-use crate::{TransportCandidate, WIRE_VERSION, WireError, WireValue, decode_deterministic_cbor};
+use crate::{TransportCandidate, WireError, WireValue, decode_deterministic_cbor};
 
 use super::MAX_OFFER_SIZE;
 
@@ -87,18 +87,8 @@ impl fmt::Display for PairingOfferError {
 
 impl core::error::Error for PairingOfferError {}
 
-/// The bootstrap answers' version triple, `[26, 12, 29]`.
-pub(super) fn version_triple() -> Vec<WireValue> {
-    vec![
-        WireValue::Unsigned(u64::from(WIRE_VERSION.0)),
-        WireValue::Unsigned(u64::from(WIRE_VERSION.1)),
-        WireValue::Unsigned(u64::from(WIRE_VERSION.2)),
-    ]
-}
-
-pub(super) fn version_value() -> WireValue {
-    WireValue::Array(version_triple())
-}
+use crate::types::version_triple;
+pub(super) use crate::types::version_value;
 
 /// Decode bounded bootstrap bytes into their top-level map.
 pub(super) fn decode_bootstrap_map(

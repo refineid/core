@@ -3,69 +3,19 @@
 
 //! Page box geometry and PDF numeric syntax helpers.
 
-use super::constants::{BOX_CORNERS, MAX_WIDGET_PAGE_FRACTION};
+use super::constants::MAX_WIDGET_PAGE_FRACTION;
+use crate::pdf_geometry::Rectangle;
 
-/// Whether a widget's rectangle draws nothing.
-pub(super) fn is_invisible(rect: Option<[f64; BOX_CORNERS]>) -> bool {
-    rect.is_some_and(|rect| {
-        if !rect.iter().all(|value| value.is_finite()) {
-            return false;
-        }
-        let box_ = normalized_box(rect);
-        box_[1] - box_[0] == 0.0 && box_[3] - box_[2] == 0.0
-    })
+/// A point has no visible extent. A line may still have a stroke.
+pub(super) fn is_invisible(rect: Option<Rectangle>) -> bool {
+    rect.is_some_and(Rectangle::is_point)
 }
 
-/// The area of a normalized box.
-pub(super) fn box_area(box_: [f64; BOX_CORNERS]) -> f64 {
-    (box_[1] - box_[0]) * (box_[3] - box_[2])
-}
-
-/// The intersection of two normalized boxes, when it has an area.
-pub(super) fn intersect_boxes(
-    first: [f64; BOX_CORNERS],
-    second: [f64; BOX_CORNERS],
-) -> Option<[f64; BOX_CORNERS]> {
-    let box_ = [
-        first[0].max(second[0]),
-        first[1].min(second[1]),
-        first[2].max(second[2]),
-        first[3].min(second[3]),
-    ];
-    (box_.iter().all(|value| value.is_finite()) && box_[1] > box_[0] && box_[3] > box_[2])
-        .then_some(box_)
-}
-
-/// Whether `rect` sits inside `page` and covers no more than
-/// [`MAX_WIDGET_PAGE_FRACTION`] of its area.
-pub(super) fn fits_in_page(rect: [f64; BOX_CORNERS], page: [f64; BOX_CORNERS]) -> bool {
-    if !rect
-        .iter()
-        .chain(page.iter())
-        .all(|value| value.is_finite())
-    {
-        return false;
-    }
-    let widget = normalized_box(rect);
-    let page_area = (page[1] - page[0]) * (page[3] - page[2]);
-    if !page_area.is_finite() || page_area <= 0.0 {
-        return false;
-    }
-    if widget[0] < page[0] || widget[1] > page[1] || widget[2] < page[2] || widget[3] > page[3] {
-        return false;
-    }
-    let area = (widget[1] - widget[0]) * (widget[3] - widget[2]);
-    area.is_finite() && area <= page_area * MAX_WIDGET_PAGE_FRACTION
-}
-
-/// `(minX, maxX, minY, maxY)` of a four-number box.
-pub(super) fn normalized_box(box_: [f64; BOX_CORNERS]) -> [f64; BOX_CORNERS] {
-    [
-        box_[0].min(box_[2]),
-        box_[0].max(box_[2]),
-        box_[1].min(box_[3]),
-        box_[1].max(box_[3]),
-    ]
+/// A visible widget must lie within the effective page and its area budget.
+pub(super) fn fits_in_page(widget: Rectangle, page: Rectangle) -> bool {
+    page.has_area()
+        && page.contains(widget)
+        && widget.area() <= page.area() * MAX_WIDGET_PAGE_FRACTION
 }
 
 /// Parse a number according to PDF numeric syntax (ISO 32000-1

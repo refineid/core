@@ -437,24 +437,21 @@ fn only_generated_build_and_git_paths_are_ignored() {
 }
 
 #[test]
-fn policy_exemption_covers_only_the_admitted_subtrees() {
+fn policy_covers_production_and_test_sources_in_every_crate() {
     let root = Path::new("/workspace");
-    assert!(is_policy_exempt_path(
-        root,
-        Path::new("/workspace/crates/rapp/src/wire.rs")
-    ));
-    assert!(is_policy_exempt_path(
-        root,
-        Path::new("/workspace/crates/doc-sign/src/lib.rs")
-    ));
-    assert!(is_policy_exempt_path(
-        root,
-        Path::new("/workspace/crates/pcsc/src/lib.rs")
-    ));
-    assert!(is_policy_exempt_path(
-        root,
-        Path::new("/workspace/crates/pkcs11/src/lib.rs")
-    ));
+    for relative in [
+        "crates/ccid/src/codec.rs",
+        "crates/doc-sign/src/lib.rs",
+        "crates/pcsc/src/backend.rs",
+        "crates/pkcs11/src/lib.rs",
+        "crates/rapp/src/wire.rs",
+        "Documentation/protocols/example.rs",
+    ] {
+        assert!(
+            !is_policy_exempt_path(root, &root.join(relative)),
+            "{relative}"
+        );
+    }
     assert!(is_policy_exempt_path(
         root,
         Path::new("/workspace/Documentation/protocols/vectors/rapp-v26.9.13.json")
@@ -530,4 +527,75 @@ fn tier_zero_control_values_remain_available() {
         literals(concat!("fn f() { let _ = 0", "x0; }")),
         [concat!("0", "x0")]
     );
+}
+
+#[test]
+fn reviewed_rust_forms_still_check_their_contents() {
+    const EXPECTED: &str = "756";
+    assert!(source_indirections("#[cfg_attr(windows, repr(packed))] struct Info;").is_empty());
+    assert!(
+        source_indirections("#[cfg_attr(test, derive(uniffi::Record))] struct Info;").is_empty()
+    );
+    for code in [
+        "#[cfg_attr(test, derive(other::Record))] struct Info;",
+        "#[cfg_attr(test, allow(dead_code), evil)] struct X;",
+        "#[cfg_attr(test, cfg_attr(test, evil))] struct X;",
+        "use evil::Ord;",
+        "fn f() { include_bytes!(\"file\"); }",
+        "fn f() { crate::diag::diag!(); }",
+        "fn f() { public_identifier!(); }",
+        "macro_rules! writeln { () => {} }",
+    ] {
+        assert!(!source_indirections(code).is_empty(), "{code}");
+    }
+    assert_eq!(
+        literals("fn f() { writeln!(stream, \"{}\", 756); }"),
+        [EXPECTED]
+    );
+    assert_eq!(
+        literals("#[cfg_attr(windows, repr(align(756)))] struct X;"),
+        [EXPECTED]
+    );
+}
+
+#[test]
+fn reference_data_is_bound_to_both_path_and_contents() {
+    let root = super::workspace_root().expect("xtask has a workspace");
+    for &(path, _) in super::REFERENCE_DATA {
+        let path = Path::new(path);
+        let mut bytes = std::fs::read(root.join(path)).expect("reference file");
+        assert_eq!(super::verify_reference_data(path, &bytes), Ok(true));
+        assert_eq!(
+            super::verify_reference_data(&path.with_extension("other"), &bytes),
+            Ok(false)
+        );
+        bytes.push(b'!');
+        assert!(super::verify_reference_data(path, &bytes).is_err());
+    }
+}
+
+#[test]
+fn only_the_builtin_export_marker_is_recognised() {
+    assert!(source_indirections("#[unsafe(no_mangle)] fn entry() {}").is_empty());
+    assert!(!source_indirections("#[unsafe(other)] fn entry() {}").is_empty());
+}
+
+#[test]
+fn reviewed_project_macros_are_bound_to_exact_workspace_paths() {
+    let identifier = syn::parse_str("public_identifier!(Identifier)").expect("macro");
+    let diag = syn::parse_str("crate::diag::diag!(message)").expect("macro");
+    for (mac, path) in [
+        (&identifier, "crates/rapp/src/types.rs"),
+        (&diag, "crates/pkcs11/src/api/sign.rs"),
+    ] {
+        assert!(super::reviewed_project_macro(Path::new(path), mac));
+        assert!(!super::reviewed_project_macro(
+            &Path::new("nested").join(path),
+            mac
+        ));
+    }
+    assert!(!super::reviewed_project_macro(
+        Path::new("crates/pkcs11/src/api/new.rs"),
+        &diag
+    ));
 }

@@ -93,40 +93,61 @@ pub enum CrlReason {
 }
 
 impl CrlReason {
+    /// RFC 5280 section 5.3.1, unspecified.
+    const UNSPECIFIED: u8 = 0;
+    /// RFC 5280 section 5.3.1, keyCompromise.
+    const KEY_COMPROMISE: u8 = 1;
+    /// RFC 5280 section 5.3.1, caCompromise.
+    const CA_COMPROMISE: u8 = 2;
+    /// RFC 5280 section 5.3.1, affiliationChanged.
+    const AFFILIATION_CHANGED: u8 = 3;
+    /// RFC 5280 section 5.3.1, superseded.
+    const SUPERSEDED: u8 = 4;
+    /// RFC 5280 section 5.3.1, cessationOfOperation.
+    const CESSATION_OF_OPERATION: u8 = 5;
+    /// RFC 5280 section 5.3.1, certificateHold.
+    const CERTIFICATE_HOLD: u8 = 6;
+    /// RFC 5280 section 5.3.1, removeFromCrl.
+    const REMOVE_FROM_CRL: u8 = 8;
+    /// RFC 5280 section 5.3.1, privilegeWithdrawn.
+    const PRIVILEGE_WITHDRAWN: u8 = 9;
+    /// RFC 5280 section 5.3.1, aaCompromise.
+    const AA_COMPROMISE: u8 = 10;
+
     /// Map a `CRLReason` ENUMERATED byte to its variant. `None` for
     /// the reserved `7` or any out-of-range code (treated as "no
     /// recognised reason" -- see the type docs).
     #[must_use]
     pub const fn from_code(code: u8) -> Option<Self> {
-        Some(match code {
-            0 => Self::Unspecified,
-            1 => Self::KeyCompromise,
-            2 => Self::CaCompromise,
-            3 => Self::AffiliationChanged,
-            4 => Self::Superseded,
-            5 => Self::CessationOfOperation,
-            6 => Self::CertificateHold,
-            8 => Self::RemoveFromCrl,
-            9 => Self::PrivilegeWithdrawn,
-            10 => Self::AaCompromise,
-            _ => return None,
-        })
+        match code {
+            Self::UNSPECIFIED => Some(Self::Unspecified),
+            Self::KEY_COMPROMISE => Some(Self::KeyCompromise),
+            Self::CA_COMPROMISE => Some(Self::CaCompromise),
+            Self::AFFILIATION_CHANGED => Some(Self::AffiliationChanged),
+            Self::SUPERSEDED => Some(Self::Superseded),
+            Self::CESSATION_OF_OPERATION => Some(Self::CessationOfOperation),
+            Self::CERTIFICATE_HOLD => Some(Self::CertificateHold),
+            Self::REMOVE_FROM_CRL => Some(Self::RemoveFromCrl),
+            Self::PRIVILEGE_WITHDRAWN => Some(Self::PrivilegeWithdrawn),
+            Self::AA_COMPROMISE => Some(Self::AaCompromise),
+            _ => None,
+        }
     }
 
     /// The on-wire ENUMERATED code for this reason.
     #[must_use]
     pub const fn code(self) -> u8 {
         match self {
-            Self::Unspecified => 0,
-            Self::KeyCompromise => 1,
-            Self::CaCompromise => 2,
-            Self::AffiliationChanged => 3,
-            Self::Superseded => 4,
-            Self::CessationOfOperation => 5,
-            Self::CertificateHold => 6,
-            Self::RemoveFromCrl => 8,
-            Self::PrivilegeWithdrawn => 9,
-            Self::AaCompromise => 10,
+            Self::Unspecified => Self::UNSPECIFIED,
+            Self::KeyCompromise => Self::KEY_COMPROMISE,
+            Self::CaCompromise => Self::CA_COMPROMISE,
+            Self::AffiliationChanged => Self::AFFILIATION_CHANGED,
+            Self::Superseded => Self::SUPERSEDED,
+            Self::CessationOfOperation => Self::CESSATION_OF_OPERATION,
+            Self::CertificateHold => Self::CERTIFICATE_HOLD,
+            Self::RemoveFromCrl => Self::REMOVE_FROM_CRL,
+            Self::PrivilegeWithdrawn => Self::PRIVILEGE_WITHDRAWN,
+            Self::AaCompromise => Self::AA_COMPROMISE,
         }
     }
 }

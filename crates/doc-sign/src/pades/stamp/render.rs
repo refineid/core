@@ -3,14 +3,14 @@
 
 //! PDF content stream rendering and geometry layout for the verification stamp.
 
-use core::f64::consts::PI;
+use core::f64::consts::FRAC_PI_2;
 use core::fmt::Write as _;
 
 use crate::rng;
 
 use super::super::appearance::FONT_RESOURCE_NAME;
 use super::glyphs::{BAND_TEXT_MID_Y, Bounds, UNITS_PER_EM, advance, literal};
-use super::language::{StampLanguage, texts};
+use super::language::{CENTRE_LINE_COUNT, CentreLines, StampLanguage, texts};
 
 /// The outer ring's radius, in points.
 pub(in super::super) const RADIUS: f64 = 64.0;
@@ -53,7 +53,8 @@ pub(in super::super) fn operators(language: StampLanguage) -> Vec<u8> {
 /// they cannot be read, since the tilt is presentation and the signature
 /// stands either way.
 fn random_fraction() -> f64 {
-    rng::array::<4>().map_or(0.5, |bytes| {
+    const MID_TILT: f64 = 0.5;
+    rng::array().map_or(MID_TILT, |bytes| {
         f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX)
     })
 }
@@ -119,7 +120,7 @@ fn circle(out: &mut String, radius: f64) {
 /// The advice along the band, each glyph turned to the ring at its own
 /// angle and the glyphs spread evenly over the sweep.
 fn arc(out: &mut String, text: &str, top: bool) {
-    let quarter_turn = PI / 2.0;
+    const HALF_ADVANCE: f64 = 0.5;
     let sweep = ARC_SWEEP_DEGREES.to_radians();
     let mid_y = BAND_TEXT_MID_Y * ARC_FONT_SIZE / UNITS_PER_EM;
     let radius = if top {
@@ -133,24 +134,36 @@ fn arc(out: &mut String, text: &str, top: bool) {
         .collect();
     let total: f64 = advances.iter().sum();
     let gaps = advances.len().saturating_sub(1);
-    let gap_count = u32::try_from(gaps).map_or(0.0, f64::from);
-    let tracking = (radius * sweep - total) / gap_count.max(1.0);
+    let Ok(gaps) = u32::try_from(gaps) else {
+        return;
+    };
+    let gap_count = f64::from(gaps);
+    let tracking = if gaps == 0 {
+        f64::default()
+    } else {
+        (radius * sweep - total) / gap_count
+    };
     let length = tracking.mul_add(gap_count, total);
-    let mut distance = -length / 2.0;
-    let direction = if top { -1.0 } else { 1.0 };
-    let centre_angle = if top { quarter_turn } else { -quarter_turn };
+    let mut distance = -length * HALF_ADVANCE;
+    let centre_angle = if top { FRAC_PI_2 } else { -FRAC_PI_2 };
     out.push_str("BT\n");
     let _ignored = writeln!(out, "/{FONT_RESOURCE_NAME} {ARC_FONT_SIZE:.2} Tf");
     for (character, glyph_advance) in text.chars().zip(advances) {
-        let angle = centre_angle + direction * (distance + glyph_advance / 2.0) / radius;
-        let text_angle = if top {
-            angle - quarter_turn
+        let half_advance = glyph_advance * HALF_ADVANCE;
+        let offset = (distance + half_advance) / radius;
+        let angle = if top {
+            centre_angle - offset
         } else {
-            angle + quarter_turn
+            centre_angle + offset
+        };
+        let text_angle = if top {
+            angle - FRAC_PI_2
+        } else {
+            angle + FRAC_PI_2
         };
         let (sine, cosine) = text_angle.sin_cos();
-        let point_x = radius.mul_add(angle.cos(), -(glyph_advance / 2.0 * cosine));
-        let point_y = radius.mul_add(angle.sin(), -(glyph_advance / 2.0 * sine));
+        let point_x = radius.mul_add(angle.cos(), -(half_advance * cosine));
+        let point_y = radius.mul_add(angle.sin(), -(half_advance * sine));
         let _ignored = writeln!(
             out,
             "{cosine:.4} {sine:.4} {minus_sine:.4} {cosine:.4} {point_x:.2} {point_y:.2} Tm",
@@ -183,39 +196,35 @@ pub(super) struct PlacedLine {
 
 /// The middle lines, one size for all so the widest fills its share of
 /// the inner ring, stacked by their outline boxes and centred as a block.
-pub(super) fn centre_layout(lines: &[&'static str; 4]) -> [PlacedLine; 4] {
-    let room = BORDER_INNER_RADIUS * 2.0 * CENTRE_WIDTH_SHARE;
+pub(super) fn centre_layout(lines: &CentreLines) -> [PlacedLine; CENTRE_LINE_COUNT] {
+    let room = (BORDER_INNER_RADIUS + BORDER_INNER_RADIUS) * CENTRE_WIDTH_SHARE;
     let boxes = lines.map(Bounds::of);
     let widest = boxes
         .iter()
         .map(|bounds| bounds.scaled(CENTRE_FONT_SIZE).width())
-        .fold(0.0_f64, f64::max);
+        .reduce(f64::max)
+        .unwrap_or_default();
     let size = if widest > room {
         CENTRE_FONT_SIZE * room / widest
     } else {
         CENTRE_FONT_SIZE
     };
-    let mut baseline = 0.0;
     let mut previous: Option<(f64, Bounds)> = None;
-    let mut placed = [PlacedLine {
-        text: "",
-        size,
-        x: 0.0,
-        y: 0.0,
-    }; 4];
-    for (slot, (text, bounds)) in placed.iter_mut().zip(lines.iter().zip(boxes)) {
-        let bounds = bounds.scaled(size);
-        if let Some((previous_y, previous_bounds)) = previous {
-            baseline = previous_y + previous_bounds.min_y - CENTRE_LINE_GAP - bounds.max_y;
-        }
+    let mut placed = core::array::from_fn(|index| {
+        let bounds = boxes[index].scaled(size);
+        let baseline = previous
+            .map(|(previous_y, previous_bounds)| {
+                previous_y + previous_bounds.min_y - CENTRE_LINE_GAP - bounds.max_y
+            })
+            .unwrap_or_default();
         previous = Some((baseline, bounds));
-        *slot = PlacedLine {
-            text,
+        PlacedLine {
+            text: lines[index],
             size,
             x: -bounds.mid_x(),
             y: baseline,
-        };
-    }
+        }
+    });
     let ink_top = placed
         .iter()
         .zip(boxes)
@@ -233,7 +242,7 @@ pub(super) fn centre_layout(lines: &[&'static str; 4]) -> [PlacedLine; 4] {
     placed
 }
 
-fn centre_lines(out: &mut String, lines: &[&'static str; 4]) {
+fn centre_lines(out: &mut String, lines: &CentreLines) {
     out.push_str("BT\n");
     for line in centre_layout(lines) {
         let _ignored = writeln!(out, "/{FONT_RESOURCE_NAME} {:.2} Tf", line.size);

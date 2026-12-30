@@ -26,7 +26,7 @@ pub const PAIRING_BUSY_RETRY_AFTER_MAX_MS: u64 = 5_000;
 pub(super) const RETRY_AFTER_FIELD: &str = "retry_after_ms";
 
 /// Fields of the `pairing-busy` schema.
-const BUSY_FIELDS: [&str; 3] = ["scheme", "version", RETRY_AFTER_FIELD];
+const BUSY_FIELDS: &[&str] = &["scheme", "version", RETRY_AFTER_FIELD];
 
 /// The `pairing-busy` a custodian in pairing mode answers while it cannot
 /// admit an attempt (RAPP v26.12.29 §3.3 item 6, §4.2 "PairingBusy Schema"
@@ -108,7 +108,7 @@ impl PairingBusy {
     }
 
     fn from_map(mut map: BTreeMap<String, WireValue>) -> Result<Self, PairingOfferError> {
-        take_header(&mut map, &BUSY_FIELDS)?;
+        take_header(&mut map, BUSY_FIELDS)?;
         Self::new(take_unsigned(&mut map, RETRY_AFTER_FIELD)?)
     }
 }

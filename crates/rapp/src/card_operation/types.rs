@@ -135,10 +135,16 @@ impl SignatureAlgorithm {
     #[must_use]
     pub const fn digest_size(self) -> usize {
         match self {
-            Self::EcdsaSha224 => 28,
-            Self::EcdsaSha256 | Self::RsaPkcs1Sha256 | Self::RsaPssSha256 => 32,
-            Self::EcdsaSha384 | Self::RsaPkcs1Sha384 => 48,
-            Self::EcdsaSha512 | Self::RsaPkcs1Sha512 => 64,
+            Self::EcdsaSha224 => size_of::<sha2::digest::Output<sha2::Sha224>>(),
+            Self::EcdsaSha256 | Self::RsaPkcs1Sha256 | Self::RsaPssSha256 => {
+                size_of::<sha2::digest::Output<sha2::Sha256>>()
+            }
+            Self::EcdsaSha384 | Self::RsaPkcs1Sha384 => {
+                size_of::<sha2::digest::Output<sha2::Sha384>>()
+            }
+            Self::EcdsaSha512 | Self::RsaPkcs1Sha512 => {
+                size_of::<sha2::digest::Output<sha2::Sha512>>()
+            }
         }
     }
 

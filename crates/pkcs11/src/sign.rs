@@ -65,16 +65,13 @@ const DER_TAG_OCTET_STRING: u8 = 0x04;
 /// (well under 128 bytes), so a value at or above this is rejected.
 const DER_LONG_FORM_FLAG: u8 = 0x80;
 
-/// DER value bytes of the SHA-256 OID `2.16.840.1.101.3.4.2.1`
-/// (RFC 5754 s2.2; NIST). These are the OID contents (no tag/length)
-/// carried inside a PKCS#1 v1.5 `DigestInfo` `AlgorithmIdentifier`.
-const SHA256_OID_VALUE: [u8; 9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
-/// DER value bytes of the SHA-384 OID `2.16.840.1.101.3.4.2.2`
-/// (RFC 5754 s2.3).
-const SHA384_OID_VALUE: [u8; 9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
-/// DER value bytes of the SHA-512 OID `2.16.840.1.101.3.4.2.3`
-/// (RFC 5754 s2.4).
-const SHA512_OID_VALUE: [u8; 9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
+/// SHA-2 AlgorithmIdentifier OIDs (RFC 5754 sections 2.2–2.4).
+const SHA256_OID: spki::ObjectIdentifier =
+    spki::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
+const SHA384_OID: spki::ObjectIdentifier =
+    spki::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.2");
+const SHA512_OID: spki::ObjectIdentifier =
+    spki::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.3");
 
 /// External DER-encoded PKCS#1 v1.5 `DigestInfo` bytes arriving from a
 /// `CKM_RSA_PKCS` caller prior to ASN.1 structure, OID, length, and
@@ -163,31 +160,14 @@ impl RsaDigestInfo {
 
 /// Map a DER OID value slice from a PKCS#1 v1.5 `DigestInfo`
 /// `AlgorithmIdentifier` to its supported SHA-2 algorithm.
-const fn sha2_alg_from_digest_info_oid(oid: &[u8]) -> Option<Sha2Alg> {
-    if slices_equal(oid, &SHA256_OID_VALUE) {
-        Some(Sha2Alg::Sha256)
-    } else if slices_equal(oid, &SHA384_OID_VALUE) {
-        Some(Sha2Alg::Sha384)
-    } else if slices_equal(oid, &SHA512_OID_VALUE) {
-        Some(Sha2Alg::Sha512)
-    } else {
-        None
-    }
-}
-
-/// Byte-wise equality usable in a `const fn`.
-const fn slices_equal(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut index = 0;
-    while index < left.len() {
-        if left[index] != right[index] {
-            return false;
-        }
-        index = index.saturating_add(1);
-    }
-    true
+fn sha2_alg_from_digest_info_oid(oid: &[u8]) -> Option<Sha2Alg> {
+    [
+        (SHA256_OID, Sha2Alg::Sha256),
+        (SHA384_OID, Sha2Alg::Sha384),
+        (SHA512_OID, Sha2Alg::Sha512),
+    ]
+    .into_iter()
+    .find_map(|(id, alg)| (id.as_bytes() == oid).then_some(alg))
 }
 
 /// Public key family. PIN policy depends on the key, independently of padding.

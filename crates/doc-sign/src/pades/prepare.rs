@@ -3,13 +3,16 @@
 
 //! Preparing incremental updates for `PAdES` signatures and document timestamps.
 
+use super::BYTE_RANGE_ENTRIES;
 use super::appearance::{self, VisibleSignature};
 use super::error::PdfError;
 use super::field_names::unique_field_name;
 use super::form::{
     AnnotsTarget, FieldListTarget, append_to_array_object, plan_annotation, plan_field_list,
 };
-use super::index::{PdfIndex, PdfObjectReference, dictionary_integer, dictionary_reference};
+use super::index::{
+    HEX_DIGITS_PER_BYTE, PdfIndex, PdfObjectReference, dictionary_integer, dictionary_reference,
+};
 use super::page::{signature_page, visible_signature_rectangle};
 use super::placeholder::{BYTE_RANGE_DIGITS, Placeholder, SignatureMetadata, finish_placeholder};
 use super::trailer::push_xref_and_trailer;
@@ -113,13 +116,24 @@ fn prepare_kind(
         .ok_or(PdfError::MissingTrailer)?;
 
     // Object numbers for what the update adds.
-    let signature_number = next_object;
-    let field_number = next_object.checked_add(1).ok_or(PdfError::MissingTrailer)?;
-    let rendered_appearance = rendered_signature_appearance(kind, metadata);
-    let extra_objects = if rendered_appearance.is_some() { 3 } else { 1 };
-    let new_size = field_number
-        .checked_add(extra_objects)
-        .ok_or(PdfError::MissingTrailer)?;
+    let mut new_size = next_object;
+    let mut allocate = || -> Result<u32, PdfError> {
+        let number = new_size;
+        new_size = new_size.checked_add(1).ok_or(PdfError::MissingTrailer)?;
+        Ok(number)
+    };
+    let signature_number = allocate()?;
+    let field_number = allocate()?;
+    let rendered_appearance = if let Some(rendered) = rendered_signature_appearance(kind, metadata)
+    {
+        Some(WidgetAppearance {
+            rendered,
+            form_number: allocate()?,
+            font_number: allocate()?,
+        })
+    } else {
+        None
+    };
     let catalog_reference = catalog;
     let catalog = index
         .object_body_reference(catalog_reference)
@@ -144,14 +158,21 @@ fn prepare_kind(
     update.extend_from_slice(b"/ByteRange [");
     let byte_range_at = update_start.saturating_add(update.len());
     // Four fixed-width fields, patched once the offsets are known.
-    for _ in 0..4 {
+    for _ in 0..BYTE_RANGE_ENTRIES {
         update.push(b' ');
         update.extend_from_slice(&b"0".repeat(BYTE_RANGE_DIGITS));
     }
     update.extend_from_slice(b" ]\n/Contents ");
     let contents_open = update_start.saturating_add(update.len());
     update.push(b'<');
-    update.extend_from_slice(&b"0".repeat(capacity.saturating_mul(2)));
+    let digits = capacity
+        .checked_mul(HEX_DIGITS_PER_BYTE)
+        .ok_or(PdfError::Corrupt)?;
+    let end = update.len().checked_add(digits).ok_or(PdfError::Corrupt)?;
+    update
+        .try_reserve(digits)
+        .map_err(|_error| PdfError::Corrupt)?;
+    update.resize(end, b'0');
     update.push(b'>');
     update.extend_from_slice(b"\n>>\nendobj\n");
 
@@ -230,12 +251,14 @@ fn prepare_kind(
     )?;
 
     out.extend_from_slice(&update);
-    Ok(finish_placeholder(
-        out,
-        byte_range_at,
-        contents_open,
-        capacity,
-    ))
+    finish_placeholder(out, byte_range_at, contents_open, capacity)
+}
+
+/// A visible widget owns both indirect references used by its appearance.
+struct WidgetAppearance {
+    rendered: appearance::RenderedAppearance,
+    form_number: u32,
+    font_number: u32,
 }
 
 fn rendered_signature_appearance(
@@ -255,9 +278,14 @@ fn signature_field_objects(
     field_number: u32,
     signature_number: u32,
     field_name: &str,
-    appearance: Option<&appearance::RenderedAppearance>,
+    appearance: Option<&WidgetAppearance>,
 ) -> Vec<(u32, Vec<u8>)> {
-    let Some(appearance) = appearance else {
+    let Some(WidgetAppearance {
+        rendered: appearance,
+        form_number: appearance_number,
+        font_number,
+    }) = appearance
+    else {
         let field = format!(
             "{field_number} 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Sig /T ({field_name}) \
              /V {signature_number} 0 R /P {page_number} 0 R /Rect [0 0 0 0] /F 132 >>\nendobj\n"
@@ -265,15 +293,14 @@ fn signature_field_objects(
         return vec![(field_number, field.into_bytes())];
     };
 
-    let appearance_number = field_number.saturating_add(1);
-    let font_number = field_number.saturating_add(2);
-    let rectangle = visible_signature_rectangle(index, page_number, page, appearance.side);
+    let [left, bottom, right, top] =
+        visible_signature_rectangle(index, page_number, page, appearance.side);
     let field = format!(
         "{field_number} 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Sig \
          /T ({field_name}) /V {signature_number} 0 R /P {page_number} 0 R \
          /Rect [{:.4} {:.4} {:.4} {:.4}] /F 132 \
          /AP << /N {appearance_number} 0 R >> >>\nendobj\n",
-        rectangle[0], rectangle[1], rectangle[2], rectangle[3]
+        left, bottom, right, top
     );
     let mut form = format!(
         "{appearance_number} 0 obj\n<< /Type /XObject /Subtype /Form \
@@ -295,8 +322,8 @@ fn signature_field_objects(
     );
     vec![
         (field_number, field.into_bytes()),
-        (appearance_number, form),
-        (font_number, font.into_bytes()),
+        (*appearance_number, form),
+        (*font_number, font.into_bytes()),
     ]
 }
 

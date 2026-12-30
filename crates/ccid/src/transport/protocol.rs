@@ -112,20 +112,13 @@ impl CardProtocol {
 /// CCID / PC-SC drivers expect for T=0. The card then announces the response
 /// with 61xx, which continues with GET RESPONSE.
 fn t0_case3_from_short_case4(apdu: &[u8]) -> Option<Vec<u8>> {
-    const HEADER_AND_LC_BYTES: usize = 5;
-    const TRAILING_LE_BYTES: usize = 1;
-
-    let lc = usize::from(*apdu.get(4)?);
-    if lc == 0 {
+    // ISO 7816-4 case 4S consists of the command header, short Lc,
+    // exactly Lc bytes of data, and a final short Le.
+    let (&_le, case3) = apdu.split_last()?;
+    let [_cla, _ins, _p1, _p2, lc, data @ ..] = case3 else {
         return None;
-    }
-    let case4_len = HEADER_AND_LC_BYTES
-        .checked_add(lc)?
-        .checked_add(TRAILING_LE_BYTES)?;
-    if apdu.len() != case4_len {
-        return None;
-    }
-    Some(apdu[..apdu.len() - 1].to_vec())
+    };
+    (*lc != 0 && data.len() == usize::from(*lc)).then(|| case3.to_vec())
 }
 
 /// Prepare outgoing command bytes according to card protocol and CCID exchange level.

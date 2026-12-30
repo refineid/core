@@ -61,7 +61,7 @@ impl fmt::Display for CcidIoError {
 /// Specific failure modes when parsing CCID descriptors.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum CcidDescriptorError {
-    /// Invalid CCID functional descriptor type byte (expected 0x21).
+    /// Invalid CCID functional descriptor type byte.
     InvalidFunctionalDescriptorType {
         /// Received descriptor type byte.
         actual: u8,
@@ -192,7 +192,7 @@ pub enum CcidError {
     TruncatedDescriptor,
     /// USB interface descriptor was shorter than the standard 9 bytes.
     InvalidInterfaceDescriptor,
-    /// CCID functional descriptor (type 0x21) was not found for target interface.
+    /// CCID functional descriptor was not found for target interface.
     MissingCcidDescriptor,
     /// CCID functional descriptor was shorter than 54 bytes.
     CcidDescriptorTooShort,

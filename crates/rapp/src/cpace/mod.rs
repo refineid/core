@@ -14,8 +14,7 @@ use sha2::Sha512;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::{
-    BinaryFrame, OFFER_ID_SIZE, OfferId, PairingSecret, WIRE_VERSION, WireValue,
-    encode_deterministic_cbor,
+    BinaryFrame, OFFER_ID_SIZE, OfferId, PairingSecret, WireValue, encode_deterministic_cbor,
 };
 
 /// Suite identifier for RAPP CPaceRistretto255 KC2 profile with Noise_XXpsk3.
@@ -120,9 +119,12 @@ impl fmt::Display for CpaceError {
 
 impl core::error::Error for CpaceError {}
 
+/// Crockford Base32 radix (RAPP v26.12.29 section 3.1).
+const PAIRING_CODE_RADIX: usize = 32;
+
 /// Symbols of the pairing code, in order: Crockford's Base32 alphabet
 /// without `I`, `L`, `O` and `U` (RAPP v26.12.29 section 3.1).
-pub const PAIRING_CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+pub const PAIRING_CODE_ALPHABET: &[u8; PAIRING_CODE_RADIX] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// Symbols in a complete pairing code (RAPP v26.12.29 section 3.1).
 pub const PAIRING_CODE_LENGTH: usize = 6;
 /// Separator the display inserts between groups (RAPP v26.12.29 section 3.2).

@@ -1919,6 +1919,7 @@ dependencies = [
  "proc-macro2",
  "rustc_lexer",
  "serde_json",
+ "sha2",
  "syn 3.0.10",
  "walkdir",
 ]

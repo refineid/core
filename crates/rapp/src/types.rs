@@ -8,8 +8,23 @@ use zeroize::ZeroizeOnDrop;
 /// The one RAPP stamp. DNS-SD publishes its exact dotted spelling.
 pub const WIRE_VERSION_TEXT: &str = "26.12.29";
 
+/// RAPP section 2.1 encodes the date in year, month, day order.
+pub(crate) const WIRE_VERSION_COMPONENTS: usize = 3;
+/// RAPP section 4.2 binds the deterministic offer with SHA-256.
+pub const OFFER_HASH_SIZE: usize = size_of::<sha2::digest::Output<Sha256>>();
+
+pub(crate) fn version_triple() -> Vec<crate::WireValue> {
+    WIRE_VERSION_BYTES
+        .map(|byte| crate::WireValue::Unsigned(u64::from(byte)))
+        .into()
+}
+
+pub(crate) fn version_value() -> crate::WireValue {
+    crate::WireValue::Array(version_triple())
+}
+
 /// Year, month and day in local pairing-store headers.
-pub const WIRE_VERSION_BYTES: [u8; 3] = {
+pub const WIRE_VERSION_BYTES: [u8; WIRE_VERSION_COMPONENTS] = {
     let &[y, yy, b'.', m, mm, b'.', d, dd] = WIRE_VERSION_TEXT.as_bytes() else {
         panic!("RAPP stamp must be YY.MM.DD");
     };
@@ -234,13 +249,27 @@ pub enum ProfileName {
     DocumentSigning,
 }
 
+/// RAPP v26.12.29 section 9, number of registered profiles.
+const REGISTERED_PROFILE_COUNT: usize = 3;
+
 impl ProfileName {
     /// Every registered profile, in registry order (section 9).
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; REGISTERED_PROFILE_COUNT] = [
         Self::CardStatus,
         Self::Authentication,
         Self::DocumentSigning,
     ];
+
+    /// A profile list is nonempty and each registered name occurs once
+    /// at most. Bound work by the registry before comparing any entries.
+    pub(crate) fn valid_set(profiles: &[Self]) -> bool {
+        !profiles.is_empty()
+            && profiles.len() <= Self::ALL.len()
+            && profiles
+                .iter()
+                .enumerate()
+                .all(|(index, profile)| !profiles[..index].contains(profile))
+    }
 
     /// Stable wire registry name.
     #[must_use]

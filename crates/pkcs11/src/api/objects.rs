@@ -19,7 +19,6 @@ use crate::ck::{
     CKR_SESSION_HANDLE_INVALID, CkAttributePtr, CkAttributeType, CkObjectHandle, CkObjectHandlePtr,
     CkRv, CkSessionHandle, CkUlong, CkUlongPtr,
 };
-use crate::diag::diag;
 use crate::state::Session;
 use crate::token::{AttrValue, ObjectKind, TokenObjects};
 
@@ -181,7 +180,7 @@ pub(super) unsafe extern "C" fn c_find_objects_init(
         };
         // Attribute types and value lengths only -- template values (an
         // object class, a CKA_ID) stay out of the log.
-        diag!(
+        crate::diag::diag!(
             "C_FindObjectsInit session={session} template=[{}]",
             describe_template(&parsed)
         );
@@ -233,7 +232,7 @@ pub(super) unsafe extern "C" fn c_find_objects(
             Ok(batch) => batch,
             Err(err) => return err,
         };
-        diag!("C_FindObjects session={session} returned={}", batch.len());
+        crate::diag::diag!("C_FindObjects session={session} returned={}", batch.len());
         for (index, handle) in batch.iter().enumerate() {
             // SAFETY: index < wanted <= max_count, so object.add(index)
             // is within the caller's array.
@@ -287,7 +286,7 @@ pub(super) unsafe extern "C" fn c_get_attribute_value(
         if template.is_null() {
             return CKR_ARGUMENTS_BAD;
         }
-        diag!("C_GetAttributeValue session={session} object={object} count={count}");
+        crate::diag::diag!("C_GetAttributeValue session={session} object={object} count={count}");
         if let Err(err) = read_phone_for_session(session) {
             return err;
         }

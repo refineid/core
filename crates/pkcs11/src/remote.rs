@@ -125,9 +125,12 @@ pub enum RemoteSignError {
     Ambiguous,
 }
 
+/// Number of distinct remote signing outcomes mapped to PKCS#11 errors.
+const REMOTE_SIGN_ERROR_COUNT: usize = 9;
+
 impl RemoteSignError {
     /// Every member, for exhaustive tests of the mapping.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; REMOTE_SIGN_ERROR_COUNT] = [
         Self::Unreachable,
         Self::Withdrawn,
         Self::CardAbsent,

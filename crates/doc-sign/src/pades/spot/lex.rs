@@ -3,7 +3,9 @@
 
 //! Lexer over a decoded PDF content stream.
 
-use super::super::index::{COMMENT_MARK, HEX_RADIX, NAME_ESCAPE, NAME_ESCAPE_LEN, PdfValueParser};
+use super::super::index::{
+    COMMENT_MARK, HEX_DIGITS_PER_BYTE, NAME_ESCAPE, NAME_ESCAPE_LEN, PdfValueParser,
+};
 use super::STACK_LIMIT;
 use super::pdf::is_whitespace;
 
@@ -61,7 +63,7 @@ impl<'a> Tokens<'a> {
             }
             b'/' => {
                 self.offset = self.offset.saturating_add(1);
-                Some(Token::Operand(Operand::Name(self.name())))
+                Some(Token::Operand(Operand::Name(self.name()?)))
             }
             b'{' | b'}' => {
                 self.offset = self.offset.saturating_add(1);
@@ -148,7 +150,7 @@ impl<'a> Tokens<'a> {
         while let Some(&byte) = self.bytes.get(self.offset) {
             self.offset = self.offset.saturating_add(1);
             if byte == b'>' {
-                return Some(Operand::Text(digits.div_ceil(2)));
+                return Some(Operand::Text(digits.div_ceil(HEX_DIGITS_PER_BYTE)));
             }
             if PdfValueParser::hex_digit(byte).is_some() {
                 digits = digits.saturating_add(1);
@@ -167,33 +169,21 @@ impl<'a> Tokens<'a> {
     }
 
     /// A name's bytes, after its slash, decoding `#xx` escapes.
-    fn name(&mut self) -> Vec<u8> {
+    fn name(&mut self) -> Option<Vec<u8>> {
         let mut decoded = Vec::new();
         while let Some(&byte) = self.bytes.get(self.offset) {
             if is_whitespace(&byte) || PdfValueParser::is_delimiter(byte) {
                 break;
             }
             if byte == NAME_ESCAPE {
-                let high = self
-                    .bytes
-                    .get(self.offset.saturating_add(1))
-                    .copied()
-                    .and_then(PdfValueParser::hex_digit);
-                let low = self
-                    .bytes
-                    .get(self.offset.saturating_add(2))
-                    .copied()
-                    .and_then(PdfValueParser::hex_digit);
-                if let (Some(high), Some(low)) = (high, low) {
-                    decoded.push(high.saturating_mul(HEX_RADIX).saturating_add(low));
-                    self.offset = self.offset.saturating_add(NAME_ESCAPE_LEN);
-                    continue;
-                }
+                decoded.push(PdfValueParser::name_escape(self.bytes.get(self.offset..)?)?);
+                self.offset = self.offset.saturating_add(NAME_ESCAPE_LEN);
+                continue;
             }
             decoded.push(byte);
             self.offset = self.offset.saturating_add(1);
         }
-        decoded
+        Some(decoded)
     }
 
     /// A number or an operator.

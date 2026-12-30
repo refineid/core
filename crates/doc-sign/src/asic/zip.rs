@@ -117,10 +117,12 @@ impl ZipWriter {
         self.directory.extend_from_slice(&size.to_le_bytes());
         self.directory.extend_from_slice(&size.to_le_bytes());
         self.directory.extend_from_slice(&name_length.to_le_bytes());
-        // Extra field, comment, disk number, internal attributes.
-        for _ in 0..4 {
-            self.directory.extend_from_slice(&0_u16.to_le_bytes());
-        }
+        // APPNOTE section 4.3.12. This single-disk archive has no
+        // extra data or comments and does not set internal attributes.
+        self.directory.extend_from_slice(&0_u16.to_le_bytes()); // extra field length
+        self.directory.extend_from_slice(&0_u16.to_le_bytes()); // file comment length
+        self.directory.extend_from_slice(&0_u16.to_le_bytes()); // disk number start
+        self.directory.extend_from_slice(&0_u16.to_le_bytes()); // internal attributes
         self.directory
             .extend_from_slice(&REGULAR_FILE_EXTERNAL_ATTRIBUTES.to_le_bytes());
         self.directory.extend_from_slice(&offset.to_le_bytes());

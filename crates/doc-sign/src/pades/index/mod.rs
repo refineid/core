@@ -48,8 +48,8 @@ pub(crate) use dictionary::{
 };
 pub(crate) use document::{ObjectDictionary, PdfIndex, validation_references};
 pub(crate) use parser::{
-    ARRAY_CLOSE, ARRAY_OPEN, COMMENT_MARK, DICTIONARY_OPEN, HEX_RADIX, NAME_ESCAPE,
-    NAME_ESCAPE_LEN, PdfValueParser, parse_u32, parse_usize,
+    ARRAY_CLOSE, ARRAY_OPEN, COMMENT_MARK, DICTIONARY_OPEN, FORM_FEED, HEX_DIGIT_BITS,
+    HEX_DIGITS_PER_BYTE, NAME_ESCAPE, NAME_ESCAPE_LEN, PdfValueParser, parse_u32, parse_usize,
 };
 pub(crate) use xref::{
     MAX_XREF_ENTRIES, XrefEntry, XrefLocation, XrefSection, find_first, object_header_end,

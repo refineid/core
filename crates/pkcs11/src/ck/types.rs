@@ -10,6 +10,16 @@ use super::function_list::CkFunctionList;
 
 // ---- Scalar typedefs (pkcs11t.h "General data types") ----
 
+// OASIS PKCS#11 v2.40 pkcs11t.h, CK_INFO, CK_SLOT_INFO and
+// CK_TOKEN_INFO. These are ABI octet counts, including space padding.
+const MANUFACTURER_ID_BYTES: usize = 32;
+const LIBRARY_DESCRIPTION_BYTES: usize = 32;
+const SLOT_DESCRIPTION_BYTES: usize = 64;
+const LABEL_BYTES: usize = 32;
+const MODEL_BYTES: usize = 16;
+const SERIAL_NUMBER_BYTES: usize = 16;
+const UTC_TIME_BYTES: usize = 16;
+
 /// `CK_BYTE`: an unsigned 8-bit byte.
 pub type CkByte = u8;
 /// `CK_CHAR`: an 8-bit character (same width as [`CkByte`]).
@@ -105,11 +115,11 @@ pub struct CkInfo {
     /// Cryptoki interface version implemented.
     pub cryptoki_version: CkVersion,
     /// Library manufacturer, space-padded (not NUL-terminated).
-    pub manufacturer_id: [CkUtf8Char; 32],
+    pub manufacturer_id: [CkUtf8Char; MANUFACTURER_ID_BYTES],
     /// Reserved; must be zero per spec.
     pub flags: CkFlags,
     /// Library description, space-padded.
-    pub library_description: [CkUtf8Char; 32],
+    pub library_description: [CkUtf8Char; LIBRARY_DESCRIPTION_BYTES],
     /// Library implementation version.
     pub library_version: CkVersion,
 }
@@ -121,9 +131,9 @@ pub struct CkInfo {
 #[derive(Debug, Clone, Copy)]
 pub struct CkSlotInfo {
     /// Slot description, space-padded.
-    pub slot_description: [CkUtf8Char; 64],
+    pub slot_description: [CkUtf8Char; SLOT_DESCRIPTION_BYTES],
     /// Slot manufacturer, space-padded.
-    pub manufacturer_id: [CkUtf8Char; 32],
+    pub manufacturer_id: [CkUtf8Char; MANUFACTURER_ID_BYTES],
     /// Slot capability flags ([`CKF_TOKEN_PRESENT`](crate::ck::CKF_TOKEN_PRESENT) etc.).
     pub flags: CkFlags,
     /// Slot hardware version.
@@ -140,13 +150,13 @@ pub struct CkSlotInfo {
 #[derive(Debug, Clone, Copy)]
 pub struct CkTokenInfo {
     /// Token label, space-padded.
-    pub label: [CkUtf8Char; 32],
+    pub label: [CkUtf8Char; LABEL_BYTES],
     /// Token manufacturer, space-padded.
-    pub manufacturer_id: [CkUtf8Char; 32],
+    pub manufacturer_id: [CkUtf8Char; MANUFACTURER_ID_BYTES],
     /// Token model, space-padded.
-    pub model: [CkUtf8Char; 16],
+    pub model: [CkUtf8Char; MODEL_BYTES],
     /// Token serial number, space-padded.
-    pub serial_number: [CkChar; 16],
+    pub serial_number: [CkChar; SERIAL_NUMBER_BYTES],
     /// Token capability flags ([`CKF_LOGIN_REQUIRED`](crate::ck::CKF_LOGIN_REQUIRED) etc.).
     pub flags: CkFlags,
     /// Maximum number of concurrently open sessions.
@@ -174,7 +184,7 @@ pub struct CkTokenInfo {
     /// Token firmware version.
     pub firmware_version: CkVersion,
     /// Current token time, space-padded (unused here).
-    pub utc_time: [CkChar; 16],
+    pub utc_time: [CkChar; UTC_TIME_BYTES],
 }
 
 /// `CK_SESSION_INFO`: session information returned by

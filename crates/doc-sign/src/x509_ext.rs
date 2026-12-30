@@ -228,12 +228,13 @@ fn decode_directory_string(value: AnyRef<'_>) -> Option<String> {
             .all(u8::is_ascii)
             .then(|| String::from_utf8_lossy(value.value()).into_owned()),
         Tag::BmpString => {
-            if !value.value().len().is_multiple_of(2) {
+            // X.690 BMPString consists of complete UCS-2 code units.
+            let (units, tail) = value.value().as_chunks::<{ size_of::<u16>() }>();
+            if !tail.is_empty() {
                 return None;
             }
-            let cap = value.value().len() / 2;
-            let mut out = String::with_capacity(cap);
-            for &[hi, lo] in value.value().as_chunks::<2>().0 {
+            let mut out = String::with_capacity(units.len());
+            for &[hi, lo] in units {
                 let code = u32::from(u16::from_be_bytes([hi, lo]));
                 out.push(char::from_u32(code)?);
             }
@@ -246,7 +247,7 @@ fn decode_directory_string(value: AnyRef<'_>) -> Option<String> {
 /// The attribute types RFC 4514 sec.3 names by a short string, with
 /// that string; any other type is written as its dotted object
 /// identifier.
-const RFC4514_SHORT_NAMES: [(&str, &str); 9] = [
+const RFC4514_SHORT_NAMES: &[(&str, &str)] = &[
     ("2.5.4.3", "CN"),
     ("2.5.4.7", "L"),
     ("2.5.4.8", "ST"),
@@ -260,7 +261,7 @@ const RFC4514_SHORT_NAMES: [(&str, &str); 9] = [
 
 /// Characters RFC 4514 sec.2.4 escapes with a backslash anywhere in a
 /// value.
-const RFC4514_ESCAPED: [char; 7] = ['"', '+', ',', ';', '<', '>', '\\'];
+const RFC4514_ESCAPED: &[char] = &['"', '+', ',', ';', '<', '>', '\\'];
 
 /// The NUL character, which RFC 4514 sec.2.4 escapes as a hex pair.
 const NUL: char = '\0';

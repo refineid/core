@@ -258,8 +258,7 @@ pub(super) fn png_unfiltered(data: &[u8], columns: usize) -> Result<Vec<u8>, Pdf
 
 /// The mean of the left and upper neighbours, rounded down.
 fn average(left: u8, upper: u8) -> u8 {
-    let sum = u16::from(left) + u16::from(upper);
-    u8::try_from(sum / 2).unwrap_or(u8::MAX)
+    left.midpoint(upper)
 }
 
 /// The Paeth prediction: whichever neighbour is closest to the

@@ -45,7 +45,7 @@ const TXT_WITHDRAWN_KEY: &str = "withdrawn";
 
 /// Suffixes that show a full service name was passed where only the
 /// instance portion belongs.
-const SERVICE_NAME_SUFFIXES: [&str; 4] = ["._tcp", "._udp", ".local", ".local."];
+const SERVICE_NAME_SUFFIXES: &[&str] = &["._tcp", "._udp", ".local", ".local."];
 
 /// Why a withdrawal value could not be formed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -219,6 +219,11 @@ pub enum WithdrawnRecordError {
     MalformedEntries,
 }
 
+/// The withdrawn announcement contains exactly the version, mode and
+/// withdrawn list keys in publication order.
+const WITHDRAWN_TXT_KEYS: [&str; WITHDRAWN_TXT_FIELDS] = [VERSION_KEY, MODE_KEY, TXT_WITHDRAWN_KEY];
+const WITHDRAWN_TXT_FIELDS: usize = 3;
+
 impl WithdrawnRecord {
     /// Assembles a record announcing the eight most recently used of the
     /// custodian's pairings, filling the remaining entries with random
@@ -253,8 +258,8 @@ impl WithdrawnRecord {
     /// [`WithdrawnRecordError`] for anything but exactly `v=26.12.29`,
     /// `mode=withdrawn` and eight lowercase entries in `withdrawn=`.
     pub fn parse(entries: &[(&str, &str)]) -> Result<Self, WithdrawnRecordError> {
-        let [version, mode, list] = values(entries, [VERSION_KEY, MODE_KEY, TXT_WITHDRAWN_KEY])
-            .ok_or(WithdrawnRecordError::UnexpectedKey)?;
+        let [version, mode, list] =
+            values(entries, WITHDRAWN_TXT_KEYS).ok_or(WithdrawnRecordError::UnexpectedKey)?;
         if version != Some(VERSION) || mode != Some(TXT_MODE_WITHDRAWN) {
             return Err(WithdrawnRecordError::WrongHeader);
         }
@@ -267,7 +272,7 @@ impl WithdrawnRecord {
 
     /// The record's TXT key/value pairs, in publication order.
     #[must_use]
-    pub fn txt_entries(&self) -> [(&'static str, String); 3] {
+    pub fn txt_entries(&self) -> [(&'static str, String); WITHDRAWN_TXT_FIELDS] {
         [
             (VERSION_KEY, VERSION.to_owned()),
             (MODE_KEY, TXT_MODE_WITHDRAWN.to_owned()),
