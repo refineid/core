@@ -9,11 +9,28 @@ field for every sample. Measure recognition, setup and full inspection
 separately. A read on an already open channel cannot measure a fresh tap.
 Stop before PIN entry, signing or writes.
 
+## Identify the operation first
+
+| Question | Evidence needed | Timing boundary |
+|---|---|---|
+| Can the UI show the saved identity? | Current local registration | No tap or card command |
+| Is the registered personal card in the field? | Complete live serial bound to the selected registration on an eligible channel | Fresh connection through the match |
+| Can a new Finnish identity be registered? | Authentication leaf, serial, profile and both activation checks on one session, plus any missing issuer | Separate the last reply from storage and publication |
+| Can the holder use a private key? | The operation's own live checks and authorization | Measure separately from recognition |
+| How long does a verified travel preview take? | Bound card or standalone document, verified data groups and requested images | Separate a fresh read from restoring a saved result |
+
+A PACE handshake establishes a secure session. A serial match detects
+a card swap. Neither establishes current retry state or key possession.
+Keep the [registered serial](document-sources.md#which-serial-identifies-the-chip)
+on the device reading the card. A comparison of setup and recognition
+measures different work even when the same button starts both.
+
 ## One row per phase
 
 This is the interchange format for the Core/Unix and Swift reporting work
 in [Core #141](https://github.com/refineid/core/issues/141). This synthetic
-example describes one successful recognition run.
+example describes one successful recognition run with explicit file
+selections. Use observed counts for each implementation.
 
 ```csv
 run,phase,result,exchanges,tx_bytes,rx_bytes,payload_bytes,wait_ms,elapsed_ms
@@ -29,8 +46,9 @@ run,phase,result,exchanges,tx_bytes,rx_bytes,payload_bytes,wait_ms,elapsed_ms
   `transport`, `refused`, `malformed` or `mismatch`. Never include free text.
 - Time acquisition from starting the scan to first connection. Include
   opening the secure channel and selecting the application in `pace`.
-  Use `recognition` for the serial selection and bounded read. For a full
-  read use `token_info` or `authentication`. Keep `activation`, `issuer`
+  Use `recognition` for the serial selection and bounded read, including
+  any failed addressing attempt. A short file identifier combines selection
+  and reading in one exchange. For a full read use `token_info` or `authentication`. Keep `activation`, `issuer`
   and `recovery` separate when requested. Use `local` for remaining
   device work outside those phases.
 - Count every transport exchange once, including continuations and failed
@@ -88,6 +106,58 @@ The shorter read saved four commands on this card. These measurements
 exclude NFC acquisition, PACE and secure messaging. Measure those
 separately before estimating the duration of a phone tap.
 
+## Registered NFC recognition
+
+One Finnish personal card on a physical iPhone returned the following
+counts in fresh sessions. The reference uses explicit selections. The
+normal setup entry can finish early when it retains the existing token.
+[Swift measurements and individual commands](https://github.com/refineid/apple/blob/main/Documentation/design/nfc-reads.md#recognizing-a-registered-card)
+give the clock boundaries for each run.
+
+| Phase | Explicit reference | Eligible returning card |
+|---|---:|---:|
+| Select root if needed, select and read EF.CardAccess | 3 | 2 |
+| MSE:Set AT and four GENERAL AUTHENTICATE rounds | 5 | 5 |
+| Select the protected eID application | 1 | 1 |
+| Read the complete encoded serial in a 32-byte window | 2 | 1 |
+| **Transport replies** | **11** | **9** |
+| **Received including framing** | **391 B** | **373 B** |
+
+The two changes are independent. Direct EF.CardAccess selection on
+a fresh field saved about 18 ms. After PACE the phone addressed EF.5032
+by short identifier `0x12` in READ BINARY. Three measurements per
+method gave median waits of 105.0 ms for one read and 172.3 ms for
+explicit selection and reading. The combined saving was about 85 ms
+of transport wait on this hardware. A failed shortcut costs a reply.
+An eleven-reply reference run does not include that failed attempt.
+
+In two app runs the nine replies took 3.08–3.09 s from first command
+through last response. Including acquisition and completion gave
+3.55–3.59 s. PACE took about 93% of the 2.98 s spent inside the
+transport. Mapping and agreement are dependent steps. Bulk file reads
+cannot combine them. Wait includes the operating system, radio and card.
+The observed times do not establish a lower bound.
+
+### What each implementation actually does
+
+- **Core.** [`read_card_access`](../../crates/pace/src/card_access.rs)
+  selects the file directly. Its caller owns any initial reset.
+  [`read_selected_token_serial`](../../crates/pkcs15/src/fs/ops.rs)
+  expects an already selected eID application. It explicitly selects
+  EF.5032 and reads once at offset zero. The [parser](../../crates/pkcs15/src/token_info.rs)
+  requires the complete encoded serial in that window. Compare
+  `TokenSerial` directly. A partial response cannot establish a match.
+- **Apple.** Swift uses the two shortcuts for eligible personal card
+  recognition. Explicit selection remains available for an unsupported
+  address. A lost session or failed integrity check stops the operation.
+  A different card cannot satisfy a bound request. Explicit setup can
+  examine a replacement and must establish its own evidence.
+- **Android.** [Public discovery and the secure opener](https://github.com/refineid/android/blob/main/doc/architecture/0034-contactless-session-boundary.md#why-the-first-selection-matters)
+  handle a prior secure session differently. Personal opening still
+  reads the live authentication leaf. [Android #113](https://github.com/refineid/android/issues/113)
+  tracks the registered tap. Count any public probe, reset, retry or
+  reconnect in the complete run. The nine-reply result belongs to iPhone.
+
 ## Separate login setup from image retrieval
 
 On a Finnish personal ID, login needs a verified authentication
@@ -100,7 +170,9 @@ authenticate or sign from a saved preview.
 These are field observations on one card using the built-in iPhone
 antenna and the Swift implementation. Times cover the instrumented
 operation. Response totals include transport framing. Each row is a
-separate operation. The two preview runs used extended image reads.
+separate operation. The two 41-reply runs used extended image reads. The
+[registered preview](#separate-first-setup-from-a-known-certificate-match)
+below uses 36 replies on the same card.
 
 | Operation | Runs | Replies per run | Received per run | Elapsed |
 | --- | ---: | ---: | ---: | ---: |
@@ -125,7 +197,11 @@ mapping and key agreement took 1.23 s for two 103-byte responses.
 A larger file read cannot combine these dependent exchanges. Checking
 both PINs took 233 ms without presenting a PIN. Selecting TokenInfo
 and reading the complete serial in a 32-byte window took 99 ms.
-See the [command table](https://github.com/refineid/apple/blob/main/Documentation/design/nfc-reads.md#one-personal-card-setup-command-by-command).
+See the [command tables](https://github.com/refineid/apple/blob/main/Documentation/design/nfc-reads.md#one-personal-card-setup-command-by-command).
+The 2.63 s sample used certificate-first ordering. A separate serial-first
+run took 4.01 s from first command to last response, including 2.40 s
+for mapping and agreement. These samples have different clock boundaries
+and cannot isolate the effect of changing file order.
 
 On the same card the first setup learned the DER size during the
 first short read. A later iPhone travel preview could use the exact
@@ -133,9 +209,21 @@ length of the registered authentication certificate. In three pairs
 of trials, all six live certificates matched the saved 1,066 bytes.
 Median transport wait for EF.4331 data alone fell from 625.3 ms
 (five protected reads) to 236.5 ms (one). These figures exclude PACE
-and file selection. The complete preview then used 36 replies,
-including just one root selection. The final reply arrived at 7.95 s
-in one run. Fewer replies do not guarantee a faster tap.
+and file selection.
+
+The current iPhone preview selects the root once. It replaces five
+certificate reads with a single bounded serial read for a registered
+card, or one exact certificate read when that registration lacks a
+bounded serial. Both paths explicitly select the file. A serial
+mismatch stops a bound preview.
+
+| Live match before opening the travel application | Runs | Preview replies | Received | First command through last reply |
+|---|---:|---:|---:|---:|
+| Registered serial | 1 | 36 | 27,436 B | 8.05 s |
+| Exact registered certificate | 1 | 36 | 28,462 B | 7.95 s |
+
+The serial path returned 1,026 fewer bytes. PACE and image transfer
+vary between sessions. One sample per path cannot rank their speeds.
 
 ### Choose the read size per application and transport
 
@@ -156,6 +244,18 @@ in one run. Fewer replies do not guarantee a faster tap.
   32,764 bytes for that body's request. The transport must also carry
   the secure messaging overhead. This bound describes our reader
   implementation. Other addressing methods and larger files exist.
+
+### Repeat the comparison across cards
+
+Use the [Apple](https://github.com/refineid/apple/issues/195) and
+[Android](https://github.com/refineid/android/issues/114) checklists.
+Group results by card family, application, interface, device class,
+OS, cache state and purpose. Distinguish a fresh field, a second open
+on a resting card and a reinserted card. Check the same complete
+serial or certificate locally against the reference read. Include
+unsupported addressing, interrupted transfer and a different card
+with the same ATR. Record any missing card families as untested.
+Keep real PIN operations and activation out of these measurements.
 
 Measure first access separately from a cache hit. Count header bytes
 once, validate complete records against EF.SOD, and distinguish digest

@@ -143,9 +143,16 @@ An ATR can select a supported read plan. Only the current registration,
 source and insertion determine which observation a caller can reuse.
 Changing the reader, losing the field or replacing the registration
 invalidates the selection. A serial match alone grants no permission to
-publish a certificate or submit a credential. The client work to bind
-these observations to protected storage is tracked in
-[Core #141](https://github.com/refineid/core/issues/141).
+publish a certificate or submit a credential.
+
+[Core’s bounded reader](../../crates/pkcs15/src/fs/ops.rs) requires the
+caller to select the application. It selects EF.5032 and reads a 32-byte
+window. The limit applies to the transfer. Compare every byte of the
+serial inside it. A bound request stops if that field is incomplete.
+The [NFC measurements](nfc-timings.md#registered-nfc-recognition)
+distinguish this explicit selection from the iPhone short file read
+and Android’s live certificate check. The platform owns the protected
+binding to the selected registration and its lifetime.
 
 ### Authentication keys and readiness in Rust
 
