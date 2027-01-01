@@ -37,6 +37,12 @@ criteria = "safe-to-run"
 delta = "2.2.0 -> 3.1.1"
 notes = "Dev-dependency only (transitive parser under serde-saphyr for RAPP YAML test vectors). Zero unsafe code, no build.rs, depends only on smallvec."
 
+[[audits.libc]]
+who = "Petri Koistinen"
+criteria = "safe-to-deploy"
+delta = "0.2.191 -> 0.2.192"
+notes = "Routine libc bindings update: new platform constants and declarations (QTE, Emscripten wasm64, WASI, AIX, Android, Linux mount/capget/fsverity, BSD, Haiku, Hurd, Illumos, NetBSD, NuttX, OpenBSD, QNX, Redox, Solaris), ESP-IDF fixes, and a breaking type change for deprecated CLONE_CLEAR_SIGHAND/CLONE_INTO_CGROUP constants on Linux-GNU. No unsafe code or behavior changes on Apple/Windows targets used here."
+
 [[audits.polyval]]
 who = "Petri Koistinen"
 criteria = "safe-to-deploy"
@@ -48,6 +54,12 @@ who = "Petri Koistinen"
 criteria = "safe-to-deploy"
 delta = "6.0.0 -> 7.2.0"
 notes = "Pure #![no_std] UEFI protocol struct and constant definitions (adds GPT, SMBIOS, USB, partition_info, and component_name protocol bindings); zero runtime code on non-UEFI targets and no new unsafe code."
+
+[[audits.rustix]]
+who = "Petri Koistinen"
+criteria = "safe-to-deploy"
+delta = "1.1.6 -> 1.1.7"
+notes = "Patch release with portability and bug fixes: Apple weak mknodat fallback for old OS versions, MaybeUninit::zeroed replaces uninit before fstat/statx/fstatfs, f_favail bug fix in statvfs conversion, non-panicking Errno::try_from_raw_os_error/try_from_errno, futex timeout as u32, FUTEX_FD now always returns NOSYS (deprecated), Unix socket path with full sun_path accepted on Linux, shm open adds NOFOLLOW, select fd_set length assertions, FreeBSD procctl and fcntl_getlk map negative PIDs to None, Redox/NuttX/Horizon/linux_kernel cfg fixes, termios flag bitcasts. Runtime module file renamed with identical contents. Requires libc 0.2.192."
 
 [[audits.serde-saphyr]]
 who = "Petri Koistinen"
@@ -61,6 +73,12 @@ criteria = "safe-to-deploy"
 delta = "0.11.1 -> 0.11.3"
 notes = "Backend refactors and fixes: removes raw-pointer casts (cast_ms/cast_rs) in x86_avx2 in favor of _mm_extract_epi64/32 guarded by compile-time and runtime avx2+bmi1+bmi2 feature checks; fixes big-endian aarch64 NEON block loads, backend cfg precedence, and 32-bit RISC-V zknh unrolling; refactors soft and riscv_zknh backends. No new dependencies."
 
+[[audits.socket2]]
+who = "Petri Koistinen"
+criteria = "safe-to-deploy"
+delta = "0.6.3 -> 0.6.7"
+notes = "Patch release: platform cfg additions (Horizon, emscripten, NuttX, nto71_iosock) and IUCV domain/address support on s390x/x86_64 GNU; MsgHdr methods compute length before taking raw pointers, MsgHdr is Send, and with_addr uses mutable pointer; libc minimum bumped to 0.2.190. No unsafe logic changes on standard Unix/Apple/Windows paths."
+
 [[audits.walkdir]]
 who = "Petri Koistinen"
 criteria = "safe-to-deploy"
@@ -72,6 +90,12 @@ who = "Petri Koistinen"
 criteria = "safe-to-deploy"
 delta = "1.0.4 -> 1.0.5"
 notes = "Mechanical changes from the crate's own lint pass: Self in place of type names, suffixed integer literals, elided lifetimes on the Caseless impls; one new impl (HexUint for usize) and Range-typed occurrence arguments on two combinators. No unsafe code in the diff. The crate sits under the TOML parsers used by tooling, not on the card path."
+
+[[audits.x509-cert]]
+who = "Petri Koistinen"
+criteria = "safe-to-deploy"
+delta = "0.3.1 -> 0.3.2"
+notes = "Only source change fixes the IssuingDistributionPoint extension OID (uses ID_CE_ISSUING_DISTRIBUTION_POINT instead of ID_PE_SUBJECT_INFO_ACCESS); dev-dependency rstest bumped to 0.29 and workspace lints stub added. No new unsafe code."
 
 [[audits.zeroize]]
 who = "Petri Koistinen"
