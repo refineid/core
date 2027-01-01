@@ -86,8 +86,7 @@ rules and commands.
 
 ## Review
 
-Pick the tier from the change's blast radius and what automated checks
-already prove:
+Pick the tier from blast radius and what automated checks already prove:
 
 - **Self-review:** bounded, directly verifiable low-risk changes. Note
   `Self-reviewed:` in the commit or squash body.
@@ -95,39 +94,35 @@ already prove:
 - **Deep review:** semantic changes to credential custody, trust,
   cryptography, signing, card retries, protocol/cross-platform contracts,
   security boundaries, release integrity, or review/hook gates. Run one
-  strong frontier reviewer at a time — never in parallel. When using
-  Gemini frontier models for cryptography, security, or maximum-accuracy
-  work, prefer **Gemini Carbon** (`Gemini Carbon (High)`). Fix valid
-  findings, then optionally ask another strong frontier model on the
-  updated diff until no reasonable findings remain; stop at diminishing
-  returns.
+  strong frontier reviewer at a time — never in parallel. Fix valid
+  findings, then optionally run another frontier model on the updated
+  diff until diminishing returns.
 
-Do not handicap reviewers on trusted local changes: give the reviewer
-access to the worktree, surrounding source, specs, compilers, tests, and
-disassembly tools (keeping scratch build artifacts under `$TMPDIR` and
-leaving tracked repository files unmodified) so it can compile and test
-its hypotheses instead of guessing from a static diff alone. Reserve
-tool-disabled, diff-as-data isolation for untrusted external pull
-requests.
+**Independence:** start every focused or deep review in a fresh session
+with empty context and no inherited memory, chat history, summaries,
+earlier verdicts, or author conclusions. Pass the diff (including new
+files), relevant specs/source, and a neutral question. A second pass in
+the author's session is self-review. Another model family than the
+author is always a plus when available.
 
-Focused and deep reviews can establish independence in either of two ways.
+**Model selection:** use the strongest authorized frontier reasoning
+model available in the environment at high effort — never a fast or
+lightweight tier for cryptography, security, or maximum-accuracy work,
+and prefer a different model family than the author when available.
+Check the local tool catalog and optionally consult
+`https://artificialanalysis.ai` to see which available models are
+currently frontier. Wait for deep reviewers to finish: strong reasoning
+models routinely take 15+ minutes when compiling, testing, and auditing
+code; do not cut them off with short timeouts.
 
-- Use a reviewer from a training organization distinct from every AI
-  author of the diff.
-- Use a frontier model in a new session with an empty context, even
-  the same model that wrote the change. Disable inherited memory.
-  Do not resume or fork the author's session or pass along chat history,
-  summaries, earlier verdicts or the author's conclusions. Give the
-  reviewer the complete diff including new files, relevant source and
-  requirements, and a neutral review question. A second pass in the
-  author's session counts as self-review.
+**Tools:** do not handicap reviewers on trusted local diffs. Give them
+access to the worktree, specs, compilers, tests, and disassembly tools
+(no edits to tracked files; keep scratch build artifacts in the OS
+temporary directory so they are cleared on reboot). Use tool-disabled,
+diff-as-data mode only for untrusted external pull requests.
 
-Use an authorized reviewer of known provenance and respect quota and
-spending limits. If isolation is uncertain, use the distinct-organization
-option. If neither option is available, stop and report. Record the
-review tier, reason and method in one sentence in the PR or handoff.
-
-Verify every finding.
+Record tier, model, reason, and method in one sentence in the PR or
+handoff. Verify every finding against the code.
 
 ## Issues and disclosure
 
