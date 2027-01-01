@@ -54,8 +54,9 @@ Implemented:
   key never leaves the card.
   On a card in a local reader the private key is a private object
   (`CKA_PRIVATE` true) and the token reports `CKF_LOGIN_REQUIRED`.
-  On a card served by a paired phone the phone verifies PIN 1 and asks
-  the holder for each signature, so the token reports
+  On a card served by a paired phone, PIN 1 is handled on the phone
+  (prompted on first use and optionally held in memory while the card
+  remains present and the phone is unlocked), so the token reports
   `CKF_PROTECTED_AUTHENTICATION_PATH` without `CKF_LOGIN_REQUIRED`, every
   object is public, `C_Sign` needs no login, and `C_Login` (null PIN)
   succeeds without contacting the phone.

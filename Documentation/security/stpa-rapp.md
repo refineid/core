@@ -594,7 +594,7 @@ adds L-6 and H-8 for document verification.
 
 | ID | Hazard | Losses | The system must |
 | :--- | :--- | :--- | :--- |
-| H-1 | A command that spends a PIN try or uses a private key runs without consent for that command. | L-1, L-2, L-5 | Run such a command only under the holder's PIN entry for that request's frozen content, while it is current. |
+| H-1 | A command that spends a PIN try or uses a private key runs without consent for that command. | L-1, L-2, L-5 | Run signing only under the holder's PIN 2 entry for that request's frozen prompt snapshot, and eligible authentication logins only while unlocked under the holder's PIN 1 (entered on the phone or held for that card's insertion per CC-66 / R-4), while the request is current. |
 | H-2 | One authorized operation runs on the card more than once. | L-1, L-2 | Run each authorization at most once, whatever the transport does. |
 | H-3 | The computer offers an identity the phone cannot serve now. | L-3 | Offer an identity only while the phone can serve it, within a bounded grace. |
 | H-4 | The two ends of a pairing disagree on whether it exists or what it grants. | L-1, L-3 | Keep both ends in agreement; a change on one side reaches the other. |
