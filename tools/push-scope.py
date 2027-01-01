@@ -53,6 +53,19 @@ SUPPLY_CHAIN_PREFIXES = (
 DSS_PREFIXES = ("tools/dss-gate/",)
 DSS_EXACT = {"tools/dss-gate.sh"}
 RAPP_VECTORS_PREFIXES = ("tools/rapp-vectors/",)
+FUZZ_PREFIX = "fuzz/"
+FUZZ_PACKAGES = frozenset({
+    "refineid-apdu",
+    "refineid-atr",
+    "refineid-ber",
+    "refineid-cms",
+    "refineid-doc-sign",
+    "refineid-emrtd",
+    "refineid-pace",
+    "refineid-pkcs15",
+    "refineid-rapp",
+    "refineid-x509",
+})
 
 
 def is_meta_path(path: str) -> bool:
@@ -151,6 +164,7 @@ def full_scope(all_pkgs: set[str] | None = None, reason: str = "full") -> dict[s
         "RUN_CARD_OPS_NO_DEFAULT": True,
         "RUN_DOC_SIGN_NO_DEFAULT": True,
         "RUN_DSS_GATE": True,
+        "RUN_FUZZ_CHECK": True,
         "RUN_DOCS": True,
         "RUN_AUDIT": True,
         "RUN_VET": True,
@@ -179,6 +193,7 @@ def classify_paths(
             "RUN_CARD_OPS_NO_DEFAULT": False,
             "RUN_DOC_SIGN_NO_DEFAULT": False,
             "RUN_DSS_GATE": False,
+            "RUN_FUZZ_CHECK": False,
             "RUN_DOCS": False,
             "RUN_AUDIT": False,
             "RUN_VET": False,
@@ -187,12 +202,16 @@ def classify_paths(
     seed_pkgs: set[str] = set()
     run_dss_explicit = False
     run_rapp_vectors = False
+    run_fuzz_explicit = False
 
     for path in paths:
         if is_meta_path(path):
             continue
         if is_supply_chain_path(path):
             return full_scope(all_pkgs, f"workspace/supply-chain file changed ({path})")
+        if path.startswith(FUZZ_PREFIX):
+            run_fuzz_explicit = True
+            continue
         if path in DSS_EXACT or path.startswith(DSS_PREFIXES):
             run_dss_explicit = True
             if "refineid-doc-sign" in all_pkgs:
@@ -210,6 +229,24 @@ def classify_paths(
 
     affected = reverse_closure(seed_pkgs, rev_deps)
     if not affected:
+        if run_fuzz_explicit:
+            return {
+                "SCOPE_MODE": "scoped",
+                "SCOPE_REASON": "fuzz targets changed",
+                "AFFECTED_PACKAGES": [],
+                "RUN_RUST": True,
+                "RUN_ALL_CRATES": False,
+                "RUN_RAPP_BINDINGS": False,
+                "RUN_RAPP_VECTORS": False,
+                "RUN_PKCS11_PIN_CHANGE": False,
+                "RUN_CARD_OPS_NO_DEFAULT": False,
+                "RUN_DOC_SIGN_NO_DEFAULT": False,
+                "RUN_DSS_GATE": False,
+                "RUN_FUZZ_CHECK": True,
+                "RUN_DOCS": False,
+                "RUN_AUDIT": False,
+                "RUN_VET": False,
+            }
         return full_scope(all_pkgs, "no workspace package mapped")
 
     if "xtask" in seed_pkgs:
@@ -222,6 +259,7 @@ def classify_paths(
     pkcs11_affected = "refineid-pkcs11" in affected
     card_ops_affected = "refineid-card-ops" in affected
     doc_sign_affected = "refineid-doc-sign" in affected or run_dss_explicit
+    fuzz_affected = run_fuzz_explicit or bool(affected & FUZZ_PACKAGES)
 
     return {
         "SCOPE_MODE": "scoped",
@@ -235,6 +273,7 @@ def classify_paths(
         "RUN_CARD_OPS_NO_DEFAULT": card_ops_affected,
         "RUN_DOC_SIGN_NO_DEFAULT": doc_sign_affected,
         "RUN_DSS_GATE": doc_sign_affected,
+        "RUN_FUZZ_CHECK": fuzz_affected,
         "RUN_DOCS": True,
         "RUN_AUDIT": False,
         "RUN_VET": False,

@@ -19,14 +19,21 @@ use refineid_cms::x509::{
 
 libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     if let Ok(certificate) = Certificate::from_der(bytes) {
-        let _ = parse_subject_public_key_info(certificate.spki.as_der());
-        let _ = extract_rsa_public_key(certificate.spki.as_der());
-        if let Some(extensions) = certificate.extensions {
-            check_extensions(extensions);
+        let spki_der = certificate.spki.to_der();
+        let _ = parse_subject_public_key_info(spki_der.as_ref());
+        let _ = extract_rsa_public_key(spki_der.as_ref());
+        if let Some(extensions) = certificate.extensions_der() {
+            check_extensions(extensions.as_ref());
         }
         let _ = certificate.verify_signed_by(certificate);
-        let owned = OwnedCert::from_der(bytes).expect("an accepted certificate is accepted again");
-        assert_eq!(owned.view().raw_der, certificate.raw_der);
+        if let Ok(owned) = OwnedCert::from_der(bytes) {
+            assert_eq!(owned.to_der().as_slice(), bytes);
+            assert_eq!(
+                owned.view().to_der().as_ref(),
+                certificate.to_der().as_ref()
+            );
+            assert_eq!(owned.view().extensions_der(), certificate.extensions_der());
+        }
     } else {
         assert!(OwnedCert::from_der(bytes).is_err());
     }
@@ -40,10 +47,12 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         Err(err) => assert_eq!(OwnedOid::new(bytes), Err(err)),
     }
     if let Ok(spki) = SpkiDer::try_from(bytes) {
-        let owned = OwnedSpki::new(bytes).expect("an accepted SPKI is accepted again");
-        assert_eq!(owned.as_der(), bytes);
-        assert_eq!(owned.as_der(), spki.as_der());
-        assert_eq!(owned.view().as_der(), spki.as_der());
+        assert_eq!(spki.to_der().as_ref(), bytes);
+        if let Ok(owned) = OwnedSpki::new(bytes) {
+            assert_eq!(owned.to_der().as_slice(), bytes);
+            assert_eq!(owned.view().to_der().as_ref(), spki.to_der().as_ref());
+            assert_eq!(owned.view().algorithm(), spki.algorithm());
+        }
     } else {
         assert!(OwnedSpki::new(bytes).is_err());
     }

@@ -74,7 +74,9 @@ fn case_1_command_mac_omits_spurious_trailing_padding_block() {
     assert_eq!(header.class, ApduClass::SecureMessaging);
 
     let mut ssc = Ssc::INITIAL;
+    assert_eq!(u128::from_be_bytes(*ssc.as_bytes()), 0);
     ssc.increment();
+    assert_eq!(u128::from_be_bytes(*ssc.as_bytes()), 1);
     let k_mac = [K_MAC_FILL; KEY_LEN];
 
     let mut strict_input = Vec::new();

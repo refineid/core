@@ -58,6 +58,7 @@ class WorkflowPolicyTests(unittest.TestCase):
             "cargo fmt --all -- --check",
             "cargo test --workspace --all-targets --locked",
             "cargo clippy --workspace --all-targets --locked -- -D warnings",
+            "cargo check --manifest-path fuzz/Cargo.toml --bins",
             "cargo clippy -p refineid-doc-sign --features testkit --all-targets --locked -- -D warnings",
             "sh tools/dss-gate.sh",
             "cargo doc --workspace --no-deps --locked",
