@@ -19,6 +19,12 @@ criteria = "safe-to-deploy"
 delta = "0.9.2 -> 0.10.1"
 notes = "Pure safe Rust migration to cipher 0.5 and edition 2024; adds SetIvState and removes std feature and Clone impl. No unsafe code."
 
+[[audits.getrandom]]
+who = "Petri Koistinen"
+criteria = "safe-to-deploy"
+delta = "0.4.3 -> 0.4.4"
+notes = "Backend-only maintenance release. src/backends/apple.rs replaces apple_other.rs with the same CCRandomGenerateBytes call and a renamed error constant; macOS now uses it instead of getentropy. Other changes: esp_idf FFI signature fix, wasi_p1 rejects error code 0, NuttX/QNX support, redox uses getrandom syscall, custom-backend u32/u64 macros removed, backend error constants moved to error.rs. No logic change on Linux/Windows/Apple paths."
+
 [[audits.ghash]]
 who = "Petri Koistinen"
 criteria = "safe-to-deploy"
