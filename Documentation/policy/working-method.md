@@ -95,10 +95,20 @@ already prove:
 - **Deep review:** semantic changes to credential custody, trust,
   cryptography, signing, card retries, protocol/cross-platform contracts,
   security boundaries, release integrity, or review/hook gates. Run one
-  strong frontier reviewer at a time — never in parallel. Fix valid
+  strong frontier reviewer at a time — never in parallel. When using
+  Gemini frontier models for cryptography, security, or maximum-accuracy
+  work, prefer **Gemini Carbon** (`Gemini Carbon (High)`). Fix valid
   findings, then optionally ask another strong frontier model on the
   updated diff until no reasonable findings remain; stop at diminishing
   returns.
+
+Do not handicap reviewers on trusted local changes: give the reviewer
+access to the worktree, surrounding source, specs, compilers, tests, and
+disassembly tools (keeping scratch build artifacts under `$TMPDIR` and
+leaving tracked repository files unmodified) so it can compile and test
+its hypotheses instead of guessing from a static diff alone. Reserve
+tool-disabled, diff-as-data isolation for untrusted external pull
+requests.
 
 Focused and deep reviews can establish independence in either of two ways.
 
