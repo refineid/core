@@ -116,8 +116,14 @@ else
     # Note: do NOT override RUSTFLAGS with -D warnings here; changing RUSTFLAGS
     # invalidates the entire Cargo build cache vs. dev builds. `cargo clippy -- -D warnings`
     # denies both rustc and clippy warnings while keeping target/ warm.
-    run_lane "cargo test" run_cargo_for_affected test
-    run_lane "cargo clippy" run_cargo_for_affected clippy --all-targets -- -D warnings
+    if [ "$RUN_ALL_CRATES" = "1" ] || [ -n "$AFFECTED_PACKAGES" ]; then
+        run_lane "cargo test" run_cargo_for_affected test
+        run_lane "cargo clippy" run_cargo_for_affected clippy --all-targets -- -D warnings
+    fi
+
+    if [ "${RUN_FUZZ_CHECK:-0}" = "1" ]; then
+        run_lane "fuzz target compile check" cargo check --manifest-path "$root/fuzz/Cargo.toml" --bins
+    fi
 
     if [ "$RUN_RAPP_BINDINGS" = "1" ]; then
         # Library alone without dev-dependencies keeps test-vectors off.

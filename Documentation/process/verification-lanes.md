@@ -1,21 +1,22 @@
 # Verification lanes
 
-The checks that run beyond the floor: bounded proofs, fuzzing, refinement
-types and symbolic protocol models. They run nightly on the build server,
-never in the commit or push hooks, and report on the dashboard and by mail.
-A red lane is fixed in the next change that touches the code, like any
-other defect; it does not hold a merge on its own.
+The checks that run beyond the push floor: deeper property testing with
+coverage, Miri, fuzzing, bounded proofs, symbolic protocol models, and
+incremental mutation testing. They run nightly on the build server and
+report on the dashboard and by mail. Fuzz targets are also compile-checked
+on push so parser refactors cannot silently break a target.
 
 ## Lanes
 
 | Lane | Tool | Input in this repository | Claim it checks |
 |------|------|--------------------------|-----------------|
-| miri | `cargo +nightly miri test` | the pure parsing crates | the tests execute without undefined behaviour under the interpreter |
+| coverage | `cargo llvm-cov` (`PROPTEST_CASES=1024`) | workspace tests | workspace tests pass under expanded proptest budgets and report coverage |
+| miri | `cargo +nightly miri test` | pure parsing crates | the tests execute without undefined behaviour under the interpreter |
 | fuzz | cargo-fuzz (libFuzzer) | `fuzz/` targets, one per border constructor | arbitrary bytes never make a constructor panic; round trips hold |
 | kani | Kani bounded model checker | `#[cfg(kani)]` harnesses beside each border constructor | the same claims as fuzzing, proved for every input up to a named bound |
-| proverif | ProVerif | `Documentation/protocols/models/*.pv` | RAPP secrecy and authentication properties, each tied to the STPA record |
-| tamarin | Tamarin | `Documentation/protocols/models/*.spthy` | the lemmas its models record as verified, under a second prover; the models' README records the rest as open and the derivation check the lane disables |
-| flux | Flux refinement types | `#[cfg_attr(flux, flux::...)]` signatures on border types | the predicate a refinement type carries is enforced by its constructor |
+| proverif | ProVerif | `Documentation/protocols/models/*.pv` | RAPP secrecy and authentication properties, each tied to the STPA record; fails if models are absent |
+| tamarin | Tamarin | `Documentation/protocols/models/*.spthy` | every lemma verifies under a second prover with full derivation checks, plus `-D=REVOCATION` when guarded; fails if models are absent |
+| mutants | `cargo-mutants` | changed hunks since the last tested commit in selected crates (full sweep on demand) | tests catch mutations on modified lines outside `fmt::Display` / `fmt::Debug` |
 
 The lane runner, its budgets and the dashboard live in the release
 repository's build-server scripts; the provisioning script there installs
@@ -30,15 +31,11 @@ nightly compiler; this repository stays on stable.
   manifest, with a comment naming the bound it derives from, and
   `cargo kani` runs from the crate's directory so that setting is read.
   No example bytes: inputs are `kani::any()` or the fuzzer's.
-- Flux is the only in-source annotation dialect. Its attributes are gated
-  with `cfg_attr(flux, ...)` so stable rustc never sees them, and a crate
-  opts in with `[package.metadata.flux] enabled = true`. Verus (code must
-  live inside its macro, a second copy of every function) and Prusti
-  (dormant) are not used; Creusot is considered later only if Flux cannot
-  express a needed predicate.
+- Keep `fuzz/` compiling on stable (`cargo check --manifest-path fuzz/Cargo.toml --bins`);
+  `tools/verify-push.sh` enforces this whenever `fuzz/` or a fuzzed crate changes.
 - A protocol model follows the stamped specification. Where the engine
   and the specification disagree, the model follows the specification
   and the disagreement is a defect to fix in the engine or a change for
   the owner to stamp.
-- A lane that finds a real defect is answered by fixing the constructor
-  or the engine in the same change, not by loosening the harness.
+- A lane that finds a real defect is answered by fixing the constructor,
+  engine, or missing test in the same change, not by loosening the harness.

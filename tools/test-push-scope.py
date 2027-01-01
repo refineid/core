@@ -51,6 +51,7 @@ class PushScopeTests(unittest.TestCase):
         self.assertEqual(scope["SCOPE_MODE"], "meta")
         self.assertFalse(scope["RUN_RUST"])
         self.assertFalse(scope["RUN_DSS_GATE"])
+        self.assertFalse(scope["RUN_FUZZ_CHECK"])
         self.assertFalse(scope["RUN_AUDIT"])
 
     def test_leaf_crate_scopes_tightly(self) -> None:
@@ -62,6 +63,7 @@ class PushScopeTests(unittest.TestCase):
         self.assertFalse(scope["RUN_PKCS11_PIN_CHANGE"])
         self.assertFalse(scope["RUN_CARD_OPS_NO_DEFAULT"])
         self.assertFalse(scope["RUN_DSS_GATE"])
+        self.assertTrue(scope["RUN_FUZZ_CHECK"])
         self.assertFalse(scope["RUN_AUDIT"])
 
     def test_base_crate_expands_reverse_dependencies(self) -> None:
@@ -105,6 +107,20 @@ class PushScopeTests(unittest.TestCase):
                 self.assertTrue(scope["RUN_AUDIT"])
                 self.assertTrue(scope["RUN_VET"])
                 self.assertTrue(scope["RUN_DSS_GATE"])
+
+    def test_fuzz_target_change_scopes_to_fuzz_check(self) -> None:
+        scope = self.classify(["fuzz/fuzz_targets/cms.rs"])
+        self.assertEqual(scope["SCOPE_MODE"], "scoped")
+        self.assertEqual(scope["AFFECTED_PACKAGES"], [])
+        self.assertTrue(scope["RUN_RUST"])
+        self.assertFalse(scope["RUN_ALL_CRATES"])
+        self.assertTrue(scope["RUN_FUZZ_CHECK"])
+        self.assertFalse(scope["RUN_DOCS"])
+
+    def test_non_fuzz_leaf_crate_skips_fuzz_check(self) -> None:
+        scope = self.classify(["crates/pkcs11/src/lib.rs"])
+        self.assertEqual(scope["SCOPE_MODE"], "scoped")
+        self.assertFalse(scope["RUN_FUZZ_CHECK"])
 
     def test_unknown_path_fails_safe_to_full(self) -> None:
         scope = self.classify(["unexpected/new-file.txt"])

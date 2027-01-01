@@ -221,9 +221,13 @@ fn ecdsa_prehash_rejects_empty_and_degenerate_sentinels() {
         Err(EcdsaPrehashError::Degenerate)
     );
 
-    let mut non_sentinel = one_be;
-    non_sentinel[0] = NON_SENTINEL_MARKER;
-    assert!(EcdsaPrehash::from_unvalidated(UnvalidatedDigest::new(&non_sentinel)).is_ok());
+    let mut non_sentinel_be = one_be;
+    non_sentinel_be[0] = NON_SENTINEL_MARKER;
+    assert!(EcdsaPrehash::from_unvalidated(UnvalidatedDigest::new(&non_sentinel_be)).is_ok());
+
+    let mut non_sentinel_le = one_le;
+    non_sentinel_le[LAST_INDEX_48] = NON_SENTINEL_MARKER;
+    assert!(EcdsaPrehash::from_unvalidated(UnvalidatedDigest::new(&non_sentinel_le)).is_ok());
 
     let degenerate_unnamed =
         UnnamedDigest::from_unvalidated(UnvalidatedDigest::new(&[0_u8; EXPECTED_SHA256_LEN]))
