@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 Petri Koistinen
+# Copyright Petri Koistinen
 # SPDX-License-Identifier: Apache-2.0
 """Usage: python3 -B tools/test-documentation-gate.py."""
 
@@ -53,7 +53,7 @@ class DocumentationGateTests(unittest.TestCase):
         return subprocess.run(['python3', '-B', str(SCRIPT), mode, 'origin'], cwd=self.root, input=data, text=True, capture_output=True, env=self.env)
 
     def test_meta_commit_checks_the_staged_header(self):
-        for name in ["tools/documentation-gate.py", "tools/check-spdx-headers.py",
+        for name in ["tools/documentation-gate.py", "tools/touched-files-gate.py",
                      "tools/verify-commit.sh", "git/hook/pre-commit"]:
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -65,7 +65,7 @@ class DocumentationGateTests(unittest.TestCase):
         script = "tools/new script.sh"
         self.write(script, "exit 0\n")
         self.git("add", script)
-        self.write(script, "# Copyright 2026 Petri Koistinen\n# SPDX-License-Identifier: Apache-2.0\n")
+        self.write(script, "# Copyright Petri Koistinen\n# SPDX-License-Identifier: Apache-2.0\n")
         with self.assertRaises(subprocess.CalledProcessError) as failed:
             self.git("hook", "run", "pre-commit")
         self.assertIn(script + ": expected:", failed.exception.stderr)

@@ -58,8 +58,10 @@ Read these canonical policies before making changes:
 
 - **Identity & messages:** Author and Committer must be
   `Petri Koistinen <petri.koistinen@refineid.fi>`. Imperative commits,
-  no trailers or AI attribution. New source and script files carry
-  `Copyright YEAR Petri Koistinen` and `SPDX-License-Identifier: Apache-2.0`.
+  no trailers or AI attribution. New and touched source and script files
+  carry yearless `Copyright Petri Koistinen` and
+  `SPDX-License-Identifier: Apache-2.0` (enforced on commit, push, and CI
+  by `tools/touched-files-gate.py`).
 - **Signing:** SSH-sign every commit, including merges and commits produced
   by a rebase. Check `git config --get gpg.format` (ssh), `user.signingkey`
   and `commit.gpgsign` (true) in this checkout. Use `git commit -S` and

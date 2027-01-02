@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright 2026 Petri Koistinen
+# Copyright Petri Koistinen
 # SPDX-License-Identifier: Apache-2.0
 # Keep this script 100% POSIX sh compatible.
 #
@@ -58,6 +58,12 @@ if [ -s "$updates" ]; then
             check_commit_identities "$remote_sha..$local_sha"
         fi
     done < "$updates"
+fi
+
+if PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/touched-files-gate.py" push "$remote" < "$updates"; then
+    :
+else
+    exit $?
 fi
 
 if PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/documentation-gate.py" push "$remote" < "$updates"; then

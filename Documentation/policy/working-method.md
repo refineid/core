@@ -70,10 +70,13 @@ rules and commands.
   GitHub's verified signing identity.
 - **Messages:** imperative subject and body only; zero trailers or AI
   attribution lines.
-- **File headers:** new source, script, and hook files carry the two-line
-  SPDX header (`Copyright YEAR Petri Koistinen` /
+- **File headers:** new and touched source, script, and hook files carry
+  the yearless two-line SPDX header (`Copyright Petri Koistinen` /
   `SPDX-License-Identifier: Apache-2.0`); the full license lives in
-  `LICENSE`.
+  `LICENSE`. When editing any file that still carries a legacy year in a
+  `Copyright <YEAR> Petri Koistinen` notice, remove the year as you go
+  (enforced mechanically on commit, push, and CI via the touched-files
+  gate).
 - **Direct commits vs. worktrees:** small, low-risk changes (typos, small
   `Documentation/` updates, trivial fixes) may commit directly to `main`
   once `git/hook/` passes. Features, risky changes, or parallel work use
