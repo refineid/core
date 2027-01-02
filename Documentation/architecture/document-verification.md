@@ -17,7 +17,9 @@ The levels verified are the baseline levels of ETSI EN 319 142-1 and
 142-2 (PAdES), EN 319 122-1 (CAdES) and EN 319 132-1 (XAdES), inside
 EN 319 162-1 containers, with the long-term-with-archive level as the
 target the signing side produces. The validation process follows
-EN 319 102-1.
+EN 319 102-1. Verification always operates on the electronic file, never on
+a visual page stamp or paper printout (see
+[visible-signatures.md](visible-signatures.md)).
 
 Out of scope, reported as unsupported rather than judged: encrypted
 PDFs, XFA and XAdES signatures inside PDFs, and signatures over MD5 or
