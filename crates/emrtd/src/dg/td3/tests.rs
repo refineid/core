@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::Date;
@@ -59,6 +59,20 @@ fn rejects_corrupted_td3_check_digit() {
     assert_eq!(
         ParsedMrz::parse_td3(&corrupted),
         Err(TypedMrzError::CheckDigit("composite"))
+    );
+}
+
+#[test]
+fn rejects_all_filler_td3_document_number() {
+    const LINE1: &str = "P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<";
+    const EMPTY_DOC_AND_NAT: &str = "<<<<<<<<<0UTO";
+    const DOB_WITH_CD: &str = "7408122";
+    const SEX: &str = "F";
+    const EXPIRY_AND_OPT: &str = "1204159ZE184226B<<<<<12";
+    let mrz = format!("{LINE1}{EMPTY_DOC_AND_NAT}{DOB_WITH_CD}{SEX}{EXPIRY_AND_OPT}");
+    assert_eq!(
+        ParsedMrz::parse_td3(&mrz),
+        Err(TypedMrzError::Shape("TD3 MRZ document number is empty"))
     );
 }
 

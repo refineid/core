@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 //! Reading an `ASiC-E` or `BDOC` container: the ZIP archive
 //! [`crate::asic`] writes, and the ones other producers write.
@@ -70,9 +70,7 @@ pub use container::{
     ArchiveReplay, AsicContainer, AsicReadError, CadesEntry, DataFile, Entry, Mimetype,
 };
 pub use manifest::ArchiveManifest;
-#[cfg(test)]
-use manifest::percent_decode;
-pub(crate) use manifest::uri_names;
+pub(crate) use manifest::{percent_decode, uri_names};
 pub use source::AsicSource;
 pub(crate) use zip::starts_as_zip;
 

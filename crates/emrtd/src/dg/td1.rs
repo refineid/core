@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! Typed TD1 MRZ parser (`ParsedMrz`), sex code (`MrzSex`), and ICAO Doc 9303
@@ -111,7 +111,8 @@ pub struct ParsedMrz {
     /// Transliterated given names.
     pub secondary_identifier: MrzGivenName,
     /// TD3 optional data or TD1 line 1 optional data, without trailing fillers.
-    /// Always absent if occupied by an extended document number.
+    /// For an extended TD1 document number, holds any optional data following
+    /// the continuation check digit and its terminating `<` filler.
     pub optional_data: Option<String>,
     /// Independent optional field on TD1 line 2, without trailing fillers.
     pub optional_data_2: Option<String>,
@@ -202,32 +203,37 @@ pub(crate) fn verify_mrz_check_digit(
     Ok(())
 }
 
-/// Return the same document number whose check digit was verified.
-pub(crate) fn verify_td1_check_digits(line1: &[u8], line2: &[u8]) -> Result<String, TypedMrzError> {
+/// Return the verified document number and any remaining TD1 line 1 optional
+/// data (without trailing fillers).
+pub(crate) fn verify_td1_check_digits(
+    line1: &[u8],
+    line2: &[u8],
+) -> Result<(String, Option<String>), TypedMrzError> {
     let doc_num_slice = line1
         .get(ISSUING_END..DOC_NUM_END)
         .ok_or(TypedMrzError::Shape("document_number"))?;
     let doc_num_check = *line1
         .get(DOC_NUM_CHECK_INDEX)
         .ok_or(TypedMrzError::Shape("document_number_check"))?;
+    let opt1 = line1
+        .get(OPT_DATA_1_START..TD1_LINE_LEN)
+        .ok_or(TypedMrzError::Shape("document_number_extended"))?;
     let mut document_number = core::str::from_utf8(doc_num_slice)
         .map_err(|_| TypedMrzError::Shape("document_number"))?
         .trim_end_matches('<')
         .to_owned();
-    if doc_num_check == b'<' {
-        // ICAO Doc 9303 Part 5 section 4.2.2.2 extended document number:
-        // filler at position 15, continuation + check digit in optional data 1.
-        let opt1 = line1
-            .get(OPT_DATA_1_START..TD1_LINE_LEN)
-            .ok_or(TypedMrzError::Shape("document_number_extended"))?;
-        let ext_len = opt1
-            .iter()
-            .rposition(|&b| b != b'<')
-            .map_or(0, |pos| pos + 1);
+    let optional_data_slice = if doc_num_check == b'<' {
+        // ICAO Doc 9303 Part 5 section 4.2.2.1 Note j and section 4.2.4:
+        // filler at position 15 marks an extended document number whose
+        // continuation and check digit occupy the start of optional data 1,
+        // followed by a `<` filler and any remaining optional data. When no
+        // `<` appears in optional data 1, the entire field is treated as
+        // continuation + check digit (23-character lenient upper bound).
+        let ext_len = opt1.iter().position(|&b| b == b'<').unwrap_or(opt1.len());
         let Some((&ext_check, ext_rest)) = opt1.get(..ext_len).and_then(<[u8]>::split_last) else {
             return Err(TypedMrzError::CheckDigit("document_number"));
         };
-        if ext_rest.is_empty() || doc_num_slice.contains(&b'<') || ext_rest.contains(&b'<') {
+        if ext_rest.is_empty() || doc_num_slice.contains(&b'<') {
             return Err(TypedMrzError::Shape("document_number_extended"));
         }
         verify_mrz_check_digit(&[doc_num_slice, ext_rest], ext_check, "document_number")?;
@@ -235,9 +241,18 @@ pub(crate) fn verify_td1_check_digits(line1: &[u8], line2: &[u8]) -> Result<Stri
             core::str::from_utf8(ext_rest)
                 .map_err(|_| TypedMrzError::Shape("document_number_extended"))?,
         );
+        opt1.get(ext_len + 1..).unwrap_or(&[])
     } else {
+        if document_number.is_empty() {
+            return Err(TypedMrzError::Shape("document_number"));
+        }
         verify_mrz_check_digit(&[doc_num_slice], doc_num_check, "document_number")?;
-    }
+        opt1
+    };
+    let optional_data_str = core::str::from_utf8(optional_data_slice)
+        .map_err(|_| TypedMrzError::Shape("optional_data"))?
+        .trim_end_matches('<');
+    let optional_data = (!optional_data_str.is_empty()).then(|| optional_data_str.to_owned());
 
     let dob_slice = line2
         .get(0..DOB_END)
@@ -276,7 +291,7 @@ pub(crate) fn verify_td1_check_digits(line1: &[u8], line2: &[u8]) -> Result<Stri
         composite_check,
         "composite",
     )?;
-    Ok(document_number)
+    Ok((document_number, optional_data))
 }
 
 impl ParsedMrz {
@@ -329,7 +344,7 @@ impl ParsedMrz {
         let issuing_country = IcaoCountry::new(issuing_raw).map_err(TypedMrzError::Country)?;
         let line1_bytes = line1.as_bytes();
         let line2_bytes = line2.as_bytes();
-        let document_number = verify_td1_check_digits(line1_bytes, line2_bytes)?;
+        let (document_number, optional_data) = verify_td1_check_digits(line1_bytes, line2_bytes)?;
 
         let dob_bytes: [u8; MRZ_YYMMDD_LEN] = line2_bytes
             .get(0..DOB_END)
@@ -367,12 +382,6 @@ impl ParsedMrz {
             MrzGivenName::new(secondary_trimmed.to_owned()).map_err(TypedMrzError::Name)?
         };
 
-        let optional_data = line1
-            .get(OPT_DATA_1_START..TD1_LINE_LEN)
-            .filter(|_| line1_bytes.get(DOC_NUM_CHECK_INDEX) != Some(&b'<'))
-            .map(|field| field.trim_end_matches('<'))
-            .filter(|field| !field.is_empty())
-            .map(str::to_owned);
         let optional_data_2 = line2
             .get(OPT_DATA_2_START..COMPOSITE_CHECK_INDEX)
             .map(|field| field.trim_end_matches('<'))

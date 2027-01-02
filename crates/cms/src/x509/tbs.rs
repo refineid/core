@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! `TBSCertificate` (RFC 5280 §4.1.2) DER parser.
@@ -223,6 +223,7 @@ pub(super) fn parse_tbs<'a>(
             if inner_seq.value().is_empty() {
                 return Err(X509Error::UnexpectedStructure("empty extensions"));
             }
+            validate_unique_extension_oids(inner_seq.value())?;
             extensions = Some(inner_seq.value());
             stage = TrailingStage::AfterExtensions;
         } else {
@@ -248,6 +249,46 @@ pub(super) fn parse_tbs<'a>(
         },
         tbs_signature_algorithm_der,
     })
+}
+
+/// Reject duplicate extension OIDs in `Extensions ::= SEQUENCE OF Extension`
+/// at certificate admission (RFC 5280 §4.2).
+fn validate_unique_extension_oids(extensions_der: &[u8]) -> Result<(), X509Error> {
+    use ::spki::der::asn1::AnyRef;
+    use ::spki::der::{Decode as _, Reader as _, SliceReader, Tag, Tagged as _};
+
+    let mut reader = SliceReader::new(extensions_der)
+        .map_err(|_ignored| X509Error::UnexpectedStructure("extensions"))?;
+    let mut seen_oids: Vec<&[u8]> = Vec::new();
+    while !reader.is_finished() {
+        let ext = AnyRef::from_der(
+            reader
+                .tlv_bytes()
+                .map_err(|_ignored| X509Error::UnexpectedStructure("extension entry"))?,
+        )
+        .map_err(|_ignored| X509Error::UnexpectedStructure("extension entry"))?;
+        if ext.tag() != Tag::Sequence {
+            return Err(X509Error::UnexpectedStructure("extension not SEQUENCE"));
+        }
+        let mut fields = SliceReader::new(ext.value())
+            .map_err(|_ignored| X509Error::UnexpectedStructure("extension fields"))?;
+        let oid = AnyRef::from_der(
+            fields
+                .tlv_bytes()
+                .map_err(|_ignored| X509Error::UnexpectedStructure("extension OID"))?,
+        )
+        .map_err(|_ignored| X509Error::UnexpectedStructure("extension OID"))?;
+        if oid.tag() != Tag::ObjectIdentifier {
+            return Err(X509Error::UnexpectedStructure("extension OID"));
+        }
+        if seen_oids.contains(&oid.value()) {
+            return Err(X509Error::UnexpectedStructure(
+                "duplicate certificate extension",
+            ));
+        }
+        seen_oids.push(oid.value());
+    }
+    Ok(())
 }
 
 /// Validate the value bytes of an `IMPLICIT BIT STRING` field under DER

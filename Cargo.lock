@@ -942,7 +942,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "refineid-apdu"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "refineid-build-number",
  "serde",
@@ -952,11 +952,11 @@ dependencies = [
 
 [[package]]
 name = "refineid-atr"
-version = "27.1.1"
+version = "27.1.2"
 
 [[package]]
 name = "refineid-auth"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "getrandom",
  "hmac",
@@ -973,15 +973,15 @@ dependencies = [
 
 [[package]]
 name = "refineid-ber"
-version = "27.1.1"
+version = "27.1.2"
 
 [[package]]
 name = "refineid-build-number"
-version = "27.1.1"
+version = "27.1.2"
 
 [[package]]
 name = "refineid-card-ops"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "const-oid",
  "hex",
@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-ccid"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "refineid-apdu",
  "refineid-atr",
@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-cms"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "base64ct",
  "const-oid",
@@ -1031,7 +1031,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-digest"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "md-5",
  "sha1",
@@ -1041,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-doc-sign"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "base64ct",
  "const-oid",
@@ -1071,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-emrtd"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "refineid-apdu",
  "refineid-ber",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-pace"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "aes",
  "bp384",
@@ -1107,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-pcsc"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "pcsc",
  "refineid-apdu",
@@ -1117,7 +1117,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-pkcs11"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "getrandom",
  "hex",
@@ -1142,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-pkcs15"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "refineid-apdu",
  "refineid-ber",
@@ -1151,7 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-rapp"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "base64ct",
  "chacha20poly1305",
@@ -1173,7 +1173,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-rapp-requester"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "getrandom",
  "refineid-cms",
@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-remote"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "refineid-digest",
  "trybuild",
@@ -1195,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-scs"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "aes-gcm",
  "base64ct",
@@ -1213,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-scs-local"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "refineid-apdu",
  "refineid-auth",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-sign"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "refineid-apdu",
  "refineid-auth",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-web-eid"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "base64ct",
  "sha2",
@@ -1249,7 +1249,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-web-eid-host"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "base64ct",
  "refineid-atr",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-x509"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "const-oid",
  "refineid-ber",
@@ -1959,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "proc-macro2",
  "rustc_lexer",

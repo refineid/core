@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! Typed TD3 (passport, 2 lines × 44 characters = 88 bytes) MRZ parser and
@@ -150,6 +150,9 @@ impl ParsedMrz {
             .ok_or(TypedMrzError::Shape("td3_document_number"))?
             .trim_end_matches('<')
             .to_owned();
+        if document_number.is_empty() {
+            return Err(TypedMrzError::Shape("TD3 MRZ document number is empty"));
+        }
         let nat_raw = line2
             .get(TD3_NATIONALITY_START..TD3_NATIONALITY_END)
             .ok_or(TypedMrzError::Shape("td3_nationality"))?

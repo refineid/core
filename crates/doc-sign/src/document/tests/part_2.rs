@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
@@ -129,6 +129,28 @@ fn container_formats_refuse_ambiguous_object_names() {
             .err(),
             Some(DocumentError::UnusableObjectName),
             "{name:?} must not be accepted as an archive entry"
+        );
+    }
+
+    for pair in [
+        ["contract.pdf", "CONTRACT.PDF"],
+        ["a b.txt", "a%20b.txt"],
+        ["a%20b.txt", "a b.txt"],
+        ["a%20b.txt", "%61%20b.txt"],
+    ] {
+        let mut files = objects(TWO_DOCUMENTS);
+        files[0].name = pair[0].to_owned();
+        files[1].name = pair[1].to_owned();
+        assert_eq!(
+            plan(
+                Format::AsicEXades,
+                files,
+                &parameters,
+                &SignatureMetadata::default()
+            )
+            .err(),
+            Some(DocumentError::UnusableObjectName),
+            "colliding pair {pair:?} must be refused before signing"
         );
     }
 }

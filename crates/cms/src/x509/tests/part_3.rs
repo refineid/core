@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 #[test]
@@ -65,6 +65,30 @@ fn find_extension_with_meta_skips_malformed_siblings_and_rejects_malformed_match
     assert!(
         find_extension_with_meta(&dup_stream, OID_KEY_USAGE).is_none(),
         "trailing TLV inside matched extension must fail closed"
+    );
+
+    // Two extensions carrying the same OID fail closed in either order
+    // (RFC 5280 §4.2), even if the second is malformed.
+    let mut valid_dup = build_ext(Some(&[DER_BOOLEAN_TRUE]), None);
+    valid_dup.extend_from_slice(&build_ext(None, None));
+    assert!(
+        find_extension_with_meta(&valid_dup, OID_KEY_USAGE).is_none(),
+        "duplicate OID must fail closed"
+    );
+
+    let mut valid_then_malformed = build_ext(Some(&[DER_BOOLEAN_TRUE]), None);
+    valid_then_malformed.extend_from_slice(&build_ext(None, Some(&trailing_null)));
+    assert!(
+        find_extension_with_meta(&valid_then_malformed, OID_KEY_USAGE).is_none(),
+        "valid extension followed by malformed duplicate OID must fail closed"
+    );
+
+    // Truncated trailing outer extension framing cannot prove uniqueness.
+    let mut valid_then_truncated = build_ext(Some(&[DER_BOOLEAN_TRUE]), None);
+    valid_then_truncated.extend_from_slice(&[DER_TAG_SEQUENCE, TRUNCATED_OID_LEN]);
+    assert!(
+        find_extension_with_meta(&valid_then_truncated, OID_KEY_USAGE).is_none(),
+        "truncated trailing outer extension framing must fail closed"
     );
 }
 
@@ -278,4 +302,45 @@ fn owned_certificate_reconstructs_signed_fields_after_input_is_dropped() {
         assert!(view.verify_signed_by(view).is_ok());
         assert!(!format!("{owned:?}").contains("Example"));
     }
+}
+
+#[test]
+fn duplicate_extensions_fail_closed_across_certificate_and_owned_views() {
+    use crate::oid::known;
+    use crate::testkit::{self, CertificateSpec, TestCurve, TestKey, certificate, day};
+
+    const SERIAL: u8 = 7;
+    const LAST_DAY: u8 = 28;
+    const SKI_FIRST: &[u8] = b"first-ski-bytes!";
+    const SKI_SECOND: &[u8] = b"second-ski-byte!";
+
+    let key = TestKey::derive(TestCurve::P256, b"dup ext cert");
+    let bc_true = testkit::tlv(
+        testkit::SEQUENCE,
+        &testkit::tlv(testkit::BOOLEAN, &[testkit::DER_TRUE]),
+    );
+    let bc_false = testkit::tlv(testkit::SEQUENCE, &[]);
+    let ski_first = testkit::tlv(testkit::OCTET_STRING, SKI_FIRST);
+    let ski_second = testkit::tlv(testkit::OCTET_STRING, SKI_SECOND);
+    let extensions = vec![
+        testkit::extension(known::BASIC_CONSTRAINTS, true, &bc_true),
+        testkit::extension(known::BASIC_CONSTRAINTS, true, &bc_false),
+        testkit::extension(known::SUBJECT_KEY_IDENTIFIER, false, &ski_first),
+        testkit::extension(known::SUBJECT_KEY_IDENTIFIER, false, &ski_second),
+    ];
+
+    let wire = certificate(
+        &CertificateSpec {
+            serial: SERIAL,
+            subject: "Dup Ext",
+            issuer: "Dup Ext",
+            not_before: day(1),
+            not_after: day(LAST_DAY),
+            extensions,
+        },
+        &key,
+        &key,
+    );
+    assert!(crate::x509::Certificate::from_der(&wire).is_err());
+    assert!(crate::x509::OwnedCert::from_der(&wire).is_err());
 }

@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::Date;
@@ -130,4 +130,84 @@ fn td1_retains_a_shared_birth_century_even_when_the_numbers_differ() {
     assert!(parsed.display_personal_number(reference_date()) == parsed.optional_data);
     parsed.optional_data_2 = parsed.optional_data.clone();
     assert!(parsed.display_personal_number(reference_date()) == parsed.optional_data);
+}
+
+#[test]
+fn td1_extended_document_number_preserves_trailing_optional_data() {
+    const EXTENDED_WITH_OPT: &str = "I<FINABC123XYZ<4568<XYZ<<<<<<<";
+    const EXTENDED_WITH_DOUBLE_FILLER_OPT: &str = "I<FINABC123XYZ<4568<<XYZ<<<<<<";
+    const EXTENDED_LEADING_FILLER: &str = "I<FINABC123XYZ<<4568<<<<<<<<<<";
+    const EXTENDED_EMPTY_CONT: &str = "I<FINABC123XYZ<9<XYZ<<<<<<<<<<";
+
+    let raw = format!("{EXTENDED_WITH_OPT}{DOB_AND_CHECK}{SEX_AND_EXPIRY}<<<<<<<<<<<0{NAME_LINE}");
+    let parsed = crate::ParsedMrz::parse_td1(&raw).expect("extended TD1 with optional data");
+    assert_eq!(parsed.document_number, "ABC123XYZ456");
+    assert_eq!(parsed.optional_data.as_deref(), Some("XYZ"));
+
+    let mut dg1 = TEST_DG1_HEADER.to_vec();
+    dg1.extend_from_slice(raw.as_bytes());
+    let legacy = ParsedMrzTd1::parse(&dg1).expect("legacy extended TD1 with optional data");
+    assert_eq!(legacy.document_number, "ABC123XYZ456");
+
+    let double_filler = format!(
+        "{EXTENDED_WITH_DOUBLE_FILLER_OPT}{DOB_AND_CHECK}{SEX_AND_EXPIRY}<<<<<<<<<<<0{NAME_LINE}"
+    );
+    let parsed_double =
+        crate::ParsedMrz::parse_td1(&double_filler).expect("extended TD1 with leading < in opt1");
+    assert_eq!(parsed_double.document_number, "ABC123XYZ456");
+    assert_eq!(parsed_double.optional_data.as_deref(), Some("<XYZ"));
+
+    let leading_filler =
+        format!("{EXTENDED_LEADING_FILLER}{DOB_AND_CHECK}{SEX_AND_EXPIRY}<<<<<<<<<<<4{NAME_LINE}");
+    assert_eq!(
+        crate::ParsedMrz::parse_td1(&leading_filler),
+        Err(crate::TypedMrzError::CheckDigit("document_number"))
+    );
+
+    let empty_cont =
+        format!("{EXTENDED_EMPTY_CONT}{DOB_AND_CHECK}{SEX_AND_EXPIRY}<<<<<<<<<<<4{NAME_LINE}");
+    assert_eq!(
+        crate::ParsedMrz::parse_td1(&empty_cont),
+        Err(crate::TypedMrzError::Shape("document_number_extended"))
+    );
+}
+
+#[test]
+fn td1_parsers_reject_all_filler_mandatory_fields() {
+    const EMPTY_DOC_LINE: &str = "I<FIN<<<<<<<<<0<<<<<<<<<<<<<<<";
+    const EMPTY_TYPE_LINE: &str = "<<FIN1234567897<<<<<<<<<<<<<<<";
+    const EMPTY_ISSUER_LINE: &str = "I<<<<1234567897<<<<<<<<<<<<<<<";
+    const NORMAL_LINE: &str = "I<FIN1234567897<<<<<<<<<<<<<<<";
+    const ALT_DOB_AND_CHECK: &str = "8507147";
+    const ALT_SEX_AND_EXPIRY: &str = "M3102282";
+    const EMPTY_EXPIRY_FIELD: &str = "M<<<<<<0";
+    const EMPTY_NAME_LINE: &str = "<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<";
+
+    let empty_doc =
+        format!("{EMPTY_DOC_LINE}{DOB_AND_CHECK}{SEX_AND_EXPIRY}<<<<<<<<<<<0{NAME_LINE}");
+    assert_eq!(
+        crate::ParsedMrz::parse_td1(&empty_doc),
+        Err(crate::TypedMrzError::Shape("document_number"))
+    );
+    let mut dg1_empty_doc = TEST_DG1_HEADER.to_vec();
+    dg1_empty_doc.extend_from_slice(empty_doc.as_bytes());
+    assert!(ParsedMrzTd1::parse(&dg1_empty_doc).is_none());
+
+    for bad_mrz in [
+        format!(
+            "{EMPTY_TYPE_LINE}{ALT_DOB_AND_CHECK}{ALT_SEX_AND_EXPIRY}FIN<<<<<<<<<<<8{NAME_LINE}"
+        ),
+        format!(
+            "{EMPTY_ISSUER_LINE}{ALT_DOB_AND_CHECK}{ALT_SEX_AND_EXPIRY}FIN<<<<<<<<<<<8{NAME_LINE}"
+        ),
+        format!("{NORMAL_LINE}{ALT_DOB_AND_CHECK}{ALT_SEX_AND_EXPIRY}<<<<<<<<<<<<<<8{NAME_LINE}"),
+        format!("{NORMAL_LINE}{ALT_DOB_AND_CHECK}{EMPTY_EXPIRY_FIELD}FIN<<<<<<<<<<<7{NAME_LINE}"),
+        format!(
+            "{NORMAL_LINE}{ALT_DOB_AND_CHECK}{ALT_SEX_AND_EXPIRY}FIN<<<<<<<<<<<8{EMPTY_NAME_LINE}"
+        ),
+    ] {
+        let mut dg1 = TEST_DG1_HEADER.to_vec();
+        dg1.extend_from_slice(bad_mrz.as_bytes());
+        assert!(ParsedMrzTd1::parse(&dg1).is_none());
+    }
 }
