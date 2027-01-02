@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod security;
+mod selection;
 
 use refineid_cms::identity::{FirstName, SecondName, Surname};
 

@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! Estonian card signing, DF 2F gate, and re-keyed qualified reference tests.
@@ -11,12 +11,10 @@ use refineid_apdu::{Aid, ApduClass, FileId, ResponseApdu, StatusWord};
 use refineid_auth::PinReferenceScheme;
 use refineid_digest::Sha384;
 use refineid_pkcs15::{EF_ODF_FID, PKCS15_AID, Pkcs15Ops as _};
-use refineid_sign::commands::{
-    DecipherAlgRef, ExternalHashValue, MseSet, SHA384_LEN, SignatureAlgRef,
-};
+use refineid_sign::commands::{ExternalHashValue, MseSet, SHA384_LEN, SignatureAlgRef};
 use refineid_sign::{
     ECDSA_P384_SIG_BYTES, ESTONIAN_QUALIFIED_KEY_REF, KEY_REF_AUTH, KeyRef, QualifiedSignSession,
-    QualifiedUnlockError, RSA_3072_SIG_BYTES, RsaCryptogram, SignError, SignOps, SignScheme,
+    QualifiedUnlockError, SignOps, SignScheme,
 };
 
 use crate::harness::{
@@ -65,8 +63,7 @@ fn estonian_authentication_key_signs_p384_over_pso_hash_and_pso_cds() {
 }
 
 #[test]
-fn estonian_qualified_unlock_blocks_unchanged_pin2_and_signs_once_changed_while_decipher_fails_closed()
- {
+fn estonian_qualified_unlock_blocks_unchanged_pin2_and_signs_once_changed() {
     // Unchanged initial PIN 2 (DF 2F == 00) refuses before VERIFY PIN 2.
     let mut blocked_transport = Scripted::with_paths(vec![
         (
@@ -140,26 +137,6 @@ fn estonian_qualified_unlock_blocks_unchanged_pin2_and_signs_once_changed_while_
         assert_eq!(sig.as_bytes(), signature.as_slice());
         assert!(sign_transport.drained());
     }
-
-    let cryptogram =
-        RsaCryptogram::from_bytes(vec![DIGEST_FILL; RSA_3072_SIG_BYTES]).expect("modulus-wide");
-    let mut decipher_transport = Scripted::new(vec![]);
-    let decipher_err = decipher_transport
-        .decipher_rsa(
-            SignScheme::Estonian,
-            KeyRef::Sign,
-            DecipherAlgRef::RSA_PKCS1,
-            &cryptogram,
-        )
-        .expect_err("Estonian qualified key does not support RSA decipher");
-    assert!(matches!(
-        decipher_err,
-        SignError::UnsupportedKey {
-            scheme: SignScheme::Estonian,
-            key: KeyRef::Sign,
-        }
-    ));
-    assert!(decipher_transport.drained(), "zero APDUs transmitted");
 }
 
 #[test]

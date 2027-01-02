@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! Parsers for security data groups: `EF.DG14` (`SecurityInfos`) and
@@ -26,6 +26,8 @@ const BSI_OID_PREFIX_LEN: usize = 8;
 /// `id-PK-ECDH` OID content bytes (BSI TR-03110-3 section A.1).
 const OID_PK_ECDH: [u8; BSI_OID_PREFIX_LEN + 1] =
     [0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x01, 0x02];
+/// `id-CA-ECDH-AES-CBC-CMAC-256` OID content bytes (BSI TR-03110-3 section A.1).
+const OID_CA_ECDH_AES256: &[u8] = &[0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x03, 0x02, 0x04];
 const OID_PREFIX_CA: [u8; BSI_OID_PREFIX_LEN] = [0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x03];
 const OID_PREFIX_PK: [u8; BSI_OID_PREFIX_LEN] = [0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x01];
 const OID_PREFIX_TA: [u8; BSI_OID_PREFIX_LEN] = [0x04, 0x00, 0x7F, 0x00, 0x07, 0x02, 0x02, 0x02];
@@ -48,7 +50,13 @@ const ECP_VERSION_1: &[u8] = &[0x01];
 /// (ITU-T X.690 section 8.6.2.2).
 const BIT_STRING_ZERO_UNUSED_BITS: u8 = 0x00;
 const CA_ECDH_AES256_LABEL: &str = "id-CA-ECDH-AES-CBC-CMAC-256";
-const BITS_PER_BYTE: u32 = 8;
+/// Sign bit of a two's-complement DER `INTEGER` leading content octet
+/// (ITU-T X.690 section 8.3.2).
+const DER_INTEGER_SIGN_BIT: u8 = 0x80;
+/// Base-256 radix for big-endian `u32` accumulation from DER `INTEGER` octets.
+const BYTE_RADIX: u32 = 256;
+/// Chip Authentication v1 protocol version (BSI TR-03110-3 section A.1.1.2).
+const CA_PROTOCOL_VERSION_1: u32 = 1;
 
 /// Validated `SubjectPublicKeyInfo` extracted from an `EF.DG14`
 /// `ChipAuthenticationPublicKeyInfo` entry (BSI TR-03110-3 section A.1.1.3).
@@ -158,8 +166,8 @@ pub enum Dg14SecurityInfo {
         protocol_label: &'static str,
         /// Validated protocol OID.
         oid: OwnedOid,
-        /// Optional protocol version integer.
-        version: Option<u32>,
+        /// Mandatory protocol version integer (BSI TR-03110-3 section A.1.1.2).
+        version: u32,
         /// Optional key identifier pairing this protocol with a
         /// [`Self::ChipAuthenticationPublicKeyInfo`] entry (BSI TR-03110-3
         /// section A.1.1.2).
@@ -251,8 +259,11 @@ fn classify_dg14_entry(oid: OwnedOid, rest: &mut BerTlvIter<'_>) -> Option<Dg14S
             (OID_CA_FAMILY_DH, OID_CA_CIPHER_AES_256) => "id-CA-DH-AES-CBC-CMAC-256",
             _ => "id-CA-?",
         };
-        let version = read_u32_integer(rest);
-        let key_id = read_u32_integer(rest);
+        let version = read_required_u32_integer(rest)?;
+        let key_id = read_optional_u32_integer(rest)?;
+        if rest.next().is_some() {
+            return None;
+        }
         return Some(Dg14SecurityInfo::ChipAuthenticationInfo {
             protocol_label,
             oid,
@@ -266,7 +277,10 @@ fn classify_dg14_entry(oid: OwnedOid, rest: &mut BerTlvIter<'_>) -> Option<Dg14S
             .and_then(Result::ok)
             .and_then(|item| item.expect::<Sequence>().ok())
             .and_then(ChipAuthPublicKey::from_spki_sequence)?;
-        let key_id = read_u32_integer(rest);
+        let key_id = read_optional_u32_integer(rest)?;
+        if rest.next().is_some() {
+            return None;
+        }
         return Some(Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo {
             oid,
             public_key,
@@ -282,15 +296,41 @@ fn classify_dg14_entry(oid: OwnedOid, rest: &mut BerTlvIter<'_>) -> Option<Dg14S
     Some(Dg14SecurityInfo::Other { oid })
 }
 
-fn read_u32_integer(it: &mut BerTlvIter<'_>) -> Option<u32> {
-    let tlv = it.next()?.ok()?.expect::<Integer>().ok()?;
+/// Decode a minimal canonical non-negative DER `INTEGER` into `u32`
+/// (ITU-T X.690 section 8.3.2). Rejects empty, negative, non-minimal,
+/// and overflowing values.
+fn parse_canonical_non_negative_u32(bytes: &[u8]) -> Option<u32> {
+    let (&first, rest) = bytes.split_first()?;
+    if first & DER_INTEGER_SIGN_BIT != 0 {
+        return None;
+    }
+    if first == 0
+        && let Some(&second) = rest.first()
+        && (second & DER_INTEGER_SIGN_BIT) == 0
+    {
+        return None;
+    }
     let mut value = 0_u32;
-    for &b in tlv.value() {
-        value = value
-            .checked_shl(BITS_PER_BYTE)?
-            .checked_add(u32::from(b))?;
+    for &b in bytes {
+        value = value.checked_mul(BYTE_RADIX)?.checked_add(u32::from(b))?;
     }
     Some(value)
+}
+
+fn read_required_u32_integer(it: &mut BerTlvIter<'_>) -> Option<u32> {
+    let tlv = it.next()?.ok()?.expect::<Integer>().ok()?;
+    parse_canonical_non_negative_u32(tlv.value())
+}
+
+/// Read an optional trailing canonical non-negative `u32` `INTEGER`:
+/// `Some(None)` when absent, `Some(Some(v))` when valid, `None` when
+/// present but malformed or non-`INTEGER`.
+fn read_optional_u32_integer(it: &mut BerTlvIter<'_>) -> Option<Option<u32>> {
+    let Some(next) = it.next() else {
+        return Some(None);
+    };
+    let tlv = next.ok()?.expect::<Integer>().ok()?;
+    parse_canonical_non_negative_u32(tlv.value()).map(Some)
 }
 
 /// Selected `id-CA-ECDH-AES-CBC-CMAC-256` protocol and matching public key
@@ -307,42 +347,60 @@ pub struct CaEcdhAes256Inputs<'a> {
     pub key_id: Option<u32>,
 }
 
-/// Select the supported `id-CA-ECDH-AES-CBC-CMAC-256` protocol entry and its
-/// matching `id-PK-ECDH` public-key bit-string bytes from parsed DG14 entries.
+/// Select the supported `id-CA-ECDH-AES-CBC-CMAC-256` (version 1) protocol
+/// entry and its unique matching `id-PK-ECDH` (`id-ecPublicKey`) public-key
+/// bit-string bytes from parsed DG14 entries.
 ///
 /// When `keyId` is present on `ChipAuthenticationInfo`, pairs it with the
-/// `ChipAuthenticationPublicKeyInfo` carrying the same `keyId` (BSI TR-03110-3
-/// sections A.1.1.2 and A.1.1.3).
+/// unique `ChipAuthenticationPublicKeyInfo` carrying the same `keyId`
+/// (BSI TR-03110-3 sections A.1.1.2, A.1.1.3, and A.2.1.2). Duplicate
+/// identifiers or an anonymous key in a multi-key set are ambiguous and
+/// are not selected.
 #[must_use]
 pub fn pick_ca_ecdh_aes256_inputs(entries: &[Dg14SecurityInfo]) -> Option<CaEcdhAes256Inputs<'_>> {
+    let ecdh_keys: Vec<(Option<u32>, &[u8])> = entries
+        .iter()
+        .filter_map(|candidate| match candidate {
+            Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo {
+                oid: pk_oid,
+                public_key,
+                key_id: pk_key_id,
+            } if pk_oid.as_bytes() == OID_PK_ECDH
+                && public_key.algorithm_oid().as_bytes() == OID_EC_PUBLIC_KEY =>
+            {
+                Some((*pk_key_id, public_key.subject_public_key_bits()))
+            }
+            _ => None,
+        })
+        .collect();
+
     for entry in entries {
         let Dg14SecurityInfo::ChipAuthenticationInfo {
-            protocol_label,
             oid,
+            version,
             key_id,
             ..
         } = entry
         else {
             continue;
         };
-        if *protocol_label != CA_ECDH_AES256_LABEL {
+        if oid.as_bytes() != OID_CA_ECDH_AES256 || *version != CA_PROTOCOL_VERSION_1 {
             continue;
         }
-        let matching_key = entries.iter().find_map(|candidate| match candidate {
-            Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo {
-                oid: pk_oid,
-                public_key,
-                key_id: pk_key_id,
-            } if pk_oid.as_bytes() == OID_PK_ECDH && pk_key_id == key_id => {
-                Some(public_key.subject_public_key_bits().to_vec())
-            }
-            _ => None,
-        });
-        if let Some(public_key_point) = matching_key {
+        // BSI TR-03110-3 section A.1.1.2 requires `keyId` whenever more
+        // than one public key is present.
+        if key_id.is_none() && ecdh_keys.len() > 1 {
+            continue;
+        }
+        let mut matches = ecdh_keys
+            .iter()
+            .filter(|(pk_key_id, _)| pk_key_id == key_id)
+            .map(|(_, bits)| *bits);
+        if let (Some(public_key_point), None) = (matches.next(), matches.next()) {
             return Some(CaEcdhAes256Inputs {
                 protocol_oid: oid.as_oid(),
-                protocol_label,
-                public_key_point,
+                protocol_label: CA_ECDH_AES256_LABEL,
+                public_key_point: public_key_point.to_vec(),
                 key_id: *key_id,
             });
         }

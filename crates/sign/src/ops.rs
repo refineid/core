@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! Card-side private-key operations trait layered over [`CardTransport`].
@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 use crate::commands::{DecipherAlgRef, MseSetCt, PsoDecipher};
 use crate::container::{RecoveredPlaintext, RsaCryptogram};
 use crate::qualified::{QualifiedUnlockError, verify_qualified_in_place};
-use crate::{KeyRef, KeyTarget, SignError, SignScheme, SigningKey};
+use crate::{KEY_REF_AUTH, KeyRef, KeyTarget, SignError, SignScheme, SigningKey};
 
 /// Card-side private-key operations -- signing and RSA decipher --
 /// layered as default methods on every [`CardTransport`].
@@ -140,11 +140,12 @@ pub trait SignOps: CardTransport {
         })
     }
 
-    /// Decipher an RSA cryptogram with a card private key, returning the
-    /// recovered plaintext; the card strips the padding.
+    /// Decipher an RSA cryptogram with the card's PIN 1 authentication
+    /// private key (`KEY_REF_AUTH`), returning the recovered plaintext;
+    /// the card strips the padding.
     ///
-    /// The key's PIN must already be verified in the card session, and
-    /// `scheme` must be the family the session resolved. `algorithm` names
+    /// PIN 1 must already be verified in the card session. Qualified
+    /// signing keys never participate in decipher. `algorithm` names
     /// the padding the card expects (see [`DecipherAlgRef`]). The
     /// modulus-wide cryptogram is shipped by command chaining, so the
     /// caller need not manage extended-length APDUs. The recovered
@@ -153,29 +154,19 @@ pub trait SignOps: CardTransport {
     ///
     /// # Errors
     ///
-    /// [`SignError::UnsupportedKey`] when `key` has no supported RSA
-    /// decipher reference under `scheme` (nothing is sent), transport
-    /// failures, a state transition, or a non-success status word at
-    /// MSE:SET or any chained PSO:DECIPHER command.
+    /// Transport failures, a state transition, or a non-success status
+    /// word at MSE:SET or any chained PSO:DECIPHER command.
     fn decipher_rsa(
         &mut self,
-        scheme: SignScheme,
-        key: KeyRef,
         algorithm: DecipherAlgRef,
         cryptogram: &RsaCryptogram,
     ) -> Result<RecoveredPlaintext, SignError<Self::Error>>
     where
         Self: Sized,
     {
-        if scheme == SignScheme::Estonian && key == KeyRef::Sign {
-            return Err(SignError::UnsupportedKey { scheme, key });
-        }
-        let key_ref = key
-            .reference(scheme)
-            .ok_or(SignError::UnsupportedKey { scheme, key })?;
         let mse = MseSetCt {
             alg_ref: algorithm,
-            key_ref,
+            key_ref: KEY_REF_AUTH,
         }
         .into_apdu()
         .map_err(SignError::Command)?;
