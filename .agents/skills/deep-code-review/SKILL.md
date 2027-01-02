@@ -14,9 +14,9 @@ Follow `AGENTS.md` and
   fast/lightweight tier for crypto, security, or maximum-accuracy work).
   Check the local catalog and optionally compare against
   `https://artificialanalysis.ai`.
-- **Trusted local diffs:** If this session began with fresh context,
-  perform the review here. Otherwise use a fresh session with a neutral
-  prompt. Do not strip tools — give the reviewer the worktree,
+- **Trusted local diffs:** Perform the review here if this session meets
+  the linked independence rule and did not author the change. Otherwise
+  use a fresh session with a neutral prompt. Do not strip tools — give the reviewer the worktree,
   specs, compilers, tests, and disassembly tools (no tracked file edits;
   keep scratch build artifacts in the OS temporary directory so they are
   cleared on reboot). Ask for verified findings with severity,
