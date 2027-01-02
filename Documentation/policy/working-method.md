@@ -56,6 +56,25 @@ local instructions and keep only repository-specific details there.
   first). Usable beats strict; no privacy theatre beyond protocol
   requirements.
 
+### Dependency pinning
+
+Version pinning is often treated as a security win in its own right, as
+if locking a dependency automatically makes it safe. In reality, pinning
+is change control, not assurance: it freezes a known snapshot — bugs and
+all — so that a human or automated gate can review changes before
+adopting them.
+
+That trade-off makes clear sense for *external* dependencies. We do not
+control upstream maintainers or build pipelines, so pinning versions and
+vetting diffs is an essential supply-chain safeguard.
+
+Extending the same practice to our *own* internal components does not
+carry the same benefit. When we are both the producer and the consumer —
+building, testing, and reviewing the code under the same process — there
+is no external trust boundary to defend. Internal version pins do not
+improve security; they just slow down iteration and introduce avoidable
+breakage whenever versions roll forward.
+
 ## Working with the owner
 
 - The owner sets product direction, approves major scope or design
