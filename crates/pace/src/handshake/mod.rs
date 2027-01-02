@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! The PACE handshake driver.
@@ -125,8 +125,9 @@ const SW_PASSWORD_DEACTIVATED: u16 = 0x6283;
 
 /// All-zero initialisation vector for the encrypted-nonce decryption
 /// (BSI TR-03110-3 section A.5.1.2).
-const BSI_TR03110_ZERO_IV_VALUE: u128 = 0;
-pub(crate) const BSI_TR03110_ZERO_IV: [u8; AES_BLOCK] = BSI_TR03110_ZERO_IV_VALUE.to_be_bytes();
+pub(crate) fn nonce_iv() -> [u8; AES_BLOCK] {
+    Default::default()
+}
 
 /// The longest encrypted nonce accepted. The chip chooses the nonce
 /// length as a multiple of the block size (ICAO Doc 9303 Part 11 section

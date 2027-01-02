@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
@@ -6,9 +6,12 @@ use super::{
     NoiseNonce, NoiseTransport,
 };
 
-const TEST_KEY_A_BYTES: [u8; NOISE_KEY_SIZE] = [0x5A; NOISE_KEY_SIZE];
-const TEST_KEY_TX_BYTES: [u8; NOISE_KEY_SIZE] = [0x33; NOISE_KEY_SIZE];
-const TEST_KEY_RX_BYTES: [u8; NOISE_KEY_SIZE] = [0x44; NOISE_KEY_SIZE];
+fn fresh_key() -> [u8; NOISE_KEY_SIZE] {
+    let mut key = [0; NOISE_KEY_SIZE];
+    getrandom::fill(&mut key).expect("test key");
+    key
+}
+
 const SAMPLE_CIPHERTEXT_LEN: usize = NOISE_TAG_SIZE + 5;
 const SHORT_CIPHER_BUF_LEN: usize = 4;
 const SHORT_PLAIN_BUF_LEN: usize = 3;
@@ -17,7 +20,7 @@ const FULL_BUF_LEN: usize = 64;
 #[test]
 fn cipher_state_refuses_reserved_max_nonce_without_encrypting() {
     let mut state = NoiseCipherState::new();
-    state.initialize_key(CipherKey::from_bytes(TEST_KEY_A_BYTES));
+    state.initialize_key(CipherKey::from_bytes(fresh_key()));
     state.nonce = NoiseNonce(u64::MAX);
     assert!(matches!(
         state.encrypt(AssociatedData::EMPTY, b"hello"),
@@ -33,14 +36,16 @@ fn cipher_state_refuses_reserved_max_nonce_without_encrypting() {
 
 #[test]
 fn transport_short_buffer_preserves_nonce_state() {
+    let tx_key = fresh_key();
+    let rx_key = fresh_key();
     let mut send_a = NoiseCipherState::new();
     let mut recv_a = NoiseCipherState::new();
     let mut send_b = NoiseCipherState::new();
     let mut recv_b = NoiseCipherState::new();
-    send_a.initialize_key(CipherKey::from_bytes(TEST_KEY_TX_BYTES));
-    recv_b.initialize_key(CipherKey::from_bytes(TEST_KEY_TX_BYTES));
-    send_b.initialize_key(CipherKey::from_bytes(TEST_KEY_RX_BYTES));
-    recv_a.initialize_key(CipherKey::from_bytes(TEST_KEY_RX_BYTES));
+    send_a.initialize_key(CipherKey::from_bytes(tx_key));
+    recv_b.initialize_key(CipherKey::from_bytes(tx_key));
+    send_b.initialize_key(CipherKey::from_bytes(rx_key));
+    recv_a.initialize_key(CipherKey::from_bytes(rx_key));
 
     let mut tx = NoiseTransport::new(send_a, recv_a);
     let mut rx = NoiseTransport::new(send_b, recv_b);

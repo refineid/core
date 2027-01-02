@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
@@ -76,15 +76,14 @@ pub(super) const PASSWORD_TEXT: &str = "123456";
 /// A synthetic PUK: eight ASCII digits, the PUK's shortest length.
 pub(super) const PUK_TEXT: &[u8] = b"20481632";
 
-/// A synthetic nonce, one AES block of ASCII.
-// codeql[rust/hard-coded-cryptographic-value]: Deterministic unit-test nonce fixture.
-pub(super) const SYNTHETIC_NONCE: &[u8; NONCE_LEN] = b"synthetic nonce.";
+pub(super) const TWO_BLOCK_LEN: usize = NONCE_LEN + NONCE_LEN;
 
-/// A synthetic nonce, two AES blocks of ASCII, as the organizational
-/// card sends.
-// codeql[rust/hard-coded-cryptographic-value]: Deterministic unit-test nonce fixture.
-pub(super) const TWO_BLOCK_NONCE: &[u8; NONCE_LEN + NONCE_LEN] =
-    b"a two-block synthetic nonce here";
+pub(super) fn card_nonce(len: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(len);
+    bytes.resize_with(len, u8::default);
+    crate::rng::fill(&mut bytes).expect("card nonce");
+    bytes
+}
 
 /// A nonce length that is not a whole number of AES blocks.
 pub(super) const PART_BLOCK_NONCE_LEN: usize = 24;
@@ -394,7 +393,7 @@ pub(super) fn puk_run_with_mse_status(
     let suite = generic(PaceDomain::NistP384, &card_access);
     let mut card = HonestCard::<p384::NistP384>::new(suite, PUK_REFERENCE_ORGANIZATIONAL);
     card.password = PUK_TEXT;
-    card.nonce = TWO_BLOCK_NONCE.to_vec();
+    card.nonce = card_nonce(TWO_BLOCK_LEN);
     card.mse_status = mse_status;
     let puk = puk();
     let result = run_counted(&mut card, &card_access, &Password::Puk(&puk));

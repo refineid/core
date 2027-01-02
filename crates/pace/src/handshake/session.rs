@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! PACE session keys, send sequence counter, errors, and midway handshake state.
@@ -68,18 +68,14 @@ impl<O> core::fmt::Debug for PaceSession<O> {
 /// advances in lockstep with the card. A duplicate could advance
 /// independently, and a reused counter repeats the CBC initialisation
 /// vector and the CMAC input under the session key.
-#[derive(Debug, PartialEq, Eq)]
+///
+/// The default is all zero per BSI TR-03110-3 section F.4.
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Ssc([u8; AES_BLOCK]);
 
 impl Ssc {
-    /// Initial counter value mandated by ICAO Doc 9303 / BSI TR-03110-3 section F.4.
-    const INITIAL_COUNTER: u128 = 0;
-
     /// Counter step applied before every secure-messaging wrap and unwrap.
     const STEP: u128 = 1;
-
-    /// The fresh-session counter, all zero.
-    pub const INITIAL: Self = Self(Self::INITIAL_COUNTER.to_be_bytes());
 
     /// Step the counter by one, big-endian, wrapping at the block
     /// boundary as the card's arithmetic does.

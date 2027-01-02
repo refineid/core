@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! Decode the native descriptor once, before selecting a reader or login.
@@ -16,18 +16,14 @@ use crate::sign::Mechanism;
 pub(super) unsafe fn admit(raw: CkMechanism) -> Result<Mechanism, CkRv> {
     match raw.mechanism {
         CKM_RSA_PKCS_PSS => {
-            if raw.p_parameter.is_null()
-                || raw.ul_parameter_len != ulong_from_usize(size_of::<CkRsaPkcsPssParams>())
-            {
+            let params =
+                core::ptr::NonNull::new(raw.p_parameter).ok_or(CKR_MECHANISM_PARAM_INVALID)?;
+            if raw.ul_parameter_len != ulong_from_usize(size_of::<CkRsaPkcsPssParams>()) {
                 return Err(CKR_MECHANISM_PARAM_INVALID);
             }
             // SAFETY: the caller supplies the checked size. NSS may pack
             // the fields. Copy now and never retain the parameter pointer.
-            let p = unsafe {
-                raw.p_parameter
-                    .cast::<CkRsaPkcsPssParams>()
-                    .read_unaligned()
-            };
+            let p = unsafe { params.cast::<CkRsaPkcsPssParams>().read_unaligned() };
             // RFC 8446 §4.2.3 requires the same hash in MGF1 and a digest-sized salt.
             if p.hash_alg != CKM_SHA256
                 || p.mgf != CKG_MGF1_SHA256

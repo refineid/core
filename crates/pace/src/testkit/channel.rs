@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! Card-side secure-messaging channel for the organizational PACE emulator.
@@ -39,7 +39,7 @@ impl Channel {
         Self {
             k_enc: kdf_aes256(shared_secret, KdfParam::Encryption),
             k_mac: kdf_aes256(shared_secret, KdfParam::Mac),
-            ssc: Ssc::INITIAL,
+            ssc: Ssc::default(),
         }
     }
 

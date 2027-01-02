@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! PKCS#11 signing and PIN-change entry points (`C_SignInit`, `C_Sign`, `C_SetPIN`).
@@ -149,13 +149,9 @@ pub(super) unsafe extern "C" fn c_sign(
         };
         crate::diag::diag!("C_Sign session={session} data_len={input_len}");
         let pkcs11_input = UnvalidatedPkcs11Input::for_mechanism(mechanism, input);
-        let selected = match Authentication::select(module, session, sign_state.key(), pkcs11_input)
-        {
-            Ok(selected) => selected,
-            Err(error) => return error,
-        };
+        let selected = Authentication::select(module, session, sign_state.key(), pkcs11_input);
         drop(guard);
-        let rv = match selected.authenticate() {
+        let rv = match selected.and_then(Authentication::authenticate) {
             Ok((answer, guard)) => {
                 // Hold the checked session until the last output write.
                 // SAFETY: the mechanism fixes the output width and the

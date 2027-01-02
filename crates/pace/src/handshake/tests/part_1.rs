@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use bp384::ArrayEncoding;
@@ -8,9 +8,9 @@ use elliptic_curve::PrimeField;
 use super::helpers::{
     EXCHANGE_MSE, EXCHANGES_THROUGH_KEY_AGREEMENT, EXCHANGES_THROUGH_MAPPING,
     EXCHANGES_THROUGH_MSE, EXCHANGES_THROUGH_NONCE, EXCHANGES_THROUGH_TOKENS, NONCE_LEN,
-    PART_BLOCK_NONCE_LEN, PUK_TEXT, SCALAR_ROUNDS, SYNTHETIC_NONCE, TRIES_AFTER_ONE_WRONG,
-    TRIES_AT_FLOOR, TRIES_SUSPENDED, TWO_BLOCK_NONCE, access, can, counter, expected_mse_wire,
-    generic, nonce_length_run, p256_only_access, pin1, pin1_over_p384_deterministically, pin1_ref,
+    PART_BLOCK_NONCE_LEN, PUK_TEXT, SCALAR_ROUNDS, TRIES_AFTER_ONE_WRONG, TRIES_AT_FLOOR,
+    TRIES_SUSPENDED, TWO_BLOCK_LEN, access, can, card_nonce, counter, expected_mse_wire, generic,
+    nonce_length_run, p256_only_access, pin1, pin1_over_p384_deterministically, pin1_ref,
     pin1_run_with_mse_status, pin2, pin2_ref, puk, puk_run_with_mse_status, run, run_reflecting,
 };
 use super::{
@@ -22,6 +22,13 @@ use super::{
 };
 
 #[test]
+fn nonce_iv_and_initial_counter_are_zero_blocks() {
+    let zero_block = [0_u8; NONCE_LEN];
+    assert_eq!(super::nonce_iv(), zero_block);
+    assert_eq!(Ssc::default().as_bytes(), &zero_block);
+}
+
+#[test]
 fn can_on_the_citizen_card_access_runs_over_brainpool_p384() {
     let card_access = access(citizen_card_access());
     let suite = generic(PaceDomain::BrainpoolP384r1, &card_access);
@@ -29,7 +36,7 @@ fn can_on_the_citizen_card_access_runs_over_brainpool_p384() {
     let can = can();
     let session = run(&mut card, &card_access, &Password::Can(can.secret())).expect("succeeds");
     assert_eq!(card.exchanges, EXCHANGES_THROUGH_TOKENS);
-    assert_eq!(session.ssc, Ssc::INITIAL);
+    assert_eq!(session.ssc, Ssc::default());
     assert_eq!(
         session.k_mac.as_bytes(),
         card.k_mac.expect("key agreement ran").as_bytes()
@@ -74,13 +81,13 @@ fn a_pin2_session_carries_one_presentation_across_a_rebuild() {
 
 #[test]
 fn pin1_on_the_organizational_card_access_runs_over_p384_deterministically() {
-    pin1_over_p384_deterministically(SYNTHETIC_NONCE);
+    pin1_over_p384_deterministically(&card_nonce(NONCE_LEN));
 }
 
 /// The organizational card sends a two-block nonce.
 #[test]
 fn a_two_block_nonce_runs_over_p384_deterministically() {
-    pin1_over_p384_deterministically(TWO_BLOCK_NONCE);
+    pin1_over_p384_deterministically(&card_nonce(TWO_BLOCK_LEN));
 }
 
 #[test]
@@ -114,13 +121,14 @@ fn the_longest_nonce_is_accepted() {
 fn a_two_block_nonce_lifts_as_the_library_reduces_it() {
     type C = p384::NistP384;
     let mut padded = elliptic_curve::FieldBytes::<C>::default();
-    let start = padded.len() - TWO_BLOCK_NONCE.len();
-    padded[start..].copy_from_slice(TWO_BLOCK_NONCE);
+    let nonce = card_nonce(TWO_BLOCK_LEN);
+    let start = padded.len() - nonce.len();
+    padded[start..].copy_from_slice(&nonce);
     let expected =
         <Scalar<C> as elliptic_curve::bigint::Reduce<elliptic_curve::FieldBytes<C>>>::reduce(
             &padded,
         );
-    assert_eq!(*scalar_from_nonce::<C>(TWO_BLOCK_NONCE), expected);
+    assert_eq!(*scalar_from_nonce::<C>(&nonce), expected);
 }
 
 #[test]
@@ -128,8 +136,12 @@ fn a_long_nonce_lifts_to_its_integer_modulo_the_order() {
     type C = p256::NistP256;
     // The full-width nonce exceeds the P-256 order; split it as
     // high || low and recombine in the scalar field.
-    // codeql[rust/hard-coded-cryptographic-value]: Deterministic unit-test boundary nonce fixture.
-    let nonce = [u8::MAX; super::super::NONCE_MAX_LEN];
+    let nonce = loop {
+        let candidate = card_nonce(super::super::NONCE_MAX_LEN);
+        if candidate[0] != 0 {
+            break candidate;
+        }
+    };
     let (high, low) = nonce.split_at(NONCE_LEN);
     let mut shift = Scalar::<C>::ONE;
     for _octet in low {

@@ -1,11 +1,11 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 pub(super) use super::{
-    AUTH_TOKEN_LEN, BSI_TR03110_ZERO_IV, DynamicAuthData, KdfParam, NonZeroScalar,
-    PASSWORD_REF_CAN, PaceError, PaceMidwayState, Password, Point, SW_PASSWORD_DEACTIVATED, Scalar,
-    Ssc, TAG_AUTH_TOKEN_PCD, TAG_DYNAMIC_AUTH, TAG_MSE_DOMAIN, TAG_MSE_MECHANISM, TAG_MSE_PASSWORD,
-    aes256_cmac_truncated, encode_auth_token, kdf_aes256, random_scalar_mod_n, reject_reflection,
+    AUTH_TOKEN_LEN, DynamicAuthData, KdfParam, NonZeroScalar, PASSWORD_REF_CAN, PaceError,
+    PaceMidwayState, Password, Point, SW_PASSWORD_DEACTIVATED, Scalar, Ssc, TAG_AUTH_TOKEN_PCD,
+    TAG_DYNAMIC_AUTH, TAG_MSE_DOMAIN, TAG_MSE_MECHANISM, TAG_MSE_PASSWORD, aes256_cmac_truncated,
+    encode_auth_token, kdf_aes256, nonce_iv, random_scalar_mod_n, reject_reflection,
     run_pace_drawing, scalar_from_nonce,
 };
 
@@ -55,8 +55,8 @@ mod helpers;
 use helpers::{
     CARD_KEY_AGREEMENT_SCALAR, CARD_SCALAR, DETERMINISTIC_SEED, EXCHANGE_KEY_AGREEMENT,
     EXCHANGE_MAPPING, EXCHANGE_MSE, EXCHANGE_NONCE, EXCHANGE_TOKENS, PASSWORD_TEXT,
-    SYNTHETIC_NONCE, TAG_AUTH_TOKEN_PICC, TAG_ENCRYPTED_NONCE, TAG_KEY_AGREE_PICC,
-    TAG_MAPPING_PICC, card_answer, expected_mse_wire, response, success_response, terminal_object,
+    TAG_AUTH_TOKEN_PICC, TAG_ENCRYPTED_NONCE, TAG_KEY_AGREE_PICC, TAG_MAPPING_PICC, card_answer,
+    card_nonce, expected_mse_wire, response, success_response, terminal_object,
 };
 
 /// The terminal's mapping-data object inside a GA-2 command.
@@ -108,7 +108,7 @@ impl Deterministic {
 
 /// A card emulator that knows the password and runs every round
 /// honestly over `C`: it checks the opening command, answers it with
-/// `mse_status`, encrypts [`SYNTHETIC_NONCE`] under the password key,
+/// `mse_status`, encrypts a fresh nonce under the password key,
 /// maps the nonce with its own scalars, checks the terminal's token
 /// and answers with its own (ICAO Doc 9303 Part 11 section 4.4) --
 /// or with `token_status` in place of its token.
@@ -143,7 +143,7 @@ impl<C: PaceCurve> HonestCard<C> {
             terminal_key_agreement: None,
             card_key_agreement: None,
             k_mac: None,
-            nonce: SYNTHETIC_NONCE.to_vec(),
+            nonce: card_nonce(helpers::NONCE_LEN),
             nonce_reply: None,
             password: PASSWORD_TEXT.as_bytes(),
         }
@@ -166,7 +166,7 @@ impl<C: PaceCurve> HonestCard<C> {
     /// password is checked against the CAN encoding.
     fn encrypted_nonce(&self) -> Vec<u8> {
         let k_pi = kdf_aes256(self.password, KdfParam::Password);
-        aes256_cbc_encrypt_no_padding(k_pi.as_bytes(), &BSI_TR03110_ZERO_IV, &self.nonce)
+        aes256_cbc_encrypt_no_padding(k_pi.as_bytes(), &nonce_iv(), &self.nonce)
             .expect("one block")
             .as_bytes()
             .to_vec()
@@ -311,7 +311,10 @@ impl CardTransport for ReflectingPeer {
         self.exchanges += 1;
         match index {
             EXCHANGE_MSE => Ok(TransportOutcome::Response(success_response(Vec::new()))),
-            EXCHANGE_NONCE => Ok(card_answer(TAG_ENCRYPTED_NONCE, SYNTHETIC_NONCE)),
+            EXCHANGE_NONCE => Ok(card_answer(
+                TAG_ENCRYPTED_NONCE,
+                &card_nonce(helpers::NONCE_LEN),
+            )),
             EXCHANGE_MAPPING => Ok(match self.reflect {
                 Reflect::Mapping => {
                     card_answer(TAG_MAPPING_PICC, &terminal_object::<MapPcdPublic>(command))

@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use refineid_apdu::iso7816::{DirectOffset15, ExtendedReadBinary, ReadBinaryOffset};
@@ -47,7 +47,7 @@ fn authenticates_two_octet_length_in_one_case_4e_exchange() {
     let header = [PROTECTED_CLASS, READ_BINARY_INS, p1, p2];
     let mut le = vec![LE_OBJECT, LE_OCTETS];
     le.extend_from_slice(&REQUEST.to_be_bytes());
-    let mut ssc = Ssc::INITIAL;
+    let mut ssc = Ssc::default();
     ssc.increment();
     let mut input = ssc.as_bytes().to_vec();
     input.extend_from_slice(&iso7816_4_pad(&header));

@@ -71,7 +71,7 @@ impl<T: CardTransport, O> SmTransport<T, O> {
 
     /// Rotate the channel's session keys from a freshly agreed shared secret
     /// (Chip Authentication, BSI TR-03110-3 section 3.4) and reset the send
-    /// sequence counter to [`Ssc::INITIAL`]. The previous [`Aes256Key`]s are
+    /// sequence counter to [`Ssc::default`]. The previous [`Aes256Key`]s are
     /// dropped and zeroized in place.
     ///
     /// Refuses to resurrect an already-poisoned channel.
@@ -90,7 +90,7 @@ impl<T: CardTransport, O> SmTransport<T, O> {
             shared_secret,
             crate::crypto::symmetric::KdfParam::Mac,
         );
-        self.ssc = Ssc::INITIAL;
+        self.ssc = Ssc::default();
         Ok(())
     }
 
