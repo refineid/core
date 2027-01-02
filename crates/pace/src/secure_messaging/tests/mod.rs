@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 pub(super) use super::{
@@ -132,7 +132,7 @@ fn session() -> PaceSession<OpenedByCan> {
         keys: SessionKeys {
             k_enc: Aes256Key::from_bytes([K_ENC_FILL; KEY_LEN]).expect("non-sentinel key"),
             k_mac: Aes256Key::from_bytes([K_MAC_FILL; KEY_LEN]).expect("non-sentinel key"),
-            ssc: Ssc::INITIAL,
+            ssc: Ssc::default(),
         },
         opened_by: OpenedByCan(()),
     }
@@ -184,7 +184,7 @@ impl CardTransport for Null {
 /// mirroring the unwrap inverse: the counter is stepped, the body is
 /// encrypted, and the objects are authenticated.
 fn card_response(counter_steps: u32, payload: &[u8], sw: StatusWord) -> Vec<u8> {
-    let mut ssc = Ssc::INITIAL;
+    let mut ssc = Ssc::default();
     for _step in 0..counter_steps {
         ssc.increment();
     }
@@ -327,7 +327,7 @@ fn scripted_response(payload: &[u8], steps: u32) -> TransportOutcome {
 const GET_DATA_ODD_INS: u8 = 0xCB;
 
 fn card_odd_response(counter_steps: u32, payload: &[u8], sw: StatusWord) -> Vec<u8> {
-    let mut ssc = Ssc::INITIAL;
+    let mut ssc = Ssc::default();
     for _step in 0..counter_steps {
         ssc.increment();
     }

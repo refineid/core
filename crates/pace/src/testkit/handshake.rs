@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! Card-side PACE handshake emulation for the organizational card emulator.
@@ -16,10 +16,9 @@ use crate::crypto::symmetric::{
     kdf_aes256,
 };
 use crate::handshake::{
-    AuthTokenOut, BSI_TR03110_ZERO_IV, DynamicAuthData, EncryptedNonce, KeyAgreeOut,
-    MappingDataOut, TAG_AUTH_TOKEN_PCD, TAG_DYNAMIC_AUTH, TAG_KEY_AGREE_PCD_PUBLIC,
-    TAG_MAP_PCD_PUBLIC, TAG_MSE_DOMAIN, TAG_MSE_MECHANISM, TAG_MSE_PASSWORD, encode_auth_token,
-    scalar_from_nonce,
+    AuthTokenOut, DynamicAuthData, EncryptedNonce, KeyAgreeOut, MappingDataOut, TAG_AUTH_TOKEN_PCD,
+    TAG_DYNAMIC_AUTH, TAG_KEY_AGREE_PCD_PUBLIC, TAG_MAP_PCD_PUBLIC, TAG_MSE_DOMAIN,
+    TAG_MSE_MECHANISM, TAG_MSE_PASSWORD, encode_auth_token, nonce_iv, scalar_from_nonce,
 };
 
 /// The curve the emulator runs: the organizational card's preferred
@@ -137,9 +136,8 @@ impl HandshakeState {
     /// Answer the encrypted-nonce round.
     pub(super) fn encrypted_nonce(&self) -> Result<TransportOutcome, String> {
         let k_pi = kdf_aes256(&self.password, KdfParam::Password);
-        let cipher =
-            aes256_cbc_encrypt_no_padding(k_pi.as_bytes(), &BSI_TR03110_ZERO_IV, CARD_NONCE)
-                .map_err(|_e| "nonce not block-aligned".to_owned())?;
+        let cipher = aes256_cbc_encrypt_no_padding(k_pi.as_bytes(), &nonce_iv(), CARD_NONCE)
+            .map_err(|_e| "nonce not block-aligned".to_owned())?;
         Self::answer::<EncryptedNonce>(cipher.as_bytes())
     }
 

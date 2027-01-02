@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use elliptic_curve::PrimeField;
@@ -64,7 +64,7 @@ fn mutual_authentication_round_trips_against_a_peer() {
     )
     .expect("round succeeds");
     assert!(transport.called);
-    assert_eq!(session.ssc, Ssc::INITIAL);
+    assert_eq!(session.ssc, Ssc::default());
     assert_eq!(
         session.k_mac.as_bytes(),
         kdf_aes256(&shared_x, KdfParam::Mac).as_bytes()

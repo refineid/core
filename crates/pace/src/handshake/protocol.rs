@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! Five-step PACE handshake execution (`MSE:Set AT` + four `GENERAL AUTHENTICATE` rounds).
@@ -15,11 +15,11 @@ use refineid_ber::BerTlv;
 use super::password::{PasswordReference, initial_tries, sealed::Password};
 use super::session::{Completed, PaceMidwayState, SessionKeys};
 use super::{
-    AUTH_TOKEN_LEN, AuthTokenOut, BSI_TR03110_ZERO_IV, DynamicAuthData, EncryptedNonce,
-    KeyAgreeOut, MappingDataOut, NONCE_MAX_LEN, OCTET_RADIX, PaceError, PacePassword, PaceSession,
-    SW_PASSWORD_DEACTIVATED, Ssc, TAG_ASN1_OID, TAG_AUTH_TOKEN_PCD, TAG_DYNAMIC_AUTH,
-    TAG_KEY_AGREE_PCD_PUBLIC, TAG_MAP_PCD_PUBLIC, TAG_MSE_DOMAIN, TAG_MSE_MECHANISM,
-    TAG_MSE_PASSWORD, TAG_PUBLIC_KEY_POINT, TAG_PUBLIC_KEY_TEMPLATE,
+    AUTH_TOKEN_LEN, AuthTokenOut, DynamicAuthData, EncryptedNonce, KeyAgreeOut, MappingDataOut,
+    NONCE_MAX_LEN, OCTET_RADIX, PaceError, PacePassword, PaceSession, SW_PASSWORD_DEACTIVATED, Ssc,
+    TAG_ASN1_OID, TAG_AUTH_TOKEN_PCD, TAG_DYNAMIC_AUTH, TAG_KEY_AGREE_PCD_PUBLIC,
+    TAG_MAP_PCD_PUBLIC, TAG_MSE_DOMAIN, TAG_MSE_MECHANISM, TAG_MSE_PASSWORD, TAG_PUBLIC_KEY_POINT,
+    TAG_PUBLIC_KEY_TEMPLATE, nonce_iv,
 };
 use crate::card_access::{CardAccess, PaceDomain, PaceInfo};
 use crate::commands::{GeneralAuthenticate, MseSetAt};
@@ -287,10 +287,8 @@ fn get_encrypted_nonce<T: CardTransport>(
     let ciphertext = Ciphertext::<AesCbc>::new(inner.value().to_vec());
     // The decrypted nonce is the PACE mapping secret; the buffer that
     // carries it is erased on drop.
-    let nonce = aes256_cbc_decrypt_no_padding(k_pi.as_bytes(), &BSI_TR03110_ZERO_IV, &ciphertext)
-        .map_err(|_unaligned| {
-        PaceError::UnexpectedResponse("encrypted nonce not block-aligned")
-    })?;
+    let nonce = aes256_cbc_decrypt_no_padding(k_pi.as_bytes(), &nonce_iv(), &ciphertext)
+        .map_err(|_unaligned| PaceError::UnexpectedResponse("encrypted nonce not block-aligned"))?;
     if nonce.len() != length {
         return Err(PaceError::UnexpectedResponse(
             "decrypted nonce wrong length",
@@ -407,7 +405,7 @@ pub(crate) fn run_mutual_authentication<C: PaceCurve, T: CardTransport>(
     Ok(SessionKeys {
         k_enc,
         k_mac,
-        ssc: Ssc::INITIAL,
+        ssc: Ssc::default(),
     })
 }
 

@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use refineid_apdu::CardTransport;
@@ -73,7 +73,7 @@ fn case_1_command_mac_omits_spurious_trailing_padding_block() {
     let (header, body) = terminal.wrap(CASE1_APDU).expect("case 1 wraps");
     assert_eq!(header.class, ApduClass::SecureMessaging);
 
-    let mut ssc = Ssc::INITIAL;
+    let mut ssc = Ssc::default();
     assert_eq!(u128::from_be_bytes(*ssc.as_bytes()), 0);
     ssc.increment();
     assert_eq!(u128::from_be_bytes(*ssc.as_bytes()), 1);
