@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright 2026 Petri Koistinen
+# Copyright Petri Koistinen
 # SPDX-License-Identifier: Apache-2.0
 # Keep this script 100% POSIX sh compatible.
 #
@@ -27,6 +27,7 @@ fi
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-file-length.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-separate-tests.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-documentation-gate.py"
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-touched-files-gate.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-workflow-policy.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-push-scope.py"
 if command -v shellcheck > /dev/null 2>&1; then
