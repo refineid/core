@@ -13,8 +13,14 @@ set -eu
 
 root=$(git rev-parse --show-toplevel)
 updates=$(mktemp "${TMPDIR:-/tmp}/refineid-push-updates.XXXXXX")
-trap 'rm -f "$updates"' EXIT INT TERM
-cat > "$updates"
+trap 'rm -f "$updates"' EXIT
+trap 'rm -f "$updates"; exit 130' INT
+trap 'rm -f "$updates"; exit 143' TERM
+if [ -t 0 ]; then
+    : > "$updates"
+else
+    cat > "$updates"
+fi
 
 expected_ident="Petri Koistinen <petri.koistinen@refineid.fi>"
 github_web_committer="GitHub <noreply@github.com>"
@@ -52,13 +58,26 @@ peel_commit() {
 remote="${1:-origin}"
 
 if [ -s "$updates" ]; then
-    while read -r _local_ref local_sha _remote_ref remote_sha; do
+    while read -r local_ref local_sha remote_ref remote_sha; do
         if is_zero_oid "$local_sha"; then
             continue
         fi
         local_commit=$(peel_commit "$local_sha" || true)
         if [ -z "$local_commit" ]; then
             continue
+        fi
+        effective_ref="$local_ref"
+        case "$remote_ref" in
+            refs/*) effective_ref="$remote_ref" ;;
+        esac
+        if [ "$effective_ref" != "refs/heads/main" ]; then
+            base=$(git merge-base "$local_commit" "refs/remotes/$remote/main" 2>/dev/null \
+                || git merge-base "$local_commit" "refs/remotes/origin/main" 2>/dev/null \
+                || true)
+            if [ -n "$base" ]; then
+                check_commit_identities "$base..$local_commit"
+                continue
+            fi
         fi
         remote_commit=""
         if ! is_zero_oid "$remote_sha"; then
@@ -119,7 +138,9 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
     fi
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/core-push.XXXXXX")
     git worktree add --detach --quiet "$tmp" "$local_sha"
-    trap 'git worktree remove --force "$tmp"; rm -f "$updates"' EXIT INT TERM
+    trap 'git worktree remove --force "$tmp"; rm -f "$updates"' EXIT
+    trap 'git worktree remove --force "$tmp"; rm -f "$updates"; exit 130' INT
+    trap 'git worktree remove --force "$tmp"; rm -f "$updates"; exit 143' TERM
     echo "pre-push: verifying $(git rev-parse --short "$local_sha") in a clean worktree"
     target_dir="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/refineid-core-pushed-commit}"
     if [ -n "$scope_base" ]; then
@@ -128,5 +149,7 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
         (cd "$tmp" && CARGO_TARGET_DIR="$target_dir" "$tmp/tools/verify-push.sh" --full)
     fi
     git worktree remove --force "$tmp"
-    trap 'rm -f "$updates"' EXIT INT TERM
+    trap 'rm -f "$updates"' EXIT
+    trap 'rm -f "$updates"; exit 130' INT
+    trap 'rm -f "$updates"; exit 143' TERM
 done < "$updates"
