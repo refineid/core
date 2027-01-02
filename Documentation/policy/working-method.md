@@ -4,6 +4,15 @@ Canonical workflow for RefineID repositories. Lives once in `core`; each
 repo's `AGENTS.md` requires reading this document and adds repo-specific
 rules and commands.
 
+## Changing requirements
+
+Before editing a requirement, follow references from the local instructions
+to the document that defines it. Determine scope from the rule and who
+uses it, even when the request starts in a single repository or PR.
+Change shared requirements in Core and check the skills and repository
+instructions that apply them for conflicts. Link to the shared rule from
+local instructions and keep only repository-specific details there.
+
 ## Invariants (zero exceptions)
 
 - **Keep card credentials local.** PIN1, PIN2, PUK, CAN and activation
