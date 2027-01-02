@@ -218,7 +218,8 @@ class TouchedFilesGateTests(unittest.TestCase):
         )
         self.write("githooks/README.md", "# Hooks\n")
         binary = self.root / "icon.bin"
-        binary.write_bytes(bytes.fromhex("00 01") + f"Copyright {LEGACY_YEAR} Petri Koistinen".encode() + NUL)
+        notice = f"Copyright {LEGACY_YEAR} Petri Koistinen".encode("ascii")
+        binary.write_bytes(NUL + notice + NUL)
         self.git("add", "third_party.rs", "githooks/README.md", "icon.bin")
         self.assertEqual(self.run_gate("commit").returncode, 0)
 
