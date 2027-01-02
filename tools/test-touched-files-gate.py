@@ -15,6 +15,7 @@ SCRIPT = Path(__file__).with_name("touched-files-gate.py").resolve()
 LEGACY_YEAR = "2026"
 NEXT_YEAR = "2027"
 BOT_EMAIL = "49699333+dependabot[bot]@users.noreply.github.com"
+CONTROLLER_BOT_EMAIL = "368564779+refineid-dependabot-automerge[bot]@users.noreply.github.com"
 
 
 def dated_line(prefix: str, year: str = LEGACY_YEAR) -> str:
@@ -70,12 +71,20 @@ class TouchedFilesGateTests(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
 
-    def commit(self, msg: str = "Change", author_email: str | None = None) -> str:
+    def commit(
+        self,
+        msg: str = "Change",
+        author_email: str | None = None,
+        committer_email: str | None = None,
+    ) -> str:
         self.git("add", "-A")
         env = dict(self.env)
         if author_email:
             env["GIT_AUTHOR_EMAIL"] = author_email
             env["GIT_AUTHOR_NAME"] = "dependabot[bot]"
+        if committer_email:
+            env["GIT_COMMITTER_EMAIL"] = committer_email
+            env["GIT_COMMITTER_NAME"] = "dependabot[bot]"
         self.git("-c", "core.hooksPath=/dev/null", "commit", "-qm", msg, env=env)
         return self.git("rev-parse", "HEAD").strip()
 
@@ -273,17 +282,145 @@ class TouchedFilesGateTests(unittest.TestCase):
             res = self.run_gate("range", "--base", base, "--head", fixed_head, cwd=repo)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
 
-    def test_dependabot_only_range_allows_legacy_year_but_forbids_new_year(self) -> None:
+    def test_dependabot_only_range_requires_flag_committer_and_no_merges(self) -> None:
         self.write("config.yml", f"# Copyright {LEGACY_YEAR} Petri Koistinen\nkey: bumped\n")
-        bot_head = self.commit("Bump action pin", author_email=BOT_EMAIL)
-        res = self.run_gate("range", "--base", self.base, "--head", bot_head)
+        spoofed_head = self.commit("Spoofed author", author_email=BOT_EMAIL)
+        # Without --allow-bot-scope, or with non-bot committer, must fail.
+        self.assertNotEqual(
+            self.run_gate("range", "--base", self.base, "--head", spoofed_head).returncode, 0
+        )
+        self.assertNotEqual(
+            self.run_gate(
+                "range", "--base", self.base, "--head", spoofed_head, "--allow-bot-scope"
+            ).returncode,
+            0,
+        )
+
+        # Genuine bot author + committer + --allow-bot-scope allows legacy 2026 header.
+        self.git("reset", "--hard", self.base)
+        self.write("config.yml", f"# Copyright {LEGACY_YEAR} Petri Koistinen\nkey: bumped\n")
+        bot_head = self.commit(
+            "Bump action pin", author_email=BOT_EMAIL, committer_email=BOT_EMAIL
+        )
+        res = self.run_gate("range", "--base", self.base, "--head", bot_head, "--allow-bot-scope")
         self.assertEqual(res.returncode, 0, msg=res.stderr)
 
+        # Without --allow-bot-scope (local commit/push), still rejected.
+        self.assertNotEqual(
+            self.run_gate("range", "--base", self.base, "--head", bot_head).returncode, 0
+        )
+
+        # Bot author + GitHub web-merge committer is also allowed with --allow-bot-scope.
+        self.git("reset", "--hard", self.base)
+        self.write("config.yml", f"# Copyright {LEGACY_YEAR} Petri Koistinen\nkey: bumped-web\n")
+        web_bot_head = self.commit(
+            "Bump action pin (web)",
+            author_email=BOT_EMAIL,
+            committer_email="noreply@github.com",
+        )
+        res = self.run_gate(
+            "range", "--base", self.base, "--head", web_bot_head, "--allow-bot-scope"
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        # Human merge commit disqualifies bot-only scope.
+        self.git("checkout", "-qb", "side", self.base)
+        self.write("side.rs", legacy_spdx("//") + "fn side() {}\n")
+        side_head = self.commit("Side commit", author_email=BOT_EMAIL, committer_email=BOT_EMAIL)
+        self.git("checkout", "-q", "main")
+        self.git(
+            "-c",
+            "core.hooksPath=/dev/null",
+            "merge",
+            "--no-ff",
+            "-qm",
+            "Merge side",
+            side_head,
+        )
+        merge_head = self.git("rev-parse", "HEAD").strip()
+        self.assertNotEqual(
+            self.run_gate(
+                "range", "--base", self.base, "--head", merge_head, "--allow-bot-scope"
+            ).returncode,
+            0,
+        )
+
+        # Controller `PUT /pulls/{n}/update-branch` merge preserves bot-only scope.
+        self.git("reset", "--hard", self.base)
+        self.git("checkout", "-qb", "dep-branch", self.base)
+        self.write("config.yml", f"# Copyright {LEGACY_YEAR} Petri Koistinen\nkey: dep\n")
+        dep_head = self.commit(
+            "Bump dep", author_email=BOT_EMAIL, committer_email=BOT_EMAIL
+        )
+        self.git("checkout", "-q", "main")
+        self.write("main_only.rs", yearless_spdx("//") + "fn main_only() {}\n")
+        new_main = self.commit("Main advance")
+        self.git("checkout", "-q", "dep-branch")
+        merge_env = dict(self.env)
+        merge_env["GIT_AUTHOR_NAME"] = "refineid-dependabot-automerge[bot]"
+        merge_env["GIT_AUTHOR_EMAIL"] = CONTROLLER_BOT_EMAIL
+        merge_env["GIT_COMMITTER_NAME"] = "GitHub"
+        merge_env["GIT_COMMITTER_EMAIL"] = "noreply@github.com"
+        self.git(
+            "-c",
+            "core.hooksPath=/dev/null",
+            "merge",
+            "--no-ff",
+            "-qm",
+            "Merge branch 'main' into dependabot/cargo/dep-1.0.0",
+            new_main,
+            env=merge_env,
+        )
+        updated_dep_head = self.git("rev-parse", "HEAD").strip()
+        self.assertNotEqual(updated_dep_head, dep_head)
+        res = self.run_gate(
+            "range", "--base", new_main, "--head", updated_dep_head, "--allow-bot-scope"
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.git("checkout", "-q", "main")
+
+        # New year is forbidden even for bots.
+        self.git("reset", "--hard", self.base)
         self.write("config.yml", f"# Copyright {NEXT_YEAR} Petri Koistinen\nkey: bumped2\n")
-        bad_bot_head = self.commit("Bad year from bot", author_email=BOT_EMAIL)
-        res = self.run_gate("range", "--base", self.base, "--head", bad_bot_head)
+        bad_bot_head = self.commit(
+            "Bad year from bot", author_email=BOT_EMAIL, committer_email=BOT_EMAIL
+        )
+        res = self.run_gate(
+            "range", "--base", self.base, "--head", bad_bot_head, "--allow-bot-scope"
+        )
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("config.yml:1", res.stderr)
+
+    def test_zero_base_range_checks_all_commits_not_just_tip(self) -> None:
+        self.write("first.rs", legacy_spdx("//") + "fn first() {}\n")
+        self.commit("First commit with legacy year")
+        self.write("second.rs", yearless_spdx("//") + "fn second() {}\n")
+        head = self.commit("Second clean commit")
+        res = self.run_gate("range", "--base", "0" * 40, "--head", head)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("first.rs", res.stderr)
+
+    def test_copy_detection_still_checks_copied_file(self) -> None:
+        copied = self.root / "copied_legacy.rs"
+        copied.write_text((self.root / "legacy.rs").read_text(encoding="utf-8"), encoding="utf-8")
+        self.git("config", "diff.renames", "copies")
+        self.git("add", "copied_legacy.rs")
+        res = self.run_gate("commit")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("copied_legacy.rs", res.stderr)
+
+    def test_annotated_tag_and_url_remote_push(self) -> None:
+        self.write("clean.rs", yearless_spdx("//") + "fn clean() {}\n")
+        clean_head = self.commit("Clean change")
+        self.git("tag", "-a", "v1.0", "-m", "Release v1.0", clean_head)
+        tag_oid = self.git("rev-parse", "refs/tags/v1.0").strip()
+        # Push annotated tag to a URL remote (falls back to origin/main).
+        res = self.run_gate(
+            "push",
+            "https://example.invalid/repo.git",
+            stdin=f"refs/tags/v1.0 {tag_oid} refs/tags/v1.0 {'0' * 40}\n",
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
 
     def test_unborn_initial_commit_works(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

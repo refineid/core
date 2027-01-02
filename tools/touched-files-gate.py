@@ -33,6 +33,16 @@ OID_RE = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
 BOT_AUTHOR_EMAILS = frozenset({
     "49699333+dependabot[bot]@users.noreply.github.com",
 })
+CONTROLLER_BOT_EMAILS = frozenset({
+    "368564779+refineid-dependabot-automerge[bot]@users.noreply.github.com",
+})
+BOT_COMMITTER_EMAILS = BOT_AUTHOR_EMAILS | frozenset({
+    "noreply@github.com",
+})
+CONTROLLER_MERGE_COMMITTER_EMAILS = CONTROLLER_BOT_EMAILS | frozenset({
+    "noreply@github.com",
+})
+CONTROLLER_MERGE_SUBJECT_RE = re.compile(r"^Merge branch '[^']+' into dependabot/")
 
 SLASH_EXTS = (
     ".kt", ".kts", ".rs", ".java", ".swift",
@@ -261,7 +271,7 @@ def run_checks(ctx: FileContext, checks: Iterable[CheckFn] = CHECKS) -> list[str
 
 
 def parse_raw_diff(raw: bytes) -> Iterator[tuple[str, str, str]]:
-    """Yield (path, mode, blob_oid) for added/modified/typechanged regular files."""
+    """Yield (path, mode, blob_oid) for added, copied, modified, or typechanged regular files."""
     fields = raw.split(NUL)
     index = 0
     limit = len(fields) - 1  # trailing empty element after final NUL
@@ -274,9 +284,19 @@ def parse_raw_diff(raw: bytes) -> Iterator[tuple[str, str, str]]:
         if len(parts) < 5:
             raise ValueError(f"malformed git diff --raw record: {meta!r}")
         _old_mode, new_mode, _old_oid, new_oid, status = parts[:5]
-        if status.startswith(("R", "C")):
-            # Consume both old and new paths for rename/copy records.
+        if status.startswith("R"):
+            # Pure 100% rename: consume old and new paths without forcing churn.
             index += 2
+            continue
+        if status.startswith("C"):
+            # Copy introduces a new file; consume old path and inspect new path.
+            if index + 1 >= limit:
+                break
+            index += 1
+            path = os.fsdecode(fields[index])
+            index += 1
+            if new_mode in REGULAR_MODES and not is_zero_oid(new_oid):
+                yield path, new_mode, new_oid
             continue
         if index >= limit:
             break
@@ -289,22 +309,60 @@ def parse_raw_diff(raw: bytes) -> Iterator[tuple[str, str, str]]:
 def diff_entries(repo: pathlib.Path, *diff_args: str) -> list[tuple[str, str, str]]:
     raw = git_bytes(
         repo,
+        "-c",
+        "diff.renames=true",
         "diff",
         "--raw",
         "--no-abbrev",
         "-M100%",
-        "--diff-filter=AMT",
+        "--diff-filter=AMTC",
         "-z",
         *diff_args,
     )
     return list(parse_raw_diff(raw))
 
 
+def peel_to_commit(repo: pathlib.Path, oid: str) -> str | None:
+    res = subprocess.run(
+        ["git", "rev-parse", "--verify", f"{oid}^{{commit}}"],
+        cwd=repo,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    if res.returncode != 0:
+        return None
+    return res.stdout.strip() or None
+
+
 def is_bot_only_range(repo: pathlib.Path, base: str, head: str) -> bool:
     rev_spec = head if base == empty_tree_oid(repo) else f"{base}..{head}"
-    out = git_bytes(repo, "log", "--no-merges", "--format=%ae", rev_spec).decode("utf-8")
-    emails = [line.strip() for line in out.splitlines() if line.strip()]
-    return bool(emails) and all(email in BOT_AUTHOR_EMAILS for email in emails)
+    out = git_bytes(repo, "log", "--format=%P%x1f%ae%x1f%ce%x1f%s", rev_spec).decode("utf-8")
+    records = [line for line in out.splitlines() if line]
+    if not records:
+        return False
+    for record in records:
+        parts = record.split("\x1f", 3)
+        if len(parts) != 4:
+            return False
+        parents, author_email, committer_email, subject = (part.strip() for part in parts)
+        parent_count = len(parents.split())
+        if parent_count <= 1:
+            if author_email not in BOT_AUTHOR_EMAILS:
+                return False
+            if committer_email not in BOT_COMMITTER_EMAILS:
+                return False
+        elif parent_count == 2:
+            # Allow strictly controller `PUT /pulls/{n}/update-branch` merges.
+            if author_email not in CONTROLLER_BOT_EMAILS:
+                return False
+            if committer_email not in CONTROLLER_MERGE_COMMITTER_EMAILS:
+                return False
+            if not CONTROLLER_MERGE_SUBJECT_RE.match(subject):
+                return False
+        else:
+            return False
+    return True
 
 
 def check_commit(repo: pathlib.Path) -> list[str]:
@@ -322,8 +380,6 @@ def check_commit(repo: pathlib.Path) -> list[str]:
 
 def resolve_range_base(repo: pathlib.Path, base: str, head: str) -> str:
     if is_zero_oid(base):
-        if git_ok(repo, "rev-parse", "--verify", f"{head}^"):
-            return git_text(repo, "rev-parse", f"{head}^")
         return empty_tree_oid(repo)
     if git_ok(repo, "merge-base", "--is-ancestor", base, head):
         return base
@@ -337,12 +393,17 @@ def check_range(
     base: str,
     head: str,
     label: str | None = None,
+    allow_bot_scope: bool = False,
 ) -> list[str]:
     resolved_base = resolve_range_base(repo, base, head)
     entries = diff_entries(repo, resolved_base, head)
     if not entries:
         return []
-    scope: Scope = "tree" if is_bot_only_range(repo, resolved_base, head) else "touched"
+    scope: Scope = (
+        "tree"
+        if allow_bot_scope and is_bot_only_range(repo, resolved_base, head)
+        else "touched"
+    )
     failures: list[str] = []
     with BlobReader(repo) as reader:
         for path, mode, oid in entries:
@@ -357,10 +418,21 @@ def resolve_push_base(
     local_oid: str,
     remote_oid: str,
 ) -> str:
-    if not is_zero_oid(remote_oid) and git_ok(repo, "cat-file", "-e", f"{remote_oid}^{{commit}}"):
-        if git_ok(repo, "merge-base", "--is-ancestor", remote_oid, local_oid):
-            return remote_oid
-    for ref in (f"refs/remotes/{remote}/main", f"refs/remotes/{remote}/HEAD"):
+    if not is_zero_oid(remote_oid):
+        remote_commit = peel_to_commit(repo, remote_oid)
+        if remote_commit and git_ok(repo, "merge-base", "--is-ancestor", remote_commit, local_oid):
+            return remote_commit
+    candidates = [
+        f"refs/remotes/{remote}/main",
+        f"refs/remotes/{remote}/HEAD",
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/HEAD",
+    ]
+    seen: set[str] = set()
+    for ref in candidates:
+        if ref in seen:
+            continue
+        seen.add(ref)
         if git_ok(repo, "rev-parse", "--verify", ref) and git_ok(repo, "merge-base", local_oid, ref):
             return git_text(repo, "merge-base", local_oid, ref)
     return empty_tree_oid(repo)
@@ -388,9 +460,13 @@ def check_push(repo: pathlib.Path, remote: str, stdin_text: str) -> list[str]:
             continue
         if is_zero_oid(local_oid):
             continue
-        base = resolve_push_base(repo, remote, local_oid, remote_oid)
-        short_ref = local_ref.removeprefix("refs/heads/")
-        failures.extend(check_range(repo, base, local_oid, label=short_ref))
+        local_commit = peel_to_commit(repo, local_oid)
+        if local_commit is None:
+            # Tag pointing to a non-commit object (e.g. blob/tree) introduces no commits.
+            continue
+        base = resolve_push_base(repo, remote, local_commit, remote_oid)
+        short_ref = local_ref.removeprefix("refs/heads/").removeprefix("refs/tags/")
+        failures.extend(check_range(repo, base, local_commit, label=short_ref))
     return failures
 
 
@@ -458,6 +534,11 @@ def build_parser() -> argparse.ArgumentParser:
     range_p = sub.add_parser("range", help="Check files changed between base and head.")
     range_p.add_argument("--base", required=True, help="Base commit OID (or zero OID).")
     range_p.add_argument("--head", default="HEAD", help="Head commit OID or ref.")
+    range_p.add_argument(
+        "--allow-bot-scope",
+        action="store_true",
+        help="Allow Dependabot-only single-parent ranges (with verified bot author/committer) to keep legacy 2026 headers.",
+    )
 
     tree_p = sub.add_parser("tree", help="Audit all tracked files in tree scope.")
     tree_p.add_argument("--rev", default=None, help="Git revision to inspect (default: working tree).")
@@ -477,7 +558,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "range":
         head = git_text(repo, "rev-parse", args.head)
         base = args.base if is_zero_oid(args.base) else git_text(repo, "rev-parse", args.base)
-        failures = check_range(repo, base, head)
+        failures = check_range(repo, base, head, allow_bot_scope=args.allow_bot_scope)
     elif args.command == "tree" or args.command is None:
         failures = check_tree(repo, getattr(args, "rev", None))
     else:
