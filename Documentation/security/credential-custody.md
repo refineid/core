@@ -206,11 +206,13 @@ in process memory (never persisted or reversible).
 
 ## Card Access Number (CAN) custody
 
-Citizen-card CAN (6 digits, ICAO Doc 9303 Part 5 §3.2.3) is a secret
-against contactless radio-range attackers:
+Citizen-card CAN (6 digits printed on the card, ICAO Doc 9303 Part 5 §3.2.3)
+proves physical presence against contactless radio-range attackers; it is
+not a memorized secret, whereas organizational-card PACE uses PIN1/PIN2/PUK:
 - Never display back a stored CAN, log it (digits or length), or send it
-  over any network/report/export. UI entry fields hide it by default
-  (with a reveal control while typing); CLI is echo-off.
+  over any network/report/export. Personal-card UI entry fields keep the
+  printed 6-digit CAN visible while it is typed; organizational-card
+  PACE (PIN1/PIN2/PUK) stays concealed. CLI prompts stay echo-off.
 - `Can` is non-clonable, zeroizing, redacted, with no raw accessor.
 - A local travel view may reopen a verified result in memory while the
   same chip stays inserted in the same slot. Bind the checked document,
@@ -234,8 +236,10 @@ against contactless radio-range attackers:
 - Credential APDUs are separate zeroizing types consumed by a
   non-replaying transport API; APDU tracing redacts before hex
   formatting.
-- UI uses OS secure text fields; CLI reads echo-off from a terminal,
-  never argv or env.
+- UI uses OS secure text fields for PIN1, PIN2, PUK, and activation codes
+  (including organizational-card PACE); personal-card printed CAN entry
+  stays visible while typed. CLI reads echo-off from a terminal, never
+  argv or env.
 
 ## PKCS#11 PIN1 changes
 
