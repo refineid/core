@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! BER-TLV parsers for biographic and document metadata data groups:
@@ -134,8 +134,13 @@ pub struct AdditionalDocumentData {
     pub personalisation_device_serial: Option<PersonalisationDeviceSerial>,
 }
 
-fn read_utf8_trimmed(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).trim().to_owned()
+/// Decode a strict UTF-8 DG11/DG12 text field (ICAO Doc 9303 Part 10
+/// section 3.9.1) and trim leading/trailing whitespace. Invalid UTF-8 returns
+/// `None` instead of lossy replacement.
+fn read_utf8_trimmed(bytes: &[u8]) -> Option<String> {
+    core::str::from_utf8(bytes)
+        .ok()
+        .map(|text| text.trim().to_owned())
 }
 
 /// Parse raw `EF.DG11` wire bytes into [`AdditionalPersonalData`].
@@ -149,10 +154,12 @@ pub fn parse_dg11(dg11_der: &[u8]) -> Result<AdditionalPersonalData, BerError> {
         let Ok(tlv) = entry else { break };
         match tlv.tag() {
             TAG_DG11_FULL_NAME => {
-                out.full_name = Dg11FullName::new(read_utf8_trimmed(tlv.value())).ok();
+                out.full_name =
+                    read_utf8_trimmed(tlv.value()).and_then(|s| Dg11FullName::new(s).ok());
             }
             TAG_DG11_PERSONAL_NUMBER => {
-                out.personal_number = PersonalNumber::new(read_utf8_trimmed(tlv.value())).ok();
+                out.personal_number =
+                    read_utf8_trimmed(tlv.value()).and_then(|s| PersonalNumber::new(s).ok());
             }
             TAG_DG11_FULL_DATE_OF_BIRTH => {
                 out.full_date_of_birth = <[u8; YYYYMMDD_LEN]>::try_from(tlv.value())
@@ -160,44 +167,52 @@ pub fn parse_dg11(dg11_der: &[u8]) -> Result<AdditionalPersonalData, BerError> {
                     .and_then(|b| DateOfBirth::from_yyyymmdd(b).ok());
             }
             TAG_DG11_PLACE_OF_BIRTH => {
-                out.place_of_birth = PlaceOfBirth::new(read_utf8_trimmed(tlv.value())).ok();
+                out.place_of_birth =
+                    read_utf8_trimmed(tlv.value()).and_then(|s| PlaceOfBirth::new(s).ok());
             }
             TAG_DG11_PERMANENT_ADDRESS => {
-                out.permanent_address = PermanentAddress::new(read_utf8_trimmed(tlv.value())).ok();
+                out.permanent_address =
+                    read_utf8_trimmed(tlv.value()).and_then(|s| PermanentAddress::new(s).ok());
             }
             TAG_DG11_TELEPHONE => {
-                out.telephone = Telephone::new(read_utf8_trimmed(tlv.value())).ok();
+                out.telephone = read_utf8_trimmed(tlv.value()).and_then(|s| Telephone::new(s).ok());
             }
             TAG_DG11_PROFESSION => {
-                out.profession = Profession::new(read_utf8_trimmed(tlv.value())).ok();
+                out.profession =
+                    read_utf8_trimmed(tlv.value()).and_then(|s| Profession::new(s).ok());
             }
             TAG_DG11_TITLE => {
-                out.title = Title::new(read_utf8_trimmed(tlv.value())).ok();
+                out.title = read_utf8_trimmed(tlv.value()).and_then(|s| Title::new(s).ok());
             }
             TAG_DG11_PERSONAL_SUMMARY => {
-                out.personal_summary = PersonalSummary::new(read_utf8_trimmed(tlv.value())).ok();
+                out.personal_summary =
+                    read_utf8_trimmed(tlv.value()).and_then(|s| PersonalSummary::new(s).ok());
             }
             TAG_DG11_PROOF_OF_CITIZENSHIP => {
                 out.proof_of_citizenship = DocumentImage::extract(tlv.value());
             }
             TAG_DG11_OTHER_TD_NUMBERS => {
-                let joined = read_utf8_trimmed(tlv.value());
-                out.other_td_numbers = joined
-                    .split('<')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .filter_map(|s| OtherTdNumber::new(s.to_owned()).ok())
-                    .collect();
+                out.other_td_numbers = read_utf8_trimmed(tlv.value())
+                    .map(|joined| {
+                        joined
+                            .split('<')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .filter_map(|s| OtherTdNumber::new(s.to_owned()).ok())
+                            .collect()
+                    })
+                    .unwrap_or_default();
             }
             TAG_DG11_CUSTODY_INFORMATION => {
                 out.custody_information =
-                    CustodyInformation::new(read_utf8_trimmed(tlv.value())).ok();
+                    read_utf8_trimmed(tlv.value()).and_then(|s| CustodyInformation::new(s).ok());
             }
             t if t == <Dg1xContainerA0 as BerTag>::TAG => {
                 for nested in BerTlvIter::new(tlv.value()) {
                     let Ok(child) = nested else { break };
                     if child.tag() == TAG_DG11_OTHER_NAMES
-                        && let Ok(name) = OtherName::new(read_utf8_trimmed(child.value()))
+                        && let Some(text) = read_utf8_trimmed(child.value())
+                        && let Ok(name) = OtherName::new(text)
                     {
                         out.other_names.push(name);
                     }
@@ -220,7 +235,8 @@ pub fn parse_dg12(dg12_der: &[u8]) -> Result<AdditionalDocumentData, BerError> {
         let Ok(tlv) = entry else { break };
         match tlv.tag() {
             TAG_DG12_ISSUING_AUTHORITY => {
-                out.issuing_authority = IssuingAuthority::new(read_utf8_trimmed(tlv.value())).ok();
+                out.issuing_authority =
+                    read_utf8_trimmed(tlv.value()).and_then(|s| IssuingAuthority::new(s).ok());
             }
             TAG_DG12_DATE_OF_ISSUE => {
                 out.date_of_issue = <[u8; YYYYMMDD_LEN]>::try_from(tlv.value())
@@ -228,10 +244,11 @@ pub fn parse_dg12(dg12_der: &[u8]) -> Result<AdditionalDocumentData, BerError> {
                     .and_then(|b| IssueDate::from_yyyymmdd(b).ok());
             }
             TAG_DG12_ENDORSEMENTS => {
-                out.endorsements = Endorsements::new(read_utf8_trimmed(tlv.value())).ok();
+                out.endorsements =
+                    read_utf8_trimmed(tlv.value()).and_then(|s| Endorsements::new(s).ok());
             }
             TAG_DG12_TAX_EXIT => {
-                out.tax_exit = TaxExit::new(read_utf8_trimmed(tlv.value())).ok();
+                out.tax_exit = read_utf8_trimmed(tlv.value()).and_then(|s| TaxExit::new(s).ok());
             }
             TAG_DG12_IMAGE_FRONT => {
                 out.image_front = DocumentImage::extract(tlv.value());
@@ -245,14 +262,15 @@ pub fn parse_dg12(dg12_der: &[u8]) -> Result<AdditionalDocumentData, BerError> {
                     .and_then(|b| PersonalisationTime::from_yyyymmddhhmmss(b).ok());
             }
             TAG_DG12_PERSONALISATION_DEVICE_SERIAL => {
-                out.personalisation_device_serial =
-                    PersonalisationDeviceSerial::new(read_utf8_trimmed(tlv.value())).ok();
+                out.personalisation_device_serial = read_utf8_trimmed(tlv.value())
+                    .and_then(|s| PersonalisationDeviceSerial::new(s).ok());
             }
             t if t == <Dg1xContainerA0 as BerTag>::TAG => {
                 for nested in BerTlvIter::new(tlv.value()) {
                     let Ok(child) = nested else { break };
                     if child.tag() == TAG_DG12_NAME_OF_OTHER_PERSON
-                        && let Ok(person) = OtherPerson::new(read_utf8_trimmed(child.value()))
+                        && let Some(text) = read_utf8_trimmed(child.value())
+                        && let Ok(person) = OtherPerson::new(text)
                     {
                         out.other_persons.push(person);
                     }

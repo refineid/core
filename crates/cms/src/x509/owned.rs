@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! Owned certificates have no retained input buffer or self-references.
@@ -26,12 +26,18 @@ impl<'a> Source<'a> {
     pub(super) fn extension(self, oid: Oid<'_>) -> Option<&'a [u8]> {
         match self {
             Self::Input { extensions, .. } => super::extensions::find_extension(extensions?, oid),
-            Self::Fields(cert) => cert
-                .tbs_certificate()
-                .extensions()?
-                .iter()
-                .find(|ext| ext.extn_id.as_bytes() == oid.as_bytes())
-                .map(|ext| ext.extn_value.as_bytes()),
+            Self::Fields(cert) => {
+                let mut matches = cert
+                    .tbs_certificate()
+                    .extensions()?
+                    .iter()
+                    .filter(|ext| ext.extn_id.as_bytes() == oid.as_bytes());
+                let first = matches.next()?;
+                if matches.next().is_some() {
+                    return None;
+                }
+                Some(first.extn_value.as_bytes())
+            }
         }
     }
 }

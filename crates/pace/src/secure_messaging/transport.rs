@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! [`SmTransport`] implementation: command wrapping, response
@@ -160,10 +160,10 @@ impl<T: CardTransport, O> SmTransport<T, O> {
             .and_then(|slice| <[u8; HEADER_LEN]>::try_from(slice).ok())
             .ok_or(SmError::Malformed("command shorter than its header"))?;
         let [class, instruction, p1, p2] = header;
-        let sm_class = if (class & ApduClass::ChainedFirst.as_byte()) != 0 {
-            ApduClass::ChainedSecureMessaging
-        } else {
-            ApduClass::SecureMessaging
+        let sm_class = match class {
+            c if c == ApduClass::Plain.as_byte() => ApduClass::SecureMessaging,
+            c if c == ApduClass::ChainedFirst.as_byte() => ApduClass::ChainedSecureMessaging,
+            _ => return Err(SmError::Malformed("command class is not plain or chained")),
         };
         let sm_header = CommandHeader {
             class: sm_class,

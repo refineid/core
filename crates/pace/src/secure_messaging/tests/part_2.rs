@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use refineid_apdu::CardTransport;
@@ -203,4 +203,63 @@ fn into_inner_surfaces_poisoned_channel_state() {
     if let Err(err) = poisoned_res {
         let _raw = err.into_transport_for_reset();
     }
+}
+
+#[test]
+fn wrap_and_transmit_reject_already_protected_or_non_plain_class() {
+    use refineid_apdu::CredentialCommand;
+
+    /// Proprietary ISO/IEC 7816-4 CLA byte (bit 8 set, section 5.4.1).
+    const CLA_PROPRIETARY: u8 = 0x80;
+    /// Further interindustry ISO/IEC 7816-4 CLA byte (bit 7 set, section 5.4.1).
+    const CLA_FURTHER_INTERINDUSTRY: u8 = 0x40;
+    /// First interindustry non-zero logical channel 1 CLA byte (ISO/IEC 7816-4 section 5.4.1).
+    const CLA_LOGICAL_CHANNEL_1: u8 = 0x01;
+    /// ISO/IEC 7816-4 `VERIFY` instruction byte.
+    const INS_VERIFY: u8 = 0x20;
+    /// Synthetic protected command body for `CredentialCommand::from_protected_parts`.
+    const PROTECTED_BODY: &[u8] = b"sm-body";
+
+    let mut terminal = SmTransport::new(Null, session());
+    for class in [
+        ApduClass::SecureMessaging.as_byte(),
+        ApduClass::ChainedSecureMessaging.as_byte(),
+        CLA_PROPRIETARY,
+        CLA_FURTHER_INTERINDUSTRY,
+        CLA_LOGICAL_CHANNEL_1,
+    ] {
+        let raw = [class, DATA_INS, P_ZERO, P_ZERO];
+        assert!(matches!(
+            terminal.wrap(&raw),
+            Err(SmError::Malformed("command class is not plain or chained"))
+        ));
+    }
+
+    let sm_cmd = CommandApdu::case_1(CommandHeader {
+        class: ApduClass::SecureMessaging,
+        instruction: DATA_INS,
+        p1: P_ZERO,
+        p2: P_ZERO,
+    });
+    assert!(matches!(
+        terminal.transmit(&sm_cmd),
+        Err(SmError::Malformed("command class is not plain or chained"))
+    ));
+
+    let sm_cred = CredentialCommand::from_protected_parts(
+        CommandHeader {
+            class: ApduClass::SecureMessaging,
+            instruction: INS_VERIFY,
+            p1: P_ZERO,
+            p2: P_ZERO,
+        },
+        PROTECTED_BODY,
+        P_ZERO,
+    )
+    .expect("protected credential command builds");
+    assert!(matches!(
+        terminal.transmit_credential(sm_cred),
+        Err(SmError::Malformed("command class is not plain or chained"))
+    ));
+    assert!(!terminal.is_poisoned());
 }

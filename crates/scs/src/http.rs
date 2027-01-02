@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! The SCS HTTP framing: one parsed request head, incremental
@@ -206,11 +206,14 @@ pub enum Assembly {
 #[must_use]
 pub fn assemble(buffer: &[u8]) -> Assembly {
     let Some(boundary) = find_subslice(buffer, HEAD_SEPARATOR) else {
-        if buffer.len() > values::HTTP_HEAD_MAXIMUM_LENGTH {
+        if buffer.len() >= values::HTTP_HEAD_MAXIMUM_LENGTH {
             return Assembly::Invalid;
         }
         return Assembly::NeedMoreData;
     };
+    if boundary + HEAD_SEPARATOR_LENGTH > values::HTTP_HEAD_MAXIMUM_LENGTH {
+        return Assembly::Invalid;
+    }
     let Some((head_bytes, after_head)) = buffer.split_at_checked(boundary) else {
         return Assembly::Invalid;
     };

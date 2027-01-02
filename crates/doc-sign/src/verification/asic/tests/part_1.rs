@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
@@ -227,6 +227,32 @@ fn duplicate_and_case_folded_duplicate_names_are_refused() {
         archive.add(second, TEXT);
         assert_eq!(malformed(&archive.finish()), "duplicate entry name");
     }
+}
+
+#[test]
+fn entry_names_colliding_under_percent_decoding_are_refused() {
+    for names in [
+        [b"a b.txt".as_slice(), b"a%20b.txt".as_slice()],
+        [b"a%20b.txt".as_slice(), b"a b.txt".as_slice()],
+        [b"A b.txt".as_slice(), b"a%20b.txt".as_slice()],
+        [b"a%20b.txt".as_slice(), b"%61%20b.txt".as_slice()],
+        [b"a%2520b.txt".as_slice(), b"a%20b.txt".as_slice()],
+        [b"a%20b.txt".as_slice(), b"a%2520b.txt".as_slice()],
+    ] {
+        let mut archive = container();
+        for name in names {
+            archive.add(name, TEXT);
+        }
+        assert_eq!(
+            malformed(&archive.finish()),
+            "entry names collide under percent-decoding"
+        );
+    }
+    // Distinct entries with no percent-decoding collision remain valid.
+    let mut archive = container();
+    archive.add(b"a b.txt", TEXT);
+    archive.add(b"a%2520b.txt", TEXT);
+    assert!(parse(&archive.finish()).is_ok());
 }
 
 #[test]

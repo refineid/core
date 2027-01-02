@@ -1,11 +1,14 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
+
+use std::collections::HashSet;
 
 use super::plan::{DocumentPlan, State};
 use super::types::{DocumentError, Format};
 use crate::asic::{self, DataObject};
 use crate::cades::{self, Encapsulation, SignerParameters, SigningTime};
 use crate::pades::{self, SignatureMetadata};
+use crate::verification::asic::percent_decode;
 use crate::xades;
 
 /// A [`SigningTime`] as the PDF date string `/M` wants.
@@ -28,13 +31,27 @@ fn pdf_date(time: SigningTime) -> String {
 /// the archive is unpacked, so they are refused rather than mangled
 /// into something unique.
 fn check_object_names(objects: &[DataObject]) -> Result<(), DocumentError> {
-    let mut seen: Vec<&str> = Vec::with_capacity(objects.len());
+    let mut seen: HashSet<String> = HashSet::with_capacity(objects.len());
+    let mut decoded_names: HashSet<String> = HashSet::new();
     for object in objects {
         let name = object.name.as_str();
-        if unusable_object_name(name) || seen.contains(&name) {
+        let lower = name.to_lowercase();
+        if unusable_object_name(name) || !seen.insert(lower.clone()) {
             return Err(DocumentError::UnusableObjectName);
         }
-        seen.push(name);
+        let decoded_lower = percent_decode(name)
+            .map(|decoded| decoded.to_lowercase())
+            .filter(|decoded| decoded != &lower);
+        if decoded_names.contains(&lower)
+            || decoded_lower
+                .as_ref()
+                .is_some_and(|decoded| seen.contains(decoded) || decoded_names.contains(decoded))
+        {
+            return Err(DocumentError::UnusableObjectName);
+        }
+        if let Some(decoded) = decoded_lower {
+            decoded_names.insert(decoded);
+        }
     }
     Ok(())
 }

@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! ICAO 9303 TD1 Machine Readable Zone (MRZ) parser.
@@ -72,7 +72,7 @@ impl ParsedMrzTd1 {
 
         let line1_bytes = mrz_bytes.get(0..TD1_LINE_LEN)?;
         let line2_bytes = mrz_bytes.get(LINE_TWO_OFFSET..LINE_THREE_OFFSET)?;
-        let doc_number = crate::dg::verify_td1_check_digits(line1_bytes, line2_bytes).ok()?;
+        let (doc_number, _) = crate::dg::verify_td1_check_digits(line1_bytes, line2_bytes).ok()?;
 
         let line1 = core::str::from_utf8(line1_bytes).ok()?;
         let line2 = core::str::from_utf8(line2_bytes).ok()?;
@@ -93,6 +93,13 @@ impl ParsedMrzTd1 {
             .get(NATIONALITY_OFFSET..NATIONALITY_END)?
             .trim_matches('<')
             .to_string();
+        if doc_type.is_empty()
+            || issuing.is_empty()
+            || nationality.is_empty()
+            || !expiry.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
 
         let names_part = line3.trim_matches('<');
         let mut name_split = names_part.split("<<");
@@ -102,6 +109,9 @@ impl ParsedMrzTd1 {
             .replace('<', " ")
             .trim()
             .to_string();
+        if primary.is_empty() {
+            return None;
+        }
         let secondary = name_split
             .next()
             .unwrap_or("")

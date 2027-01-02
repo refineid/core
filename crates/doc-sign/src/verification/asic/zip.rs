@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! Archive-level ZIP reading: end record, central directory, and tiling.
@@ -9,6 +9,7 @@ use crate::asic::{MIMETYPE_ENTRY, SIGNATURE_CENTRAL_HEADER, SIGNATURE_LOCAL_HEAD
 
 use super::AsicSource;
 use super::container::{AsicReadError, DataFile, Entry, META_INF};
+use super::manifest::percent_decode;
 use super::zip_end::{
     EndOfDirectory, SINGLE_DISK, ZIP64_MARKER_U16, ZIP64_MARKER_U32, find_end_of_directory,
 };
@@ -125,6 +126,7 @@ impl Tiled {
         let mut metadata = 0;
         let mut files = 0;
         let mut names = HashSet::new();
+        let mut decoded_names = HashSet::new();
         for record in &records {
             let size = record.uncompressed_len;
             bound("entry bytes", size, MAX_ENTRY_BYTES)?;
@@ -138,8 +140,28 @@ impl Tiled {
                 files += 1;
                 bound("data files", files, MAX_DATA_FILES)?;
             }
-            if !names.insert(record.name.to_lowercase()) {
+            let lower = record.name.to_lowercase();
+            if !names.insert(lower.clone()) {
                 return Err(AsicReadError::Malformed("duplicate entry name"));
+            }
+            // A reference URI names an entry as written or percent-decoded
+            // (`uri_names`). Refuse any pair whose written or percent-decoded
+            // names collide (case-folded), so one reference cannot alias two
+            // entries.
+            let decoded_lower = percent_decode(&record.name)
+                .map(|decoded| decoded.to_lowercase())
+                .filter(|decoded| decoded != &lower);
+            if decoded_names.contains(&lower)
+                || decoded_lower.as_ref().is_some_and(|decoded| {
+                    names.contains(decoded) || decoded_names.contains(decoded)
+                })
+            {
+                return Err(AsicReadError::Malformed(
+                    "entry names collide under percent-decoding",
+                ));
+            }
+            if let Some(decoded) = decoded_lower {
+                decoded_names.insert(decoded);
             }
         }
         let mut entries = Vec::with_capacity(records.len());

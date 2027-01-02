@@ -1,8 +1,10 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! `XAdES` signature model, verdict types, and verification against an
 //! `ASiC` container.
+
+use std::collections::HashSet;
 
 use super::properties::{Reference, SignerBinding, Target};
 use super::timestamps::{
@@ -298,6 +300,7 @@ impl XadesSignature {
     /// the `ds:SignatureValue` it counter-signs instead of the data
     /// files (EN 319 132-1 sec.5.2.7.2).
     fn document_intact(&self, container: &AsicContainer) -> bool {
+        let mut verified_files = HashSet::new();
         let every_reference_matches = !self.references.is_empty()
             && self.references.iter().all(|reference| {
                 let digest = &reference.digest;
@@ -306,7 +309,13 @@ impl XadesSignature {
                         .data_files()
                         .iter()
                         .find(|entry| uri_names(uri, entry.name()))
-                        .is_some_and(|entry| digest.matches_data_file(entry)),
+                        .is_some_and(|entry| {
+                            let ok = digest.matches_data_file(entry);
+                            if ok {
+                                verified_files.insert(entry.name());
+                            }
+                            ok
+                        }),
                     Target::SignedProperties(octets)
                     | Target::Countersigned(octets)
                     | Target::SameDocument(octets) => digest.matches(octets),
@@ -322,11 +331,10 @@ impl XadesSignature {
                 .iter()
                 .any(|reference| matches!(reference.target, Target::Countersigned(_)))
         } else {
-            container.data_files().iter().all(|entry| {
-                self.references.iter().any(|reference| {
-                    matches!(&reference.target, Target::DataFile(uri) if uri_names(uri, entry.name()))
-                })
-            })
+            container
+                .data_files()
+                .iter()
+                .all(|entry| verified_files.contains(entry.name()))
         };
         every_reference_matches && properties_covered && covered
     }

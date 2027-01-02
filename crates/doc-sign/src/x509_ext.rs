@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! X.509 extension URL and metadata extractors.
@@ -51,15 +51,16 @@ const GN_URI: Tag = Tag::ContextSpecific {
     number: spki::der::TagNumber(6),
 };
 
-/// Return the `extnValue` octets for the first `Extension` whose OID matches
+/// Return the `extnValue` octets for the unique `Extension` whose OID matches
 /// `oid_value`. Non-matching or malformed sibling entries are skipped; a
-/// matched entry with any structural defect fails closed (`None`) rather than
-/// falling through to a later duplicate extension.
+/// matched entry with any structural defect or duplicate OID fails closed
+/// (`None`, RFC 5280 §4.2).
 fn find_extension<'a>(extensions: &'a [u8], oid_value: Oid<'_>) -> Option<&'a [u8]> {
     let mut reader = SliceReader::new(extensions).ok()?;
+    let mut found: Option<&'a [u8]> = None;
     while !reader.is_finished() {
         let Ok(ext_bytes) = reader.tlv_bytes() else {
-            break;
+            return None;
         };
         let Ok(ext) = AnyRef::from_der(ext_bytes) else {
             continue;
@@ -79,6 +80,9 @@ fn find_extension<'a>(extensions: &'a [u8], oid_value: Oid<'_>) -> Option<&'a [u
         if oid.tag() != Tag::ObjectIdentifier || oid.value() != oid_value.as_bytes() {
             continue;
         }
+        if found.is_some() {
+            return None;
+        }
         let Ok(mut next) = fields.tlv_bytes().and_then(AnyRef::from_der) else {
             return None;
         };
@@ -94,9 +98,9 @@ fn find_extension<'a>(extensions: &'a [u8], oid_value: Oid<'_>) -> Option<&'a [u
         if next.tag() != Tag::OctetString || !fields.is_finished() {
             return None;
         }
-        return Some(next.value());
+        found = Some(next.value());
     }
-    None
+    found
 }
 
 fn aia_urls_for(extensions: &[u8], access_method: Oid<'_>) -> Vec<Uri> {

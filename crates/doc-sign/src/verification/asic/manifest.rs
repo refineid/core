@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! `ASiCManifest` and `ASiCArchiveManifest` verification and URI matching.
@@ -183,6 +183,7 @@ impl AsicContainer {
                     .map(|token| token.content())
             });
             let mut broken = None;
+            let mut verified_entries = HashSet::new();
             for reference in &references {
                 let Some(uri) = reference.attribute(ATTRIBUTE_URI) else {
                     broken = Some("an archive manifest reference names no entry");
@@ -196,11 +197,11 @@ impl AsicContainer {
                     broken = Some("an archive manifest reference names an unknown digest");
                     break;
                 };
-                let holds = reference
+                let resolved = reference
                     .child(NAMESPACE_DSIG, ELEMENT_DIGEST_VALUE)
                     .and_then(|value| base64::decode_wrapped(&value.text()).ok())
                     .and_then(|value| self.entry_digest_matches(uri, method, &value));
-                let Some(holds) = holds else {
+                let Some((resolved_name, holds)) = resolved else {
                     broken = Some("an archive manifest reference names no entry");
                     break;
                 };
@@ -208,12 +209,17 @@ impl AsicContainer {
                     broken = Some("an archive manifest digest does not match its entry");
                     break;
                 }
+                verified_entries.insert(resolved_name);
             }
-            let complete = entry
-                .manifest
-                .as_ref()
-                .is_some_and(|manifest| names(&manifest.name))
-                && self.data_files.iter().all(|file| names(&file.name));
+            let complete = verified_entries.contains(entry.signature.name.as_str())
+                && entry
+                    .manifest
+                    .as_ref()
+                    .is_some_and(|manifest| verified_entries.contains(manifest.name.as_str()))
+                && self
+                    .data_files
+                    .iter()
+                    .all(|file| verified_entries.contains(file.name.as_str()));
             if broken.is_none() && !complete {
                 broken =
                     Some("an archive manifest leaves out a data file or the signature's manifest");
@@ -227,18 +233,23 @@ impl AsicContainer {
         found
     }
 
-    /// Whether the entry `uri` names, among every entry this reader
-    /// sorted, digests to `value` under `method`; `None` when no
+    /// Resolve the entry `uri` names, among every entry this reader
+    /// sorted, and report `(entry_name, digest_matches)`; `None` when no
     /// entry is so named. A data file answers from the digests
     /// computed as it inflated; a metadata entry from its held
     /// content.
-    fn entry_digest_matches(&self, uri: &str, method: DigestMethod, value: &[u8]) -> Option<bool> {
+    fn entry_digest_matches(
+        &self,
+        uri: &str,
+        method: DigestMethod,
+        value: &[u8],
+    ) -> Option<(&str, bool)> {
         if let Some(file) = self
             .data_files
             .iter()
             .find(|file| uri_names(uri, &file.name))
         {
-            return Some(file.digest_matches(method, value));
+            return Some((file.name.as_str(), file.digest_matches(method, value)));
         }
         self.xades_signature_files
             .iter()
@@ -250,7 +261,7 @@ impl AsicContainer {
             .chain(&self.archive_manifests)
             .chain(&self.timestamp_tokens)
             .find(|entry| uri_names(uri, &entry.name))
-            .map(|entry| method.digest(entry.content()) == value)
+            .map(|entry| (entry.name.as_str(), method.digest(entry.content()) == value))
     }
 }
 

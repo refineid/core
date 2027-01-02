@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{MrzKey, MrzKeyError, UnvalidatedMrzKey, compute_check_digit};
@@ -60,6 +60,14 @@ fn rejects_invalid_fields_and_redacts_debug() {
     ));
     assert!(matches!(
         MrzKey::reconstruct(UnvalidatedMrzKey::from_fields(
+            "<<<<<<<<<".to_owned(),
+            SYNTHETIC_DOB.to_owned(),
+            SYNTHETIC_EXPIRY.to_owned(),
+        )),
+        Err(MrzKeyError::InvalidDocumentNumber)
+    ));
+    assert!(matches!(
+        MrzKey::reconstruct(UnvalidatedMrzKey::from_fields(
             "AB1234567".to_owned(),
             SYNTHETIC_SHORT_DOB.to_owned(),
             SYNTHETIC_EXPIRY.to_owned(),
@@ -74,4 +82,30 @@ fn rejects_invalid_fields_and_redacts_debug() {
         )),
         Err(MrzKeyError::InvalidDateOfExpiry)
     ));
+    // Expiry date remains strict digits (ICAO Doc 9303 Part 3 section 4.8).
+    assert!(matches!(
+        MrzKey::reconstruct(UnvalidatedMrzKey::from_fields(
+            "AB1234567".to_owned(),
+            SYNTHETIC_DOB.to_owned(),
+            "30<<<<".to_owned(),
+        )),
+        Err(MrzKeyError::InvalidDateOfExpiry)
+    ));
+}
+
+#[test]
+fn accepts_partly_or_fully_unknown_date_of_birth_with_fillers() {
+    for (dob, expected_mrz_info) in [
+        ("75<<<<", b"L898902C<375<<<<49406236".as_slice()),
+        ("<<<<<<", b"L898902C<3<<<<<<09406236".as_slice()),
+    ] {
+        let key = MrzKey::reconstruct(UnvalidatedMrzKey::from_fields(
+            "L898902C".to_owned(),
+            dob.to_owned(),
+            ICAO_WORKED_EXPIRY.to_owned(),
+        ))
+        .expect("unknown DOB with '<' fillers is valid per ICAO 9303-3 §4.8");
+        let expected_seed = Sha1::of(expected_mrz_info).into_bytes();
+        assert_eq!(key.secret().0, expected_seed);
+    }
 }

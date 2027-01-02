@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! X.509 v3 extension lookup, key identifiers, Key Usage, and Basic Constraints.
@@ -56,17 +56,20 @@ pub struct ExtensionMeta<'a> {
     pub critical: bool,
 }
 
-/// Find the first extension whose OID matches `oid_value`
+/// Find the unique extension whose OID matches `oid_value`
 /// and return the wrapped `extnValue` OCTET STRING contents
 /// (the inner DER). The extension SEQUENCE is `{ OID,
 /// BOOLEAN critical OPTIONAL, OCTET STRING extnValue }`.
+/// Returns `None` if the OID appears more than once (RFC 5280 §4.2).
 pub(super) fn find_extension<'a>(extensions: &'a [u8], oid_value: Oid<'_>) -> Option<&'a [u8]> {
     find_extension_with_meta(extensions, oid_value).map(|m| m.value)
 }
 
 /// Same as `find_extension` but also reports whether the
 /// extension carried `critical = TRUE`. Per RFC 5280 the
-/// `critical` BOOLEAN defaults to FALSE when absent.
+/// `critical` BOOLEAN defaults to FALSE when absent. A certificate
+/// cannot carry more than one extension with the same OID
+/// (RFC 5280 §4.2), so a duplicate match fails closed (`None`).
 #[must_use]
 pub(crate) fn find_extension_with_meta<'a>(
     extensions: &'a [u8],
@@ -75,11 +78,13 @@ pub(crate) fn find_extension_with_meta<'a>(
     use ::spki::der::asn1::AnyRef;
     use ::spki::der::{Decode as _, Reader as _, SliceReader, Tag, Tagged as _};
 
-    // Walk the SEQUENCE OF Extension with the vetted der reader.
+    // Walk the full SEQUENCE OF Extension with the vetted der reader
+    // so a duplicate OID later in the sequence is always detected.
     let mut reader = SliceReader::new(extensions).ok()?;
+    let mut found: Option<ExtensionMeta<'a>> = None;
     while !reader.is_finished() {
         let Ok(ext_bytes) = reader.tlv_bytes() else {
-            break;
+            return None;
         };
         let Ok(ext) = AnyRef::from_der(ext_bytes) else {
             continue;
@@ -100,6 +105,9 @@ pub(crate) fn find_extension_with_meta<'a>(
         };
         if oid.tag() != Tag::ObjectIdentifier || oid.value() != oid_value.as_bytes() {
             continue;
+        }
+        if found.is_some() {
+            return None;
         }
         // Optional `critical BOOLEAN` -- absent encodes FALSE; when
         // present, X.690 sec.11.1 fixes DER encoding to
@@ -122,12 +130,12 @@ pub(crate) fn find_extension_with_meta<'a>(
         if next.tag() != Tag::OctetString || !fields.is_finished() {
             return None;
         }
-        return Some(ExtensionMeta {
+        found = Some(ExtensionMeta {
             value: next.value(),
             critical,
         });
     }
-    None
+    found
 }
 
 /// Decode `SubjectKeyIdentifier ::= OCTET STRING` (RFC 5280 §4.2.1.2).

@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
@@ -204,6 +204,24 @@ fn find_extension_rejects_malformed_boolean_and_duplicate_fallthrough() -> TestR
         &extract_ocsp_urls(&duplicate_stream),
         &Vec::new(),
         "malformed matched extension fails closed without falling through to duplicate",
+    )?;
+
+    // Two valid AIA extensions (duplicate OID, RFC 5280 §4.2) fail closed.
+    let mut valid_duplicate = extension(OID_AUTHORITY_INFO_ACCESS, false, &aia_seq, None);
+    valid_duplicate.extend_from_slice(&extension(OID_AUTHORITY_INFO_ACCESS, false, &aia_seq, None));
+    check(
+        &extract_ocsp_urls(&valid_duplicate),
+        &Vec::new(),
+        "duplicate valid AIA extension fails closed",
+    )?;
+
+    // Truncated trailing outer extension framing fails closed.
+    let mut truncated_after = extension(OID_AUTHORITY_INFO_ACCESS, false, &aia_seq, None);
+    truncated_after.extend_from_slice(&[DER_TAG_SEQUENCE, TRUNCATED_OID_LEN]);
+    check(
+        &extract_ocsp_urls(&truncated_after),
+        &Vec::new(),
+        "truncated trailing outer extension fails closed",
     )
 }
 

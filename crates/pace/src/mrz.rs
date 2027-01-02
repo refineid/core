@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! Refined Machine Readable Zone (MRZ) key input for `PACE(MRZ)`
@@ -124,7 +124,8 @@ impl fmt::Debug for MrzKey {
 pub enum MrzKeyError {
     /// Document number was empty, too long, or contained non-MRZ characters.
     InvalidDocumentNumber,
-    /// Date of birth was not six ASCII digits (`YYMMDD`).
+    /// Date of birth was not six ASCII digits or `<` fillers (`YYMMDD`,
+    /// ICAO Doc 9303 Part 3 section 4.8).
     InvalidDateOfBirth,
     /// Date of expiry was not six ASCII digits (`YYMMDD`).
     InvalidDateOfExpiry,
@@ -136,7 +137,9 @@ impl fmt::Display for MrzKeyError {
             Self::InvalidDocumentNumber => {
                 f.write_str("document number must contain 1..20 ASCII A-Z, 0-9, or '<' characters")
             }
-            Self::InvalidDateOfBirth => f.write_str("date of birth must be six digits (YYMMDD)"),
+            Self::InvalidDateOfBirth => {
+                f.write_str("date of birth must be six ASCII digits or '<' fillers (YYMMDD)")
+            }
             Self::InvalidDateOfExpiry => f.write_str("date of expiry must be six digits (YYMMDD)"),
         }
     }
@@ -181,6 +184,7 @@ impl MrzKey {
         if doc_bytes
             .iter()
             .any(|b| !(b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'<'))
+            || !doc_bytes.iter().any(u8::is_ascii_alphanumeric)
         {
             doc_bytes.zeroize();
             return Err(MrzKeyError::InvalidDocumentNumber);
@@ -189,8 +193,11 @@ impl MrzKey {
             doc_bytes.push(b'<');
         }
 
+        // ICAO Doc 9303 Part 3 section 4.8 allows `<` fillers for unknown
+        // positions in the date of birth; they contribute 0 to the check digit
+        // and stay verbatim in `MRZ_information`.
         let dob = input.date_of_birth.trim().as_bytes();
-        if dob.len() != MRZ_DATE_LEN || !dob.iter().all(u8::is_ascii_digit) {
+        if dob.len() != MRZ_DATE_LEN || !dob.iter().all(|&b| b.is_ascii_digit() || b == b'<') {
             doc_bytes.zeroize();
             return Err(MrzKeyError::InvalidDateOfBirth);
         }

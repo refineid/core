@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{Assembly, Exchange, Request, assemble, json, jwt, preflight, text};
@@ -134,8 +134,29 @@ fn assembly_classifies() {
     assert_eq!(body, b"abc");
     let short = b"POST /sign HTTP/1.1\r\nContent-Length: 4\r\n\r\nabc";
     assert_eq!(assemble(short), Assembly::NeedMoreData);
+    let exact_unterminated = vec![b'A'; values::HTTP_HEAD_MAXIMUM_LENGTH];
+    assert_eq!(assemble(&exact_unterminated), Assembly::Invalid);
     let long_head = vec![b'A'; values::HTTP_HEAD_MAXIMUM_LENGTH + 1];
     assert_eq!(assemble(&long_head), Assembly::Invalid);
+
+    // A terminated head is capped at `HTTP_HEAD_MAXIMUM_LENGTH` including `\r\n\r\n`.
+    let head_prefix = b"GET /health HTTP/1.1\r\nX-Pad: ";
+    let head_suffix = b"\r\n\r\n";
+    let exact_pad = values::HTTP_HEAD_MAXIMUM_LENGTH - head_prefix.len() - head_suffix.len();
+    let mut exact_head = Vec::with_capacity(values::HTTP_HEAD_MAXIMUM_LENGTH);
+    exact_head.extend_from_slice(head_prefix);
+    exact_head.resize(head_prefix.len() + exact_pad, b'a');
+    exact_head.extend_from_slice(head_suffix);
+    assert_eq!(exact_head.len(), values::HTTP_HEAD_MAXIMUM_LENGTH);
+    assert!(matches!(assemble(&exact_head), Assembly::Complete(_)));
+
+    let mut over_head = Vec::with_capacity(values::HTTP_HEAD_MAXIMUM_LENGTH + 1);
+    over_head.extend_from_slice(head_prefix);
+    over_head.resize(head_prefix.len() + exact_pad + 1, b'a');
+    over_head.extend_from_slice(head_suffix);
+    assert_eq!(over_head.len(), values::HTTP_HEAD_MAXIMUM_LENGTH + 1);
+    assert_eq!(assemble(&over_head), Assembly::Invalid);
+
     let long_body = format!(
         "POST /sign HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
         values::HTTP_BODY_MAXIMUM_LENGTH + 1
