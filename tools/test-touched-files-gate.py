@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+NUL = bytes(1)
+INVALID_UTF8 = bytes.fromhex("ff")
 SCRIPT = Path(__file__).with_name("touched-files-gate.py").resolve()
 LEGACY_YEAR = "2026"
 NEXT_YEAR = "2027"
@@ -216,7 +218,8 @@ class TouchedFilesGateTests(unittest.TestCase):
         )
         self.write("githooks/README.md", "# Hooks\n")
         binary = self.root / "icon.bin"
-        binary.write_bytes(b"\x00\x01Copyright 2026 Petri Koistinen\x00")
+        notice = f"Copyright {LEGACY_YEAR} Petri Koistinen".encode("ascii")
+        binary.write_bytes(NUL + notice + NUL)
         self.git("add", "third_party.rs", "githooks/README.md", "icon.bin")
         self.assertEqual(self.run_gate("commit").returncode, 0)
 
@@ -489,7 +492,7 @@ class TouchedFilesGateTests(unittest.TestCase):
     def test_nul_and_invalid_utf8_and_variant_header_rejected(self) -> None:
         # NUL byte in a source file must fail, not bypass as binary.
         nul_file = self.root / "sneaky.rs"
-        nul_file.write_bytes(yearless_spdx("//").encode("utf-8") + b"fn a() {}\x00\n")
+        nul_file.write_bytes(yearless_spdx("//").encode("utf-8") + b"fn a() {}" + NUL + b"\n")
         self.git("add", "sneaky.rs")
         res = self.run_gate("commit")
         self.assertNotEqual(res.returncode, 0)
@@ -500,7 +503,7 @@ class TouchedFilesGateTests(unittest.TestCase):
         # Invalid UTF-8 byte inside header line must fail, not be dropped by ignore.
         bad_utf8 = self.root / "utf8.rs"
         bad_utf8.write_bytes(
-            b"// Copyright \xffPetri Koistinen\n// SPDX-License-Identifier: Apache-2.0\n"
+            b"// Copyright " + INVALID_UTF8 + b"Petri Koistinen\n// SPDX-License-Identifier: Apache-2.0\n"
         )
         self.git("add", "utf8.rs")
         res = self.run_gate("commit")
@@ -512,7 +515,7 @@ class TouchedFilesGateTests(unittest.TestCase):
         # Invalid UTF-8 byte inside owner name must not hide owner or dated notice.
         owner_utf8 = self.root / "owner_utf8.rs"
         owner_utf8.write_bytes(
-            b"// Copyright 2026 Petri \xffKoistinen\n// SPDX-License-Identifier: Apache-2.0\n"
+            b"// Copyright 2026 Petri " + INVALID_UTF8 + b"Koistinen\n// SPDX-License-Identifier: Apache-2.0\n"
         )
         self.git("add", "owner_utf8.rs")
         res = self.run_gate("commit")
@@ -522,7 +525,7 @@ class TouchedFilesGateTests(unittest.TestCase):
         owner_utf8.unlink()
 
         md_utf8 = self.root / "note.md"
-        md_utf8.write_bytes(b"<!-- Copyright 2026 \xffPetri Koistinen -->\n# Note\n")
+        md_utf8.write_bytes(b"<!-- Copyright 2026 " + INVALID_UTF8 + b"Petri Koistinen -->\n# Note\n")
         self.git("add", "note.md")
         res = self.run_gate("commit")
         self.assertNotEqual(res.returncode, 0)

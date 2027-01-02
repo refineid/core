@@ -27,7 +27,8 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Literal
 
-NUL = b"\x00"
+NUL = bytes(1)
+GIT_FIELD_SEPARATOR = bytes.fromhex("1f").decode("ascii")
 LEGACY_YEAR = "2026"
 REGULAR_MODES = frozenset({"100644", "100755"})
 OID_RE = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
@@ -205,7 +206,7 @@ def make_context(
     scope: Scope,
     label: str | None = None,
 ) -> FileContext:
-    if b"\x00" in data:
+    if NUL in data:
         return FileContext(path, mode, data, None, (), scope, label)
     text = data.decode("utf-8", errors="replace")
     return FileContext(path, mode, data, text, tuple(text.splitlines()), scope, label)
@@ -269,7 +270,7 @@ def check_yearless_copyright(ctx: FileContext) -> list[str]:
     errors: list[str] = []
     seen_lines: set[int] = set()
     candidate_views = [ctx.lines]
-    if "\ufffd" in ctx.text:
+    if "\N{REPLACEMENT CHARACTER}" in ctx.text:
         candidate_views.append(
             tuple(ctx.data.decode("utf-8", errors="ignore").splitlines())
         )
@@ -390,7 +391,7 @@ def is_bot_only_range(repo: pathlib.Path, base: str, head: str) -> bool:
     if not records:
         return False
     for record in records:
-        parts = record.split("\x1f", 3)
+        parts = record.split(GIT_FIELD_SEPARATOR, 3)
         if len(parts) != 4:
             return False
         parents, author_email, committer_email, subject = (

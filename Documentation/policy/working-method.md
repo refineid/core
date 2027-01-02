@@ -4,6 +4,15 @@ Canonical workflow for RefineID repositories. Lives once in `core`; each
 repo's `AGENTS.md` requires reading this document and adds repo-specific
 rules and commands.
 
+## Changing requirements
+
+Before editing a requirement, follow references from the local instructions
+to the document that defines it. Determine scope from the rule and who
+uses it, even when the request starts in a single repository or PR.
+Change shared requirements in Core and check the skills and repository
+instructions that apply them for conflicts. Link to the shared rule from
+local instructions and keep only repository-specific details there.
+
 ## Invariants (zero exceptions)
 
 - **Keep card credentials local.** PIN1, PIN2, PUK, CAN and activation
@@ -101,12 +110,17 @@ Pick the tier from blast radius and what automated checks already prove:
   findings, then optionally run another frontier model on the updated
   diff until diminishing returns.
 
-**Independence:** start every focused or deep review in a fresh session
-with empty context and no inherited memory, chat history, summaries,
-earlier verdicts, or author conclusions. Pass the diff (including new
-files), relevant specs/source, and a neutral question. A second pass in
-the author's session is self-review. Another model family than the
-author is always a plus when available.
+**Independence:** A session that starts with fresh context qualifies
+as the independent reviewer for focused or deep review. If asked to
+review a PR or check its status and merge if it looks good, perform
+the required review yourself in that session. Do not start another
+reviewer solely to satisfy the fresh-context requirement.
+
+The author's session can only self-review. Use a fresh session if you
+authored the change or inherited working memory, chat history, summaries,
+earlier verdicts, or author conclusions about it. Give the reviewer a
+neutral question, the diff (including new files), and relevant specs
+and source. Prefer another model family than the author when available.
 
 **Model selection:** use the strongest authorized frontier reasoning
 model available in the environment at high effort — never a fast or
