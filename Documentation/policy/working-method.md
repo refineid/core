@@ -107,11 +107,16 @@ breakage whenever versions roll forward.
   gate).
 - **Direct commits vs. worktrees:** small, low-risk changes (typos, small
   `Documentation/` updates, trivial fixes) may commit directly to `main`
-  once `git/hook/` passes. Features, risky changes, or parallel work use
-  a worktree under `~/rid/wt/<repo>-<topic>` and a PR.
-- **PR merges:** squash-only, with an explicit squash body (no stray
-  trailers; include `Self-reviewed:` when self-reviewed). Clean up the
-  worktree and branch after merge.
+  from a clean, fast-forwarded `main` checkout (`git pull --ff-only`)
+  once the repository's hooks pass. Features, risky changes, or parallel
+  work use a worktree under `~/rid/wt/<repo>-<topic>` (never under
+  `/tmp`) and a PR.
+- **PR merges and syncing `main`:** squash-only, with an explicit squash
+  body (no stray trailers; include `Self-reviewed:` when self-reviewed).
+  Clean up the worktree and branch after merge, then fast-forward the
+  primary `main` checkout (`git pull --ff-only`) when it is clean and on
+  `main` (never switch branches, stash, or reset if it has local
+  changes).
 - **Device install:** when a shipped app changes, install merged `main`
   on the owner's devices where `AGENTS.md` defines install.
 
