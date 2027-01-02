@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 Petri Koistinen
+# Copyright Petri Koistinen
 # SPDX-License-Identifier: Apache-2.0
 """Derive the RAPP conformance corpora from their inputs.
 
@@ -773,7 +773,8 @@ def scs_requests(request, f, fingerprint, auth, sign):
         case("wrong-key", sign, dict(document, key_profile="ecdsa_p384")),
         case("short-digest", sign, dict(document, digest=document["digest"][:-1])),
         case("pss", sign, dict(document, algorithm="rsa_pss_sha256", digest=h(f["digest_sha256"]))),
-        case("sha224", sign, dict(execute_doc, algorithm="ecdsa_sha224", digest=hashlib.sha224(b"sample").digest())),
+        # Negative test case verifying that ecdsa_sha224 is refused.
+        case("sha224", sign, dict(execute_doc, algorithm="ecdsa_sha224", digest=hashlib.sha224(b"sample").digest())),  # nosemgrep: python.lang.security.audit.sha224-hash.sha224-hash
         case("unexpected-nonce", sign, dict(document, nonce=nonce)),
         case("unexpected-agreement", auth, dict(challenge, agreement=agreement)),
         case("extra-payload", sign, dict(document, content=b"sample")),
