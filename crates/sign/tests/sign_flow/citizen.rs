@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! Citizen card signing, RSA decipher, and signing error-handling tests.
@@ -312,12 +312,7 @@ fn rsa_decipher_sets_the_confidentiality_template_and_chains_the_cryptogram() {
     let mut transport = Scripted::new(steps);
 
     let result = transport
-        .decipher_rsa(
-            SignScheme::Citizen,
-            KeyRef::Auth,
-            DecipherAlgRef::RSA_PKCS1,
-            &cryptogram,
-        )
+        .decipher_rsa(DecipherAlgRef::RSA_PKCS1, &cryptogram)
         .expect("scripted decipher succeeds");
     assert_eq!(result.as_bytes(), plaintext.as_slice());
     assert!(transport.drained());
